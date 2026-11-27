@@ -409,6 +409,8 @@ interface Views {
         <label class="mini-field effort-field eff-${act.effort || 'none'} ${a.effort ? '' : 'is-default'}" title="${esc(`Reasoning effort (claude --effort). Runs at ${act.effort || 'the model default'}${a.effort ? '' : ', the default for this model and account'}.`)}">${icon('gauge')}<select class="input sm" data-change="agent-effort" data-name="${esc(a.name)}" aria-label="Effort">${effortOptions(a.effort, act, supported)}</select></label>
         ${a.output === 'code' || a.output === 'tests' ? runsField(a) : ''}
         <button class="btn sm" data-action="agent-instructions" data-name="${esc(a.name)}">${icon('edit')}Instructions</button>
+      </div>
+      <div class="ac-foot">
         <button class="btn ghost sm" data-action="agent-toggle-open" data-name="${esc(a.name)}">${icon('gear')}${open ? 'Less' : 'More'}</button>
         <span class="grow"></span>
         ${inPipeline ? `<button class="icon-btn" data-action="agent-up" data-name="${esc(a.name)}" ${index === 0 ? 'disabled' : ''} title="Move up">${icon('up')}</button><button class="icon-btn" data-action="agent-down" data-name="${esc(a.name)}" ${index === total - 1 ? 'disabled' : ''} title="Move down">${icon('down')}</button>` : scenario ? '' : reportAgent ? `<button class="btn sm" data-action="agent-add-scenario" data-scenario="${a.output}" data-name="${esc(a.name)}">${icon('plus')}Add to ${esc(SCENARIO_INFO[a.output]!.label)}</button>` : `<button class="btn sm" data-action="agent-add" data-name="${esc(a.name)}">${icon('plus')}Add to pipeline</button>`}

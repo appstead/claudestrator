@@ -868,10 +868,10 @@ span.gate-chip { cursor: default; }
 .check.on { background: var(--cs-status-ok-text); border-color: var(--cs-status-ok-text); }
 
 /* ---------- agents ---------- */
-/* Agents as a grid of cards; one opened for its details takes the whole row. */
-.agent-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: var(--cs-space-3); align-items: start; }
+/* Agents as a grid of cards, each as tall as its row with the footer at the bottom; one opened for its details takes the whole row. */
+.agent-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: var(--cs-space-3); }
 .agent-card.open { grid-column: 1 / -1; }
-.agent-card { background: var(--cs-bg-surface); border: 1px solid var(--cs-border-default); border-radius: var(--cs-radius-lg); padding: 12px 14px; transition: border-color 0.12s, opacity 0.12s; }
+.agent-card { background: var(--cs-bg-surface); border: 1px solid var(--cs-border-default); border-radius: var(--cs-radius-lg); padding: 12px 14px; transition: border-color 0.12s, opacity 0.12s; display: flex; flex-direction: column; }
 .agent-card.disabled { border-style: dashed; }
 .agent-card.disabled .ac-name, .agent-card.disabled .ac-desc { color: var(--cs-text-secondary); }
 .agent-card.dragging { opacity: 0.35; }
@@ -890,6 +890,7 @@ span.gate-chip { cursor: default; }
 .out-tests { color: var(--cs-status-warn-text); background: color-mix(in srgb, var(--cs-status-warn-text) 14%, transparent); }
 .out-verdict { color: var(--cs-status-err-text); background: color-mix(in srgb, var(--cs-status-err-text) 12%, transparent); }
 .ac-controls { display: flex; align-items: center; gap: 8px; margin: 10px 0 0; flex-wrap: wrap; }
+.ac-foot { display: flex; align-items: center; gap: 8px; margin-top: auto; padding-top: 8px; }
 .mini-field { display: inline-flex; align-items: center; gap: 6px; color: var(--cs-text-secondary); }
 .mini-field select { width: auto; }
 .custom-model { width: 200px; }
