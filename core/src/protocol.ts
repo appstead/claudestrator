@@ -57,6 +57,16 @@ const CHECKPOINT_OPTIONS: Record<CheckpointId, string[]> = {
   split: ['close', 'continue'],
 };
 const JIRA_ONLY_OPTIONS = ['approve-post', 'push-comment'];
+/**
+ * The answers that send something out: a push and its PRs, a review posted on a PR, a comment on a Jira issue. Only
+ * a person gives them; the command line asks for --yes, its skill says to ask the user first.
+ */
+const PUBLISHING_ANSWERS: Readonly<Partial<Record<CheckpointId, readonly string[]>>> = {
+  'confirm-push': ['push', 'push-comment'],
+  'post-review': ['post'],
+  'approve-plan': ['approve-post'],
+};
+const publishes = (checkpointId: string, option: string): boolean => (PUBLISHING_ANSWERS[checkpointId as CheckpointId] ?? []).includes(option);
 
 /** Informational events: recorded for the UI and the audit trail, they never change state. */
 const INFO_EVENT_TYPES = ['agent_stopped', 'agent_progress', 'pr_opened', 'note', 'gates_ran', 'transition_rejected', 'jira_comment'] as const;
@@ -529,6 +539,8 @@ function parseAudit(raw: unknown): ParseResult<Audit> {
 
 export type { Check };
 export {
+  PUBLISHING_ANSWERS,
+  publishes,
   T,
   INTAKE,
   OUTPUTS,
