@@ -1,0 +1,146 @@
+// The background engine as a process of its own, on the fake Claude CLI: it says it is up, hears only a client with
+// its token, runs a task it is handed to the task's first question and tells its windows, and exits once drained.
+import test from 'node:test';
+import * as assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'child_process';
+import * as fs from 'fs';
+import * as net from 'net';
+import * as os from 'os';
+import * as path from 'path';
+
+import { Engine } from '../../core/src/engine';
+import { ClaudeRunner } from '../../core/src/runner';
+import { HookServer } from '../../core/src/hookserver';
+import { daemonPaths, readInfo, readToken } from '../../core/src/daemon/discovery';
+import { DAEMON_PROTOCOL, frame, lineReader, parseFromDaemon } from '../../core/src/daemon/protocol';
+import { notifyCommand } from '../daemon/notify';
+import type { FromDaemon, ToDaemon } from '../../core/src/daemon/protocol';
+
+const MAIN = path.join(__dirname, '..', 'daemon', 'main.js');
+const FAKE = path.join(__dirname, '..', '..', 'core', 'test', 'fixtures', 'fake-claude.js');
+fs.chmodSync(FAKE, 0o755);
+const GIT_ENV = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
+
+const tmp = (prefix: string): string => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+
+function workspace(): string {
+  const ws = tmp('cs-daemon-ws-');
+  const repo = path.join(ws, 'api');
+  fs.mkdirSync(repo);
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, env: { ...process.env, ...GIT_ENV }, stdio: 'ignore' });
+  git('init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(repo, 'README.md'), '# api\n');
+  git('add', '.');
+  git('commit', '-q', '-m', 'init');
+  fs.mkdirSync(path.join(ws, '.claudestrator'));
+  fs.writeFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'pipeline: [planner, developer]\nrepos:\n  api: {}\n');
+  return ws;
+}
+
+const until = async <T>(fn: () => Promise<T | null | false> | T | null | false, ms = 30000): Promise<T> => {
+  const start = Date.now();
+  for (;;) {
+    const v = await fn();
+    if (v) return v;
+    if (Date.now() - start > ms) throw new Error('timed out');
+    await new Promise((r) => setTimeout(r, 50));
+  }
+};
+
+/** A client on the engine's socket: what it was sent, in order, and a way to call. */
+function connect(socket: string) {
+  const got: FromDaemon[] = [];
+  const c = net.connect(socket);
+  let closed = false;
+  c.on('close', () => (closed = true));
+  c.on('error', () => undefined);
+  c.on(
+    'data',
+    lineReader(
+      (line) => {
+        const r = parseFromDaemon(line);
+        if (r.ok) got.push(r.msg);
+      },
+      () => undefined
+    )
+  );
+  let id = 0;
+  return {
+    got,
+    closed: () => closed,
+    send: (msg: ToDaemon) => c.write(frame(msg)),
+    async call(method: string, params: unknown = {}) {
+      const n = ++id;
+      c.write(`${JSON.stringify({ type: 'req', id: n, method, params })}\n`);
+      return until(() => got.find((m): m is Extract<FromDaemon, { type: 'res' }> => m.type === 'res' && m.id === n) ?? null);
+    },
+    end: () => c.destroy(),
+  };
+}
+
+test('daemon: a notification is a command with its text as arguments, where the platform has one', () => {
+  const [cmd, args] = notifyCommand('darwin', 'T-1 needs you', 'say "hi"; rm -rf ~')!;
+  assert.equal(cmd, 'osascript');
+  assert.deepEqual(args.slice(-2), ['T-1 needs you', 'say "hi"; rm -rf ~'], 'never inside the script');
+  assert.deepEqual(notifyCommand('linux', 't', 'b'), ['notify-send', ['--app-name=Claudestrator', '--', 't', 'b']]);
+  assert.equal(notifyCommand('win32', 't', 'b'), null);
+});
+
+test('daemon: it runs a task a window hands it to its first question, tells the window, and exits once drained', { skip: process.platform === 'win32' && 'a named pipe; checked by hand' }, async () => {
+  const home = tmp('cs-daemon-home-');
+  const state = tmp('cs-daemon-fake-');
+  const ws = workspace();
+  const version = `test-${process.pid}`;
+  const env = { ...process.env, ...GIT_ENV, HOME: home, FAKE_STATE: state, FAKE_LOG: path.join(state, 'calls.ndjson'), FAKE_REPOS: 'api' };
+  const child = spawn(process.execPath, [MAIN, '--workspace', ws, '--version', version, '--extension-dir', path.join(__dirname, '..', '..', '..')], { env, stdio: ['ignore', 'ignore', 'pipe'] });
+  let stderr = '';
+  child.stderr.on('data', (d) => (stderr += d));
+  const exited = new Promise<number | null>((resolve) => child.on('exit', resolve));
+  const paths = daemonPaths({ home, workspace: ws, version });
+  try {
+    const info = await until(() => readInfo(paths), 20000).catch((e: Error) => assert.fail(`${e.message}: ${stderr}`));
+    assert.equal(info.pid, child.pid);
+    assert.equal(fs.statSync(paths.dir).mode & 0o777, 0o700);
+    assert.equal(fs.statSync(paths.socket).mode & 0o777, 0o600);
+    const token = (await readToken(paths))!;
+
+    const stranger = connect(info.socket);
+    stranger.send({ type: 'hello', token: 'f'.repeat(64), protocol: DAEMON_PROTOCOL, client: 'vscode' });
+    await until(() => stranger.closed());
+    assert.deepEqual(stranger.got, [], 'cut off, told nothing');
+
+    const window = connect(info.socket);
+    window.send({ type: 'hello', token, protocol: DAEMON_PROTOCOL, client: 'vscode', host: { settings: { 'claudestrator.claudePath': FAKE, 'claudestrator.workspaceFolder': '/elsewhere' }, secrets: { 'claudestrator.atlassianToken': 'tok-S3CRET' } } });
+    await until(() => window.got.find((m) => m.type === 'welcome'));
+    const kept = JSON.parse(fs.readFileSync(paths.settings, 'utf8')) as Record<string, unknown>;
+    assert.equal(kept['claudestrator.claudePath'], FAKE, 'its settings are kept');
+    assert.equal(kept['claudestrator.workspaceFolder'], undefined, 'not the window’s folder');
+    assert.doesNotMatch(fs.readFileSync(paths.settings, 'utf8'), /tok-S3CRET/, 'nor a secret');
+
+    // The window starts the task; the engine runs it.
+    const hooks = new HookServer();
+    const here = new Engine({ workspace: ws, runner: new ClaudeRunner({ command: () => FAKE, flags: () => new Set<string>(), settingSources: () => null, env: () => ({}) }), hooks });
+    const { taskId } = await here.start({ text: 'Plan the feature' });
+    assert.deepEqual(await window.call('launch', { taskId }), { type: 'res', id: 1, ok: true, value: null });
+    await until(() => window.got.find((m) => m.type === 'checkpoint' && m.taskId === taskId), 60000).catch((e: Error) => assert.fail(`${e.message}: ${fs.readFileSync(paths.log, 'utf8')}`));
+    const s = await until(async () => {
+      const st = await here.svc.state(taskId);
+      return st.checkpoint ? st : null;
+    });
+    assert.equal(s.checkpoint!.id, 'approve-plan', JSON.stringify(s.checkpoint));
+    assert.equal(await here.svc.runsElsewhere(taskId), null, 'its run let go of the task at the question');
+
+    const bad = await window.call('launch', {});
+    assert.deepEqual(bad.ok ? null : bad.error, { code: 'bad_request', message: 'launch: taskId is missing' });
+    const status = await window.call('status');
+    assert.ok(status.ok && (status.value as { running: string[] }).running.length === 0);
+
+    await window.call('drain');
+    assert.equal(await exited, 0, 'nothing runs: it exits at once');
+    assert.equal(fs.existsSync(paths.info) || fs.existsSync(paths.token) || fs.existsSync(paths.socket), false, 'and leaves nothing that says it is up');
+    assert.match(fs.readFileSync(paths.log, 'utf8'), /exits: drained/);
+    hooks.dispose();
+  } finally {
+    child.kill('SIGKILL');
+  }
+});

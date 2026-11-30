@@ -173,14 +173,18 @@ class Orchestrator {
       this.onAccountChanged();
     });
     // The guard's server starts with the first agent (Engine.guardListening), not with VS Code.
-    this.token = await this.context.secrets.get(SECRET_KEY);
-    this.bitbucketToken = await this.context.secrets.get(BITBUCKET_SECRET_KEY);
+    await this.reloadSecrets();
     // No processes at activation: the health checks (and the model, sign-in and MCP checks after them) start the
     // first time something needs them, see ensureReady.
     await this.rebuild();
   }
 
-  /** Runs the health checks again; ensureReady waits for this same run. */
+  /** Reads the Atlassian and Bitbucket tokens from the secret storage again (the background engine's changed). */
+  async reloadSecrets(): Promise<void> {
+    this.token = await this.context.secrets.get(SECRET_KEY);
+    this.bitbucketToken = await this.context.secrets.get(BITBUCKET_SECRET_KEY);
+  }
+
   /**
    * Probes the CLI, git and gh again. A call while a probe runs gets that probe: a setting changed from the dashboard
    * asks once from the panel and once from the settings listener.

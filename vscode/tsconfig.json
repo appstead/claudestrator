@@ -7,6 +7,7 @@
   "include": [
     "extension.ts",
     "src/**/*.ts",
+    "daemon/**/*.ts",
     "test/**/*.ts",
     "../core/src/**/*.ts",
     "../core/test/fixtures/*.ts"
