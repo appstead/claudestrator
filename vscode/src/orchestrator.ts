@@ -9,6 +9,8 @@ import { ClaudeRunner, sameWindows } from '../../core/src/runner';
 import { HookServer } from '../../core/src/hookserver';
 import { SeenTasks } from '../../core/src/seen';
 import { TerminalSessions } from './terminals';
+import { DaemonClient } from './daemon-client';
+import { daemonPaths, readInfo } from '../../core/src/daemon/discovery';
 import { BridgeServer, engineOps } from '../../core/src/bridge';
 import { bridgeMcpConfig, terminalAgents, terminalArgs, terminalPrompt } from '../../core/src/terminal';
 import { setChildEnv, getChildEnv } from '../../core/src/git';
@@ -27,6 +29,7 @@ import type { Probe, StatuslineSnapshot } from '../../core/src/env';
 import type { TaskEntry } from '../../core/src/view';
 import type { Diagnostic } from '../../core/src/types';
 import type { Account, AccountEntry, AwakeTool, EngineEvent, LimitWindow, StoredLimits, PermissionRequest } from '../../core/src/wire';
+import type { FromDaemon, HostSettings, Secrets } from '../../core/src/daemon/protocol';
 
 /** Which account the agents use and why: from settings and the environment, without reading a file. */
 type AccountChoice = Pick<Account, 'dir' | 'shownDir' | 'label' | 'source' | 'sourceText'>;
@@ -65,6 +68,16 @@ interface AuthInfo {
   loggedIn: boolean;
   email?: string;
   plan?: string;
+}
+
+/** Settings the engine reads besides its own: the account the agents use (ctx-man and the Claude Code extension). */
+const ENGINE_SETTINGS = (platform: NodeJS.Platform): string[] => [`terminal.integrated.env.${platform === 'darwin' ? 'osx' : platform === 'win32' ? 'windows' : 'linux'}`, 'claudeCode.environmentVariables'];
+
+/** The extension's own settings, as its package.json declares them. */
+function ownSettingKeys(packageJSON: unknown): string[] {
+  const contributes = typeof packageJSON === 'object' && packageJSON !== null ? (packageJSON as { contributes?: { configuration?: { properties?: unknown } } }).contributes : undefined;
+  const properties = contributes && contributes.configuration ? contributes.configuration.properties : undefined;
+  return typeof properties === 'object' && properties !== null ? Object.keys(properties) : [];
 }
 
 type ConfigResult = Extract<ResolveResult, { ok: true }> | { ok: false; errors: { message: string }[]; warnings: Diagnostic[] };
@@ -110,6 +123,9 @@ class Orchestrator {
   _onEngine: vscode.EventEmitter<EngineEvent>;
   onEngine: vscode.Event<EngineEvent>;
   mcp: McpState;
+  /** The background engine this window hands its tasks to (`claudestrator.background`), and the questions its agents wait on. */
+  background: DaemonClient | null = null;
+  remotePermissions = new Map<string, PermissionRequest>();
   /** The MCP server a terminal session started from here reaches Claudestrator through; started with the first one. */
   bridge: BridgeServer | null = null;
   mcpLogins: Map<string, McpLogin>;
@@ -166,6 +182,8 @@ class Orchestrator {
     this.lastAccount = this.accountChoice().dir;
     // ctx-man switches the account by writing these settings; follow it unless an account is chosen here.
     this.configSub = vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration('claudestrator.background')) this.attachBackground();
+      else if (this.background && ['claudestrator', ...ENGINE_SETTINGS(process.platform)].some((k) => e.affectsConfiguration(k))) this.background.pushSettings();
       if (!['claudestrator.claudeConfigDir', 'terminal.integrated.env', 'claudeCode.environmentVariables'].some((k) => e.affectsConfiguration(k))) return;
       const dir = this.accountChoice().dir;
       if (dir === this.lastAccount) return;
@@ -324,7 +342,137 @@ class Orchestrator {
       });
     }
     this.watch(root);
+    this.attachBackground();
     this.fire();
+  }
+
+  /**
+   * With `claudestrator.background` on, the current engine hands the tasks it starts, resumes or answers to the background
+   * engine of its folder (one it cannot reach: they run here); off, they run in this window.
+   */
+  attachBackground(): void {
+    if (this.background) this.background.dispose();
+    this.background = null;
+    this.clearRemotePermissions();
+    const engine = this.engine;
+    const root = this.root;
+    if (!engine || !root) return;
+    engine.backgroundPid = null;
+    if (settings().get('background') !== true) {
+      engine.launcher = { launch: (taskId) => engine.runHere(taskId) };
+      return;
+    }
+    const client = new DaemonClient({
+      root,
+      home: os.homedir(),
+      version: this.context.extension.packageJSON.version,
+      main: this.daemonMain(),
+      extensionDir: this.context.extensionPath,
+      client: 'vscode',
+      snapshot: () => this.hostSnapshot(),
+      onPush: (msg) => this.onBackground(engine, msg),
+      onPid: (pid) => {
+        engine.backgroundPid = pid;
+        if (pid === null) this.clearRemotePermissions();
+        // Questions its agents asked before this window connected.
+        else
+          void client.call('permissions', {}).then(
+            (list) => {
+              for (const p of list) this.remotePermissions.set(p.requestId, p);
+              this.fire();
+            },
+            () => undefined
+          );
+        this.fire();
+      },
+      log: (level, message) => this._onEngine.fire({ name: 'log', data: { level, message: `[background] ${message}` } }),
+      fallback: (taskId) => engine.runHere(taskId),
+    });
+    engine.launcher = client;
+    this.background = client;
+    client.watch();
+  }
+
+  /** Stops this build's background engine of the folder (SIGTERM: its tasks stop, and resume from the same step); what happened, in a line. */
+  async stopBackground(): Promise<string> {
+    if (!this.root) return 'Open a folder first.';
+    const real = await fs.promises.realpath(this.root);
+    const info = await readInfo(daemonPaths({ home: os.homedir(), workspace: real, version: this.context.extension.packageJSON.version }));
+    if (!info) return 'No background engine runs for this folder.';
+    process.kill(info.pid, 'SIGTERM');
+    return `The background engine (process ${info.pid}) stops. Its tasks resume from the same step when you resume them${settings().get('background') === true ? '; the next task you start starts it again' : ''}.`;
+  }
+
+  /** The background engine's entry, in this build. */
+  daemonMain(): string {
+    return path.join(this.context.extensionPath, 'dist', 'vscode', 'daemon', 'main.js');
+  }
+
+  /** What the background engine gets of this window: the settings it reads and the secrets, as they are now. */
+  async hostSnapshot(): Promise<{ settings: HostSettings; secrets: Secrets }> {
+    const all = vscode.workspace.getConfiguration();
+    const settings: HostSettings = {};
+    for (const key of [...ownSettingKeys(this.context.extension.packageJSON), ...ENGINE_SETTINGS(process.platform)]) {
+      const value = all.get(key);
+      if (value !== undefined) settings[key] = value;
+    }
+    const secrets: Secrets = {};
+    for (const key of [SECRET_KEY, BITBUCKET_SECRET_KEY]) {
+      const value = await this.context.secrets.get(key);
+      if (value) secrets[key] = value;
+    }
+    return { settings, secrets };
+  }
+
+  /** What the background engine says: its agents' questions, its tasks that need you or are done, its log. */
+  onBackground(engine: Engine, msg: FromDaemon): void {
+    switch (msg.type) {
+      case 'permission':
+        this.remotePermissions.set(msg.request.requestId, msg.request);
+        this._onEngine.fire({ name: 'permission', data: msg.request });
+        return this.fire();
+      case 'permissionDone':
+        if (this.remotePermissions.delete(msg.requestId)) this._onEngine.fire({ name: 'permissionDone', data: msg.requestId });
+        return this.fire();
+      case 'checkpoint':
+      case 'finished':
+        void engine.svc.state(msg.taskId).then(
+          (state) => {
+            if (msg.type === 'finished') this._onEngine.fire({ name: 'finished', data: { taskId: msg.taskId, state } });
+            else if (state.checkpoint) this._onEngine.fire({ name: 'checkpoint', data: { taskId: msg.taskId, checkpoint: state.checkpoint, title: state.spec ? state.spec.title : msg.taskId } });
+          },
+          () => undefined
+        );
+        return;
+      case 'log':
+        return this._onEngine.fire({ name: 'log', data: { level: msg.level, message: `[background] ${msg.message}`, ...(msg.taskId && { taskId: msg.taskId }) } });
+      case 'welcome':
+      case 'res':
+        return;
+      default: {
+        const unknown: never = msg;
+        void unknown;
+      }
+    }
+  }
+
+  clearRemotePermissions(): void {
+    for (const id of this.remotePermissions.keys()) this._onEngine.fire({ name: 'permissionDone', data: id });
+    this.remotePermissions.clear();
+  }
+
+  /** A message for a task's agent: here, or in the background engine that runs it. */
+  async sendMessage(taskId: string, text: string): Promise<void> {
+    const here = this.engines().find((e) => e.running.has(taskId));
+    if (here || !this.background) return (here ?? this.engine!).sendMessage(taskId, text);
+    await this.background.call('message', { taskId, text });
+  }
+
+  /** Keeps the computer awake while the task runs (null: none), here and in the background engine. */
+  setAwake(taskId: string, awake: { minutes: number | null } | null): void {
+    if (awake) this.keepAwake.want(taskId, awake.minutes);
+    else this.keepAwake.drop(taskId);
+    if (this.background) this.background.call('awake', { taskId, minutes: awake ? awake.minutes : 0 }).catch((e: Error) => this._onEngine.fire({ name: 'log', data: { level: 'warn', message: `[background] the computer may sleep while ${taskId} runs: ${e.message}`, taskId } }));
   }
 
   watch(root: string): void {
@@ -810,6 +958,7 @@ class Orchestrator {
       if (token) await this.context.secrets.store(SECRET_KEY, token);
       else await this.context.secrets.delete(SECRET_KEY);
       this.token = token || undefined;
+      this.background?.pushSettings();
     }
   }
 
@@ -832,6 +981,7 @@ class Orchestrator {
       if (token) await this.context.secrets.store(BITBUCKET_SECRET_KEY, token);
       else await this.context.secrets.delete(BITBUCKET_SECRET_KEY);
       this.bitbucketToken = token || undefined;
+      this.background?.pushSettings();
     }
   }
 
@@ -859,11 +1009,17 @@ class Orchestrator {
 
   /** Answers a permission question of any engine's agent; false when none is waiting for it. */
   permissionReply(requestId: string, allow: boolean, message?: string): boolean {
-    return this.engines().some((e) => e.permissionReply(requestId, allow, message));
+    if (this.engines().some((e) => e.permissionReply(requestId, allow, message))) return true;
+    if (!this.background || !this.remotePermissions.delete(requestId)) return false;
+    // Taken off here at once; the engine says so to its other windows.
+    this._onEngine.fire({ name: 'permissionDone', data: requestId });
+    this.fire();
+    this.background.call('permissionReply', { requestId, allow, ...(message !== undefined && { message }) }).catch((e: Error) => this._onEngine.fire({ name: 'log', data: { level: 'warn', message: `[background] your answer did not reach the engine: ${e.message}` } }));
+    return true;
   }
 
   pendingPermissions(): PermissionRequest[] {
-    return this.engines().flatMap((e) => e.pendingPermissions());
+    return [...this.engines().flatMap((e) => e.pendingPermissions()), ...this.remotePermissions.values()];
   }
 
   /** Stops every running agent, also those of an engine that was replaced; their tasks resume from the same step. */
@@ -881,6 +1037,7 @@ class Orchestrator {
   }
 
   dispose(): void {
+    if (this.background) this.background.dispose();
     this.keepAwake.dispose();
     if (this.bridge) this.bridge.dispose();
     if (this.configSub) this.configSub.dispose();

@@ -14,8 +14,8 @@ import type { EngineEvent } from '../../core/src/wire';
 import type { DaemonTarget } from './server';
 import type { LogLevel } from './log';
 
-/** Settings that are the window's own, not the engine's: its folder is the one it was started for. */
-const WINDOW_ONLY = ['claudestrator.workspaceFolder'];
+/** Settings that are the window's own, not the engine's: its folder is the one it was started for, and it runs its tasks itself. */
+const WINDOW_ONLY = ['claudestrator.workspaceFolder', 'claudestrator.background'];
 
 interface BackgroundArgs {
   workspace: string;

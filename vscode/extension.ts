@@ -260,6 +260,10 @@ function activate(context: vscode.ExtensionContext) {
       vscode.window.showInformationMessage(h.claude.ok && h.git.ok ? 'Claudestrator is ready.' : 'Claudestrator needs attention.', { modal: true, detail });
     }),
     reg('claudestrator.showLog', () => log.show()),
+    reg('claudestrator.stopBackgroundEngine', async () => {
+      const go = await vscode.window.showWarningMessage('Stop the background engine?', { modal: true, detail: 'The tasks it runs stop now; each resumes from the same step when you resume it.' }, 'Stop');
+      if (go) void vscode.window.showInformationMessage(await orch.stopBackground());
+    }),
     reg('claudestrator.refresh', async () => {
       await orch.rebuild();
       await orch.refreshHealth();
@@ -283,7 +287,8 @@ function activate(context: vscode.ExtensionContext) {
 }
 
 async function deactivate(): Promise<void> {
-  // Agents are child processes of this window; stop them cleanly so their tasks resume from the same step.
+  // Agents are child processes of this window; stop them cleanly so their tasks resume from the same step. Those of
+  // the background engine are not: they go on.
   if (orch) await orch.stopAll();
 }
 

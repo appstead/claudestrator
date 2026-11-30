@@ -352,7 +352,7 @@ class DashboardPanel implements RpcHandlers {
     }
     const r = await this.engine.start(p);
     this.engine.launch(r.taskId);
-    if (awake) this.orch.keepAwake.want(r.taskId, awake.minutes);
+    if (awake) this.orch.setAwake(r.taskId, awake);
     return r;
   }
 
@@ -361,8 +361,7 @@ class DashboardPanel implements RpcHandlers {
   }
 
   async $setAwake({ taskId, awake }: Rpc['setAwake']['params']) {
-    if (awake) this.orch.keepAwake.want(taskId, awake.minutes);
-    else this.orch.keepAwake.drop(taskId);
+    this.orch.setAwake(taskId, awake ?? null);
   }
 
   // ---------- skills ----------
@@ -430,6 +429,8 @@ class DashboardPanel implements RpcHandlers {
       flow: flowOf(state),
       awake: this.orch.keepAwake.of(taskId),
       terminals: this.orch.terminals.list(taskId),
+      // Also those of the background engine's agents.
+      permissions: this.orch.pendingPermissions().filter((p) => p.taskId === taskId),
     };
   }
 
@@ -482,7 +483,7 @@ class DashboardPanel implements RpcHandlers {
   }
 
   async $message({ taskId, text }: { taskId: string; text: string }) {
-    (this.orch.engineOf(taskId) ?? this.engine).sendMessage(taskId, text);
+    await this.orch.sendMessage(taskId, text);
   }
 
   async $permission({ requestId, allow, message }: Rpc['permission']['params']) {

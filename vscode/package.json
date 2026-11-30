@@ -264,6 +264,11 @@
         "icon": "$(output)"
       },
       {
+        "command": "claudestrator.stopBackgroundEngine",
+        "title": "Stop the Background Engine",
+        "category": "Claudestrator"
+      },
+      {
         "command": "claudestrator.refresh",
         "title": "Refresh",
         "category": "Claudestrator",
@@ -511,6 +516,11 @@
           ],
           "default": "off",
           "description": "When the dashboard plays a sound. It plays while the dashboard is open, also in the background."
+        },
+        "claudestrator.background": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Run tasks in a background engine of this workspace folder, so they keep going after the window closes: its agents, checks, services and guard. A question for you then reaches any window open on the folder, or, with none, a notification of the operating system (an agent's question with no answer is denied after 14 minutes). Its log: `~/.claudestrator/engines/*/engine.log`. **Claudestrator: Stop the Background Engine** stops it; its tasks resume from the same step."
         },
         "claudestrator.workspaceFolder": {
           "type": "string",

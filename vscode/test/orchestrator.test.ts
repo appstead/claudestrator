@@ -77,7 +77,7 @@ test('orchestrator: a question of a replaced engine\'s agent is listed and answe
   const ask = (requestId: string, taskId: string) => ({ requestId, taskId, agent: 'developer', tool: 'Bash', input: {}, at: 0 }) as PermissionRequest;
   const current = engine(['NEW-1'], [ask('r-new', 'NEW-1')]);
   const old = engine(['OLD-1'], [ask('r-old', 'OLD-1')]);
-  const orch = Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, { engine: current.e, retired: [old.e] });
+  const orch = Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, { engine: current.e, retired: [old.e], background: null, remotePermissions: new Map() });
 
   assert.deepEqual(orch.pendingPermissions().map((p) => p.requestId), ['r-new', 'r-old']);
   assert.equal(orch.permissionReply('r-old', true), true);
@@ -87,6 +87,49 @@ test('orchestrator: a question of a replaced engine\'s agent is listed and answe
   assert.equal(orch.engineOf('NEW-1'), current.e);
   await orch.engineOf('OLD-1')!.stop('OLD-1');
   assert.deepEqual(old.stopped, ['OLD-1']);
+});
+
+test("orchestrator: the background engine's agents' questions are listed with this window's, answered there, and gone when it goes", async () => {
+  const ask = (requestId: string, taskId: string) => ({ requestId, taskId, agent: 'developer', tool: 'Write', input: {}, at: 0 }) as PermissionRequest;
+  const here = engine(['T-1'], [ask('r-here', 'T-1')]);
+  const calls: [string, unknown][] = [];
+  const fired: { name: string; data: unknown }[] = [];
+  const background = { call: async (method: string, params: unknown) => void calls.push([method, params]) };
+  const awake: unknown[][] = [];
+  const orch = Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, {
+    engine: here.e,
+    retired: [],
+    background,
+    keepAwake: { want: (...a: unknown[]) => void awake.push(['want', ...a]), drop: (...a: unknown[]) => void awake.push(['drop', ...a]) },
+    remotePermissions: new Map(),
+    _onEngine: { fire: (e: { name: string; data: unknown }) => fired.push(e) },
+    fire: () => {},
+  });
+
+  orch.onBackground(here.e, { type: 'permission', request: ask('r-bg', 'T-2') });
+  assert.deepEqual(orch.pendingPermissions().map((p) => p.requestId), ['r-here', 'r-bg']);
+  assert.deepEqual(fired.map((e) => e.name), ['permission'], 'shown as one of its own');
+  assert.equal(orch.permissionReply('r-here', true), true);
+  assert.deepEqual([here.answered, calls], [['r-here'], []], 'one asked here is answered here');
+  assert.equal(orch.permissionReply('r-bg', false, 'not that file'), true);
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(calls, [['permissionReply', { requestId: 'r-bg', allow: false, message: 'not that file' }]]);
+  assert.deepEqual(orch.pendingPermissions().map((p) => p.requestId), ['r-here']);
+
+  orch.onBackground(here.e, { type: 'permission', request: ask('r-bg2', 'T-2') });
+  orch.onBackground(here.e, { type: 'log', level: 'error', message: 'Run failed: boom', taskId: 'T-2' });
+  assert.deepEqual(fired[fired.length - 1], { name: 'log', data: { level: 'error', message: '[background] Run failed: boom', taskId: 'T-2' } });
+  orch.clearRemotePermissions();
+  assert.deepEqual(orch.pendingPermissions().map((p) => p.requestId), ['r-here'], 'the engine went away');
+  assert.ok(fired.some((e) => e.name === 'permissionDone' && e.data === 'r-bg2'));
+
+  // Staying awake is asked of both: the task may run in either.
+  calls.length = 0;
+  orch.setAwake('T-2', { minutes: 60 });
+  orch.setAwake('T-2', null);
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(awake, [['want', 'T-2', 60], ['drop', 'T-2']]);
+  assert.deepEqual(calls, [['awake', { taskId: 'T-2', minutes: 60 }], ['awake', { taskId: 'T-2', minutes: 0 }]]);
 });
 
 test('orchestrator: rebuilds of the engine run one after another, and a failed one does not stop the next', async () => {
