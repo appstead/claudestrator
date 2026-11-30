@@ -164,6 +164,8 @@ interface UiState {
   tabsClosed?: string[];
   taskTab?: string;
   pipeEdit?: boolean;
+  /** The task screen says why the task is where it is (the header's Why?). */
+  whyOpen?: boolean;
   /** A narrow task screen: the pipeline's steps listed, not only as segments. */
   stepsOpen?: boolean;
   /** What "Fix in chat" runs Claude Code with: a model alias or id (`inherit`: the account's default), an effort or ''. */

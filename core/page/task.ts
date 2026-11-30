@@ -521,6 +521,12 @@ interface Views {
         if (r !== undefined) toast('Claude Code opened in a terminal with this failure. Retry here once it is fixed.', 'ok');
       },
       'show-terminal': (el) => void attempt('showTerminal', { id: el.dataset.id || '' }),
+      why: () => {
+        S.ui.whyOpen = !S.ui.whyOpen;
+        if (!T.d) return;
+        patch('task-header', headerHtml(T.d));
+        patch('task-alerts', alertsHtml(T.d));
+      },
       'fix-gaps': () => {
         const r = T.d!.result;
         if (r && r.kind === 'readiness') go({ name: 'home', scenario: 'deliver', compose: fixGapsText(T.d!, r) });
@@ -624,6 +630,7 @@ interface Views {
           ${scenarioChip(d.scenario, d.scenarioLabel)}
           ${groupChip(d.group)}
           ${statusBadge(d.status, d.live)}
+          ${d.why.length ? `<button class="chip why-toggle" data-action="why" aria-expanded="${S.ui.whyOpen ? 'true' : 'false'}" title="What it waits for, what holds it back, and what a Resume would run into">${icon('info')}Why?</button>` : ''}
           ${since ? `<span class="muted small">${icon('clock')}<span data-since="${since}"></span></span>` : ''}
           ${d.round > 1 ? `<span class="chip">${icon('refresh')}round ${d.round}/${d.maxRounds}</span>` : ''}
           ${d.cost ? `<span class="chip" title="Spent by this task's agents so far">${icon('dollar')}${money(d.cost).slice(1)}</span>` : ''}
@@ -663,8 +670,14 @@ interface Views {
     return `<div class="banner ${tone}">${icon(ic)}<div class="grow">${what}</div><div class="banner-actions"><button class="btn sm${t.state === 'blocked' ? ' primary' : ''}" data-action="show-terminal" data-id="${esc(t.id)}">${icon('terminal')}Show terminal</button></div></div>`;
   }
 
+  /** Why the task is where it is, as the engine explains it: opened from the header's Why?. */
+  function whyHtml(d: TaskScreen) {
+    if (!S.ui.whyOpen || !d.why.length) return '';
+    return `<div class="banner muted why">${icon('info')}<div class="grow"><b>Why it is here</b><ul>${d.why.map((r) => `<li data-code="${esc(r.code)}">${esc(r.text)}</li>`).join('')}</ul></div><div class="banner-actions"><button class="btn sm ghost" data-action="why" aria-label="Close">${icon('x')}</button></div></div>`;
+  }
+
   function alertsHtml(d: TaskScreen) {
-    const parts: string[] = d.terminals.map(terminalHtml);
+    const parts: string[] = [whyHtml(d), ...d.terminals.map(terminalHtml)];
     if (d.error && d.status.key === 'failed') {
       const e = d.error;
       const message = e.message ?? '';

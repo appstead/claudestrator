@@ -61,3 +61,21 @@ test('watchdog: a closing window kills an agent that ignores the stop, with its 
     h.hooks.dispose();
   }
 });
+
+test('watchdog: how long a task in a turn has been quiet is its liveliest session, and nothing outside a turn', async () => {
+  const ws = workspace(['api'], 'repos:\n  api: {}\n');
+  const h = await harness(ws, { FAKE_REPOS: 'api' });
+  try {
+    const now = 1_000_000;
+    h.engine.activity.set('T-1/0001-reviewer', now - 9 * 60000);
+    h.engine.activity.set('T-1/0002-appsec-reviewer', now - 2 * 60000);
+    h.engine.activity.set('T-10/0001-developer', now - 1000);
+    assert.equal(h.engine.quietFor('T-1', now), null, 'no turn runs: nothing is quiet');
+    h.engine.inTurn.set('T-1', 2);
+    assert.equal(h.engine.quietFor('T-1', now), 2 * 60000, 'the one that showed a sign last; T-10 is another task');
+    h.engine.inTurn.set('T-2', 1);
+    assert.equal(h.engine.quietFor('T-2', now), null, 'a turn with no sign recorded yet');
+  } finally {
+    h.hooks.dispose();
+  }
+});

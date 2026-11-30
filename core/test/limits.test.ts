@@ -6,6 +6,7 @@ import * as os from 'os';
 import * as path from 'path';
 
 import { statuslineSnapshot } from '../src/env';
+import * as view from '../src/view';
 import { workspace, harness, waitFor } from './helpers/e2e';
 
 test('limits: no agent starts while Claude Code reports the account limit as used up', async () => {
@@ -60,7 +61,16 @@ test('limits: limits.parallelTasks keeps one more task from starting', async () 
     const b = (await h.engine.start({ text: 'Second thing' })).taskId;
     h.engine.running.add(a);
     await assert.rejects(h.engine.run(b), (e: Error & { code?: string }) => e.code === 'busy' && /limits\.parallelTasks \(1\)/.test(e.message));
+    const held = (await view.detail(h.engine, b)).why;
+    assert.equal(held[0]!.code, 'ready');
+    assert.deepEqual(held.slice(1), [{ code: 'busy', text: `A Resume now would not start: ${a} is running, as many tasks as limits.parallelTasks (1) allows; resume ${b} when one of them finishes.` }], 'why it would not start, in the words the run refuses with');
+
+    const resetsAt = Math.round(Date.now() / 1000) + 3600;
+    h.engine.limits = { fiveHour: { pct: 100, resetsAt, status: 'rejected' }, sevenDay: undefined, at: Date.now() };
+    assert.deepEqual((await view.detail(h.engine, b)).why.map((r) => r.code), ['ready', 'usage_limit', 'busy'], 'and the used-up window');
+    h.engine.limits = null;
     h.engine.running.delete(a);
+    assert.deepEqual((await view.detail(h.engine, b)).why.map((r) => r.code), ['ready'], 'with room again nothing holds it');
     const s = await h.engine.run(b);
     assert.equal(s!.checkpoint!.id, 'approve-plan', 'with room again it runs');
   } finally {

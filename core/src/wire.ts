@@ -35,6 +35,7 @@ import type {
 import type { Chip } from './pipeline';
 import type { FlowItem } from './flow';
 import type { TermSession } from './terminals';
+import type { Reason } from './explain';
 
 // ---------- where the dashboard is ----------
 
@@ -397,6 +398,8 @@ export interface FeedEvent {
 
 /** Everything the task screen shows, before the checkpoint and ticket the panel adds. */
 export type TaskDetail = Omit<Card, 'result'> & {
+  /** Why it is where it is: what it waits for, what holds it back, what a Resume would run into. Main reason first. */
+  why: Reason[];
   input: string;
   auto: boolean;
   gitMode: GitMode;

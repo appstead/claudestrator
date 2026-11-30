@@ -19,7 +19,7 @@ function fakeOps() {
     tasks: async () => [{ taskId: 'T-1', title: 'Cap bets', scenario: 'deliver', status: 'Approve the plan', updatedAt: '2026-11-18T10:00:00Z' }],
     task: async (taskId) => {
       if (taskId !== 'T-1') throw new Error(`there is no task ${taskId}`);
-      return { taskId, title: 'Cap bets', scenario: 'deliver', status: 'Approve the plan', phase: 'stages', branch: null, prs: {}, costUsd: 0.1, taskDir: '/ws/.orch/tasks/T-1', steps: [], checkpoint: { id: 'approve-plan', options: ['approve', 'change', 'stop'], text: '## Summary' }, error: null };
+      return { taskId, title: 'Cap bets', scenario: 'deliver', status: 'Approve the plan', phase: 'stages', branch: null, prs: {}, costUsd: 0.1, taskDir: '/ws/.orch/tasks/T-1', steps: [], checkpoint: { id: 'approve-plan', options: ['approve', 'change', 'stop'], text: '## Summary' }, error: null, why: ['It waits for your answer: Approve the plan.'] };
     },
     start: async (args) => (asked.push(['start', args]), { taskId: 'T-2', created: true }),
     answer: async (args) => void asked.push(['answer', args]),

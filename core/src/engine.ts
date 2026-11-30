@@ -36,6 +36,7 @@ import type { RepoGates } from './gates';
 import type { StartPoint, TaskRepo } from './git';
 import type { BlockedRepo, CheckpointContext, CommentResult, ComposerArgs, Preview, TranscriptItem, UsageItem } from './wire';
 import type { AgentStoppedPayload, Checkpoint, Config, Effort, EventBody, EventOf, GatesStatus, Pipeline, PlanMeta, PlanRepo, ProtectedChange, ProtectedMode, Source, Spec, Step, StepRef, TaskGroup, TaskInstruction, TaskState, WorkReport } from './types';
+import type { Holds } from './explain';
 
 const WRITE_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
 const REPORT_OUTPUTS = new Set(['readiness', 'audit']);
@@ -918,30 +919,62 @@ class Engine extends EventEmitter {
     });
   }
 
-  /** Branch mode switches your checkouts, so two tasks with repo stages cannot run at once. */
-  async checkExclusive(taskId: string): Promise<void> {
-    const s = await this.svc.state(taskId);
+  /** Branch mode switches your checkouts, so two tasks with repo stages cannot run at once: what runs that this one would share them with. */
+  async exclusiveHold(taskId: string): Promise<string | null> {
     const touchesRepos = (st: TaskState): boolean => st.gitMode === 'branch' && st.pipeline.stages.some(onRepos);
-    if (!touchesRepos(s)) return;
+    if (!touchesRepos(await this.svc.state(taskId))) return null;
     // Here, and in another VS Code window on this workspace: its tasks switch the same checkouts.
     for (const other of new Set([...this.running, ...(await this.svc.runningElsewhere())])) {
       if (other === taskId) continue;
-      try {
-        if (touchesRepos(await this.svc.state(other))) throw new EngineError('busy', `${other} is running${this.running.has(other) ? '' : ' in another VS Code window'} and branch mode shares your checkouts. Wait for it, or switch Git mode to worktrees in Settings.`);
-      } catch (e) {
-        if (e instanceof EngineError) throw e;
-      }
+      const s = await this.svc.state(other).catch(() => null);
+      if (s && touchesRepos(s)) return `${other} is running${this.running.has(other) ? '' : ' in another VS Code window'} and branch mode shares your checkouts. Wait for it, or switch Git mode to worktrees in Settings.`;
     }
+    return null;
   }
 
-  /** `limits.parallelTasks` caps how many tasks run agents at once; one more waits until you resume it. */
-  async checkCapacity(taskId: string): Promise<void> {
-    const cap = (await this.config()).limits.parallelTasks;
-    if (cap === undefined) return;
+  async checkExclusive(taskId: string): Promise<void> {
+    const hold = await this.exclusiveHold(taskId);
+    if (hold) throw new EngineError('busy', hold);
+  }
+
+  /** `limits.parallelTasks` caps how many tasks run agents at once; one more waits until you resume it. What holds it, if that cap does. */
+  async capacityHold(taskId: string, config?: Config): Promise<string | null> {
+    const cap = (config ?? (await this.config())).limits.parallelTasks;
+    if (cap === undefined) return null;
     const others = [...new Set([...this.running, ...(await this.svc.runningElsewhere())])].filter((id) => id !== taskId);
-    if (others.length >= cap) {
-      throw new EngineError('busy', `${others.join(', ')} ${others.length === 1 ? 'is' : 'are'} running, as many tasks as limits.parallelTasks (${cap}) allows; resume ${taskId} when one of them finishes`);
-    }
+    return others.length >= cap ? `${others.join(', ')} ${others.length === 1 ? 'is' : 'are'} running, as many tasks as limits.parallelTasks (${cap}) allows; resume ${taskId} when one of them finishes` : null;
+  }
+
+  async checkCapacity(taskId: string): Promise<void> {
+    const hold = await this.capacityHold(taskId);
+    if (hold) throw new EngineError('busy', hold);
+  }
+
+  /** How long the agents of a task in a turn now have shown no sign of work (ms): the liveliest of them counts. */
+  quietFor(taskId: string, now = Date.now()): number | null {
+    if (!this.inTurn.has(taskId)) return null;
+    let last = 0;
+    for (const [key, at] of this.activity) if (key.startsWith(`${taskId}/`) && at > last) last = at;
+    return last ? Math.max(0, now - last) : null;
+  }
+
+  /**
+   * What holds the task back beside its state, for `explain`: a quiet agent, the account's used-up window, a task that
+   * keeps a Resume from running, its budget. A config that does not load says nothing of the budget or the cap: the
+   * task's run says so itself.
+   */
+  async holds(taskId: string): Promise<Holds> {
+    // A running task's screen refreshes with every step of its agents: what only a Resume would run into is not read.
+    if (this.running.has(taskId)) return { quietMs: this.quietFor(taskId), stallMs: this.stallMs, usedUp: null, busy: null, budget: null };
+    const config = await this.config().catch(() => null);
+    const budgetUsd = config ? config.limits.budgetUsd : undefined;
+    return {
+      quietMs: null,
+      stallMs: this.stallMs,
+      usedUp: usedUpWindow(this.limits, Date.now()),
+      busy: (await this.exclusiveHold(taskId)) ?? (config ? await this.capacityHold(taskId, config) : null),
+      budget: budgetUsd ? { limit: budgetUsd, spent: await this.spentUsd(taskId) } : null,
+    };
   }
 
   /** Drives the task until it is done, stopped or waiting for you. */

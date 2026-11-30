@@ -23,6 +23,8 @@ interface TaskReport {
   /** The question it waits at: its options, and what the dashboard shows with it. */
   checkpoint: { id: string; options: string[]; text: string } | null;
   error: string | null;
+  /** Why it is where it is: what it waits for, what holds it back, what a resume would run into. */
+  why: string[];
 }
 
 /** What the bridge does, as the host gives it: over its engine of the moment. */
@@ -76,6 +78,7 @@ function engineOps(engineOf: () => Engine | null): BridgeOps {
         steps: d.steps.filter((x) => x.agent).map((x) => ({ agent: x.agent!, ...(x.repo && { repo: x.repo }), status: x.status })),
         checkpoint: cp ? { id: cp.id, options: cp.options, text: ((context && context.text) || cp.reason || '').slice(0, CHECKPOINT_TEXT) } : null,
         error: d.error && d.error.message ? d.error.message : null,
+        why: d.why.map((r) => r.text),
       };
     },
     async start({ text, scenario, auto }) {
@@ -112,7 +115,7 @@ const TASK_ID = { taskId: { type: 'string', description: 'The task id, as list_t
 const TOOLS: readonly ToolDef[] = [
   { name: 'list_scenarios', description: "The workspace's scenarios: their ids, names and what each does.", inputSchema: { type: 'object', properties: {} } },
   { name: 'list_tasks', description: "Claudestrator's tasks in this workspace, newest first: id, title, scenario, status.", inputSchema: { type: 'object', properties: {} } },
-  { name: 'task_status', description: 'A task: its status, its steps, the checkpoint it waits at (its options and what it shows), its branch, PRs, cost and the folder of its files.', inputSchema: { type: 'object', properties: TASK_ID, required: ['taskId'] } },
+  { name: 'task_status', description: 'A task: its status and why it is there (what it waits for, what holds it back), its steps, the checkpoint it waits at (its options and what it shows), its branch, PRs, cost and the folder of its files.', inputSchema: { type: 'object', properties: TASK_ID, required: ['taskId'] } },
   {
     name: 'start_task',
     description: 'Starts a Claudestrator task that runs a scenario, as the dashboard would: in its sandbox, on its own branch, stopping at its checkpoints for the user. Returns its id.',

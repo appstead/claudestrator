@@ -262,3 +262,24 @@ test("task page: New task starts the work a question's answer leaves out, with w
   view.actions['q-new-task']!({ dataset: { q: '0' } });
   assert.deepEqual(routes, [{ name: 'home', scenario: 'deliver', compose: 'A back-office setting per operator\n\nLeft out of CP-514 (Bind the session to the IP) by its plan.\nThe question there: Exact match or a /24 <network>?\nIts answer: a /16 network' }]);
 });
+
+test("task page: Why? opens what the engine says holds the task, and closes it again; a task with nothing to say has none", async () => {
+  const why = [
+    { code: 'ready', text: 'Nothing runs it now: Resume goes on from where it is.' },
+    { code: 'busy', text: 'A Resume now would not start: T-2 is running, as many tasks as limits.parallelTasks (1) allows; resume T-1 when one of them finishes.' },
+  ];
+  const { regions, view, S } = await taskScreen({ status: { key: 'ready', tone: 'muted', label: 'Ready to continue', group: 'stopped', resumable: true }, phase: 'stages', checkpointFull: null, why });
+  assert.match(regions['task-header']!, /<button class="chip why-toggle" data-action="why" aria-expanded="false"[^>]*><i data-icon="info"><\/i>Why\?<\/button>/);
+  assert.doesNotMatch(regions['task-alerts']!, /Why it is here/, 'closed until asked');
+
+  await view.actions.why!({});
+  assert.equal(S.ui.whyOpen, true);
+  assert.match(regions['task-header']!, /aria-expanded="true"/);
+  assert.match(regions['task-alerts']!, /<b>Why it is here<\/b><ul><li data-code="ready">Nothing runs it now: Resume goes on from where it is\.<\/li><li data-code="busy">A Resume now would not start: T-2 is running/);
+  await view.actions.why!({});
+  assert.doesNotMatch(regions['task-alerts']!, /Why it is here/);
+
+  const done = await taskScreen({ status: { key: 'done', tone: 'ok', label: 'Done', group: 'done', resumable: false }, why: [] }, { ui: { whyOpen: true } });
+  assert.doesNotMatch(done.regions['task-header']!, /why-toggle/);
+  assert.doesNotMatch(done.regions['task-alerts']!, /Why it is here/);
+});

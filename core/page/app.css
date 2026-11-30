@@ -421,6 +421,8 @@ textarea.input { resize: vertical; line-height: 1.5; }
 button.chip, .link-chip { cursor: pointer; }
 button.chip:hover, .link-chip:hover { border-color: var(--cs-border-focus); text-decoration: none; }
 .chip.small { font-size: var(--cs-font-xs); padding: 0 6px; line-height: 16px; }
+.chip.why-toggle { cursor: pointer; color: var(--cs-text-secondary); }
+.chip.why-toggle:hover, .chip.why-toggle[aria-expanded="true"] { color: var(--cs-text-primary); border-color: var(--cs-border-strong); }
 .chip.mono { font-family: var(--cs-font-mono); font-size: var(--cs-font-xs); }
 .chip .ic { width: 13px; height: 13px; }
 .badge { display: inline-flex; align-items: center; gap: 6px; font-size: var(--cs-font-xs); font-weight: var(--cs-weight-strong); padding: 1px 9px; border-radius: var(--cs-radius-lg); line-height: 18px; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }

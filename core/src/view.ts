@@ -7,6 +7,7 @@ import { describeEvent, checkpointTitle } from './describe';
 import { transcriptKey } from './engine';
 import { resultOf } from './report';
 import { parseInvocation } from './intake';
+import { explain, type Holds } from './explain';
 import type { GroupType, OrchEvent, Source, StepRef, StepWhen, TaskState } from './types';
 
 /** A step of a branch whose condition is known already and keeps it out. */
@@ -23,6 +24,8 @@ interface ViewEngine {
   liveUsage: Map<string, UsageItem & { key: string }>;
   sessions: Map<string, readonly unknown[]>;
   inTurn: ReadonlyMap<string, number>;
+  /** What holds the task back beside its state: what `why` says. */
+  holds(taskId: string): Promise<Holds>;
   svc: {
     events(taskId: string): Promise<OrchEvent[]>;
     state(taskId: string): Promise<TaskState>;
@@ -348,8 +351,20 @@ async function detail(engine: ViewEngine, taskId: string): Promise<TaskDetail> {
   const events = await engine.svc.events(taskId);
   const running = engine.isRunning(taskId);
   const card = await summary(engine, { taskId, state });
+  const permissions = engine.pendingPermissions(taskId);
+  const why = explain({
+    status: card.status,
+    stopReason: card.stopReason,
+    error: card.error ?? null,
+    elsewherePid: card.status.key === 'elsewhere' ? await engine.svc.runsElsewhere(taskId) : null,
+    asking: permissions.length,
+    started: state.phase !== 'intake',
+    // What holds it is read only where it can matter: a finished task, or one waiting for your answer, has none.
+    holds: ['running', 'stopped', 'failed', 'interrupted', 'ready'].includes(card.status.key) ? await engine.holds(taskId) : null,
+  });
   return {
     ...card,
+    why,
     input: state.input,
     auto: state.auto,
     gitMode: state.gitMode,
@@ -370,7 +385,7 @@ async function detail(engine: ViewEngine, taskId: string): Promise<TaskDetail> {
     }),
     files: await engine.svc.files(taskId),
     taskDir: engine.svc.dir(taskId),
-    permissions: engine.pendingPermissions(taskId),
+    permissions,
     // A message reaches one session: not the members of a parallel group, which work at once.
     canMessage: engine.sessions.get(taskId)?.length === 1 && engine.inTurn.has(taskId),
     liveUsage: engine.liveUsage.get(taskId) || null,
