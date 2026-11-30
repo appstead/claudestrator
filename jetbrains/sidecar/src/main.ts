@@ -8,6 +8,7 @@ import { DashboardPanel } from '../../../vscode/src/panel';
 import * as view from '../../../core/src/view';
 import { CHECKPOINT_TITLE } from '../../../core/src/describe';
 import type { Route } from '../../../core/src/wire';
+import { installLauncher, refreshLauncher } from '../../../vscode/src/cli-install';
 
 // Recursive file watching, which the engine relies on, works on Linux only from Node 20.
 const MIN_NODE_MAJOR = 20;
@@ -92,6 +93,12 @@ const calls: Record<string, (params: CallParams) => Promise<unknown>> = {
     // Also a question of the background engine's agents.
     orch!.permissionReply(params.requestId, params.allow === true);
   },
+  /** Writes the `claudestrator` launcher: this plugin's command line, with the Node the engine runs on. */
+  async installCli() {
+    const launcher = orch!.cliLauncher();
+    if (!launcher) throw new Error('this build has no command line');
+    return installLauncher(launcher);
+  },
   async taskFolderFile(params) {
     return `${orch!.engine!.svc.dir(taskId(params))}/events.ndjson`;
   },
@@ -107,6 +114,9 @@ async function start(msg: Extract<Incoming, { type: 'init' }>): Promise<void> {
     if (['checkpoint', 'finished', 'log', 'permission', 'permissionDone'].includes(name)) send({ type: 'engine', name, data: forEvent(name, data) });
   });
   await orch.init();
+  // A `claudestrator` launcher installed from here before runs this build from now on.
+  const launcher = orch.cliLauncher();
+  if (launcher) void refreshLauncher(launcher).catch((e: Error) => console.error('[sidecar] the claudestrator launcher was not updated:', e.message));
   // The ages in the task list ("5m ago") drift; refresh them now and then.
   setInterval(() => void pushState(), 60_000).unref();
   await pushState();

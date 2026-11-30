@@ -33,16 +33,19 @@ await build({
   external: [SANDBOX],
 });
 
-// The background engine (`claudestrator.background`), at the path the extension's code starts it from:
-// <extension dir>/dist/vscode/daemon/main.js. It finds the sandbox runtime in engine/node_modules as the sidecar does.
-await build({
-  ...common,
-  entryPoints: [resolve(here, '../../vscode/daemon/main.ts')],
-  outfile: join(out, 'dist/vscode/daemon/main.js'),
-  alias: { vscode: join(core, 'src/vscode-shim.ts') },
-  nodePaths: [join(core, 'node_modules')],
-  external: [SANDBOX],
-});
+// The background engine (`claudestrator.background`) and the `claudestrator` command line, at the paths the
+// extension's code starts them from: <extension dir>/dist/vscode/daemon/{main,cli}.js. They find the sandbox runtime in
+// engine/node_modules as the sidecar does.
+for (const name of ['main', 'cli']) {
+  await build({
+    ...common,
+    entryPoints: [resolve(here, `../../vscode/daemon/${name}.ts`)],
+    outfile: join(out, `dist/vscode/daemon/${name}.js`),
+    alias: { vscode: join(core, 'src/vscode-shim.ts') },
+    nodePaths: [join(core, 'node_modules')],
+    external: [SANDBOX],
+  });
+}
 
 // The sandbox runtime and what it needs, as installed in the core: no Windows helper (no sandbox there), and none
 // of the sources, browser builds, types and docs that come with the packages.

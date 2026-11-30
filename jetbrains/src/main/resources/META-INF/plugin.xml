@@ -81,6 +81,8 @@
             <separator/>
             <action id="Claudestrator.CheckHealth" class="io.github.yuriibondar.claudestrator.actions.CheckHealthAction"
                     text="Check Claude Code, Git and GitHub CLI"/>
+            <action id="Claudestrator.InstallCli" class="io.github.yuriibondar.claudestrator.actions.InstallCliAction"
+                    text="Install the Command-Line Tool"/>
             <action id="Claudestrator.Refresh" icon="AllIcons.Actions.Refresh" class="io.github.yuriibondar.claudestrator.actions.RefreshAction"
                     text="Refresh"/>
         </group>
