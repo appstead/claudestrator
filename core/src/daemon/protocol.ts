@@ -2,6 +2,8 @@
 // line. The first message is `hello` with the engine's token; until it is right, nothing else is read. A client of
 // another protocol may still ask an engine to drain: `hello` and `drain` keep their shape across protocols.
 import type { PermissionRequest } from '../wire';
+import type { TaskReport, WaitUntil } from '../bridge';
+import type { ScenarioLine, TaskLine } from '../terminal';
 
 /** The protocol this build speaks. An engine of another one only drains: it finishes its tasks and exits. */
 export const DAEMON_PROTOCOL = 1;
@@ -41,6 +43,16 @@ export interface DaemonCalls {
   status: { params: Record<string, never>; value: DaemonStatus };
   /** Takes no new task, and exits once its tasks are through. */
   drain: { params: Record<string, never>; value: null };
+  // The bridge's operations (bridge.ts), as the command line calls them.
+  scenarios: { params: Record<string, never>; value: ScenarioLine[] };
+  tasks: { params: Record<string, never>; value: TaskLine[] };
+  task: { params: { taskId: string }; value: TaskReport };
+  start: { params: { text: string; scenario?: string }; value: { taskId: string; created: boolean } };
+  answer: { params: { taskId: string; option: string; feedback?: string }; value: null };
+  stop: { params: { taskId: string }; value: null };
+  resume: { params: { taskId: string }; value: null };
+  /** Waits until the task is at one of `until`, or `timeoutMs` passed (null: as long as it takes). */
+  wait: { params: { taskId: string; until: WaitUntil[]; timeoutMs: number | null }; value: { matched: WaitUntil | null; report: TaskReport } };
 }
 export type DaemonMethod = keyof DaemonCalls;
 
@@ -90,6 +102,9 @@ function secretsOf(v: unknown): Secrets | null {
   return out;
 }
 
+const taskOnly = (p: Obj): { taskId: string } | string => (nonEmpty(p.taskId) ? { taskId: p.taskId } : 'taskId is missing');
+const WAITS: readonly string[] = ['checkpoint', 'done', 'failed', 'stopped'];
+
 /** Each method's params, narrowed; an error says what is wrong. */
 const PARAMS: { [M in DaemonMethod]: (p: Obj) => DaemonCalls[M]['params'] | string } = {
   launch: (p) => (nonEmpty(p.taskId) ? { taskId: p.taskId } : 'taskId is missing'),
@@ -114,6 +129,28 @@ const PARAMS: { [M in DaemonMethod]: (p: Obj) => DaemonCalls[M]['params'] | stri
   },
   status: () => ({}),
   drain: () => ({}),
+  scenarios: () => ({}),
+  tasks: () => ({}),
+  task: taskOnly,
+  start: (p) => {
+    if (!nonEmpty(p.text)) return 'text is missing';
+    if (p.scenario !== undefined && !nonEmpty(p.scenario)) return 'scenario is not a name';
+    return { text: p.text, ...(nonEmpty(p.scenario) && { scenario: p.scenario }) };
+  },
+  answer: (p) => {
+    if (!nonEmpty(p.taskId)) return 'taskId is missing';
+    if (!nonEmpty(p.option)) return 'option is missing';
+    if (p.feedback !== undefined && !str(p.feedback)) return 'feedback is not text';
+    return { taskId: p.taskId, option: p.option, ...(nonEmpty(p.feedback) && { feedback: p.feedback }) };
+  },
+  stop: taskOnly,
+  resume: taskOnly,
+  wait: (p) => {
+    if (!nonEmpty(p.taskId)) return 'taskId is missing';
+    if (!Array.isArray(p.until) || !p.until.length || !p.until.every((u) => str(u) && WAITS.includes(u))) return `until is not a list of ${WAITS.join(', ')}`;
+    if (p.timeoutMs !== null && !(typeof p.timeoutMs === 'number' && Number.isFinite(p.timeoutMs) && p.timeoutMs >= 0)) return 'timeoutMs is not a number of milliseconds or null';
+    return { taskId: p.taskId, until: p.until as WaitUntil[], timeoutMs: p.timeoutMs };
+  },
 };
 const isMethod = (m: unknown): m is DaemonMethod => str(m) && Object.prototype.hasOwnProperty.call(PARAMS, m);
 

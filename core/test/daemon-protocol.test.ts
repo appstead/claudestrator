@@ -31,6 +31,10 @@ test('daemon protocol: garbage, an unknown method and wrong params are refused w
   assert.deepEqual(parseToDaemon(req('launch', { taskId: 'T-1', extra: 1 })), { ok: true, msg: { type: 'req', id: 1, method: 'launch', params: { taskId: 'T-1' } } }, 'only what the method takes');
   assert.deepEqual(parseToDaemon(req('permissionReply', { requestId: 'r', allow: false, message: 'no' })), { ok: true, msg: { type: 'req', id: 1, method: 'permissionReply', params: { requestId: 'r', allow: false, message: 'no' } } });
   assert.equal(parseToDaemon(`"${'x'.repeat(MAX_LINE)}"`).ok, false, 'too long to read');
+  assert.deepEqual(parseToDaemon(req('start', { text: 'Fix the login --repos api', scenario: 'hotfix', auto: true })), { ok: true, msg: { type: 'req', id: 1, method: 'start', params: { text: 'Fix the login --repos api', scenario: 'hotfix' } } }, 'no auto: a plan waits for your approval');
+  assert.deepEqual(parseToDaemon(req('wait', { taskId: 'T-1', until: ['checkpoint', 'done'], timeoutMs: null })), { ok: true, msg: { type: 'req', id: 1, method: 'wait', params: { taskId: 'T-1', until: ['checkpoint', 'done'], timeoutMs: null } } });
+  assert.deepEqual(parseToDaemon(req('wait', { taskId: 'T-1', until: ['merged'], timeoutMs: 5 })), { ok: false, error: 'wait: until is not a list of checkpoint, done, failed, stopped' });
+  assert.deepEqual(parseToDaemon(req('answer', { taskId: 'T-1' })), { ok: false, error: 'answer: option is missing' });
 });
 
 test("daemon protocol: the engine's pushes are narrowed for the window; a response's value is the caller's to narrow", () => {
