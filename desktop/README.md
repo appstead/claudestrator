@@ -114,4 +114,5 @@ From the repo root: `npm run release:desktop`. It runs the tests, works out the 
 - **No updates over the web**: `release.baseUrl` is not set, so a new version is installed from its .dmg.
 - **Windows and Linux** are untested. Terminals open with `x-terminal-emulator` on Linux and not at all on Windows, where a sign-in says to run the command yourself. The sandbox runs on macOS and Linux only, as in the other hosts.
 - **Notifications have no buttons.** Electrobun's do not take any: you answer on the dashboard.
+- **No command line.** `claudestrator` (the VS Code extension's and the JetBrains plugin's) talks to a background engine, and the desktop app runs its tasks in its own process instead. Use it from one of them, on the same folder.
 - **Files open in their default app** (`Utils.openPath`), not in an editor beside the dashboard.
