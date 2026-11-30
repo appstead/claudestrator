@@ -7,6 +7,7 @@ import { Engine } from '../../core/src/engine';
 import { exists } from '../../core/src/files';
 import { ClaudeRunner, sameWindows } from '../../core/src/runner';
 import { HookServer } from '../../core/src/hookserver';
+import { SeenTasks } from '../../core/src/seen';
 import { TerminalSessions } from './terminals';
 import { BridgeServer, engineOps } from '../../core/src/bridge';
 import { bridgeMcpConfig, terminalAgents, terminalArgs, terminalPrompt } from '../../core/src/terminal';
@@ -282,10 +283,15 @@ class Orchestrator {
         return dir ? { CLAUDE_CONFIG_DIR: dir } : {};
       },
     });
+    // Which finished tasks you have opened: this machine's, per workspace folder, as the account limits are.
+    const seenKey = `claudestrator.seen:${root}`;
+    const seen = new SeenTasks({ get: () => this.context.globalState.get(seenKey), set: (v) => this.context.globalState.update(seenKey, v) });
+    seen.onChange(() => this.fire());
     this.engine = new Engine({
       workspace: root,
       runner,
       hooks: this.hooks,
+      seen,
       atlassian: () => this.atlassian(),
       bitbucket: () => this.bitbucket(),
       mcpIntake: (tracker) => this.mcpIntakeServer(tracker),

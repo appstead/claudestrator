@@ -414,8 +414,11 @@ class DashboardPanel implements RpcHandlers {
     const detail = await view.detail(engine, taskId);
     const context = state.checkpoint ? await engine.checkpointContext(state, state.checkpoint) : null;
     const problem = fixProblem({ status: detail.status.key, error: detail.error, checkpoint: state.checkpoint, checkpointText: context ? context.text : '' });
+    // Its screen in view: a finished task's result is no longer new (the page reads this again as the task changes).
+    if (state.status === 'done' && this.panel.visible) engine.seen.see(taskId, state.updatedAt);
     return {
       ...detail,
+      unseen: false,
       ...(state.checkpoint && context && { checkpointContext: context, checkpointFull: state.checkpoint }),
       fix: problem ? problem.source : null,
       ticket: await engine.svc.readArtifact(taskId, 'ticket.md'),

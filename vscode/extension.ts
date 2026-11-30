@@ -41,6 +41,7 @@ function updateStatus(item: vscode.StatusBarItem, tree: TaskTree): void {
   const parts = [];
   if (c.running) parts.push(`$(sync~spin) ${c.running}`);
   if (c.attention) parts.push(`$(bell-dot) ${c.attention}`);
+  if (c.unseen) parts.push(`$(circle-filled) ${c.unseen}`);
   item.text = parts.length ? `$(hubot) ${parts.join('  ')}` : '$(hubot)';
   const running = tree.cards.filter((x) => x.status.group === 'running');
   const waiting = tree.cards.filter((x) => x.status.group === 'attention');
@@ -50,6 +51,7 @@ function updateStatus(item: vscode.StatusBarItem, tree: TaskTree): void {
   md.appendMarkdown('**Claudestrator**\n\n');
   for (const x of running) md.appendMarkdown(`$(sync~spin) \`${x.taskId}\` ${escapeMd((x.live && x.live.text) || 'running')}\n\n`);
   for (const x of waiting) md.appendMarkdown(`$(bell-dot) \`${x.taskId}\` ${escapeMd(x.status.label)}\n\n`);
+  for (const x of tree.cards.filter((y) => y.unseen)) md.appendMarkdown(`$(circle-filled) \`${x.taskId}\` new: ${escapeMd(x.status.label)}\n\n`);
   if (!running.length && !waiting.length) md.appendMarkdown('Nothing needs you right now.\n\n');
   md.appendMarkdown('[New task](command:claudestrator.newTask) · [Dashboard](command:claudestrator.open)');
   item.tooltip = md;
@@ -114,7 +116,7 @@ function activate(context: vscode.ExtensionContext) {
     const terms = orch.terminals.waiting();
     const why = [c.attention ? `${c.attention} task${c.attention === 1 ? '' : 's'}` : '', terms ? `${terms} Claude Code terminal${terms === 1 ? '' : 's'}` : ''].filter(Boolean);
     const total = c.attention + terms;
-    treeView.badge = total ? { value: total, tooltip: `${why.join(' and ')} need${total === 1 ? 's' : ''} you` } : undefined;
+    treeView.badge = total ? { value: total, tooltip: `${why.join(' and ')} need${total === 1 ? 's' : ''} you` + (c.unseen ? `; ${c.unseen} new result${c.unseen === 1 ? '' : 's'}` : '') } : undefined;
     updateStatus(status, tree);
     await updateLimits(limitsItem, orch);
   };

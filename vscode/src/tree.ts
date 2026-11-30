@@ -90,9 +90,9 @@ class TaskTree implements vscode.TreeDataProvider<TreeNode> {
     this._onDidChangeTreeData.fire();
   }
 
-  counts(): { attention: number; running: number; stopped: number; done: number; total: number } {
+  counts(): { attention: number; running: number; stopped: number; done: number; unseen: number; total: number } {
     const by = (g: string): number => this.cards.filter((c) => c.status.group === g).length;
-    return { attention: by('attention'), running: by('running'), stopped: by('stopped'), done: by('done'), total: this.cards.length };
+    return { attention: by('attention'), running: by('running'), stopped: by('stopped'), done: by('done'), unseen: this.cards.filter((c) => c.unseen).length, total: this.cards.length };
   }
 
   getChildren(node?: TreeNode): TreeNode[] {
@@ -108,7 +108,7 @@ class TaskTree implements vscode.TreeDataProvider<TreeNode> {
     const item = new vscode.TreeItem(c.title, vscode.TreeItemCollapsibleState.None);
     item.id = `task:${c.taskId}`;
     const live = c.live && c.live.text;
-    item.description = [c.taskId, live || c.status.label, c.status.key === 'done' ? ago(c.updatedAt) : ''].filter(Boolean).join(' · ');
+    item.description = [c.unseen ? '● new' : '', c.taskId, live || c.status.label, c.status.key === 'done' ? ago(c.updatedAt) : ''].filter(Boolean).join(' · ');
     const [icon, color] = STATUS_ICON[c.status.key] || STATUS_ICON.ready!;
     item.iconPath = new vscode.ThemeIcon(icon, new vscode.ThemeColor(color));
     const tags = ['task', c.status.key];
@@ -120,6 +120,7 @@ class TaskTree implements vscode.TreeDataProvider<TreeNode> {
     const md = new vscode.MarkdownString(undefined, true);
     md.appendMarkdown(`**${escapeMd(c.title)}**\n\n`);
     md.appendMarkdown(`\`${c.taskId}\` · ${escapeMd(c.status.label)}${live ? ` · ${escapeMd(live)}` : ''}\n\n`);
+    if (c.unseen) md.appendMarkdown('$(circle-filled) New: it finished since you last opened it\n\n');
     if (c.group) md.appendMarkdown(`$(folder) ${escapeMd(c.group.label)}${c.group.jira ? ` · ${escapeMd(c.group.jira)}` : ''}\n\n`);
     if (c.checkpoint) md.appendMarkdown(`$(bell) ${escapeMd(c.checkpoint.hint)}\n\n`);
     if (c.error) md.appendMarkdown(`$(error) ${escapeMd(c.error.message)}\n\n`);

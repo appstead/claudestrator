@@ -219,7 +219,9 @@ function fakeAwakeTool() {
 function orchestratorFor(PATH: string) {
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-awake-ws-'));
   vscodeStub.workspace.workspaceFolders = [{ uri: { fsPath: ws } }];
-  const orch = new Orchestrator({ subscriptions: [] } as unknown as import('vscode').ExtensionContext);
+  const state = new Map<string, unknown>();
+  const globalState = { get: (k: string) => state.get(k), update: async (k: string, v: unknown) => void state.set(k, v) };
+  const orch = new Orchestrator({ subscriptions: [], globalState } as unknown as import('vscode').ExtensionContext);
   orch.health = { PATH, claude: { ok: false }, git: {}, gh: {}, glab: {} };
   return orch;
 }

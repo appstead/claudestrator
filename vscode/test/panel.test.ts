@@ -291,6 +291,29 @@ test('panel: the task screen says where its failure has a Fix in chat', async ()
   }
 });
 
+test('panel: a finished task whose screen is in view is no longer new; a hidden panel sees nothing', async () => {
+  const viewModule = require('../../core/src/view') as { detail: unknown };
+  const detail = viewModule.detail;
+  viewModule.detail = async () => ({ status: { key: 'done' }, error: null, unseen: true });
+  const seen: [string, string][] = [];
+  const engine = {
+    svc: { exists: async () => true, state: async () => ({ status: 'done', updatedAt: '2026-11-30T10:00:00.000Z', checkpoint: null, pipeline: { stages: [], reviewLoop: null } }), readArtifact: async () => '' },
+    seen: { see: (taskId: string, at: string) => void seen.push([taskId, at]) },
+  };
+  const view = { visible: false };
+  const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { panel: view, orch: { engine, keepAwake: { of: () => null }, terminals: { list: () => [] } }, pipelineEdit: async () => null });
+  try {
+    await p.$task({ taskId: 'T-1' });
+    assert.deepEqual(seen, [], 'a hidden panel: nobody looked');
+    view.visible = true;
+    const screen = await p.$task({ taskId: 'T-1' });
+    assert.deepEqual(seen, [['T-1', '2026-11-30T10:00:00.000Z']], 'seen as it is now');
+    assert.equal(screen.unseen, false, 'and the screen says so at once');
+  } finally {
+    viewModule.detail = detail;
+  }
+});
+
 test('panel: the sidebar deletes a task and opens config.yaml without a dashboard', async () => {
   const { deleteTask, openConfig } = await import('../src/panel');
   const done: string[] = [];
