@@ -19,6 +19,8 @@ import type { TaskReport, WaitUntil } from '../../core/src/bridge';
 /** Which build's engine it talks to: the launcher says so for a host whose build has no package.json beside it (JetBrains). */
 const HOST_ENV = 'CLAUDESTRATOR_CLI_HOST';
 const VERSION_ENV = 'CLAUDESTRATOR_CLI_VERSION';
+/** The workspace folder when none is found from here: the desktop app's Claudestrator directory, as its launcher says. */
+const WORKSPACE_ENV = 'CLAUDESTRATOR_CLI_WORKSPACE';
 /** How often `log --follow` looks for more. */
 const FOLLOW_MS = 500;
 
@@ -34,7 +36,10 @@ class CliError extends Error {
 const out = (text: string): void => void process.stdout.write(`${text}\n`);
 const err = (text: string): void => void process.stderr.write(`${text}\n`);
 
-/** The workspace folder: the one given, else the nearest one up from here with a .claudestrator/config.yaml. */
+/**
+ * The workspace folder: the one given, else the nearest one up from here with a .claudestrator/config.yaml, else the
+ * one the launcher names.
+ */
 async function findWorkspace(given: string | null): Promise<string> {
   if (given) return fs.promises.realpath(path.resolve(given)).catch(() => {
     throw new CliError('no_workspace', `${given} is not a folder`);
@@ -43,7 +48,11 @@ async function findWorkspace(given: string | null): Promise<string> {
   for (;;) {
     if (await fs.promises.access(path.join(dir, '.claudestrator', 'config.yaml')).then(() => true, () => false)) return dir;
     const up = path.dirname(dir);
-    if (up === dir) throw new CliError('no_workspace', 'no .claudestrator/config.yaml here or above: run it in a Claudestrator workspace, or pass --workspace <dir>');
+    if (up === dir) {
+      const fallback = process.env[WORKSPACE_ENV];
+      if (fallback) return findWorkspace(fallback);
+      throw new CliError('no_workspace', 'no .claudestrator/config.yaml here or above: run it in a Claudestrator workspace, or pass --workspace <dir>');
+    }
     dir = up;
   }
 }
@@ -51,7 +60,8 @@ async function findWorkspace(given: string | null): Promise<string> {
 /** This build: its host and version, and the folder it treats as the extension's. */
 async function build(): Promise<{ host: EngineHost; version: string; extensionDir: string }> {
   const extensionDir = path.resolve(__dirname, '..', '..', '..');
-  const host = process.env[HOST_ENV] === 'jetbrains' ? 'jetbrains' : 'vscode';
+  const named = process.env[HOST_ENV];
+  const host: EngineHost = named === 'jetbrains' || named === 'desktop' ? named : 'vscode';
   const fromEnv = process.env[VERSION_ENV];
   if (fromEnv) return { host, version: fromEnv, extensionDir };
   const pkg: unknown = JSON.parse(await fs.promises.readFile(path.join(extensionDir, 'package.json'), 'utf8').catch(() => '{}'));
@@ -181,6 +191,7 @@ async function run(command: Exclude<CliCommand, { cmd: 'help' | 'skill' }>, clie
         await client.call('drain', {});
         return show({ draining: true, pid: info.pid }, () => `The background engine (process ${info.pid}) takes no new task and exits once its own are through.`);
       }
+      if (b.host === 'desktop') throw new CliError('desktop', `the engine is Claudestrator, the desktop app (process ${info.pid}): quit it there`);
       process.kill(info.pid, 'SIGTERM');
       return show({ stopped: true, pid: info.pid }, () => `The background engine (process ${info.pid}) stops; its tasks resume from the same step.`);
     }
@@ -220,7 +231,8 @@ async function main(argv: readonly string[]): Promise<number> {
       root: ws,
       home: os.homedir(),
       version: b.version,
-      main: path.join(__dirname, 'main.js'),
+      // The desktop app's engine is the app: it runs, or it is opened; none is started from here.
+      main: b.host === 'desktop' ? null : path.join(__dirname, 'main.js'),
       extensionDir: b.extensionDir,
       host: b.host,
       snapshot: null,

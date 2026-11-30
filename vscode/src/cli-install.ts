@@ -19,6 +19,8 @@ export interface LauncherArgs {
   script: string;
   host: EngineHost;
   version: string;
+  /** The workspace folder it uses when none is found from where it runs (the desktop app's directory); null: none. */
+  workspace: string | null;
 }
 
 /** Where the launcher goes: ~/.local/bin/claudestrator, or %LOCALAPPDATA%\claudestrator\claudestrator.cmd. */
@@ -28,11 +30,11 @@ export function launcherPath({ home, platform, localAppData }: Pick<LauncherArgs
 
 const sq = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
 
-export function launcherText({ platform, node, script, host, version }: LauncherArgs): string {
+export function launcherText({ platform, node, script, host, version, workspace }: LauncherArgs): string {
   if (platform === 'win32') {
-    return ['@echo off', `rem ${MARK}: written by Claudestrator, and rewritten as it updates.`, `set "CLAUDESTRATOR_CLI_HOST=${host}"`, `set "CLAUDESTRATOR_CLI_VERSION=${version}"`, 'set "ELECTRON_RUN_AS_NODE=1"', `"${node}" "${script}" %*`, ''].join('\r\n');
+    return ['@echo off', `rem ${MARK}: written by Claudestrator, and rewritten as it updates.`, `set "CLAUDESTRATOR_CLI_HOST=${host}"`, `set "CLAUDESTRATOR_CLI_VERSION=${version}"`, ...(workspace ? [`set "CLAUDESTRATOR_CLI_WORKSPACE=${workspace}"`] : []), 'set "ELECTRON_RUN_AS_NODE=1"', `"${node}" "${script}" %*`, ''].join('\r\n');
   }
-  return ['#!/bin/sh', `# ${MARK}: written by Claudestrator, and rewritten as it updates.`, `CLAUDESTRATOR_CLI_HOST=${host} CLAUDESTRATOR_CLI_VERSION=${sq(version)} ELECTRON_RUN_AS_NODE=1 exec ${sq(node)} ${sq(script)} "$@"`, ''].join('\n');
+  return ['#!/bin/sh', `# ${MARK}: written by Claudestrator, and rewritten as it updates.`, `CLAUDESTRATOR_CLI_HOST=${host} CLAUDESTRATOR_CLI_VERSION=${sq(version)}${workspace ? ` CLAUDESTRATOR_CLI_WORKSPACE=${sq(workspace)}` : ''} ELECTRON_RUN_AS_NODE=1 exec ${sq(node)} ${sq(script)} "$@"`, ''].join('\n');
 }
 
 /** Whether the folder is on the PATH, as a shell would find the command there. */

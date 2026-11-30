@@ -424,3 +424,13 @@ test('orchestrator: Claude Code with Claudestrator opens in the workspace, told 
     hooks.dispose();
   }
 });
+
+test("orchestrator: whose engine this is, by the extension's name; the desktop app's launcher names its directory", () => {
+  const of = (name: string, root: string | null = '/Users/me/Claudestrator') =>
+    Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, { root, context: { extensionPath: '/app/engine', extension: { packageJSON: { name, version: '0.8.0' } } } });
+  assert.deepEqual(['claudestrator', 'claudestrator-jetbrains', 'claudestrator-desktop', 'other'].map((n) => of(n).engineHost()), ['vscode', 'jetbrains', 'desktop', null]);
+  const desktop = of('claudestrator-desktop').cliLauncher()!;
+  assert.deepEqual([desktop.host, desktop.workspace, desktop.script], ['desktop', '/Users/me/Claudestrator', path.join('/app/engine', 'dist', 'vscode', 'daemon', 'cli.js')]);
+  assert.equal(of('claudestrator').cliLauncher()!.workspace, null, 'VS Code: the folder it is run in');
+  assert.equal(of('other').cliLauncher(), null);
+});

@@ -363,8 +363,9 @@ class Orchestrator {
     const root = this.root;
     if (!engine || !root) return;
     engine.backgroundPid = null;
+    // The desktop app is its own background: it starts no other engine.
     const host = settings().get('background') === true ? this.engineHost() : null;
-    if (!host) {
+    if (!host || host === 'desktop') {
       engine.launcher = { launch: (taskId) => engine.runHere(taskId) };
       return;
     }
@@ -410,10 +411,10 @@ class Orchestrator {
     return `The background engine (process ${info.pid}) stops. Its tasks resume from the same step when you resume them${settings().get('background') === true ? '; the next task you start starts it again' : ''}.`;
   }
 
-  /** Whose background engine this window uses: VS Code's, or (the extension's code in its sidecar) a JetBrains IDE's; none elsewhere. */
+  /** Whose engine this is: VS Code's, a JetBrains IDE's (the extension's code in its sidecar), or the desktop app's. */
   engineHost(): EngineHost | null {
     const name: unknown = this.context.extension.packageJSON.name;
-    return name === 'claudestrator' ? 'vscode' : name === 'claudestrator-jetbrains' ? 'jetbrains' : null;
+    return name === 'claudestrator' ? 'vscode' : name === 'claudestrator-jetbrains' ? 'jetbrains' : name === 'claudestrator-desktop' ? 'desktop' : null;
   }
 
   /** The `claudestrator` launcher of this build: this host's Node and its command line; none where there is no background engine. */
@@ -428,6 +429,8 @@ class Orchestrator {
       script: path.join(this.context.extensionPath, 'dist', 'vscode', 'daemon', 'cli.js'),
       host,
       version: this.context.extension.packageJSON.version,
+      // The desktop app has one Claudestrator directory: the command line's when it finds none from where it runs.
+      workspace: host === 'desktop' ? this.root : null,
     };
   }
 

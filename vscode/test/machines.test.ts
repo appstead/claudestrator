@@ -61,7 +61,7 @@ test('machines: over ssh, another machine’s engine is started, its task listed
 
   // "That machine": its claudestrator installed, and the settings a window there last gave its engine.
   const version = `mach-${process.pid}`;
-  const { file: cli } = await installLauncher({ home, platform: process.platform, node: process.execPath, script: CLI, host: 'vscode', version });
+  const { file: cli } = await installLauncher({ home, platform: process.platform, node: process.execPath, script: CLI, host: 'vscode', version, workspace: null });
   const paths = daemonPaths({ home, workspace: ws, host: 'vscode', version });
   await prepareDirs(paths);
   fs.writeFileSync(paths.settings, JSON.stringify({ 'claudestrator.claudePath': FAKE }));

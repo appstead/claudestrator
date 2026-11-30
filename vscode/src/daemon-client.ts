@@ -9,7 +9,7 @@ import { daemonPaths, otherEngines, readInfo, readToken } from '../../core/src/d
 import type { EngineHost } from '../../core/src/daemon/discovery';
 import { openConnection, type Connection } from '../../core/src/daemon/client';
 import type { TaskLauncher } from '../../core/src/engine';
-import type { DaemonCalls, DaemonMethod, FromDaemon, HostSettings, Secrets } from '../../core/src/daemon/protocol';
+import type { DaemonCalls, DaemonClientKind, DaemonMethod, FromDaemon, HostSettings, Secrets } from '../../core/src/daemon/protocol';
 
 /** How long a started engine gets to say it is up. */
 const START_MS = 10_000;
@@ -23,8 +23,8 @@ interface ClientArgs {
   home: string;
   /** This build's version: its engine's folder, and the one older engines drain for. */
   version: string;
-  /** The engine's entry (`dist/vscode/daemon/main.js`), and the folder it treats as the extension's. */
-  main: string;
+  /** The engine's entry (`dist/vscode/daemon/main.js`), and the folder it treats as the extension's. Null where the engine is an app that runs or not (the desktop app): none is started. */
+  main: string | null;
   extensionDir: string;
   /** Whose engine: this host's (an engine of the other host on the folder is left alone). */
   host: EngineHost;
@@ -113,10 +113,11 @@ export class DaemonClient implements TaskLauncher {
     const real = await fs.promises.realpath(a.root);
     const paths = daemonPaths({ home: a.home, workspace: real, host: a.host, version: a.version });
     let info = await readInfo(paths);
-    if (!info && !start) throw fail('not_running', 'no background engine runs');
     if (!info) {
+      if (!start) throw fail('not_running', 'no background engine runs');
+      if (!a.main) throw fail('not_running', `Claudestrator (the desktop app) is not open on ${real}: open it, then try again`);
       await this.#drainOthers(real);
-      this.#spawn(real);
+      this.#spawn(real, a.main);
       const until = Date.now() + START_MS;
       while (!info && Date.now() < until) {
         await new Promise((r) => setTimeout(r, 100));
@@ -127,7 +128,7 @@ export class DaemonClient implements TaskLauncher {
     const token = await readToken(paths);
     if (!token) throw fail('no_token', 'the background engine has no token');
     const host = a.snapshot ? await a.snapshot() : undefined;
-    const conn = await openConnection({ socket: info.socket, token, client: a.snapshot ? a.host : 'cli', host, onPush: a.onPush });
+    const conn = await openConnection({ socket: info.socket, token, client: this.#kind(), host, onPush: a.onPush });
     conn.onClose(() => {
       this.#conn = null;
       a.onPid(null);
@@ -138,15 +139,21 @@ export class DaemonClient implements TaskLauncher {
     return conn;
   }
 
-  #spawn(real: string): void {
+  /** What it says it is: a window of its host, or a client that only asks. */
+  #kind(): DaemonClientKind {
+    const host = this.#args.host;
+    return this.#args.snapshot && host !== 'desktop' ? host : 'cli';
+  }
+
+  #spawn(real: string, main: string): void {
     const a = this.#args;
     a.log('info', `starting the background engine for ${real}`);
     // In VS Code this is Electron's binary, which runs as plain Node with ELECTRON_RUN_AS_NODE.
-    const child = spawn(process.execPath, [a.main, '--workspace', real, '--host', a.host, '--version', a.version, '--extension-dir', a.extensionDir], {
+    const child = spawn(process.execPath, [main, '--workspace', real, '--host', a.host, '--version', a.version, '--extension-dir', a.extensionDir], {
       detached: true,
       stdio: 'ignore',
       windowsHide: true,
-      cwd: path.dirname(a.main),
+      cwd: path.dirname(main),
       env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
     });
     child.on('error', (e) => a.log('error', `the background engine did not start: ${e.message}`));
@@ -163,7 +170,7 @@ export class DaemonClient implements TaskLauncher {
       const [info, token] = await Promise.all([readInfo(files), readToken(files)]);
       if (!info || !token) continue;
       try {
-        const conn = await openConnection({ socket: info.socket, token, client: a.host });
+        const conn = await openConnection({ socket: info.socket, token, client: this.#kind() });
         await conn.call('drain', {}).finally(() => conn.close());
         a.log('info', `the background engine of build ${info.version} (process ${info.pid}) drains: it finishes its tasks, and this build's takes new ones`);
       } catch (e) {

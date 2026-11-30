@@ -61,7 +61,7 @@ test('cli: the launcher runs this build with its Node, passes the arguments as t
   const home = tmp('cs-cli-home-');
   const script = path.join(home, "it's.js");
   fs.writeFileSync(script, 'console.log(JSON.stringify({ args: process.argv.slice(2), host: process.env.CLAUDESTRATOR_CLI_HOST, version: process.env.CLAUDESTRATOR_CLI_VERSION }))');
-  const args = { home, platform: process.platform, node: process.execPath, script, host: 'vscode' as const, version: '1.2.3' };
+  const args = { home, platform: process.platform, node: process.execPath, script, host: 'vscode' as const, version: '1.2.3', workspace: null };
   assert.equal(launcherPath(args), path.join(home, '.local', 'bin', 'claudestrator'));
   assert.equal(await refreshLauncher(args), false, 'none installed: nothing to refresh');
   const { file } = await installLauncher(args);
@@ -77,6 +77,7 @@ test('cli: the launcher runs this build with its Node, passes the arguments as t
   assert.equal(await refreshLauncher(args), false, 'one you wrote stays');
   await assert.rejects(installLauncher(args), /Claudestrator did not write it/);
   assert.match(launcherText({ ...args, platform: 'win32', node: 'C:\\Code\\Code.exe', script: 'C:\\x\\cli.js' }), /"C:\\Code\\Code\.exe" "C:\\x\\cli\.js" %\*/);
+  assert.match(launcherText({ ...args, host: 'desktop', workspace: "/Users/me/Claude's strator" }), /CLAUDESTRATOR_CLI_HOST=desktop CLAUDESTRATOR_CLI_VERSION='1\.2\.3' CLAUDESTRATOR_CLI_WORKSPACE='\/Users\/me\/Claude'\\''s strator' /, "the desktop app's directory, for where none is found");
   assert.equal(onPath('/home/u/.local/bin', '/usr/bin:/home/u/.local/bin/', 'linux'), true);
   assert.equal(onPath('/home/u/.local/bin', '/usr/bin', 'linux'), false);
 });
@@ -124,6 +125,9 @@ test('cli: a task started and waited for at its plan, answered, followed to its 
     assert.equal(agent.code, 1);
     assert.match(agent.stderr, /an agent of a Claudestrator task cannot drive Claudestrator/);
     assert.equal(await readInfo(paths), null, 'and nothing was started for it');
+    const desktop = await cli(['tasks'], { CLAUDESTRATOR_CLI_HOST: 'desktop' });
+    assert.equal(desktop.code, 1);
+    assert.match(desktop.stderr, /Claudestrator \(the desktop app\) is not open on .*: open it, then try again/, 'its engine is the app: none is started');
 
     const started = await cli(['start', 'Plan the feature', '--wait', '--until', 'checkpoint', '--json']);
     assert.equal(started.code, 0, started.stderr);
@@ -148,6 +152,8 @@ test('cli: a task started and waited for at its plan, answered, followed to its 
     assert.match(late.stderr, /is not at done after 0\.3 s; it may still get there/);
     assert.match((await cli(['log', taskId])).stdout, /^== \d{4}-developer/m);
     assert.deepEqual((JSON.parse((await cli(['tasks', '--json'])).stdout) as { taskId: string }[]).map((t) => t.taskId), [taskId]);
+    const elsewhere = execFileSync(process.execPath, [CLI, 'tasks', '--json'], { cwd: home, env: { ...env, CLAUDESTRATOR_CLI_WORKSPACE: ws }, encoding: 'utf8' });
+    assert.deepEqual((JSON.parse(elsewhere) as { taskId: string }[]).map((t) => t.taskId), [taskId], 'from a folder with no config: the one its launcher names');
 
     const info = (await readInfo(paths))!;
     assert.match((await cli(['daemon', 'status'])).stdout, new RegExp(`process ${info.pid}`));
