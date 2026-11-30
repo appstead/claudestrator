@@ -15,6 +15,7 @@ import { createShimHost, keychain } from './host';
 import { noticeFor, noticeLevel } from './notices';
 import { defaultsFrom, openSettings } from './settings';
 import { createTerminals, type Terminals } from './terminal';
+import { openMachines } from './machines';
 
 declare const self: Worker;
 
@@ -96,6 +97,10 @@ async function start(msg: Extract<ToEngine, { type: 'init' }>): Promise<Started>
     if (count !== running) send({ type: 'running', count: (running = count) });
   });
   await orch.init();
+  // Your other machines, over ssh: their tasks on the dashboard's home.
+  const other = openMachines({ onChange: () => orch.fire(), log: (level, message) => log({ level, message }) });
+  orch.machines = other.machines;
+  void other.reload();
   return { orch, context, terminals };
 }
 
@@ -149,6 +154,8 @@ async function handle(s: Started, msg: Exclude<ToEngine, { type: 'init' | 'res' 
     case 'shutdown':
       // Agents stopped cleanly resume from the same step next time. Terminals are the user's: they stay open.
       await s.orch.stopAll().catch((e: Error) => console.error('[engine] stopping failed', e.message));
+      // The ssh links to other machines end with the app; their tasks go on there.
+      s.orch.machines?.dispose();
       flush();
       return send({ type: 'stopped' });
     default: {
