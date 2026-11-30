@@ -1260,3 +1260,22 @@ test("engine: an answer and a resume go on where the engine's launcher says; the
     h.hooks.dispose();
   }
 });
+
+test('engine: a task whose lease the background engine holds shows as running there, not in another window', async () => {
+  const ws = workspace(['api'], 'pipeline: [planner, developer]\nrepos:\n  api: {}\n');
+  const h = await harness(ws, { FAKE_REPOS: 'api' });
+  const other = (await import('child_process')).spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' });
+  try {
+    const { taskId } = await h.engine.start({ text: 'Plan the feature' });
+    fs.writeFileSync(path.join(h.engine.svc.dir(taskId), 'run.lease'), String(other.pid));
+    const window = await view.detail(h.engine, taskId);
+    assert.deepEqual([window.status.label, window.inBackground], ['Running in another window', false]);
+    h.engine.backgroundPid = other.pid!;
+    const background = await view.detail(h.engine, taskId);
+    assert.deepEqual([background.status.key, background.status.label, background.inBackground], ['elsewhere', 'Running in the background', true]);
+    assert.match(background.why[0]!.text, /^The background engine runs it/);
+  } finally {
+    other.kill();
+    h.hooks.dispose();
+  }
+});

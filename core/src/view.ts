@@ -18,6 +18,8 @@ import type { Card, FeedEvent, Live, PermissionRequest, Status, StepItem, TaskDe
 /** The part of the engine the UI models read. */
 interface ViewEngine {
   isRunning(taskId: string): boolean;
+  /** The background engine's process this window hands its tasks to, once it is known: a task it runs says so. */
+  backgroundPid: number | null;
   lastError(taskId: string): TaskError | null | undefined;
   pendingPermissions(taskId: string): PermissionRequest[];
   live(taskId: string): Live | null;
@@ -218,8 +220,8 @@ const RESUMABLE = new Set(['stopped', 'failed', 'interrupted', 'ready']);
 
 interface StatusFlags {
   running?: boolean;
-  /** Another VS Code window on this workspace runs the task now. */
-  elsewhere?: boolean;
+  /** Another process runs the task now: another window on this workspace, or the background engine. */
+  elsewhere?: 'window' | 'background' | undefined;
   error?: unknown;
   corrupt?: boolean;
   asking?: boolean;
@@ -234,7 +236,7 @@ function baseStatus(state: TaskState | null, { running, elsewhere, error, corrup
   if (corrupt) return { key: 'corrupt', label: 'Unreadable', tone: 'error', group: 'attention' };
   if (running && asking) return { key: 'running', label: 'Asks your permission', tone: 'warn', group: 'attention' };
   if (running) return { key: 'running', label: 'Running', tone: 'accent', group: 'running' };
-  if (elsewhere && state!.status === 'active') return { key: 'elsewhere', label: 'Running in another window', tone: 'accent', group: 'running' };
+  if (elsewhere && state!.status === 'active') return { key: 'elsewhere', label: elsewhere === 'background' ? 'Running in the background' : 'Running in another window', tone: 'accent', group: 'running' };
   if (state!.status === 'waiting') return { key: 'waiting', label: checkpointTitle(state!.checkpoint!), tone: 'warn', group: 'attention' };
   if (state!.status === 'done') {
     const r = resultOf(state!);
@@ -316,7 +318,8 @@ async function summary(engine: ViewEngine, entry: TaskEntry): Promise<Card> {
   if (entry.corrupt) return corruptCard(taskId, entry.error, entry.at);
   const state = entry.state!;
   const running = engine.isRunning(taskId);
-  const elsewhere = !running && state.status === 'active' && (await engine.svc.runsElsewhere(taskId)) !== null;
+  const pid = !running && state.status === 'active' ? await engine.svc.runsElsewhere(taskId) : null;
+  const elsewhere = pid === null ? undefined : pid === engine.backgroundPid ? 'background' : 'window';
   const error = engine.lastError(taskId);
   const { steps, cost, lastStop } = await derive(engine, taskId, state, running);
   const agentSteps = steps.filter((s) => s.kind !== 'human' || s.status !== 'pending');
@@ -357,11 +360,13 @@ async function detail(engine: ViewEngine, taskId: string): Promise<TaskDetail> {
   const running = engine.isRunning(taskId);
   const card = await summary(engine, { taskId, state });
   const permissions = engine.pendingPermissions(taskId);
+  const pid = card.status.key === 'elsewhere' ? await engine.svc.runsElsewhere(taskId) : null;
+  const inBackground = pid !== null && pid === engine.backgroundPid;
   const why = explain({
     status: card.status,
     stopReason: card.stopReason,
     error: card.error ?? null,
-    elsewherePid: card.status.key === 'elsewhere' ? await engine.svc.runsElsewhere(taskId) : null,
+    elsewhere: pid === null ? null : { pid, background: inBackground },
     asking: permissions.length,
     started: state.phase !== 'intake',
     // What holds it is read only where it can matter: a finished task, or one waiting for your answer, has none.
@@ -370,6 +375,7 @@ async function detail(engine: ViewEngine, taskId: string): Promise<TaskDetail> {
   return {
     ...card,
     why,
+    inBackground,
     input: state.input,
     auto: state.auto,
     gitMode: state.gitMode,

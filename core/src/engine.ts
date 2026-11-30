@@ -443,6 +443,8 @@ class Engine extends EventEmitter {
   /** Each running task's run, which settles once it has recorded its last event. */
   runEnds = new Map<string, Promise<void>>();
   running: Set<string>;
+  /** The background engine's process, once the host has heard from it: a task its lease names runs there. */
+  backgroundPid: number | null = null;
   /** Where a task's run goes on: in this process by default; a host may hand it to another (the background engine). */
   launcher: TaskLauncher = { launch: (taskId) => this.runHere(taskId) };
   prepared: Set<string>;

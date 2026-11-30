@@ -5,15 +5,16 @@ import * as assert from 'node:assert/strict';
 import { explain, QUIET_NOTE_MS, type ExplainInput, type Holds } from '../src/explain';
 
 const holds = (h: Partial<Holds> = {}): Holds => ({ quietMs: null, stallMs: 20 * 60000, usedUp: null, busy: null, budget: null, ...h });
-const input = (key: string, extra: Partial<ExplainInput> = {}): ExplainInput => ({ status: { key, label: key }, error: null, elsewherePid: null, asking: 0, started: true, holds: holds(), ...extra });
+const input = (key: string, extra: Partial<ExplainInput> = {}): ExplainInput => ({ status: { key, label: key }, error: null, elsewhere: null, asking: 0, started: true, holds: holds(), ...extra });
 const codes = (i: ExplainInput) => explain(i).map((r) => r.code);
 const texts = (i: ExplainInput) => explain(i).map((r) => r.text);
 
 test('explain: a finished task has nothing to explain; every other status gives its reason first', () => {
   assert.deepEqual(explain(input('done')), []);
   assert.deepEqual(codes(input('running')), ['running']);
-  assert.deepEqual(codes(input('elsewhere', { elsewherePid: 4242 })), ['elsewhere']);
-  assert.match(texts(input('elsewhere', { elsewherePid: 4242 }))[0]!, /another window \(process 4242\)/);
+  assert.deepEqual(codes(input('elsewhere', { elsewhere: { pid: 4242, background: false } })), ['elsewhere']);
+  assert.match(texts(input('elsewhere', { elsewhere: { pid: 4242, background: false } }))[0]!, /another window \(process 4242\)/);
+  assert.match(texts(input('elsewhere', { elsewhere: { pid: 4242, background: true } }))[0]!, /^The background engine runs it \(process 4242\), also with no window open/);
   assert.deepEqual(texts(input('waiting', { status: { key: 'waiting', label: 'Approve the plan' } })), ['It waits for your answer: Approve the plan.']);
   assert.deepEqual(codes(input('interrupted')), ['interrupted']);
   assert.deepEqual(codes(input('corrupt')), ['corrupt']);

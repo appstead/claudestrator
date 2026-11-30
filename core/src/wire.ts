@@ -404,6 +404,8 @@ export interface FeedEvent {
 export type TaskDetail = Omit<Card, 'result'> & {
   /** Why it is where it is: what it waits for, what holds it back, what a Resume would run into. Main reason first. */
   why: Reason[];
+  /** The background engine runs it (its status is `elsewhere`). */
+  inBackground: boolean;
   input: string;
   auto: boolean;
   gitMode: GitMode;

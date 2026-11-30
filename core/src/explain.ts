@@ -28,8 +28,8 @@ interface ExplainInput {
   /** Why it stopped, as its `stopped` event says (`budget of $25 spent`, `stopped by you`). */
   stopReason?: string | undefined;
   error: TaskError | null;
-  /** The process that runs it, when another one does. */
-  elsewherePid: number | null;
+  /** The process that runs it, when another one does, and whether that is the background engine. */
+  elsewhere: { pid: number; background: boolean } | null;
   /** Its agents' questions waiting for you. */
   asking: number;
   /** Whether it has read its ticket yet. */
@@ -48,7 +48,7 @@ const money = (usd: number): string => `$${usd.toFixed(2)}`;
 const RESUMABLE = new Set(['stopped', 'failed', 'interrupted', 'ready']);
 
 /** Why the task is where it is, the main reason first; nothing for a finished task. */
-function explain({ status, stopReason, error, elsewherePid, asking, started, holds }: ExplainInput): Reason[] {
+function explain({ status, stopReason, error, elsewhere, asking, started, holds }: ExplainInput): Reason[] {
   const out: Reason[] = [];
   const spentAll = holds && holds.budget && holds.budget.spent >= holds.budget.limit ? holds.budget : null;
   switch (status.key) {
@@ -63,7 +63,12 @@ function explain({ status, stopReason, error, elsewherePid, asking, started, hol
       } else out.push({ code: 'running', text: 'An agent is working on it.' });
       break;
     case 'elsewhere':
-      out.push({ code: 'elsewhere', text: `It runs in another window${elsewherePid !== null ? ` (process ${elsewherePid})` : ''}: its steps show here as they are recorded, and Stop here stops it there.` });
+      out.push({
+        code: 'elsewhere',
+        text: elsewhere && elsewhere.background
+          ? `The background engine runs it (process ${elsewhere.pid}), also with no window open: its steps show here as they are recorded, and Stop here stops it there.`
+          : `It runs in another window${elsewhere ? ` (process ${elsewhere.pid})` : ''}: its steps show here as they are recorded, and Stop here stops it there.`,
+      });
       break;
     case 'waiting':
       out.push({ code: 'checkpoint', text: `It waits for your answer: ${status.label}.` });
