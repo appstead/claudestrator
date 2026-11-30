@@ -32,7 +32,9 @@ export type FromEngine =
   | { type: 'notify'; notice: Notice }
   | { type: 'req'; id: number; request: MainRequest }
   /** Agents stopped (their tasks resume from the same step): the app may quit. */
-  | { type: 'stopped' };
+  | { type: 'stopped' }
+  /** How many tasks run now: with any, a closed window or a quit keeps them going unless you stop them. */
+  | { type: 'running'; count: number };
 
 /** A desktop notification: the engine decides what to say, the main thread whether to show it. */
 export interface Notice {

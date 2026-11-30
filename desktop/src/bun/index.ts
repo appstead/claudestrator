@@ -19,6 +19,8 @@ import type { Route } from '../../../core/src/wire';
 import { placeFrame, readFrame, frameSaver, type Frame } from './frame';
 import { acceptFirstMouse } from './click-through';
 import { appMenu, clickedAction, type MenuAction } from './menu';
+import { Tray } from 'electrobun/bun/tray';
+import { QUIT_BUTTONS, onWindowClosed, quitChoice, quitQuestion, trayAction, trayMenu } from './background';
 import { answer } from './requests';
 
 /** Where the app keeps its settings, the engine's small state and its log (Application Support on macOS). */
@@ -66,6 +68,9 @@ async function fromEngine(msg: FromEngine): Promise<void> {
       return;
     case 'stopped':
       return finishQuit();
+    case 'running':
+      running = msg.count;
+      return void tray?.setMenu(trayMenu(running));
     default: {
       const unhandled: never = msg;
       return unhandled;
@@ -88,8 +93,30 @@ function dashboardRpc() {
   });
 }
 
+/** How many tasks run now (the engine says so as it changes). */
+let running = 0;
+/** The tray icon, while the window is closed and tasks run (Linux and Windows). */
+let tray: Tray | undefined;
+
+function showTray(): void {
+  if (tray) return;
+  tray = new Tray({ title: 'Claudestrator', image: 'views://tray.png', template: false, width: 16, height: 16 });
+  tray.setMenu(trayMenu(running));
+  tray.on('tray-clicked', (event) => {
+    const action = trayAction(event);
+    if (action === 'show') openWindow();
+    else if (action === 'quit') Utils.quit();
+  });
+}
+
+function hideTray(): void {
+  tray?.remove();
+  tray = undefined;
+}
+
 /** Shows the dashboard: the window in front, on `route` when given; a closed window opens again. */
 function openWindow(route?: Route): void {
+  hideTray();
   if (page) {
     page.win.show();
     page.win.activate();
@@ -103,8 +130,11 @@ function openWindow(route?: Route): void {
     page = undefined;
     focused = false;
     toEngine({ type: 'dashboardClosed' });
-    // On macOS the app stays, and its agents keep working: the Dock icon opens the window again.
-    if (process.platform !== 'darwin') Utils.quit();
+    // On macOS the app stays, and its agents keep working: the Dock icon opens the window again. Elsewhere it goes
+    // on in the tray while tasks run.
+    const next = onWindowClosed({ platform: process.platform, running });
+    if (next === 'quit') Utils.quit();
+    else if (next === 'tray') showTray();
   });
   win.on('focus', () => (focused = true));
   win.on('blur', () => (focused = false));
@@ -164,15 +194,31 @@ events.on('reopen', () => openWindow());
  * Quitting stops the agents first, so their tasks resume from the same step next time: the first quit is held until
  * the engine says they stopped (or QUIT_GRACE_MS passed), then the app quits for real.
  */
-let quit: 'no' | 'stopping' | 'go' = 'no';
+let quit: 'no' | 'asking' | 'stopping' | 'go' = 'no';
 events.on('before-quit', (event: { response?: { allow: boolean } }) => {
   if (quit === 'go') return;
   event.response = { allow: false };
-  if (quit === 'stopping') return;
+  if (quit !== 'no') return;
+  if (running === 0) return stopAndQuit();
+  // Tasks run: they may keep going with the window closed instead.
+  quit = 'asking';
+  void askQuit();
+});
+
+async function askQuit(): Promise<void> {
+  const { message, detail } = quitQuestion(running);
+  const { response } = await Utils.showMessageBox({ type: 'question', title: 'Claudestrator', message, detail, buttons: [...QUIT_BUTTONS], defaultId: 1, cancelId: 2 });
+  quit = 'no';
+  const choice = quitChoice(response);
+  if (choice === 'stop') return stopAndQuit();
+  if (choice === 'hide') page?.win.close();
+}
+
+function stopAndQuit(): void {
   quit = 'stopping';
   toEngine({ type: 'shutdown' });
   setTimeout(finishQuit, QUIT_GRACE_MS);
-});
+}
 
 function finishQuit(): void {
   if (quit === 'go') return;

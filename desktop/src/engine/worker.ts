@@ -89,6 +89,12 @@ async function start(msg: Extract<ToEngine, { type: 'init' }>): Promise<Started>
     if (e.affectsConfiguration('claudestrator.claudePath')) void orch.refreshHealth();
     else if (e.affectsConfiguration('claudestrator.settingSources')) void orch.refreshDefaults(true);
   });
+  // How many tasks run here, for the main thread: a closed window or a quit then asks before stopping them.
+  let running = 0;
+  orch.onDidChange(() => {
+    const count = orch.engines().reduce((n, e) => n + e.running.size, 0);
+    if (count !== running) send({ type: 'running', count: (running = count) });
+  });
   await orch.init();
   return { orch, context, terminals };
 }
