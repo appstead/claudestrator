@@ -532,7 +532,7 @@ function remoteSetup(ws: string, hook: string, { repos = ['api'], edit = 'exit 0
 }
 
 test('engine: checks and git hooks get no credential of yours, and the pre-push hook runs once, before git pushes', async () => {
-  const ws = workspace(['api'], `pipeline: [planner, developer]\nrepos:\n  api:\n    gates:\n      - { name: env, cmd: 'test -z "$ACME_DEPLOY_TOKEN" && test "$DATABASE_URL" = postgres://u:p@db/x' }\npolicy: { checkEnv: [DATABASE_URL] }\n`);
+  const ws = workspace(['api'], `pipeline: [planner, developer]\nrepos:\n  api:\n    gates:\n      - { name: env, cmd: 'test -z "$ACME_DEPLOY_TOKEN" && test "$DATABASE_URL" = postgres://u:p@db/x && test "$CLAUDESTRATOR_AGENT" = 1' }\npolicy: { checkEnv: [DATABASE_URL] }\n`);
   const { remote, path: PATH } = remoteSetup(ws, '#!/bin/sh\necho "$1 $2 $(cat) token=${ACME_DEPLOY_TOKEN:-none}" >> "$FAKE_STATE/pre-push.log"\n');
   const h = await harness(ws, { FAKE_REPOS: 'api', ACME_DEPLOY_TOKEN: 's3cret', DATABASE_URL: 'postgres://u:p@db/x', PATH });
   try {

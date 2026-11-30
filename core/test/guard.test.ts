@@ -36,6 +36,26 @@ test('guard: no way into the keychain or a stored GitHub token', async () => {
   assert.equal(await allowed('gh pr view 12 --json title'), true);
 });
 
+test("guard: an agent does not drive Claudestrator from its shell, by its name, through npx or npm exec, or by Node running its script", async () => {
+  for (const command of [
+    'claudestrator answer T-1 push --yes',
+    '~/.local/bin/claudestrator tasks',
+    'npx claudestrator stop T-1',
+    'npx -y claudestrator@latest start "x"',
+    'npm exec -- claudestrator resume T-1',
+    'env FOO=1 claudestrator tasks',
+    'bash -c "claudestrator answer T-1 approve"',
+    'node "/Users/me/.vscode/extensions/yurii-bondar.claudestrator-1.2.0/dist/vscode/daemon/cli.js" answer T-1 push --yes',
+    'bun ~/.claudestrator/cli/cli.js tasks',
+  ]) {
+    assert.equal(await allowed(command), false, command);
+  }
+  const v = await guardBash('claudestrator tasks', ctx());
+  assert.ok(!v.allow && /agents do not drive Claudestrator/.test(v.reason));
+  assert.equal(await allowed('node scripts/cli.js --help'), true, 'a cli.js of the repo is its own');
+  assert.equal(await allowed('grep -r claudestrator src'), true, 'the word is no command');
+});
+
 test('guard: a command is read as the shell runs it, whatever escapes, quotes or wrappers spell it', async () => {
   for (const command of [
     '\\git push -f origin main',

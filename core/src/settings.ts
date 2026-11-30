@@ -111,6 +111,12 @@ function credentialVars(env: Record<string, string | undefined>): string[] {
     .sort();
 }
 
+/**
+ * Set in an agent's session and in what runs the agents' code (checks, git hooks): the `claudestrator` command line
+ * refuses to start, answer or stop tasks there. Those are the person's to do.
+ */
+const AGENT_ENV = 'CLAUDESTRATOR_AGENT';
+
 /** GitHub's tokens: an agent reads GitHub through Claudestrator and pushes nothing, so its session has none of them. */
 const GITHUB_TOKENS = ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN'];
 
@@ -204,4 +210,4 @@ function sessionSettings({ hooks, guard, writeRoots, protect, secrets, envVars, 
 }
 
 export type { SessionSettingsArgs };
-export { sessionSettings, credentialVars, ENV_FILE, REGISTRIES, SECRET_PATHS, GITHUB_TOKENS };
+export { sessionSettings, credentialVars, AGENT_ENV, ENV_FILE, REGISTRIES, SECRET_PATHS, GITHUB_TOKENS };

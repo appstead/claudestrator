@@ -5,7 +5,7 @@ import { spawn } from 'child_process';
 import { getChildEnv, GitRepo } from './git';
 import { writeReplacing } from './files';
 import { plainLauncher, type Launcher } from './sandbox';
-import { credentialVars, GITHUB_TOKENS } from './settings';
+import { AGENT_ENV, credentialVars, GITHUB_TOKENS } from './settings';
 import type { RepoConfig } from './types';
 import type { GateResult, RepoGates } from './wire';
 
@@ -59,11 +59,13 @@ function plain(output: string): string {
 
 /**
  * The environment a gate or a git hook runs in: yours without its credentials. What runs there is code the agents
- * wrote or changed (a test, a package.json script), which must not find a token to send somewhere.
+ * wrote or changed (a test, a package.json script), which must not find a token to send somewhere, nor drive
+ * Claudestrator (AGENT_ENV).
  */
 function withoutCredentials(env: NodeJS.ProcessEnv, keep: string[] = []): NodeJS.ProcessEnv {
   const out = { ...env };
   for (const name of [...credentialVars(env), ...GITHUB_TOKENS]) if (!keep.includes(name)) delete out[name];
+  out[AGENT_ENV] = '1';
   return out;
 }
 
