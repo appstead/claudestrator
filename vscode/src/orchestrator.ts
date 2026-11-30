@@ -7,9 +7,10 @@ import { Engine } from '../../core/src/engine';
 import { exists } from '../../core/src/files';
 import { ClaudeRunner, sameWindows } from '../../core/src/runner';
 import { HookServer } from '../../core/src/hookserver';
+import { TerminalSessions } from './terminals';
 import { BridgeServer, engineOps } from '../../core/src/bridge';
 import { bridgeMcpConfig, terminalAgents, terminalArgs, terminalPrompt } from '../../core/src/terminal';
-import { setChildEnv, getChildEnv, launch } from '../../core/src/git';
+import { setChildEnv, getChildEnv } from '../../core/src/git';
 import { resolveDefaults } from '../../core/src/defaults';
 import * as mcp from '../../core/src/mcp';
 import { exec } from '../../core/src/git';
@@ -90,6 +91,8 @@ async function workspaceRoot(): Promise<string | null> {
 class Orchestrator {
   context: vscode.ExtensionContext;
   hooks: HookServer;
+  /** Claude Code sessions in the terminals opened from here, with what each is doing. */
+  terminals: TerminalSessions;
   health: Health | null;
   engine: Engine | null;
   /** Engines replaced while their tasks ran (the workspace folder changed): kept until those end, so closing the window stops them too. */
@@ -136,6 +139,8 @@ class Orchestrator {
   constructor(context: vscode.ExtensionContext) {
     this.context = context;
     this.hooks = new HookServer();
+    this.terminals = new TerminalSessions(this.hooks);
+    this.terminals.onDidChange(() => this.fire());
     this.health = null;
     this.engine = null;
     this.root = null;
@@ -634,11 +639,20 @@ class Orchestrator {
     const agents = terminalAgents(r.config, await this.mcpServerNames());
     const inside = (dir: string): boolean => !path.relative(root, dir).startsWith('..') && !path.isAbsolute(path.relative(root, dir));
     const addDirs = Object.values(r.config.repos).map((x) => path.resolve(root, x.path)).filter((dir) => !inside(dir));
-    // Claude itself runs in the terminal, as for Fix in chat: the prompt is an argument, never shell text.
-    const [shellPath, shellArgs] = launch(this.claudeCommand(), terminalArgs({ prompt, agents, mcpConfig: file, addDirs }));
-    vscode.window
-      .createTerminal({ name: 'Claude · Claudestrator', shellPath, shellArgs, cwd: root, env: { PATH: getChildEnv().PATH, CLAUDE_CONFIG_DIR: this.accountChoice().dir || null }, iconPath: new vscode.ThemeIcon('sparkle') })
-      .show();
+    await this.terminals.open({
+      kind: 'claude',
+      title: 'Claude · Claudestrator',
+      command: this.claudeCommand(),
+      args: (settings) => terminalArgs({ prompt, agents, mcpConfig: file, addDirs, settings }),
+      cwd: root,
+      env: this.terminalEnv(),
+      icon: 'sparkle',
+    });
+  }
+
+  /** What a Claude Code terminal gets: the PATH the agents get, under the agents' account. */
+  terminalEnv(dir: string | null | undefined = this.accountChoice().dir): Record<string, string | null> {
+    return { PATH: getChildEnv().PATH ?? null, CLAUDE_CONFIG_DIR: dir || null };
   }
 
   agentEnv(): NodeJS.ProcessEnv {
@@ -861,6 +875,7 @@ class Orchestrator {
     if (this.bridge) this.bridge.dispose();
     if (this.configSub) this.configSub.dispose();
     this.disposeWatchers();
+    this.terminals.dispose();
     this.hooks.dispose();
     this._onDidChange.dispose();
     this._onDidChangeConfig.dispose();

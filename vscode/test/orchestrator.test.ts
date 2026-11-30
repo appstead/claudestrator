@@ -56,6 +56,8 @@ loader._load = function (this: unknown, request: string, ...rest: unknown[]) {
   return request === 'vscode' ? vscodeStub : load.call(this, request, ...rest);
 };
 const { Orchestrator } = require('../src/orchestrator') as typeof import('../src/orchestrator');
+const { TerminalSessions } = require('../src/terminals') as typeof import('../src/terminals');
+const { HookServer, TERMINAL_TOKEN_ENV } = require('../../core/src/hookserver') as typeof import('../../core/src/hookserver');
 loader._load = load;
 
 /** An engine as far as routing reads it: what runs in it and the questions it waits on. */
@@ -286,13 +288,14 @@ test('orchestrator: Install… types the command into a terminal for you to run,
   let looked = 0;
   orch.checkAwake = async () => (looked++, orch.awakeTool!);
   terminals.length = 0;
+  const listening = closeListeners.length;
   orch.installAwake();
   assert.deepEqual(terminals.map((t) => [t.name, t.sent, t.shown]), [['Install systemd-inhibit', ['sudo apt-get install -y systemd'], true]], 'typed, not run for you: it asks for your password');
   for (const fn of [...closeListeners]) fn({ name: 'another', options: {}, sent: [], shown: false });
   assert.equal(looked, 0, 'another terminal closing changes nothing');
   for (const fn of [...closeListeners]) fn(terminals[0]!);
   assert.equal(looked, 1);
-  assert.equal(closeListeners.length, 0, 'it stops listening');
+  assert.equal(closeListeners.length, listening, 'it stops listening');
 
   orch.awakeTool = { name: 'caffeinate', path: '/usr/bin/caffeinate', install: null, about: 'caffeinate, built into macOS' };
   assert.throws(() => orch.installAwake(), /nothing to install/);
@@ -323,8 +326,10 @@ test('orchestrator: Claude Code with Claudestrator opens in the workspace, told 
   const storage = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-orch-term-store-'));
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-orch-term-home-'));
   terminals.length = 0;
+  const hooks = new HookServer();
   const orch = Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, {
     root: ws,
+    terminals: new TerminalSessions(hooks),
     engine: { svc: { list: async () => [] } },
     context: { globalStorageUri: { fsPath: storage } },
     mcp: { servers: [{ name: 'Grafana', scope: 'user', state: 'connected' }], checking: false, checkedAt: 'now', error: null },
@@ -344,6 +349,9 @@ test('orchestrator: Claude Code with Claudestrator opens in the workspace, told 
     assert.equal(o.cwd, ws);
     assert.equal(o.env.CLAUDE_CONFIG_DIR, '/home/me/.claude-work', "the agents' account");
     const arg = (flag: string) => o.shellArgs[o.shellArgs.indexOf(flag) + 1]!;
+    assert.deepEqual(Object.keys((JSON.parse(arg('--settings')) as { hooks: object }).hooks), ['SessionStart', 'UserPromptSubmit', 'PostToolUse', 'Notification', 'Stop', 'SessionEnd'], 'the hooks that say what it does');
+    assert.match(String(o.env[TERMINAL_TOKEN_ENV]), /^[0-9a-f]{48}$/);
+    assert.deepEqual(orch.terminals.list().map((s) => [s.kind, s.title, s.state]), [['claude', 'Claude · Claudestrator', 'starting']]);
     assert.match(arg('--append-system-prompt'), /^# Claudestrator/);
     assert.ok(arg('--append-system-prompt').includes(`- api: ${path.join(ws, 'api')}`));
     const agents = JSON.parse(arg('--agents')) as Record<string, { tools?: string[] }>;
@@ -367,5 +375,7 @@ test('orchestrator: Claude Code with Claudestrator opens in the workspace, told 
     assert.equal(terminals.length, 2);
   } finally {
     if (orch.bridge) orch.bridge.dispose();
+    orch.terminals.dispose();
+    hooks.dispose();
   }
 });

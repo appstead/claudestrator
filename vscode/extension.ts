@@ -111,7 +111,10 @@ function activate(context: vscode.ExtensionContext) {
   const refresh = async (): Promise<void> => {
     await tree.refresh();
     const c = tree.counts();
-    treeView.badge = c.attention ? { value: c.attention, tooltip: `${c.attention} task${c.attention === 1 ? '' : 's'} need${c.attention === 1 ? 's' : ''} you` } : undefined;
+    const terms = orch.terminals.waiting();
+    const why = [c.attention ? `${c.attention} task${c.attention === 1 ? '' : 's'}` : '', terms ? `${terms} Claude Code terminal${terms === 1 ? '' : 's'}` : ''].filter(Boolean);
+    const total = c.attention + terms;
+    treeView.badge = total ? { value: total, tooltip: `${why.join(' and ')} need${total === 1 ? 's' : ''} you` } : undefined;
     updateStatus(status, tree);
     await updateLimits(limitsItem, orch);
   };
@@ -154,6 +157,29 @@ function activate(context: vscode.ExtensionContext) {
       else if (choice === 'Open') open(context, { name: 'task', taskId: p.taskId });
     }
   }, null, context.subscriptions);
+
+  // A Claude Code terminal opened from here: a question for you, or a finished Fix in chat, while you look elsewhere.
+  // One you are looking at (its terminal has the focus, in a focused window) says nothing, and its turn is not new.
+  const looking = (t: vscode.Terminal | undefined): boolean => Boolean(t && vscode.window.state.focused && vscode.window.activeTerminal === t);
+  context.subscriptions.push(
+    vscode.window.onDidChangeActiveTerminal((t) => t && orch.terminals.seen(t)),
+    orch.terminals.onDidChange(async ({ session: s, was }) => {
+      void refresh();
+      if (s.state === was) return;
+      const terminal = orch.terminals.terminalOf(s.id);
+      if (looking(terminal)) {
+        if (terminal && s.state === 'done') orch.terminals.seen(terminal);
+        return;
+      }
+      const ask = s.state === 'blocked' && notify('needsYou');
+      const fixed = s.state === 'done' && notify(s.kind === 'fix' ? 'needsYou' : 'all');
+      if (!ask && !fixed) return;
+      const text = ask ? `${s.title} waits for your answer` : `${s.title} finished its turn${s.kind === 'fix' ? ': once the cause is fixed, retry the task' : ''}`;
+      const choice = await vscode.window.showInformationMessage(view.plainNotice(text), { detail: ask && s.note ? view.plainNotice(s.note) : '' }, 'Show terminal', ...(s.taskId ? ['Open task'] : []));
+      if (choice === 'Show terminal' && orch.terminals.terminalOf(s.id)) orch.terminals.show(s.id);
+      else if (choice === 'Open task' && s.taskId) open(context, { name: 'task', taskId: s.taskId });
+    })
+  );
 
   const reg = (id: string, fn: (arg: unknown) => unknown): vscode.Disposable => vscode.commands.registerCommand(id, fn);
   context.subscriptions.push(

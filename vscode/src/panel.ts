@@ -16,7 +16,7 @@ import * as libraries from '../../core/src/library';
 import { buildPipeline, fixedFlow, outline, scenarioPipeline, taskPipeline, fitsScenario } from '../../core/src/pipeline';
 import { editableFrom } from '../../core/src/machine';
 import { flowOf } from '../../core/src/flow';
-import { taskRepos, taskDiff, launch, getChildEnv } from '../../core/src/git';
+import { taskRepos, taskDiff } from '../../core/src/git';
 import { findRepos, describeRepo, reposFromFolders, repoLayerOf, WORKSPACE_MAP, safeName } from '../../core/src/setup';
 import { expand } from '../../core/src/env';
 import { effectiveFor } from '../../core/src/defaults';
@@ -422,6 +422,7 @@ class DashboardPanel implements RpcHandlers {
       pipelineEdit: await this.pipelineEdit(state),
       flow: flowOf(state),
       awake: this.orch.keepAwake.of(taskId),
+      terminals: this.orch.terminals.list(taskId),
     };
   }
 
@@ -556,16 +557,18 @@ class DashboardPanel implements RpcHandlers {
     // Claude itself runs in the terminal, as for the sign-in, not a command line typed into a shell: each shell quotes
     // differently (PowerShell reads `"C:\Program Files\…\claude.cmd" --resume` as a string and an error). An npm shim
     // runs its target, as the agents do.
-    const [shellPath, shellArgs] = launch(this.orch.claudeCommand(), ['--resume', step.sessionId]);
-    const terminal = vscode.window.createTerminal({
-      name: `Claude · ${step.agent}${step.repo ? `@${step.repo}` : ''}`,
-      shellPath,
-      shellArgs,
+    const sessionId = step.sessionId;
+    await this.orch.terminals.open({
+      kind: 'continue',
+      title: `Claude · ${step.agent}${step.repo ? `@${step.repo}` : ''}`,
+      taskId,
+      repo: step.repo,
+      command: this.orch.claudeCommand(),
+      args: (settings) => ['--resume', sessionId, '--settings', settings],
       cwd: step.cwd && (await exists(step.cwd)) ? step.cwd : this.root,
-      env: { PATH: getChildEnv().PATH, CLAUDE_CONFIG_DIR: dir || null },
-      iconPath: new vscode.ThemeIcon('sparkle'),
+      env: this.orch.terminalEnv(dir),
+      icon: 'sparkle',
     });
-    terminal.show();
   }
 
   /**
@@ -583,16 +586,21 @@ class DashboardPanel implements RpcHandlers {
     const { cwd, addDirs } = fixDirs({ root: this.root, repos, problem });
     const prompt = fixPrompt({ taskId, title: detail.title, branch: detail.branch, repos, taskDir: detail.taskDir, problem });
     // Claude runs in the terminal itself, as for Continue in terminal: the prompt is an argument, never shell text.
-    const [shellPath, shellArgs] = launch(this.orch.claudeCommand(), fixArgs({ prompt, model, effort, addDirs }));
-    const terminal = vscode.window.createTerminal({
-      name: `Fix · ${taskId}`,
-      shellPath,
-      shellArgs,
+    await this.orch.terminals.open({
+      kind: 'fix',
+      title: `Fix · ${taskId}`,
+      taskId,
+      repo: problem.step?.repo,
+      command: this.orch.claudeCommand(),
+      args: (settings) => fixArgs({ prompt, model, effort, addDirs, settings }),
       cwd: (await exists(cwd)) ? cwd : this.root,
-      env: { PATH: getChildEnv().PATH, CLAUDE_CONFIG_DIR: this.orch.accountChoice().dir || null },
-      iconPath: new vscode.ThemeIcon('sparkle'),
+      env: this.orch.terminalEnv(),
+      icon: 'sparkle',
     });
-    terminal.show();
+  }
+
+  async $showTerminal({ id }: { id: string }) {
+    this.orch.terminals.show(id);
   }
 
   async $claudeTerminal() {
@@ -960,10 +968,16 @@ class DashboardPanel implements RpcHandlers {
     if (!x || x.pull.kind !== 'conflict') throw new Error(`${repo} has no merge waiting on conflicts`);
     const prompt = conflictPrompt({ repo, dir: x.dir, branch: x.pull.branch, base: x.pull.base, files: x.pull.files });
     // Claude runs in the terminal itself, as for Fix in chat: the prompt is an argument, never shell text.
-    const [shellPath, shellArgs] = launch(this.orch.claudeCommand(), [prompt]);
-    vscode.window
-      .createTerminal({ name: `Merge · ${repo}`, shellPath, shellArgs, cwd: x.dir, env: { PATH: getChildEnv().PATH, CLAUDE_CONFIG_DIR: this.orch.accountChoice().dir || null }, iconPath: new vscode.ThemeIcon('git-merge') })
-      .show();
+    await this.orch.terminals.open({
+      kind: 'merge',
+      title: `Merge · ${repo}`,
+      repo,
+      command: this.orch.claudeCommand(),
+      args: (settings) => [prompt, '--settings', settings],
+      cwd: x.dir,
+      env: this.orch.terminalEnv(),
+      icon: 'git-merge',
+    });
   }
 
   async $saveRepo({ name, oldName, layer }: { name?: string; oldName?: string; layer: RepoLayer }) {

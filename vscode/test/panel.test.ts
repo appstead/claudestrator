@@ -13,11 +13,23 @@ import type { HealthReport, HostMessage, SettingsData, TranscriptItem } from '..
 /* eslint-disable @typescript-eslint/no-require-imports */
 /** Settings a test sets, as VS Code's configuration answers them. */
 const settingValues = new Map<string, unknown>();
+/** VS Code's event emitter, as far as the terminals use it. */
+class Emitter<T> {
+  private readonly fns = new Set<(e: T) => void>();
+  event = (fn: (e: T) => void) => (this.fns.add(fn), { dispose: () => void this.fns.delete(fn) });
+  fire(e: T): void {
+    for (const fn of this.fns) fn(e);
+  }
+  dispose(): void {
+    this.fns.clear();
+  }
+}
 const vscodeStub = {
-  window: {} as Record<string, unknown>,
+  window: { onDidCloseTerminal: () => ({ dispose() {} }) } as Record<string, unknown>,
   workspace: { onDidChangeConfiguration: () => ({ dispose() {} }), getConfiguration: () => ({ get: (k: string) => settingValues.get(k), update: async (k: string, v: unknown) => void settingValues.set(k, v) }) },
   Uri: { file: (fsPath: string) => ({ fsPath }) },
   ThemeIcon: class {},
+  EventEmitter: Emitter,
   ConfigurationTarget: { Global: 1 },
   ViewColumn: { Beside: -2 },
 };
@@ -27,6 +39,31 @@ loader._load = function (this: unknown, request: string, ...rest: unknown[]) {
   return request === 'vscode' ? vscodeStub : load.call(this, request, ...rest);
 };
 const { DashboardPanel } = require('../src/panel') as typeof import('../src/panel');
+const { TerminalSessions } = require('../src/terminals') as typeof import('../src/terminals');
+const { HookServer, TERMINAL_TOKEN_ENV } = require('../../core/src/hookserver') as typeof import('../../core/src/hookserver');
+
+/**
+ * What a panel's orchestrator gives its terminals: the sessions they report to (on a hook server of their own, closed
+ * with `close`), and the env a Claude Code terminal gets, under the account chosen unless one is named.
+ */
+function terminalsFor(accountChoice: () => { dir: string | null }) {
+  const hooks = new HookServer();
+  const terminals = new TerminalSessions(hooks);
+  return {
+    terminals,
+    terminalEnv: (dir: string | null | undefined = accountChoice().dir) => ({ PATH: process.env.PATH ?? null, CLAUDE_CONFIG_DIR: dir || null }),
+    close: () => (terminals.dispose(), hooks.dispose()),
+  };
+}
+
+/** The `--settings` a Claude Code terminal got: its state hooks, reported to its own token. */
+function stateHooks(args: string[], env: unknown): void {
+  const at = args.indexOf('--settings');
+  assert.ok(at >= 0, 'the session has settings');
+  const settings = JSON.parse(args[at + 1]!) as { hooks: Record<string, unknown> };
+  assert.deepEqual(Object.keys(settings.hooks), ['SessionStart', 'UserPromptSubmit', 'PostToolUse', 'Notification', 'Stop', 'SessionEnd']);
+  assert.match(String((env as Record<string, unknown>)[TERMINAL_TOKEN_ENV]), /^[0-9a-f]{48}$/, 'its token, in its env');
+}
 loader._load = load;
 
 /** A panel without a webview: what it posts, and whether it is in view. */
@@ -135,22 +172,32 @@ test('panel: Continue in terminal runs Claude itself, so no shell reads a path w
   const detail = viewModule.detail;
   const session = '0b7e1d7c-3f0e-4a8e-9d2b-5c1f6a7e8d90';
   viewModule.detail = async () => ({ steps: [{ key: 'k', agent: 'developer', repo: 'api', sessionId: session, configDir: 'C:\\Users\\me\\.claude-work' }] });
+  const accountChoice = () => ({ dir: null });
+  const t = terminalsFor(accountChoice);
   try {
     for (const claude of ['C:\\Program Files\\Claude\\claude.exe', 'C:\\Users\\me\\AppData\\Roaming\\npm\\claude.cmd']) {
-      const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { engine: {}, root: 'C:\\ws', claudeCommand: () => claude, accountChoice: () => ({ dir: null }) } });
+      const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { engine: {}, root: 'C:\\ws', claudeCommand: () => claude, accountChoice, ...t } });
       await p.$resumeTerminal({ taskId: 'T-1', key: 'k' });
     }
     setShim('C:\\npm global\\claude.cmd', { file: 'C:\\Program Files\\nodejs\\node.exe', args: ['C:\\npm global\\node_modules\\@anthropic-ai\\claude-code\\cli.js'] });
-    const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { engine: {}, root: 'C:\\ws', claudeCommand: () => 'C:\\npm global\\claude.cmd', accountChoice: () => ({ dir: null }) } });
+    const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { engine: {}, root: 'C:\\ws', claudeCommand: () => 'C:\\npm global\\claude.cmd', accountChoice, ...t } });
     await p.$resumeTerminal({ taskId: 'T-1', key: 'k' });
+    assert.deepEqual(
+      t.terminals.list('T-1').map((s) => [s.kind, s.title, s.repo, s.state]),
+      [0, 1, 2].map(() => ['continue', 'Claude · developer@api', 'api', 'starting']),
+      'each is listed with its task, until its terminal closes'
+    );
   } finally {
     viewModule.detail = detail;
+    t.close();
   }
-  assert.deepEqual(opened.map((o) => [o.shellPath, o.shellArgs]), [
+  // The settings are the last two arguments: what comes before is as it was.
+  assert.deepEqual(opened.map((o) => [o.shellPath, (o.shellArgs as string[]).slice(0, -2)]), [
     ['C:\\Program Files\\Claude\\claude.exe', ['--resume', session]],
     ['C:\\Users\\me\\AppData\\Roaming\\npm\\claude.cmd', ['--resume', session]],
     ['C:\\Program Files\\nodejs\\node.exe', ['C:\\npm global\\node_modules\\@anthropic-ai\\claude-code\\cli.js', '--resume', session]],
   ]);
+  for (const o of opened) stateHooks(o.shellArgs as string[], o.env);
   assert.equal((opened[0]!.env as { CLAUDE_CONFIG_DIR?: string }).CLAUDE_CONFIG_DIR, 'C:\\Users\\me\\.claude-work', 'the account the step ran under');
 });
 
@@ -170,9 +217,13 @@ test('panel: Fix in chat opens Claude in the repo of the failure, with it as the
     svc: { state: async () => ({ taskId: 'T-1', source: { kind: 'text', text: 'x' }, gitMode: 'branch', repos: [{ name: 'api' }, { name: 'web' }], checkpoint }) },
     checkpointContext: async (_s: unknown, cp: { id: string }) => (contexts.push(cp.id), { format: 'log', text: lint }),
   };
+  const accountChoice = () => ({ dir: '/home/me/.claude-work' });
+  const t = terminalsFor(accountChoice);
   const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, {
-    orch: { engine, root: ws, claudeCommand: () => '/usr/local/bin/claude', accountChoice: () => ({ dir: '/home/me/.claude-work' }), config: async () => ({ ok: false }) },
+    orch: { engine, root: ws, claudeCommand: () => '/usr/local/bin/claude', accountChoice, config: async () => ({ ok: false }), ...t },
   });
+  /** The arguments after the prompt, the settings in their place: they are checked on their own. */
+  const rest = (args: string[]) => args.slice(1).map((a, i, all) => (all[i - 1] === '--settings' ? '<settings>' : a));
   try {
     await p.$fixInChat({ taskId: 'T-1', model: 'sonnet', effort: 'high' });
     const [o] = opened;
@@ -180,15 +231,17 @@ test('panel: Fix in chat opens Claude in the repo of the failure, with it as the
     const args = o!.shellArgs as string[];
     assert.match(args[0]!, /^Claudestrator task T-1 \("Risk thresholds"\) stopped: a git hook rejected the commit\./, 'the failure is the first message');
     assert.ok(args[0]!.includes(lint) && args[0]!.includes('feat/T-1-risk'));
-    assert.deepEqual(args.slice(1), ['--model', 'sonnet', '--effort', 'high', '--add-dir', path.join(ws, 'web')]);
+    assert.deepEqual(rest(args), ['--model', 'sonnet', '--effort', 'high', '--settings', '<settings>', '--add-dir', path.join(ws, 'web')]);
+    stateHooks(args, o!.env);
     assert.equal(o!.cwd, path.join(ws, 'api'), "in the repo the hook's output names");
     assert.equal((o!.env as { CLAUDE_CONFIG_DIR?: string }).CLAUDE_CONFIG_DIR, '/home/me/.claude-work', "the agents' account");
     assert.equal(o!.name, 'Fix · T-1');
+    assert.deepEqual(t.terminals.list('T-1').map((s) => [s.kind, s.title, s.state]), [['fix', 'Fix · T-1', 'starting']], 'listed with its task');
 
     // The account's defaults add nothing; a repo folder that is gone leaves the chat in the workspace.
     fs.rmSync(path.join(ws, 'api'), { recursive: true });
     await p.$fixInChat({ taskId: 'T-1', model: 'inherit' });
-    assert.deepEqual((opened[1]!.shellArgs as string[]).slice(1), ['--add-dir', path.join(ws, 'web')]);
+    assert.deepEqual(rest(opened[1]!.shellArgs as string[]), ['--settings', '<settings>', '--add-dir', path.join(ws, 'web')]);
     assert.equal(opened[1]!.cwd, ws);
 
     // A failed run's error, once the task waits at no question.
@@ -209,6 +262,7 @@ test('panel: Fix in chat opens Claude in the repo of the failure, with it as the
     assert.equal(opened.length, 3);
   } finally {
     viewModule.detail = detail;
+    t.close();
   }
 });
 
@@ -222,7 +276,7 @@ test('panel: the task screen says where its failure has a Fix in chat', async ()
     svc: { exists: async () => true, state: async () => ({ checkpoint, pipeline: { stages: [], reviewLoop: null } }), readArtifact: async () => '' },
     checkpointContext: async () => ({ format: 'log', text: 'lint: 1 error' }),
   };
-  const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { engine, keepAwake: { of: (id: string) => (id === 'T-1' ? { until: null } : null) } }, pipelineEdit: async () => null });
+  const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { engine, keepAwake: { of: (id: string) => (id === 'T-1' ? { until: null } : null) }, terminals: { list: () => [] } }, pipelineEdit: async () => null });
   try {
     const screen = await p.$task({ taskId: 'T-1' });
     assert.equal(screen.fix, 'checkpoint');
@@ -483,11 +537,14 @@ test('panel: Sync pulls the configured repos named, with the tasks still running
   }
 });
 
-test('panel: Resolve with Claude opens Claude Code in the repo whose merge stopped, with its conflicts as the first message', async () => {
+test('panel: Resolve with Claude opens Claude Code in the repo whose merge stopped, with its conflicts as the first message', async (ctx) => {
   const opened: Record<string, unknown>[] = [];
   vscodeStub.window.createTerminal = (options: Record<string, unknown>) => (opened.push(options), { show() {} });
+  const accountChoice = () => ({ dir: '/home/me/.claude-work' });
+  const t = terminalsFor(accountChoice);
+  ctx.after(t.close);
   const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, {
-    orch: { claudeCommand: () => '/opt/bin/claude', accountChoice: () => ({ dir: '/home/me/.claude-work' }) },
+    orch: { claudeCommand: () => '/opt/bin/claude', accountChoice, ...t },
     syncRun: {
       runId: 'r1',
       repos: [
@@ -503,6 +560,7 @@ test('panel: Resolve with Claude opens Claude Code in the repo whose merge stopp
   assert.equal(o!.cwd, '/ws/api');
   assert.equal((o!.env as { CLAUDE_CONFIG_DIR?: string }).CLAUDE_CONFIG_DIR, '/home/me/.claude-work');
   assert.match((o!.shellArgs as string[])[0]!, /merging origin\/main into the branch feat\/x stopped on conflicts in:\n- app\.js\n- lib\/b\.js/);
+  stateHooks(o!.shellArgs as string[], o!.env);
   await assert.rejects(() => p.$syncResolve({ runId: 'r1', repo: 'web' }), /web has no merge waiting on conflicts/);
   await assert.rejects(() => p.$syncResolve({ runId: 'r0', repo: 'api' }), /no longer the last one/);
   assert.equal(opened.length, 1);
