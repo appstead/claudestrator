@@ -364,6 +364,22 @@ With **`claudestrator.background`** on, a task you start, resume or answer runs 
 - **Off again.** New tasks run in the window; those the engine runs go on there until they stop or wait for you.
 - **Remote-SSH.** The engine runs on the remote machine, so a dropped connection does not stop the tasks: the window that reconnects sees them.
 
+### The command line
+
+**Claudestrator: Install the Command-Line Tool** puts `claudestrator` in `~/.local/bin` (`%LOCALAPPDATA%\claudestrator` on Windows): a launcher that runs this version's command line with VS Code's own Node, rewritten as the extension updates. It talks to the folder's background engine (it starts one, with the settings a window last gave it, and your environment's `ATLASSIAN_API_TOKEN` and the like for tokens), so a task it starts shows on the dashboard, and the other way round.
+
+~~~sh
+claudestrator start "PROJ-123 add rate limiting" --wait --until checkpoint
+claudestrator status PROJ-123          # where it is, its question and options
+claudestrator answer PROJ-123 approve  # or change --feedback "…"
+claudestrator wait PROJ-123 --until done --timeout 3600
+claudestrator log PROJ-123 --follow
+~~~
+
+Also `tasks`, `scenarios`, `explain`, `stop`, `resume`, `daemon status | stop [--when-idle]`, `--json` on each, `--workspace <dir>` (else the nearest `.claudestrator/config.yaml` up from the current folder). Exit codes: 0 done, 1 failed or timed out, 2 a mistake in the arguments. An answer that sends something out (`push`, `push-comment`, `post`, `approve-post`) needs `--yes`; without it, it prints what would go out. A pipeline agent's shell and its checks get nothing from it (`CLAUDESTRATOR_AGENT`), and the guard refuses it to them.
+
+For Claude Code: Settings → Skills → *Running tasks from the shell* (`claudestrator-cli`, also `claudestrator --skill`) teaches a session to start and follow tasks with it, to wait without polling, and to leave publishing answers to you.
+
 ## Requirements
 
 - Claude Code CLI 2.1.302 or newer, logged in (`claude --version`; `claude update`). Older versions do not honour what guards the agents, so they do not start.
