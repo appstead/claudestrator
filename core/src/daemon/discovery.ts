@@ -62,12 +62,23 @@ interface PathsArgs extends EngineOf {
   tmp?: string;
 }
 
+/**
+ * The socket: in the engine's folder; where that path is too long for a socket, under a short name in a folder of
+ * yours in the temp folder (macOS's is long already), else in /tmp.
+ */
+function socketPath({ dir, name, tmp }: { dir: string; name: string; tmp: string }): string {
+  const inDir = path.join(dir, 'sock');
+  if (Buffer.byteLength(inDir) <= SOCKET_PATH_MAX) return inDir;
+  const uid = process.getuid ? process.getuid() : 'user';
+  const short = `${crypto.createHash('sha256').update(name).digest('hex').slice(0, 16)}.sock`;
+  const inTmp = path.join(tmp, `claudestrator-${uid}`, short);
+  return Buffer.byteLength(inTmp) <= SOCKET_PATH_MAX ? inTmp : path.posix.join('/tmp', `claudestrator-${uid}`, short);
+}
+
 export function daemonPaths({ home, workspace, host, version, platform = process.platform, tmp = os.tmpdir() }: PathsArgs): DaemonPaths {
   const name = `${workspaceKey(workspace)}-${host}-${safe(version)}`;
   const dir = path.join(enginesDir(home), name);
-  const inDir = path.join(dir, 'sock');
-  const uid = process.getuid ? process.getuid() : 'user';
-  const socket = platform === 'win32' ? `\\\\.\\pipe\\claudestrator-${name}` : Buffer.byteLength(inDir) <= SOCKET_PATH_MAX ? inDir : path.join(tmp, `claudestrator-${uid}`, `${name}.sock`);
+  const socket = platform === 'win32' ? `\\\\.\\pipe\\claudestrator-${name}` : socketPath({ dir, name, tmp });
   return { dir, socket, info: path.join(dir, 'engine.json'), token: path.join(dir, 'engine.token'), log: path.join(dir, 'engine.log'), lock: path.join(dir, 'engine.lock'), settings: path.join(dir, 'engine-settings.json') };
 }
 

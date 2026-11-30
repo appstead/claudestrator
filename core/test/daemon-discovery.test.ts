@@ -23,7 +23,10 @@ test('daemon discovery: one folder per workspace and build; a socket path too lo
   assert.notEqual(daemonPaths({ home: '/home/me', workspace: '/w/app', host: 'jetbrains', version: '1.2.3', platform: 'linux' }).dir, p.dir, 'another host');
   assert.notEqual(workspaceKey('/w/other'), key);
   const long = daemonPaths({ home: `/home/${'x'.repeat(90)}`, workspace: '/w/app', host: 'vscode', version: '1.2.3', platform: 'darwin', tmp: '/var/T' });
-  assert.match(long.socket, new RegExp(`^/var/T/claudestrator-[^/]+/${key}-vscode-1\\.2\\.3\\.sock$`));
+  assert.match(long.socket, /^\/var\/T\/claudestrator-[^/]+\/[0-9a-f]{16}\.sock$/);
+  const longTmp = daemonPaths({ home: `/home/${'x'.repeat(90)}`, workspace: '/w/app', host: 'vscode', version: `1.2.3-${'pre'.repeat(10)}`, platform: 'darwin', tmp: `/var/folders/${'t'.repeat(80)}/T` });
+  assert.match(longTmp.socket, /^\/tmp\/claudestrator-[^/]+\/[0-9a-f]{16}\.sock$/, 'a temp folder too long as well: /tmp');
+  assert.ok(Buffer.byteLength(longTmp.socket) <= 100);
   assert.equal(daemonPaths({ home: 'C:\\Users\\me', workspace: 'C:\\w', host: 'jetbrains', version: '1.0.0+x', platform: 'win32' }).socket, `\\\\.\\pipe\\claudestrator-${workspaceKey('C:\\w')}-jetbrains-1.0.0_x`);
 });
 
