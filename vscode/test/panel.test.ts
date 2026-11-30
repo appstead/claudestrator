@@ -340,6 +340,28 @@ test('panel: a finished task whose screen is in view is no longer new; a hidden 
   }
 });
 
+test('panel: an earlier config.yaml is put back only once you confirm, and the one it replaces is kept', async () => {
+  const ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-snap-panel-')));
+  fs.mkdirSync(path.join(ws, '.claudestrator'));
+  const file = path.join(ws, '.claudestrator', 'config.yaml');
+  fs.writeFileSync(file, 'baseBranch: main\n');
+  const cfg = require('../../core/src/config') as typeof import('../../core/src/config');
+  await cfg.editProjectConfig(ws, (doc) => doc.setIn(['baseBranch'], 'develop'));
+  const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { root: ws } });
+  const [snap] = (await p.$configSnapshots()).project;
+  assert.ok(snap);
+  const asked: string[] = [];
+  let answer: string | undefined = undefined; // dismissed, as Esc leaves it
+  vscodeStub.window.showWarningMessage = async (text: string) => (asked.push(text), answer);
+  assert.deepEqual(await p.$restoreConfigSnapshot({ scope: 'project', name: snap.name }), { restored: false });
+  assert.match(asked[0]!, /^Put this project's config\.yaml back as it was on /);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'baseBranch: develop\n', 'not without your yes');
+  answer = 'Restore';
+  assert.deepEqual(await p.$restoreConfigSnapshot({ scope: 'project', name: snap.name }), { restored: true });
+  assert.equal(fs.readFileSync(file, 'utf8'), 'baseBranch: main\n');
+  assert.equal((await p.$configSnapshots()).project.length, 2);
+});
+
 test('panel: the sidebar deletes a task and opens config.yaml without a dashboard', async () => {
   const { deleteTask, openConfig } = await import('../src/panel');
   const done: string[] = [];

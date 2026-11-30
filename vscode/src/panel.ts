@@ -17,6 +17,7 @@ import { buildPipeline, fixedFlow, outline, scenarioPipeline, taskPipeline, fits
 import { editableFrom } from '../../core/src/machine';
 import { flowOf } from '../../core/src/flow';
 import { soundFor, soundLevel } from '../../core/src/sounds';
+import { snapshotTime } from '../../core/src/snapshots';
 import { taskRepos, taskDiff } from '../../core/src/git';
 import { findRepos, describeRepo, reposFromFolders, repoLayerOf, WORKSPACE_MAP, safeName } from '../../core/src/setup';
 import { expand } from '../../core/src/env';
@@ -836,6 +837,25 @@ class DashboardPanel implements RpcHandlers {
     if (!ok) return nothing;
     const done = await backups.restoreBackup({ workspace: this.root, backup: parsed.backup });
     return { cancelled: false, agents: [...done.agents.add, ...done.agents.replace], pipeline: done.pipeline, scenarios: [...done.scenarios.add, ...done.scenarios.replace], skipped: done.skipped };
+  }
+
+  async $configSnapshots() {
+    return cfg.configSnapshots({ workspace: this.root });
+  }
+
+  async $configSnapshotDiff({ scope, name }: { scope: 'project' | 'user'; name: string }) {
+    return cfg.configSnapshotDiff({ workspace: this.root, scope, name });
+  }
+
+  /** Puts an earlier version of a config.yaml back, after you confirm. */
+  async $restoreConfigSnapshot({ scope, name }: { scope: 'project' | 'user'; name: string }) {
+    const at = snapshotTime(name);
+    const when = at ? new Date(at).toLocaleString() : name;
+    const which = scope === 'project' ? "this project's config.yaml" : 'your own config.yaml';
+    const ok = await vscode.window.showWarningMessage(`Put ${which} back as it was on ${when}?`, { modal: true, detail: 'The whole file is replaced: what changed in it since is undone. It is kept as a snapshot first, so you can put it back the same way. Running tasks keep their settings.' }, 'Restore');
+    if (!ok) return { restored: false };
+    await cfg.restoreConfigSnapshot({ workspace: this.root, scope, name });
+    return { restored: true };
   }
 
   // ---------- libraries ----------
