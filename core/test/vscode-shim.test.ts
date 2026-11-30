@@ -101,6 +101,8 @@ test('the extension context keeps global state in a file, and secrets with the h
     assert.equal(await ctx.secrets.get('claudestrator.atlassian.token'), 'token-1');
     assert.deepEqual(h.calls, [{ method: 'secret', params: { op: 'get', key: 'claudestrator.atlassian.token' } }]);
     assert.equal(ctx.extension.packageJSON.version, '1.2.3');
+    shim.setSettings({ 'claudestrator.askPermissions': true, 'claudestrator.background': true }, []);
+    assert.deepEqual(Object.keys(ctx.extension.packageJSON.contributes.configuration.properties), ['claudestrator.askPermissions', 'claudestrator.background'], 'the settings it has now stand for those VS Code declares');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

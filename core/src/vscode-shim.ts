@@ -442,7 +442,8 @@ interface ExtensionContext {
   globalStorageUri: Uri;
   extensionPath: string;
   extensionUri: Uri;
-  extension: { packageJSON: { version: string } };
+  /** Its settings stand for those a package.json declares: the background engine gets them as VS Code's own. */
+  extension: { packageJSON: { version: string; contributes: { configuration: { properties: Settings } } } };
   globalState: Memento;
   secrets: { get(key: string): Promise<string | undefined>; store(key: string, value: string): Promise<void>; delete(key: string): Promise<void> };
   subscriptions: Disposable[];
@@ -455,7 +456,19 @@ function createContext(options: { storageDir: string; extensionDir: string; vers
     globalStorageUri: Uri.file(options.storageDir),
     extensionPath: options.extensionDir,
     extensionUri: Uri.file(options.extensionDir),
-    extension: { packageJSON: { version: options.version } },
+    extension: {
+      packageJSON: {
+        version: options.version,
+        // The host's settings as they are now, read when asked.
+        contributes: {
+          configuration: {
+            get properties(): Settings {
+              return settings;
+            },
+          },
+        },
+      },
+    },
     globalState: fileMemento(path.join(options.storageDir, 'global-state.json')),
     secrets: {
       get: (key) => request<string | undefined>('secret', { op: 'get', key }),
