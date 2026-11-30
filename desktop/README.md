@@ -24,6 +24,10 @@ Claudestrator without an editor around it: the engine and the dashboard of the [
 - **The page** is `core/page`, served from the app's bundle (`views://dashboard/`). `src/view/index.ts` gives it `acquireVsCodeApi()` and the four themes. `src/view/theme.css` holds the palette of the design file (Penpot, "Claudestrator — Design System & Redesign": `Theme/*`) under the names of VS Code's theme variables, which the page's `--cs-*` tokens are made from. Light, dark and high contrast follow the system.
 - **Speed.** The window opens without waiting for the engine. The main thread loads only the parts of Electrobun's SDK it uses (about 210 KB of script). The engine's ~700 KB bundle is parsed by the worker in parallel. What the engine posts to the page in one turn of its loop crosses as one message: one encryption and one socket frame, however much an agent streamed. Health checks run when something first needs them.
 
+## Closing the window, quitting
+
+Tasks keep running while the window is closed: on macOS the app stays in the Dock, as before; on Linux and Windows, while tasks run, it stays in the tray (*Show Claudestrator*, *Quit Claudestrator*), and quits with the window when none runs. Quitting while tasks run asks first: *Stop Them and Quit* (each resumes from the same step next time), *Keep Them Running* (the window closes, the app stays), or *Cancel*. The app is its own background: it starts no separate engine.
+
 ## Claudestrator directory and work directories
 
 - **The Claudestrator directory** is where Claudestrator keeps its own files: `.claudestrator/config.yaml` (agents, scenarios, repos, checks) and `.orch/` (tasks with their plans, reports and transcripts, and the worktrees of tasks that use them). It is `~/Claudestrator` until you choose another one (File → Choose Claudestrator Directory…, or Settings → Claudestrator directory). For the engine, this is the workspace folder that VS Code opens.
