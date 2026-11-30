@@ -34,6 +34,9 @@ function recordingOps(): { ops: BridgeOps; started: unknown[] } {
     answer: async () => {},
     stop: async () => {},
     resume: async () => {},
+    wait: async ({ taskId }) => {
+      throw new Error(`there is no task ${taskId}`);
+    },
   };
   return { ops, started };
 }

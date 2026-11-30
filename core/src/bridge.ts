@@ -36,6 +36,33 @@ interface BridgeOps {
   answer(args: { taskId: string; option: string; feedback?: string }): Promise<void>;
   stop(taskId: string): Promise<void>;
   resume(taskId: string): Promise<void>;
+  /** Waits until the task is at one of `until`, or `timeoutMs` passed: `matched` says which, null on a timeout. */
+  wait(args: { taskId: string; until: readonly WaitUntil[]; timeoutMs: number }): Promise<{ matched: WaitUntil | null; report: TaskReport }>;
+}
+
+/** Where a wait ends: at a checkpoint, done, failed, or stopped (also cut off, with nothing running it). */
+type WaitUntil = 'checkpoint' | 'done' | 'failed' | 'stopped';
+const WAIT_UNTIL: readonly WaitUntil[] = ['checkpoint', 'done', 'failed', 'stopped'];
+
+/**
+ * Where a task with this status has settled, or null while it may still move by itself: running, here or in another
+ * window, or ready (a task just started is ready until its run takes it, and that must not read as stopped).
+ */
+function settledAt(statusKey: string): WaitUntil | null {
+  switch (statusKey) {
+    case 'waiting':
+      return 'checkpoint';
+    case 'done':
+      return 'done';
+    case 'failed':
+    case 'corrupt':
+      return 'failed';
+    case 'stopped':
+    case 'interrupted':
+      return 'stopped';
+    default:
+      return null;
+  }
 }
 
 /** How much of a checkpoint's text task_status carries: a plan can be long, and the session can read its file. */
@@ -100,6 +127,48 @@ function engineOps(engineOf: () => Engine | null): BridgeOps {
     async resume(taskId) {
       await engine().resume(taskId);
     },
+    async wait({ taskId, until, timeoutMs }) {
+      const e = engine();
+      const where = async (): Promise<WaitUntil | null> => {
+        if (!(await e.svc.exists(taskId))) throw new Error(`${taskId} was deleted`);
+        const at = settledAt((await view.summary(e, { taskId, state: await e.svc.state(taskId) })).status.key);
+        return at && until.includes(at) ? at : null;
+      };
+      let matched = await where();
+      if (!matched) {
+        // Woken by the task's own changes: each one is looked at, one at a time, and one that came meanwhile again.
+        matched = await new Promise<WaitUntil | null>((resolve, reject) => {
+          let looking = false;
+          let again = false;
+          const finish = (v: WaitUntil | null, err?: Error): void => {
+            clearTimeout(timer);
+            e.off('changed', onChange);
+            if (err) reject(err);
+            else resolve(v);
+          };
+          const look = async (): Promise<void> => {
+            if (looking) return void (again = true);
+            looking = true;
+            try {
+              do {
+                again = false;
+                const at = await where();
+                if (at) return finish(at);
+              } while (again);
+            } catch (err) {
+              finish(null, err as Error);
+            } finally {
+              looking = false;
+            }
+          };
+          const onChange = (id: string): void => void (id === taskId && look());
+          const timer = setTimeout(() => finish(null), timeoutMs);
+          e.on('changed', onChange);
+          void look();
+        });
+      }
+      return { matched, report: await this.task(taskId) };
+    },
   };
 }
 
@@ -110,6 +179,10 @@ interface ToolDef {
   description: string;
   inputSchema: Record<string, unknown>;
 }
+
+/** A wait answers within this: a tool call that long is still answered, and the session can wait again. */
+const MAX_WAIT_S = 600;
+const DEFAULT_WAIT_S = 300;
 
 const TASK_ID = { taskId: { type: 'string', description: 'The task id, as list_tasks gives it' } };
 const TOOLS: readonly ToolDef[] = [
@@ -136,6 +209,20 @@ const TOOLS: readonly ToolDef[] = [
   },
   { name: 'stop_task', description: 'Stops a task; resume_task runs it again from where it stopped.', inputSchema: { type: 'object', properties: TASK_ID, required: ['taskId'] } },
   { name: 'resume_task', description: 'Runs a stopped, failed or not yet started task from where it is.', inputSchema: { type: 'object', properties: TASK_ID, required: ['taskId'] } },
+  {
+    name: 'wait_task',
+    description:
+      'Waits until a task is at a checkpoint, done, failed or stopped (by default any of them; `until` picks), or the timeout passed, and returns where it is (task_status). It returns at once when the task is there already. A timeout does not mean nothing happened: read the status, and call wait_task again to keep waiting.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ...TASK_ID,
+        until: { type: 'array', items: { type: 'string', enum: [...WAIT_UNTIL] }, description: 'Where the wait may end; left out, any of them' },
+        timeoutSec: { type: 'integer', minimum: 1, maximum: MAX_WAIT_S, description: `How long to wait at most, in seconds (default ${DEFAULT_WAIT_S})` },
+      },
+      required: ['taskId'],
+    },
+  },
 ];
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -180,6 +267,15 @@ async function callTool(ops: BridgeOps, name: string, args: Record<string, unkno
       const taskId = str(args, 'taskId')!;
       await ops.resume(taskId);
       return `${taskId} runs again.`;
+    }
+    case 'wait_task': {
+      const taskId = str(args, 'taskId')!;
+      const until = args.until === undefined ? WAIT_UNTIL : args.until;
+      if (!Array.isArray(until) || !until.length || !until.every((u): u is WaitUntil => (WAIT_UNTIL as readonly unknown[]).includes(u))) throw new Error(`until must list some of ${WAIT_UNTIL.join(', ')}`);
+      const secs = args.timeoutSec === undefined ? DEFAULT_WAIT_S : args.timeoutSec;
+      if (typeof secs !== 'number' || !Number.isInteger(secs) || secs < 1 || secs > MAX_WAIT_S) throw new Error(`timeoutSec must be a whole number of seconds from 1 to ${MAX_WAIT_S}`);
+      const { matched, report } = await ops.wait({ taskId, until, timeoutMs: secs * 1000 });
+      return json({ matched, timedOut: matched === null, ...(matched === null && { note: `Not there after ${secs} s: it is where report says. Call wait_task again to keep waiting.` }), report });
     }
     default:
       throw new Error(`there is no tool ${name}`);
@@ -301,5 +397,5 @@ class BridgeServer {
   }
 }
 
-export type { BridgeOps, TaskReport };
-export { BridgeServer, engineOps, handleMessage, TOOLS };
+export type { BridgeOps, TaskReport, WaitUntil };
+export { BridgeServer, engineOps, handleMessage, settledAt, TOOLS };

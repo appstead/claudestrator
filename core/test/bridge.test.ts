@@ -5,10 +5,10 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'fs';
 import * as path from 'path';
 
-import { BridgeServer, engineOps, handleMessage, TOOLS, type BridgeOps } from '../src/bridge';
+import { BridgeServer, engineOps, handleMessage, settledAt, TOOLS, type BridgeOps } from '../src/bridge';
 import { bridgeMcpConfig, scenarioLines, terminalAgents, terminalArgs, terminalPrompt } from '../src/terminal';
 import { loadConfig } from '../src/config';
-import { harness, waitFor, workspace } from './helpers/e2e';
+import { harness, workspace } from './helpers/e2e';
 import type { Config } from '../src/types';
 
 /** Operations that record what they were asked, and answer as a workspace with one task would. */
@@ -25,6 +25,7 @@ function fakeOps() {
     answer: async (args) => void asked.push(['answer', args]),
     stop: async (taskId) => void asked.push(['stop', taskId]),
     resume: async (taskId) => void asked.push(['resume', taskId]),
+    wait: async (args) => (asked.push(['wait', args]), { matched: args.until.includes('checkpoint') ? 'checkpoint' : null, report: await ops.task(args.taskId) }),
   };
   return { ops, asked };
 }
@@ -41,7 +42,7 @@ test('bridge: it speaks MCP: initialize, its tools, a call, a notification and a
   });
   assert.equal(await handleMessage(ops, { jsonrpc: '2.0', method: 'notifications/initialized' }), null, 'a notification gets no reply');
   const list = (await handleMessage(ops, { jsonrpc: '2.0', id: 2, method: 'tools/list' })) as { result: { tools: { name: string }[] } };
-  assert.deepEqual(list.result.tools.map((t) => t.name), ['list_scenarios', 'list_tasks', 'task_status', 'start_task', 'answer_checkpoint', 'stop_task', 'resume_task']);
+  assert.deepEqual(list.result.tools.map((t) => t.name), ['list_scenarios', 'list_tasks', 'task_status', 'start_task', 'answer_checkpoint', 'stop_task', 'resume_task', 'wait_task']);
   assert.deepEqual(await handleMessage(ops, { jsonrpc: '2.0', id: 3, method: 'resources/list' }), { jsonrpc: '2.0', id: 3, error: { code: -32601, message: 'no method resources/list' } });
 
   assert.match(textOf(await handleMessage(ops, call('task_status', { taskId: 'T-1' }))), /"options": \[\s*"approve",/);
@@ -62,6 +63,23 @@ test('bridge: it speaks MCP: initialize, its tools, a call, a notification and a
   assert.equal(bad.result.isError, true);
   assert.match(textOf(await handleMessage(ops, call('task_status', { taskId: 'T-9' }))), /there is no task T-9/);
   assert.equal(asked.length, 4);
+});
+
+test('bridge: wait_task waits for where a task settles, by default anywhere, and says so when it timed out', async () => {
+  const { ops, asked } = fakeOps();
+  assert.ok(TOOLS.some((t) => t.name === 'wait_task'));
+  const waited = JSON.parse(textOf(await handleMessage(ops, call('wait_task', { taskId: 'T-1' })))) as { matched: string; timedOut: boolean };
+  assert.deepEqual([waited.matched, waited.timedOut], ['checkpoint', false]);
+  assert.deepEqual(asked.at(-1), ['wait', { taskId: 'T-1', until: ['checkpoint', 'done', 'failed', 'stopped'], timeoutMs: 300000 }], 'any of them, five minutes');
+  const late = JSON.parse(textOf(await handleMessage(ops, call('wait_task', { taskId: 'T-1', until: ['done'], timeoutSec: 30 })))) as { timedOut: boolean; note: string; report: { taskId: string } };
+  assert.equal(late.timedOut, true);
+  assert.match(late.note, /Not there after 30 s.*Call wait_task again/);
+  assert.equal(late.report.taskId, 'T-1', 'with where it is');
+  for (const bad of [{ until: [] }, { until: ['merged'] }, { until: 'done' }, { timeoutSec: 0 }, { timeoutSec: 601 }, { timeoutSec: 1.5 }]) {
+    const r = (await handleMessage(ops, call('wait_task', { taskId: 'T-1', ...bad }))) as { result: { isError?: boolean } };
+    assert.equal(r.result.isError, true, JSON.stringify(bad));
+  }
+  assert.deepEqual(['waiting', 'done', 'failed', 'corrupt', 'stopped', 'interrupted', 'ready', 'running', 'elsewhere'].map(settledAt), ['checkpoint', 'done', 'failed', 'failed', 'stopped', 'stopped', null, null, null], 'ready, running and elsewhere may still move');
 });
 
 test('bridge: only a session with its token reaches it, over the loopback, and no page in a browser', async () => {
@@ -93,11 +111,15 @@ test('bridge: a task started from a terminal runs in the engine, stops at its pl
     assert.ok((await ops.scenarios()).some((s) => s.id === 'deliver'));
     const { taskId, created } = await ops.start({ text: 'Add the feature' });
     assert.ok(created);
-    const waiting = await waitFor(async () => {
-      const t = await ops.task(taskId);
-      return t.checkpoint ? t : null;
-    }, 60000);
+    // Right after the start the task is ready, not yet run: that is not where a wait for it ends.
+    const first = await ops.wait({ taskId, until: ['checkpoint', 'done', 'failed', 'stopped'], timeoutMs: 60000 });
+    assert.equal(first.matched, 'checkpoint');
+    const waiting = first.report;
     assert.equal(waiting.checkpoint!.id, 'approve-plan');
+    const again = Date.now();
+    assert.equal((await ops.wait({ taskId, until: ['checkpoint'], timeoutMs: 60000 })).matched, 'checkpoint');
+    assert.ok(Date.now() - again < 5000, 'there already: it returns at once');
+    assert.deepEqual(await ops.wait({ taskId, until: ['done'], timeoutMs: 300 }).then((r) => r.matched), null, 'not there in time: null, with where it is');
     assert.ok(waiting.checkpoint!.options.includes('approve'));
     assert.match(waiting.checkpoint!.text, /## Summary/, "the plan, as the dashboard shows it");
     assert.equal(waiting.taskDir, path.join(ws, '.orch', 'tasks', taskId));
@@ -105,12 +127,11 @@ test('bridge: a task started from a terminal runs in the engine, stops at its pl
 
     await assert.rejects(() => ops.answer({ taskId, option: 'push' }), /push is not an answer to approve-plan; choose one of approve/);
     await ops.answer({ taskId, option: 'approve' });
-    const next = await waitFor(async () => {
-      const t = await ops.task(taskId);
-      return t.checkpoint && t.checkpoint.id !== 'approve-plan' ? t : null;
-    }, 60000);
-    assert.equal(next.checkpoint!.id, 'confirm-push');
+    const after = await ops.wait({ taskId, until: ['checkpoint'], timeoutMs: 60000 });
+    const next = after.report;
+    assert.equal(next.checkpoint!.id, 'confirm-push', 'the next checkpoint, not the one answered');
     assert.ok(next.steps.some((x) => x.agent === 'developer' && x.repo === 'api'));
+    await assert.rejects(ops.wait({ taskId: 'NOPE-1', until: ['done'], timeoutMs: 1000 }), /NOPE-1 was deleted/);
   } finally {
     await h.engine.stop((await ops.tasks())[0]?.taskId ?? '').catch(() => {});
     h.hooks.dispose();
