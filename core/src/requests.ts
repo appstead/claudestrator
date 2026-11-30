@@ -104,6 +104,7 @@ const PARAMS: { [M in keyof Rpc]: Check } = {
   cleanup: task,
   resumeTerminal: obj({ taskId: id, key: id }),
   fixInChat: obj({ taskId: id, 'model?': T.re(MODEL_ID, 'a model alias or id, e.g. opus'), 'effort?': T.oneOf(EFFORTS) }),
+  showTerminal: byId,
   // Only web links leave the editor: never a command: or file: URI.
   openExternal: obj({ url: T.re(/^https?:\/\//i, 'only http(s) links open outside the editor') }),
   copy: obj({ text: T.str() }),

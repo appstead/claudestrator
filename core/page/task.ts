@@ -520,6 +520,7 @@ interface Views {
         const r = await attempt('fixInChat', { taskId: T.taskId, model: fixModel(), ...(effort && { effort }) });
         if (r !== undefined) toast('Claude Code opened in a terminal with this failure. Retry here once it is fixed.', 'ok');
       },
+      'show-terminal': (el) => void attempt('showTerminal', { id: el.dataset.id || '' }),
       'fix-gaps': () => {
         const r = T.d!.result;
         if (r && r.kind === 'readiness') go({ name: 'home', scenario: 'deliver', compose: fixGapsText(T.d!, r) });
@@ -648,8 +649,22 @@ interface Views {
     </header>`;
   }
 
+  /** What a Claude Code session in a terminal opened for this task is doing, as its hooks report it. */
+  function terminalHtml(t: TaskScreen['terminals'][number]) {
+    const fix = t.kind === 'fix';
+    const [tone, ic, what] =
+      t.state === 'blocked'
+        ? ['warn', 'alert', `<b>${esc(t.title)} waits for your answer</b>${t.note ? `<div class="small">${esc(t.note)}</div>` : ''}`]
+        : t.state === 'done'
+          ? ['info', 'check', `<b>${esc(t.title)} finished its turn.</b>${fix ? ' Once the cause is fixed, retry here.' : ''}`]
+          : t.state === 'working'
+            ? ['muted', 'terminal', `<b>${esc(t.title)} is working…</b>`]
+            : ['muted', 'terminal', `<b>${esc(t.title)} waits for your message.</b>${fix ? ' Once the cause is fixed, retry here.' : ''}`];
+    return `<div class="banner ${tone}">${icon(ic)}<div class="grow">${what}</div><div class="banner-actions"><button class="btn sm${t.state === 'blocked' ? ' primary' : ''}" data-action="show-terminal" data-id="${esc(t.id)}">${icon('terminal')}Show terminal</button></div></div>`;
+  }
+
   function alertsHtml(d: TaskScreen) {
-    const parts: string[] = [];
+    const parts: string[] = d.terminals.map(terminalHtml);
     if (d.error && d.status.key === 'failed') {
       const e = d.error;
       const message = e.message ?? '';

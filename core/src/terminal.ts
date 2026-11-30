@@ -120,8 +120,8 @@ function bridgeMcpConfig({ url, token }: { url: string; token: string }): { mcpS
 }
 
 /** What `claude` is started with: the prompt, the subagents, the bridge, and the repos outside the workspace. */
-function terminalArgs({ prompt, agents, mcpConfig, addDirs }: { prompt: string; agents: Record<string, SubagentDef>; mcpConfig: string; addDirs: readonly string[] }): string[] {
-  return ['--append-system-prompt', prompt, '--agents', JSON.stringify(agents), '--mcp-config', mcpConfig, ...(addDirs.length ? ['--add-dir', ...addDirs] : [])];
+function terminalArgs({ prompt, agents, mcpConfig, addDirs, settings }: { prompt: string; agents: Record<string, SubagentDef>; mcpConfig: string; addDirs: readonly string[]; settings: string }): string[] {
+  return ['--append-system-prompt', prompt, '--agents', JSON.stringify(agents), '--mcp-config', mcpConfig, '--settings', settings, ...(addDirs.length ? ['--add-dir', ...addDirs] : [])];
 }
 
 export type { ScenarioLine, SubagentDef, TaskLine };

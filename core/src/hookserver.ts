@@ -3,6 +3,7 @@
 // process starts per tool call, and nothing but Claude Code itself has to run for the guard to work.
 import * as http from 'http';
 import * as crypto from 'crypto';
+import { READS_BODY, TERM_EVENTS, isTermEvent, parseNotification, type TermEvent } from './terminals';
 
 /** What an agent asked to do, and the policy's answer. */
 interface ToolCall {
@@ -24,6 +25,17 @@ const HOOK_PATH = '/pretooluse';
 const MAX_BODY = 32 * 1024 * 1024;
 /** How long Claude Code waits for an answer, in seconds: an "Ask me" question waits for you. */
 const HOOK_TIMEOUT_S = 900;
+
+/**
+ * The variable a terminal session's token travels in, for its state hooks (`/terminal/<event>`). Not the guard's: a
+ * terminal session is yours, so its hooks only say what it does and never decide a tool call.
+ */
+const TERMINAL_TOKEN_ENV = 'CLAUDESTRATOR_TERMINAL_SESSION';
+const TERMINAL_PATH = '/terminal/';
+/** A notification is a line of text; anything larger is not one. */
+const MAX_TERMINAL_BODY = 16 * 1024;
+/** A state hook that does not answer at once is not waited for: the session goes on, its state shows a moment late. */
+const TERMINAL_TIMEOUT_S = 5;
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
@@ -50,6 +62,8 @@ const answer = (d: Decision): string => JSON.stringify({ hookSpecificOutput: { h
 
 class HookServer {
   sessions = new Map<string, Decide>();
+  /** Terminal sessions by token: what each of their hook events is handed to. */
+  terminals = new Map<string, (e: TermEvent) => void>();
   server: http.Server | null = null;
   /** Where Claude Code posts tool calls, once listening. */
   url: string | null = null;
@@ -87,6 +101,30 @@ class HookServer {
     this.sessions.delete(token);
   }
 
+  /** Registers a terminal session's state hooks. Returns the env for its terminal: its token, which only it holds. */
+  watch(onEvent: (e: TermEvent) => void): { token: string; env: Record<string, string> } {
+    const token = crypto.randomBytes(24).toString('hex');
+    this.terminals.set(token, onEvent);
+    return { token, env: { [TERMINAL_TOKEN_ENV]: token } };
+  }
+
+  unwatch(token: string): void {
+    this.terminals.delete(token);
+  }
+
+  /**
+   * A terminal session's settings (`--settings`), merged by Claude Code with yours: its state hooks, each event to its
+   * own path, so a tool call's body is never read. None of them blocks: a server that is gone (a reloaded window)
+   * leaves the session as it is. With your sandbox on, Claude Code sends an http hook through the sandbox's proxy, which
+   * would ask you about this host on every event: it is allowed here.
+   */
+  terminalSettings(): { hooks: Record<string, { hooks: Record<string, unknown>[] }[]>; sandbox: { network: { allowedDomains: string[] } } } {
+    if (!this.url) throw new Error('the guard server is not listening');
+    const base = new URL(this.url).origin;
+    const hook = (event: string): Record<string, unknown> => ({ type: 'http', url: `${base}${TERMINAL_PATH}${event}`, headers: { Authorization: `Bearer $${TERMINAL_TOKEN_ENV}` }, allowedEnvVars: [TERMINAL_TOKEN_ENV], timeout: TERMINAL_TIMEOUT_S });
+    return { hooks: Object.fromEntries(TERM_EVENTS.map((event) => [event, [{ hooks: [hook(event)] }]])), sandbox: { network: { allowedDomains: [this.host()] } } };
+  }
+
   /**
    * The `hooks` part of an agent's settings: every tool call goes to this server first. A guard that cannot answer
    * (VS Code gone, a timeout, an error) blocks the call: by default Claude Code would go on without it, and an allow
@@ -104,6 +142,7 @@ class HookServer {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(answer(d));
     };
+    if (req.method === 'POST' && req.url && req.url.startsWith(TERMINAL_PATH)) return this.handleTerminal(req, res, req.url.slice(TERMINAL_PATH.length));
     if (req.method !== 'POST' || req.url !== HOOK_PATH) {
       res.writeHead(404).end();
       return;
@@ -135,6 +174,48 @@ class HookServer {
     }
   }
 
+  /**
+   * A terminal session's hook event. The answer is always empty: these hooks report, they never allow or deny. A body
+   * is read only for an event that needs one, and only with a known token.
+   */
+  async handleTerminal(req: http.IncomingMessage, res: http.ServerResponse, name: string): Promise<void> {
+    const done = (): void => {
+      if (!res.headersSent) res.writeHead(200, { 'Content-Type': 'application/json' }).end('{}');
+    };
+    const token = (String(req.headers.authorization || '').match(/^Bearer (\S+)$/) || [])[1];
+    const onEvent = token ? this.terminals.get(token) : undefined;
+    const event = isTermEvent(name) ? name : null;
+    if (!onEvent || !event || !READS_BODY.has(event)) {
+      // Answered before the body, which is dropped unread.
+      res.setHeader('Connection', 'close');
+      done();
+      req.resume();
+      if (onEvent && event && event !== 'Notification') onEvent({ event });
+      return;
+    }
+    let body = '';
+    let size = 0;
+    req.setEncoding('utf8');
+    try {
+      for await (const chunk of req) {
+        size += Buffer.byteLength(chunk as string);
+        if (size > MAX_TERMINAL_BODY) return done();
+        body += chunk;
+      }
+    } catch {
+      return done();
+    }
+    done();
+    let data: unknown;
+    try {
+      data = JSON.parse(body);
+    } catch {
+      return;
+    }
+    const e = parseNotification(data);
+    if (e) onEvent(e);
+  }
+
   dispose(): void {
     if (this.server) this.server.close();
     this.server = null;
@@ -143,4 +224,4 @@ class HookServer {
 }
 
 export type { Decide, Decision, ToolCall };
-export { HookServer, parseHookRequest, HOOK_TIMEOUT_S, TOKEN_ENV };
+export { HookServer, parseHookRequest, HOOK_TIMEOUT_S, TERMINAL_TOKEN_ENV, TOKEN_ENV };

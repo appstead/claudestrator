@@ -34,6 +34,7 @@ import type {
 } from './types';
 import type { Chip } from './pipeline';
 import type { FlowItem } from './flow';
+import type { TermSession } from './terminals';
 
 // ---------- where the dashboard is ----------
 
@@ -479,6 +480,8 @@ export type TaskScreen = TaskDetail & {
   flow: FlowItem[];
   /** Whether it keeps the computer awake while it runs: until when (ms), or null for as long as it runs. */
   awake: { until: number | null } | null;
+  /** Claude Code sessions in terminals opened for it (Fix in chat, Continue in terminal) and still open, oldest first. */
+  terminals: TermSession[];
 };
 
 // ---------- skills ----------
@@ -1056,6 +1059,8 @@ export interface Rpc {
   cleanup: { params: { taskId: string }; result: WorktreeResult[] };
   resumeTerminal: { params: { taskId: string; key: string }; result: Void };
   fixInChat: { params: { taskId: string; model?: string | undefined; effort?: Effort | undefined }; result: Void };
+  /** Brings a Claude Code session's terminal to the front; a finished turn there is no longer new. */
+  showTerminal: { params: { id: string }; result: Void };
   openExternal: { params: { url: string }; result: Void };
   copy: { params: { text: string }; result: Void };
   /** Pulls origin's default branch into each repo and finds its merged branches. */

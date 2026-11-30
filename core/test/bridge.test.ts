@@ -141,7 +141,7 @@ test('terminal: the session is told the repos, agents, scenarios and tasks, and 
 
   assert.deepEqual(scenarioLines({ custom: {}, removedScenarios: ['audit'] }).map((s) => s.id), ['deliver', 'readiness'], 'a removed scenario is not offered');
   assert.deepEqual(bridgeMcpConfig({ url: 'http://127.0.0.1:1/mcp', token: 't' }), { mcpServers: { claudestrator: { type: 'http', url: 'http://127.0.0.1:1/mcp', headers: { Authorization: 'Bearer t' } } } });
-  const args = terminalArgs({ prompt: 'P', agents: { a: { description: 'd', prompt: 'p' } }, mcpConfig: '/m.json', addDirs: ['/elsewhere'] });
-  assert.deepEqual(args, ['--append-system-prompt', 'P', '--agents', '{"a":{"description":"d","prompt":"p"}}', '--mcp-config', '/m.json', '--add-dir', '/elsewhere']);
+  const args = terminalArgs({ prompt: 'P', agents: { a: { description: 'd', prompt: 'p' } }, mcpConfig: '/m.json', addDirs: ['/elsewhere'], settings: '{}' });
+  assert.deepEqual(args, ['--append-system-prompt', 'P', '--agents', '{"a":{"description":"d","prompt":"p"}}', '--mcp-config', '/m.json', '--settings', '{}', '--add-dir', '/elsewhere']);
   fs.rmSync(ws, { recursive: true, force: true });
 });

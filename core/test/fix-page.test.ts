@@ -74,3 +74,16 @@ test("fix page: the account's defaults send no model and no effort; a model the 
   assert.equal(models.selected, 'claude-opus-5-5', 'picked before the list had it: still selected, not silently the default');
   assert.equal(models.values.at(-1), 'claude-opus-5-5');
 });
+
+test('fix page: a terminal opened for the task says what its Claude Code does, and shows it on a click', async () => {
+  const term = (state: string, extra: Record<string, unknown> = {}) => ({ id: `t-${state}`, kind: 'fix', title: 'Fix · T-1', taskId: 'T-1', state, since: 0, ...extra });
+  const { regions, view, calls } = await taskScreen({ ...hookFailure, terminals: [term('blocked', { note: 'Claude needs your permission to use <Bash>' }), term('done'), term('working'), term('idle')] });
+  const alerts = regions['task-alerts']!;
+  assert.match(alerts, /<div class="banner warn">[\s\S]*?Fix · T-1 waits for your answer<\/b><div class="small">Claude needs your permission to use &lt;Bash&gt;<\/div>[\s\S]*?class="btn sm primary" data-action="show-terminal" data-id="t-blocked"/, 'a question, its text escaped, its button first');
+  assert.match(alerts, /<div class="banner info">[\s\S]*?Fix · T-1 finished its turn\.<\/b> Once the cause is fixed, retry here\./);
+  assert.match(alerts, /Fix · T-1 is working…/);
+  assert.match(alerts, /Fix · T-1 waits for your message\./);
+
+  await view.actions['show-terminal']!({ dataset: { id: 't-done' } });
+  assert.deepEqual(sent(calls), [['showTerminal', { id: 't-done' }]]);
+});
