@@ -103,6 +103,22 @@ test('bridge: only a session with its token reaches it, over the loopback, and n
   }
 });
 
+test('bridge: a wait sees a task that another engine runs (the background one, another window) reach its question', async () => {
+  const ws = workspace(['api'], 'repos:\n  api: {}\n');
+  const here = await harness(ws, { FAKE_REPOS: 'api' });
+  const there = await harness(ws, { FAKE_REPOS: 'api' });
+  try {
+    const { taskId } = await there.engine.start({ text: 'Add the feature' });
+    there.engine.launch(taskId);
+    const r = await engineOps(() => here.engine).wait({ taskId, until: ['checkpoint'], timeoutMs: 30000 });
+    assert.equal(r.matched, 'checkpoint', 'its appends are no event here: the wait looks again by itself');
+    assert.equal(r.report.checkpoint!.id, 'approve-plan');
+  } finally {
+    here.hooks.dispose();
+    there.hooks.dispose();
+  }
+});
+
 test('bridge: a task started from a terminal runs in the engine, stops at its plan, and goes on with the answer given', async () => {
   const ws = workspace(['api'], 'repos:\n  api: {}\n');
   const h = await harness(ws, { FAKE_REPOS: 'api' });

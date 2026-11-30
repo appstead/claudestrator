@@ -37,7 +37,7 @@ interface BridgeOps {
   stop(taskId: string): Promise<void>;
   resume(taskId: string): Promise<void>;
   /** Waits until the task is at one of `until`, or `timeoutMs` passed: `matched` says which, null on a timeout. */
-  wait(args: { taskId: string; until: readonly WaitUntil[]; timeoutMs: number }): Promise<{ matched: WaitUntil | null; report: TaskReport }>;
+  wait(args: { taskId: string; until: readonly WaitUntil[]; timeoutMs: number | null }): Promise<{ matched: WaitUntil | null; report: TaskReport }>;
 }
 
 /** Where a wait ends: at a checkpoint, done, failed, or stopped (also cut off, with nothing running it). */
@@ -64,6 +64,12 @@ function settledAt(statusKey: string): WaitUntil | null {
       return null;
   }
 }
+
+/**
+ * How often a wait looks at the task besides its engine's own changes: another process (the background engine,
+ * another window) may run it, and its appends are no event here.
+ */
+const WAIT_LOOK_MS = 1000;
 
 /** How much of a checkpoint's text task_status carries: a plan can be long, and the session can read its file. */
 const CHECKPOINT_TEXT = 20000;
@@ -142,6 +148,7 @@ function engineOps(engineOf: () => Engine | null): BridgeOps {
           let again = false;
           const finish = (v: WaitUntil | null, err?: Error): void => {
             clearTimeout(timer);
+            clearInterval(poll);
             e.off('changed', onChange);
             if (err) reject(err);
             else resolve(v);
@@ -162,7 +169,8 @@ function engineOps(engineOf: () => Engine | null): BridgeOps {
             }
           };
           const onChange = (id: string): void => void (id === taskId && look());
-          const timer = setTimeout(() => finish(null), timeoutMs);
+          const timer = timeoutMs === null ? undefined : setTimeout(() => finish(null), timeoutMs);
+          const poll = setInterval(() => void look(), WAIT_LOOK_MS);
           e.on('changed', onChange);
           void look();
         });
