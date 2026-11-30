@@ -1103,6 +1103,17 @@ interface Views {
   });
 
 
+  /**
+   * Services that wait for your yes to run outside the sandbox: what each runs on your machine, why it waits (the
+   * project's config names it, or the agents changed its files, with what they changed), and the button that lets them,
+   * whose `data-action` is `action` (it carries `data-repo` when one repo's are shown).
+   */
+  function servicesWaitHtml(list: PendingService[], action: string, repo?: string) {
+    const many = list.length > 1;
+    const one = (w: PendingService) => `<li><b>${esc(w.repo)} · ${esc(w.name)}</b> runs <code>${esc(w.run)}</code>${w.stop ? `, stopped with <code>${esc(w.stop)}</code>` : ''}<div class="small">It waits because ${esc(w.reason)}.</div>${w.diff ? `<pre class="log small">${esc(w.diff)}</pre>` : ''}</li>`;
+    return `<div class="banner warn svc-approve">${icon('shield')}<div class="grow"><b>The checks need ${many ? 'services that run' : 'a service that runs'} outside the sandbox</b><ul>${list.map(one).join('')}</ul><div class="small muted">${many ? 'They run' : 'It runs'} on your machine as you, with your files and network. Let ${many ? 'them' : 'it'} run once you have read what you let run; the same command with the same files is not asked about again.</div></div><div class="banner-actions"><button class="btn sm primary" data-action="${esc(action)}"${repo ? ` data-repo="${esc(repo)}"` : ''}>${icon('play')}Let ${many ? 'them' : 'it'} run and check again</button></div></div>`;
+  }
+
   /** A finished task whose result you have not opened since: a dot, as an unread message has. */
   function newDot(t: Pick<Card, 'unseen'>) {
     return t.unseen ? '<span class="new-dot" role="img" aria-label="New result" title="Finished since you last opened it"></span>' : '';
@@ -2713,7 +2724,7 @@ interface Views {
   // Live durations ("2m 13s") tick without re-rendering anything else.
   setInterval(() => tick(), 1000);
 
-  window.CS = { vscode, LOGO, accountKey, call, attempt, toast, icon, esc, md, $, $$, ago, clock, dur, money, fmtTokens, resetIn, meter, level, EFFORT_LABEL, effortTag, size, plural, warnTip, stepName, OUTPUT_INFO, SCENARIO_INFO, scInfo, modelChoices, scenarioChip, groupChip, sevCounts, agentColor, S, views, pipeRowHtml, libraryBlock, libraryMove, pipeEditors, pipeDragging: () => Boolean(pipeDrag), go, patch, debounce, persist, statusBadge, miniSteps, sourceChip, outlineHtml, permissionCard, loadOverview, autosize, shake, refreshSoon, awakeMenu, awakePick, awakeHours, closeMenus, actions, changes, inputs,
+  window.CS = { vscode, LOGO, accountKey, call, attempt, toast, icon, esc, md, $, $$, ago, clock, dur, money, fmtTokens, resetIn, meter, level, EFFORT_LABEL, effortTag, size, plural, warnTip, stepName, OUTPUT_INFO, SCENARIO_INFO, scInfo, modelChoices, scenarioChip, groupChip, sevCounts, agentColor, S, views, pipeRowHtml, libraryBlock, libraryMove, pipeEditors, pipeDragging: () => Boolean(pipeDrag), go, patch, debounce, persist, statusBadge, miniSteps, sourceChip, outlineHtml, permissionCard, servicesWaitHtml, loadOverview, autosize, shake, refreshSoon, awakeMenu, awakePick, awakeHours, closeMenus, actions, changes, inputs,
     // Called by the last script to load (config.js) once every view is registered.
     boot: async () => {
       renderShell();

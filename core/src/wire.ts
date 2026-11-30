@@ -446,6 +446,8 @@ export interface PendingService {
   stop?: string;
   /** Its files the agents changed (none: it waits because the project's config names it). */
   inputs: string[];
+  /** What they changed, as `git diff` from the task's base shows it, cut to a few KB. */
+  diff?: string;
   reason: string;
   /** What the approval is for: this command, with these files as they are. */
   hash: string;
@@ -865,6 +867,10 @@ export interface RepoView {
   gates: GateConfig[];
   status: RepoStatus | undefined;
   suggested: SuggestedGate[];
+  /** Its services as the config names them (without their variables, which may hold a password), and how each runs now. */
+  services: { name: string; run: string; from: 'user' | 'project'; state: 'starting' | 'ready' | 'failed' | null }[];
+  /** Those that Run checks now found waiting for your approval. */
+  servicesWaiting: PendingService[];
 }
 
 export interface ContextFile {
@@ -1091,6 +1097,11 @@ export interface Rpc {
   fixInChat: { params: { taskId: string; model?: string | undefined; effort?: Effort | undefined }; result: Void };
   /** Brings a Claude Code session's terminal to the front; a finished turn there is no longer new. */
   showTerminal: { params: { id: string }; result: Void };
+  /**
+   * Lets the services a task's red checks (or the repo's Run checks now, as `checks:<repo>`) wait for run outside the
+   * sandbox, as they are: with these commands and these files.
+   */
+  approveServices: { params: { taskId: string }; result: Void };
   openExternal: { params: { url: string }; result: Void };
   copy: { params: { text: string }; result: Void };
   /** Pulls origin's default branch into each repo and finds its merged branches. */

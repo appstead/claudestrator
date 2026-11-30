@@ -15,7 +15,7 @@ interface Views {
 }
 
 (function () {
-  const { call, attempt, toast, icon, esc, md, $, $$, ago, clock, dur, money, size, plural, stepName, agentColor, S, views, go, patch, persist, statusBadge, sourceChip, permissionCard, autosize, shake, fmtTokens, meter, level, effortTag, scenarioChip, groupChip, sevCounts, SCENARIO_INFO, pipeRowHtml, pipeEditors, pipeDragging, modelChoices, EFFORT_LABEL, awakeMenu, awakePick, awakeHours, closeMenus } = window.CS;
+  const { call, attempt, toast, icon, esc, md, $, $$, ago, clock, dur, money, size, plural, stepName, agentColor, S, views, go, patch, persist, statusBadge, sourceChip, permissionCard, servicesWaitHtml, autosize, shake, fmtTokens, meter, level, effortTag, scenarioChip, groupChip, sevCounts, SCENARIO_INFO, pipeRowHtml, pipeEditors, pipeDragging, modelChoices, EFFORT_LABEL, awakeMenu, awakePick, awakeHours, closeMenus } = window.CS;
 
   type ReadinessResult = Extract<TaskResult, { kind: 'readiness' }>;
   type AuditResult = Extract<TaskResult, { kind: 'audit' }>;
@@ -179,6 +179,9 @@ interface Views {
   /** A field of untyped JSON, such as the input of a tool call. */
   const field = (v: unknown, key: string): unknown => (typeof v === 'object' && v !== null ? (v as Record<string, unknown>)[key] : undefined);
   const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+
+  /** What the retry after approved services tells the agent: nothing of its work was wrong. */
+  const SERVICES_APPROVED = 'Nothing of your work was wrong: the checks could not run, because a service they need waited for the user to let it run outside the sandbox, and the user has now. Change nothing for this; hand in your report as it was, and the checks run again.';
 
   const FIX_EFFORTS: Effort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
   const fixModel = () => S.ui.fixModel || 'inherit';
@@ -521,6 +524,19 @@ interface Views {
         if (r !== undefined) toast('Claude Code opened in a terminal with this failure. Retry here once it is fixed.', 'ok');
       },
       'show-terminal': (el) => void attempt('showTerminal', { id: el.dataset.id || '' }),
+      // The agent's work stands: only the checks could not run. Its retry is told so, and hands its report in again.
+      'approve-services': async (el) => {
+        const cp = T.d && T.d.checkpointFull;
+        if (!cp || cp.id !== 'gate-failure') return;
+        el.classList.add('busy');
+        const approved = await attempt('approveServices', { taskId: T.taskId });
+        const ok = approved !== undefined && (await attempt('answer', { taskId: T.taskId, checkpointId: cp.id, option: 'retry', feedback: SERVICES_APPROVED, at: cp.at })) !== undefined;
+        el.classList.remove('busy');
+        if (!ok) return;
+        T.follow = true;
+        toast('Approved: the checks run again with the services', 'ok');
+        views.task.refresh();
+      },
       why: () => {
         S.ui.whyOpen = !S.ui.whyOpen;
         if (!T.d) return;
@@ -809,6 +825,7 @@ interface Views {
       body = `<div class="doc-frame"><div class="markdown">${(ctx.text || '').split('\n\n---\n\n').map((part) => md(stripJsonBlock(part))).join('<hr>')}</div></div>`;
     } else {
       body = ctx.text ? `<pre class="log ${cp.id === 'gate-failure' || cp.id === 'hook-failure' ? 'error' : ''}">${esc(ctx.text)}</pre>` : '';
+      if (cp.id === 'gate-failure' && ctx.services && ctx.services.length) body = servicesWaitHtml(ctx.services, 'approve-services') + body;
       // An agent that failed because Claude Code is signed out needs a sign-in, not a retry.
       if (cp.id === 'agent-failure' && /Failed to authenticate|OAuth (session|token) (has )?expired|Invalid API key|Please run \/login|not logged in|authentication_error/i.test(ctx.text || '')) {
         body += `<div class="banner error">${icon('user')}<div class="grow"><b>Claude Code is signed out for this account.</b> Sign in again (or switch the account), then retry the step.</div><div class="banner-actions"><button class="btn sm primary" data-action="claude-login">Sign in to Claude</button><button class="btn sm" data-action="open-account-menu">Switch account</button></div></div>`;

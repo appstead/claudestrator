@@ -140,6 +140,8 @@ const COMMENT_MAX_TURNS = 10;
 const PERMISSION_TIMEOUT_MS = (HOOK_TIMEOUT_S - 30) * 1000;
 /** An agent that shows no sign of work this long is stopped. Longer than any one tool call (Bash allows 10 minutes). */
 const STALL_MS = 20 * 60000;
+/** How much of what the agents changed in a service's files its approval shows. */
+const SERVICE_DIFF_CHARS = 8000;
 /** How often a turn that failed on the API side (overloaded, a dropped connection) is tried again, and the first pause. */
 const TRANSIENT_RETRIES = 2;
 const RETRY_DELAY_MS = 20000;
@@ -2824,7 +2826,10 @@ class Engine extends EventEmitter {
       const hash = approvalHash(repo.name, service, inputs);
       const changedInputs = service.inputs.filter((f) => changed.has(f.replace(/\\/g, '/').replace(/^(\.\/)+/, '')));
       const reason = approvalNeeded({ service, changedInputs, approved: await this.serviceApprovals.has(hash) });
-      if (reason) waits.push({ repo: repo.name, name: service.name, run: service.run, ...(service.stop && { stop: service.stop }), inputs: changedInputs, reason, hash });
+      if (!reason) continue;
+      const git = new GitRepo(dir);
+      const diff = changedInputs.length ? (await git.git('diff', '--no-color', await git.baseRef(repo.baseBranch), '--', ...changedInputs).catch(() => null))?.stdout ?? '' : '';
+      waits.push({ repo: repo.name, name: service.name, run: service.run, ...(service.stop && { stop: service.stop }), inputs: changedInputs, ...(diff && { diff: diff.length > SERVICE_DIFF_CHARS ? `${diff.slice(0, SERVICE_DIFF_CHARS)}\n[… cut]` : diff }), reason, hash });
     }
     if (waits.length) {
       this.serviceWaits.set(taskId, waits);

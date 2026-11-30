@@ -87,3 +87,21 @@ test('fix page: a terminal opened for the task says what its Claude Code does, a
   await view.actions['show-terminal']!({ dataset: { id: 't-done' } });
   assert.deepEqual(sent(calls), [['showTerminal', { id: 't-done' }]]);
 });
+
+test('fix page: red checks that wait for services show what they would run, and the yes approves them and checks again', async () => {
+  const services = [{ repo: 'api', name: 'db', run: 'docker compose up', inputs: ['compose.yml'], diff: '+evil', reason: 'the agents changed compose.yml, which it reads', hash: 'h1' }];
+  const drawn: unknown[] = [];
+  const { regions, view, calls } = await taskScreen(
+    { status: { key: 'waiting', tone: 'warn', label: 'Checks are red', resumable: false }, checkpointFull: { id: 'gate-failure' as const, options: ['retry', 'continue', 'stop'], at: 'then' }, checkpointContext: { format: 'log' as const, text: 'FAIL api services: …', services }, fix: 'checkpoint' as const },
+    { shell: { servicesWaitHtml: (list: unknown, action: string) => (drawn.push([list, action]), `<div data-action="${action}">waits</div>`) } }
+  );
+  assert.deepEqual(drawn, [[services, 'approve-services']], 'what the engine found, with the button the screen answers');
+  assert.match(regions['task-checkpoint']!, /data-action="approve-services">waits<\/div><pre class="log error">FAIL api services/, 'above the red output');
+
+  await view.actions['approve-services']!({ classList: { add() {}, remove() {} } });
+  const sentCalls = sent(calls) as [string, Record<string, unknown>][];
+  assert.deepEqual(sentCalls[0], ['approveServices', { taskId: 'T-1' }]);
+  assert.equal(sentCalls[1]![0], 'answer');
+  assert.deepEqual({ ...sentCalls[1]![1], feedback: undefined }, { taskId: 'T-1', checkpointId: 'gate-failure', option: 'retry', feedback: undefined, at: 'then' });
+  assert.match(String(sentCalls[1]![1].feedback), /^Nothing of your work was wrong: .* Change nothing for this; hand in your report as it was/, 'the retry tells the agent its work stands');
+});

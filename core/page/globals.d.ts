@@ -41,6 +41,7 @@ type AddedRepo = import('../src/wire').AddedRepo;
 type ConfigData = import('../src/wire').ConfigData;
 type LibraryView = import('../src/wire').LibraryView;
 type Snapshot = import('../src/wire').ConfigSnapshot;
+type PendingService = import('../src/wire').PendingService;
 type DiffLine = import('../src/lines').DiffLine;
 type AgentView = import('../src/wire').AgentView;
 type Effective = import('../src/wire').Effective;
@@ -322,6 +323,8 @@ interface CSApi {
   sourceChip(src: TaskSource | null | undefined): string;
   outlineHtml(items: Chip[] | null | undefined, colors?: Record<string, string | undefined>): string;
   permissionCard(p: PermissionRequest): string;
+  /** Services that wait for your yes to run outside the sandbox, with the button (`action`) that lets them. */
+  servicesWaitHtml(list: PendingService[], action: string, repo?: string): string;
   loadOverview(): Promise<Overview>;
   autosize(ta: HTMLElement | null): void;
   shake(el: HTMLElement | null): void;
