@@ -47,7 +47,7 @@ test('gates: stdout and stderr both kept, non-ASCII intact, and a stopped run sk
   assert.deepEqual(out.output.trim().split('\n').sort(), ['два', 'один', 'три']);
 
   setChildEnv({ ...process.env });
-  const repo: RepoConfig = { name: 'api', path: dir, baseBranch: 'main', gates: [{ name: 'slow', cmd: 'sleep 30' }, { name: 'lint', cmd: 'true' }] };
+  const repo: RepoConfig = { name: 'api', path: dir, baseBranch: 'main', gates: [{ name: 'slow', cmd: 'sleep 30' }, { name: 'lint', cmd: 'true' }], services: [] };
   const abort = new AbortController();
   const started = Date.now();
   // Stopped once the slow gate runs, however long the git calls before it take on a busy machine.

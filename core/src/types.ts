@@ -227,12 +227,31 @@ export interface Gate {
   timeout?: number;
 }
 
+/** A process a repo's checks need beside them: started outside the sandbox before them, stopped once no task needs it. */
+export interface ServiceConfig {
+  name: string;
+  run: string;
+  /** Ready once this port on 127.0.0.1 takes a connection, or a line of its output matches. */
+  ready: { port: number } | { log: string };
+  /** Seconds it gets to be ready. */
+  timeout: number;
+  /** What stops it, before its process group is ended (`docker compose down`). */
+  stop?: string;
+  /** Variables the repo's checks get while it runs (its URL): never the agents. */
+  env: Record<string, string>;
+  /** The repo's files it reads (a compose file), from the repo's root. */
+  inputs: string[];
+  /** Whose config names it: yours, or the project's, which a commit can change. */
+  from: 'user' | 'project';
+}
+
 export interface RepoConfig {
   name: string;
   role?: string;
   path: string;
   baseBranch: string;
   gates: Gate[];
+  services: ServiceConfig[];
   /** Where its PRs go when origin's host does not say (a self-managed GitLab on `git.acme.com`). */
   forge?: ForgeOverride;
 }

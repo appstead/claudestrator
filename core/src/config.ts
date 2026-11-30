@@ -13,7 +13,7 @@ import { listSnapshots, readSnapshot, snapshotBefore } from './snapshots';
 import type { ConfigSnapshot } from './wire';
 import { ENV_FILE, SECRET_PATHS, GITHUB_TOKENS } from './settings';
 import { signature, writeAtomic } from './files';
-import type { Agent, Config, CustomScenario, Diagnostic, Effort, ForgeOverride, Gate, GitMode, GroupType, Output, Policy, RepoConfig, Runs, ScenarioStep, TaskGroup, TaskInstruction } from './types';
+import type { Agent, Config, CustomScenario, Diagnostic, Effort, ForgeOverride, Gate, GitMode, GroupType, Output, Policy, RepoConfig, Runs, ScenarioStep, ServiceConfig, TaskGroup, TaskInstruction } from './types';
 import { flattenSteps, nestSteps } from './steps';
 import { checksOf, conditionOutput, describeCondition, sameBranch } from './conditions';
 import type { AgentStepLayer, FlatStep, ScenarioStepLayer } from './steps';
@@ -59,11 +59,22 @@ interface IntakeLayer {
 type GroupLayer = Omit<TaskGroup, 'id'>;
 type InstructionLayer = Omit<TaskInstruction, 'id'>;
 
+interface ServiceLayer {
+  run: string;
+  ready: { port?: number; log?: string };
+  timeout?: number;
+  stop?: string;
+  env?: Record<string, string>;
+  inputs?: string[];
+}
+
 interface RepoLayer {
   role?: string;
   path?: string;
   baseBranch?: string;
   gates?: Gate[];
+  /** Each one whole from the last layer that names it. */
+  services?: Record<string, ServiceLayer>;
   /** `github` or `gitlab`, when origin's host does not say which. */
   forge?: ForgeOverride;
 }
@@ -130,6 +141,8 @@ interface Merged {
   agents: Map<string, Draft>;
   limits: NonNullable<ConfigLayer['limits']>;
   repos: Map<string, RepoLayer>;
+  /** The layer each repo's service came from, by `repo/service`. */
+  serviceFrom: Record<string, string>;
   jira: NonNullable<ConfigLayer['jira']>;
   policy: Partial<Policy>;
   scenarios: Record<string, ScenarioEntry>;
@@ -622,7 +635,7 @@ function toOp(layer: Layer, input: InstructionsInput | undefined): InstructionOp
 }
 
 function mergeLayers(layers: Layer[]): Merged {
-  const merged: Merged = { agents: new Map(), limits: {}, repos: new Map(), jira: {}, policy: {}, scenarios: {}, groups: {}, instructions: {}, repoSets: {}, origins: {}, intake: {} };
+  const merged: Merged = { agents: new Map(), limits: {}, repos: new Map(), serviceFrom: {}, jira: {}, policy: {}, scenarios: {}, groups: {}, instructions: {}, repoSets: {}, origins: {}, intake: {} };
   for (const layer of layers) {
     const c = layer.config;
     for (const [name, agent] of Object.entries(c.agents ?? {})) {
@@ -634,7 +647,13 @@ function mergeLayers(layers: Layer[]): Merged {
       const folders = writable && writable.map((dir) => (/^~(?=$|[\\/])/.test(dir) ? dir : path.resolve(layer.baseDir, dir)));
       merged.agents.set(name, { ...prev, ...defined(fields), ...(folders && { writable: folders }), ops: op ? [...prev.ops, op] : prev.ops, layers: [...prev.layers, layer.name] });
     }
-    for (const [name, repo] of Object.entries(c.repos ?? {})) merged.repos.set(name, { ...merged.repos.get(name), ...defined(repo) });
+    for (const [name, repo] of Object.entries(c.repos ?? {})) {
+      const prev = merged.repos.get(name);
+      // A service is replaced whole by a later layer that names it; the others stay.
+      const services = repo.services ? { ...prev?.services, ...repo.services } : prev?.services;
+      for (const svc of Object.keys(repo.services ?? {})) merged.serviceFrom[`${name}/${svc}`] = layer.name;
+      merged.repos.set(name, { ...prev, ...defined(repo), ...(services && { services }) });
+    }
     if (c.pipeline) merged.pipeline = { names: [...c.pipeline], source: layer.name };
     // A later layer replaces a whole scenario: its list, `false` (removed) or a custom scenario.
     for (const [name, value] of Object.entries(c.scenarios ?? {})) merged.scenarios[name] = { value: clone(value), source: layer.name, dir: layer.baseDir };
@@ -764,8 +783,19 @@ function resolveConfig(layers: Layer[], opts: { flags?: Flags | undefined; readF
   const baseBranch = merged.baseBranch ?? 'main';
   const repos: Record<string, RepoConfig> = {};
   for (const [name, repo] of merged.repos) {
-    repos[name] = { name, ...(repo.role && { role: repo.role }), path: repo.path ?? name, baseBranch: repo.baseBranch ?? baseBranch, gates: repo.gates ?? [], ...(repo.forge && { forge: repo.forge }) };
+    const services = Object.entries(repo.services ?? {}).map(([svc, s]): ServiceConfig => ({
+      name: svc,
+      run: s.run,
+      ready: s.ready.port !== undefined ? { port: s.ready.port } : { log: s.ready.log ?? '' },
+      timeout: s.timeout ?? DEFAULT_SERVICE_TIMEOUT_S,
+      ...(s.stop && { stop: s.stop }),
+      env: s.env ?? {},
+      inputs: s.inputs ?? [],
+      from: merged.serviceFrom[`${name}/${svc}`] === 'user' ? 'user' : 'project',
+    }));
+    repos[name] = { name, ...(repo.role && { role: repo.role }), path: repo.path ?? name, baseBranch: repo.baseBranch ?? baseBranch, gates: repo.gates ?? [], services, ...(repo.forge && { forge: repo.forge }) };
   }
+  diags.push(...serviceWarnings({ repos: Object.values(repos), localPorts: merged.policy.localPorts ?? false, platform: process.platform }));
 
   // A group ticks only instructions that exist; one it names that is gone is left out, not an error.
   const groups: Record<string, TaskGroup> = {};
@@ -1126,6 +1156,19 @@ function tooWide(writable: string[], home: string): string[] {
     const abs = path.resolve(w.replace(/^~(?=$|[\\/])/, homeDir));
     return abs === path.parse(abs).root || within(homeDir, abs);
   });
+}
+
+/** How long a service gets to be ready when its config does not say: a database image pulled for the first time is slow. */
+const DEFAULT_SERVICE_TIMEOUT_S = 120;
+
+/**
+ * What a repo's services need beside them: on macOS the sandbox the checks run in reaches no local port without
+ * policy.localPorts, so a check would not reach its database.
+ */
+function serviceWarnings({ repos, localPorts, platform }: { repos: readonly RepoConfig[]; localPorts: boolean; platform: string }): Diagnostic[] {
+  const named = repos.flatMap((r) => r.services.map((s) => `${r.name}.${s.name}`));
+  if (!named.length || localPorts || platform !== 'darwin') return [];
+  return [{ level: 'warning', code: 'service_needs_local_ports', message: `services ${named.join(', ')} listen on 127.0.0.1, which the checks reach only with policy.localPorts (Settings → Safety: let commands open local ports)` }];
 }
 
 /** Reads the layers, then every instruction and context file they name, then resolves them (`resolveConfig`). */
@@ -1661,8 +1704,11 @@ async function setProjectValue(workspace: string, keyPath: string[], value: unkn
 async function setRepo(workspace: string, name: string, layer: RepoLayer | undefined, oldName?: string): Promise<string> {
   return editProjectConfig(workspace, (doc) => {
     const forge = doc.getIn(['repos', oldName || name, 'forge']);
+    // What the Repos page does not edit stays as the file has it: the forge, and the services.
+    const servicesNode = doc.getIn(['repos', oldName || name, 'services'], true);
+    const services = YAML.isNode(servicesNode) ? (servicesNode.toJSON() as RepoLayer['services']) : undefined;
     if (oldName && oldName !== name) renameIn(doc, ['repos'], oldName, name);
-    const kept = layer && !layer.forge && (forge === 'github' || forge === 'gitlab') ? { ...layer, forge } : layer;
+    const kept = layer && { ...layer, ...(!layer.forge && (forge === 'github' || forge === 'gitlab') && { forge }), ...(!layer.services && services && { services }) };
     writeIn(doc, ['repos', name], kept);
   });
 }
@@ -1978,6 +2024,7 @@ export {
   resolveConfig,
   loadConfig,
   configPaths,
+  serviceWarnings,
   readProjectLayer,
   updateAgentConfig,
   resetAgentConfig,
