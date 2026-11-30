@@ -69,7 +69,8 @@ test('machines: over ssh, another machine’s engine is started, its task listed
   Object.assign(process.env, GIT_ENV, { HOME: home, PATH: `${bin}${path.delimiter}${process.env.PATH}`, FAKE_STATE: state, FAKE_LOG: path.join(state, 'calls.ndjson'), FAKE_REPOS: 'api' });
   delete process.env.CLAUDESTRATOR_AGENT;
 
-  const machines = new Machines({ ssh: sshProcess(), clock: realClock, socketDir: path.join(tmp('cs-mach-sock-'), 'm'), onChange: () => {} });
+  // Sockets want a short path (104 bytes on macOS), whatever TMPDIR the run has (a release's is long).
+  const machines = new Machines({ ssh: sshProcess(), clock: realClock, socketDir: path.join(fs.mkdtempSync('/tmp/cs-m-'), 'm'), onChange: () => {} });
   const view = (name: string): MachineView | undefined => machines.list().find((m) => m.name === name);
   try {
     machines.set([
