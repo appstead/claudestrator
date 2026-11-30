@@ -36,6 +36,8 @@ const composerShape = {
   'base?': T.str(),
 };
 const composer = obj(composerShape);
+/** A config snapshot: whose config, and its file's name as snapshots.ts makes it. */
+const snapshot = obj({ scope: T.oneOf(['project', 'user']), name: T.re(/^config-\d{8}T\d{9}Z\.yaml$/, 'a snapshot name, e.g. config-20261130T100000000Z.yaml') });
 /** At most a week; null: as long as the task runs. */
 const awake = obj({ minutes: nullable(T.int(1, 7 * 24 * 60)) });
 
@@ -133,6 +135,9 @@ const PARAMS: { [M in keyof Rpc]: Check } = {
   deleteInstruction: byId,
   backupConfig: none,
   restoreConfigBackup: none,
+  configSnapshots: none,
+  configSnapshotDiff: snapshot,
+  restoreConfigSnapshot: snapshot,
   addLibrary: none,
   removeLibrary: obj({ file: T.str(1), scope: T.oneOf(['user', 'project']) }),
   moveToLibrary: obj({ library: T.str(1), 'agents?': T.arr(T.str(1)), 'scenarios?': T.arr(T.str(1)) }),

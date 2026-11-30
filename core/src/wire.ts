@@ -37,6 +37,7 @@ import type { FlowItem } from './flow';
 import type { TermSession } from './terminals';
 import type { Reason } from './explain';
 import type { SoundKind, SoundLevel } from './sounds';
+import type { DiffLine } from './lines';
 
 // ---------- where the dashboard is ----------
 
@@ -989,6 +990,12 @@ export interface NewAgentParams {
   standalone?: boolean | undefined;
 }
 
+/** An earlier version of a config.yaml (snapshots.ts): its file's name, its id, and when it was taken. */
+export interface ConfigSnapshot {
+  name: string;
+  at: string;
+}
+
 /** Every request the page can make: its parameters and what comes back. */
 export interface Rpc {
   boot: { params: void; result: Boot };
@@ -1106,6 +1113,12 @@ export interface Rpc {
   deleteInstruction: { params: { id: string }; result: { deleted: boolean } };
   backupConfig: { params: void; result: { saved: boolean; file?: string; agents?: number; scenarios?: number; pipeline?: boolean } };
   restoreConfigBackup: { params: void; result: BackupRestoreResult };
+  /** Earlier versions of this project's config.yaml and of yours, newest first. */
+  configSnapshots: { params: void; result: { project: ConfigSnapshot[]; user: ConfigSnapshot[] } };
+  /** What restoring a snapshot would change in the config as it is now. */
+  configSnapshotDiff: { params: { scope: 'project' | 'user'; name: string }; result: DiffLine[] };
+  /** Puts a snapshot back, once you confirm; the config as it is now is kept as a snapshot first. */
+  restoreConfigSnapshot: { params: { scope: 'project' | 'user'; name: string }; result: { restored: boolean } };
   addLibrary: { params: void; result: { added: string | null } };
   removeLibrary: { params: { file: string; scope: 'user' | 'project' }; result: { removed: boolean } };
   moveToLibrary: { params: { library: string; agents?: string[]; scenarios?: string[] }; result: { moved: boolean; agents: string[]; scenarios: string[] } };

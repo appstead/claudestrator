@@ -6,7 +6,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as YAML from 'yaml';
-import { CONFIG_DIR, LIBRARY_FILE, PROMPTS_DIR, editProjectConfig, editYamlFile, libraryFile, libraryLabel, projectConfigFile, projectInstructionsProblem, readProjectLayer, userConfigFile, withConfigRollback, withStepTexts, writeIn } from './config';
+import { CONFIG_DIR, LIBRARY_FILE, PROMPTS_DIR, editProjectConfig, editYamlFile, libraryFile, libraryLabel, projectConfigFile, projectInstructionsProblem, projectSnapshotsDir, readProjectLayer, userConfigFile, userSnapshotsDir, withConfigRollback, withStepTexts, writeIn } from './config';
 import { exists, writeAtomic } from './files';
 import { agentOf, flattenSteps } from './steps';
 import { validateConfigLayer, validateLibraryLayer } from './protocol';
@@ -24,6 +24,11 @@ const homeOf = (home: string | undefined): string => home ?? os.homedir();
 
 function configOf(scope: Scope, { workspace, home }: Where): string {
   return scope === 'user' ? userConfigFile(homeOf(home)) : projectConfigFile(workspace);
+}
+
+/** Where that config's earlier versions are kept. */
+function snapshotsOf(scope: Scope, { workspace, home }: Where): string {
+  return scope === 'user' ? userSnapshotsDir(homeOf(home)) : projectSnapshotsDir(workspace);
 }
 
 /** A YAML file's data; {} when it is not there. Throws when it does not parse. */
@@ -110,7 +115,7 @@ async function addLibrary({ dir, scope, create = false, ...where }: Where & { di
       await writeAtomic(file, LIBRARY_TEMPLATE);
     }
     const entries = await entriesOf(config);
-    await editYamlFile(config, (doc) => writeIn(doc, ['libraries'], [...entries, entry]), { validate: validateConfigLayer, what: config });
+    await editYamlFile(config, (doc) => writeIn(doc, ['libraries'], [...entries, entry]), { validate: validateConfigLayer, what: config, snapshots: snapshotsOf(scope, where) });
   });
   return (await listLibraries(where)).find((l) => l.file === file)!;
 }
@@ -121,7 +126,7 @@ async function removeLibrary({ file, scope, ...where }: Where & { file: string; 
   const rest = (await entriesOf(config)).filter((e) => libraryFile(e, path.dirname(config), homeOf(where.home)) !== file);
   await withConfigRollback(where, async (remember) => {
     await remember(config);
-    await editYamlFile(config, (doc) => writeIn(doc, ['libraries'], rest.length ? rest : undefined), { validate: validateConfigLayer, what: config });
+    await editYamlFile(config, (doc) => writeIn(doc, ['libraries'], rest.length ? rest : undefined), { validate: validateConfigLayer, what: config, snapshots: snapshotsOf(scope, where) });
   });
 }
 

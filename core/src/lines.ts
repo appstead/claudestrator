@@ -1,4 +1,5 @@
-// Lines two texts have in common: config.ts keeps a file's own formatting with them.
+// Lines two texts have in common, and what changed between them: config.ts keeps a file's own formatting with it, a
+// config snapshot shows its changes with it.
 
 /** The most pairs of lines `commonLines` compares (a table of this many cells): files of a few thousand lines. */
 const MAX_LINE_PAIRS = 1_000_000;
@@ -29,4 +30,47 @@ function commonLines(a: readonly string[], b: readonly string[]): [number, numbe
   return pairs;
 }
 
-export { commonLines };
+/** A line of a diff: removed, added, the same (around a change), or a run of unchanged lines left out. */
+interface DiffLine {
+  kind: 'del' | 'add' | 'same' | 'gap';
+  text: string;
+}
+
+/**
+ * What changed from `before` to `after`, line by line, with `context` unchanged lines around each change and the rest
+ * left out. Files too long to compare come back as all of one removed and all of the other added.
+ */
+function lineDiff(before: string, after: string, context = 3): DiffLine[] {
+  const a = before.split(/\r?\n/);
+  const b = after.split(/\r?\n/);
+  const pairs = commonLines(a, b) ?? [];
+  const all: DiffLine[] = [];
+  let i = 0;
+  let j = 0;
+  for (const [pi, pj] of [...pairs, [a.length, b.length] as [number, number]]) {
+    while (i < pi) all.push({ kind: 'del', text: a[i++]! });
+    while (j < pj) all.push({ kind: 'add', text: b[j++]! });
+    if (pi < a.length) all.push({ kind: 'same', text: a[pi]! });
+    i = pi + 1;
+    j = pj + 1;
+  }
+  const near = all.map(() => false);
+  all.forEach((l, k) => {
+    if (l.kind === 'same') return;
+    for (let d = Math.max(0, k - context); d <= Math.min(all.length - 1, k + context); d++) near[d] = true;
+  });
+  const out: DiffLine[] = [];
+  let left = 0;
+  all.forEach((l, k) => {
+    if (near[k]) {
+      if (left) out.push({ kind: 'gap', text: `${left} unchanged line${left === 1 ? '' : 's'}` });
+      left = 0;
+      out.push(l);
+    } else left++;
+  });
+  if (left && out.length) out.push({ kind: 'gap', text: `${left} unchanged line${left === 1 ? '' : 's'}` });
+  return out;
+}
+
+export type { DiffLine };
+export { commonLines, lineDiff };

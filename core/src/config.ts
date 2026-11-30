@@ -8,7 +8,9 @@ import { AsyncLocalStorage } from 'async_hooks';
 import { isDeepStrictEqual } from 'util';
 import { validateConfigLayer, validateAgentPatch, validateLibraryLayer, INTAKE, SCENARIO_OUTPUT, JIRA_KEY, BRANCH_PATTERN } from './protocol';
 import { ORCH_DIR } from './store';
-import { commonLines } from './lines';
+import { commonLines, lineDiff, type DiffLine } from './lines';
+import { listSnapshots, readSnapshot, snapshotBefore } from './snapshots';
+import type { ConfigSnapshot } from './wire';
 import { ENV_FILE, SECRET_PATHS, GITHUB_TOKENS } from './settings';
 import { signature, writeAtomic } from './files';
 import type { Agent, Config, CustomScenario, Diagnostic, Effort, ForgeOverride, Gate, GitMode, GroupType, Output, Policy, RepoConfig, Runs, ScenarioStep, TaskGroup, TaskInstruction } from './types';
@@ -1235,7 +1237,7 @@ function loosened(layers: Layer[]): Diagnostic[] {
 function configPaths(workspace: string, config: Pick<Config, 'sources'>): string[] {
   const orch = (p: string): string => path.join(workspace, ORCH_DIR, p);
   // All of .orch but the worktrees, where agents work: what Claudestrator itself writes there (the checks' logs too).
-  return [...new Set([path.join(workspace, CONFIG_DIR), orch('tasks'), orch('current'), orch('gates'), orch('.gitignore'), ...config.sources.map((f) => path.resolve(f))])];
+  return [...new Set([path.join(workspace, CONFIG_DIR), orch('tasks'), orch('current'), orch('gates'), orch('config-snapshots'), orch('.gitignore'), ...config.sources.map((f) => path.resolve(f))])];
 }
 
 // ---------- editing the project layer ----------
@@ -1292,14 +1294,20 @@ async function readProjectLayer(workspace: string): Promise<ConfigLayer> {
  * that no longer validates. Returns the file path.
  */
 function editProjectConfig(workspace: string, mutate: (doc: YAML.Document) => unknown): Promise<string> {
-  return editYamlFile(projectConfigFile(workspace), mutate, { validate: validateConfigLayer, what: `${CONFIG_DIR}/${CONFIG_FILE}` });
+  return editYamlFile(projectConfigFile(workspace), mutate, { validate: validateConfigLayer, what: `${CONFIG_DIR}/${CONFIG_FILE}`, snapshots: projectSnapshotsDir(workspace) });
 }
+
+/** Where earlier versions of the project's config.yaml are kept: with the task state, never in a commit. */
+const projectSnapshotsDir = (workspace: string): string => path.join(workspace, ORCH_DIR, 'config-snapshots');
+/** And of your own config.yaml, next to it. */
+const userSnapshotsDir = (home: string = os.homedir()): string => path.join(home, CONFIG_DIR, 'config-snapshots');
 
 /**
  * Edits a YAML file in place, keeping comments and formatting, and refuses a result `validate` finds problems in.
- * The project config, the user config and library files are all edited this way. Returns the file.
+ * The project config, the user config and library files are all edited this way. Returns the file. With `snapshots`,
+ * the file as it was is kept there first (snapshots.ts); a snapshot that cannot be written does not stop the edit.
  */
-function editYamlFile(file: string, mutate: (doc: YAML.Document) => unknown, { validate, what }: { validate: (raw: unknown) => string[]; what: string }): Promise<string> {
+function editYamlFile(file: string, mutate: (doc: YAML.Document) => unknown, { validate, what, snapshots }: { validate: (raw: unknown) => string[]; what: string; snapshots?: string | undefined }): Promise<string> {
   return serialized(async () => {
     const wrote = changeWrites.getStore();
     if (wrote && !wrote.has(path.resolve(file))) wrote.set(path.resolve(file), undefined);
@@ -1317,7 +1325,49 @@ function editYamlFile(file: string, mutate: (doc: YAML.Document) => unknown, { v
     if (out === text) return file;
     // Edits of this window take turns (serialized); another window or the CLI may have written it meanwhile.
     if ((await signature(file)) !== read) throw new Error(`${file} changed while it was being edited (in another window?); nothing was written, try again`);
+    if (snapshots) await snapshotBefore({ file, dir: snapshots, now: new Date() }).catch(() => null);
     await writeMaking(file, out);
+    return file;
+  });
+}
+
+interface SnapshotOf {
+  workspace: string;
+  home?: string | undefined;
+  scope: 'project' | 'user';
+}
+
+/** A config.yaml and the folder of its snapshots. */
+const snapshotPlace = ({ workspace, home, scope }: SnapshotOf): { file: string; dir: string } =>
+  scope === 'project' ? { file: projectConfigFile(workspace), dir: projectSnapshotsDir(workspace) } : { file: userConfigFile(home), dir: userSnapshotsDir(home) };
+
+/** The earlier versions of the project's config and of yours, newest first. */
+async function configSnapshots({ workspace, home }: Omit<SnapshotOf, 'scope'>): Promise<{ project: ConfigSnapshot[]; user: ConfigSnapshot[] }> {
+  const [project, user] = await Promise.all([listSnapshots(projectSnapshotsDir(workspace)), listSnapshots(userSnapshotsDir(home))]);
+  return { project, user };
+}
+
+/** What restoring a snapshot would change in the config as it is now: its lines out, the snapshot's in. */
+async function configSnapshotDiff({ name, ...of }: SnapshotOf & { name: string }): Promise<DiffLine[]> {
+  const { file, dir } = snapshotPlace(of);
+  return lineDiff((await readIfThere(file)) ?? '', await readSnapshot(dir, name));
+}
+
+/**
+ * Puts an earlier version of a config.yaml back, whole, once it validates: the config as it is now is kept as a
+ * snapshot first, so the restore can be undone the same way.
+ */
+function restoreConfigSnapshot({ name, ...of }: SnapshotOf & { name: string }): Promise<string> {
+  const { file, dir } = snapshotPlace(of);
+  return serialized(async () => {
+    const text = await readSnapshot(dir, name);
+    const doc = YAML.parseDocument(text);
+    if (doc.errors.length) throw new Error(`${name}: ${doc.errors[0]!.message}`);
+    const issues = validateConfigLayer(doc.toJS() ?? {});
+    if (issues.length) throw new Error(`${name} is not a valid config any more: ${issues.join('; ')}`);
+    if ((await readIfThere(file)) === text) return file;
+    await snapshotBefore({ file, dir, now: new Date(), everyMs: 0 });
+    await writeMaking(file, text);
     return file;
   });
 }
@@ -1916,7 +1966,12 @@ export {
   builtinScenarioIds,
   builtinScenarioInfo,
   projectConfigFile,
+  projectSnapshotsDir,
+  configSnapshotDiff,
+  configSnapshots,
+  restoreConfigSnapshot,
   userConfigFile,
+  userSnapshotsDir,
   loadLayerFile,
   loadLayers,
   mergeLayers,

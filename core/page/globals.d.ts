@@ -40,6 +40,8 @@ type SuggestedGate = import('../src/wire').SuggestedGate;
 type AddedRepo = import('../src/wire').AddedRepo;
 type ConfigData = import('../src/wire').ConfigData;
 type LibraryView = import('../src/wire').LibraryView;
+type Snapshot = import('../src/wire').ConfigSnapshot;
+type DiffLine = import('../src/lines').DiffLine;
 type AgentView = import('../src/wire').AgentView;
 type Effective = import('../src/wire').Effective;
 type ReposData = import('../src/wire').ReposData;
@@ -135,6 +137,8 @@ interface UiState {
   scEdit?: string | null;
   /** A new scenario not saved yet: it reaches config.yaml with its first agent. */
   scDraft?: { label: string; description: string } | null;
+  /** The Scenarios page lists the earlier versions of config.yaml. */
+  scVersions?: boolean;
   extraEdit?: ExtraEdit | null;
   showAllDone?: boolean;
   /** The Tasks page lists the finished tasks too (they are always in the rail's tree). */

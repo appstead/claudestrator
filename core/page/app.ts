@@ -39,6 +39,11 @@ interface HomeView extends View {
 interface ScenariosView extends View {
   /** The libraries this project uses, for the page's own section. */
   libs: LibraryView[];
+  /** The earlier versions of config.yaml, while their section is open. */
+  versions: { project: Snapshot[]; user: Snapshot[] } | null;
+  /** What restoring each would change, by `scope/name`, once you asked. */
+  diffs: Record<string, DiffLine[]>;
+  versionsHtml(): string;
   load(): Promise<void>;
   render(): void;
   draftHtml(): string;
@@ -1663,14 +1668,38 @@ interface Views {
 
   views.scenarios = {
     libs: [],
+    versions: null,
+    diffs: {},
     async enter() {
       $('#view')!.innerHTML = '<div class="page scenarios-page" data-region="scenarios-page"></div>';
       await this.load();
     },
     async load() {
-      const [, data] = await Promise.all([loadOverview(), call('config')]);
+      const [, data, versions] = await Promise.all([loadOverview(), call('config'), S.ui.scVersions ? call('configSnapshots') : null]);
       this.libs = data.libraries;
+      this.versions = versions;
+      this.diffs = {};
       this.render();
+    },
+    versionsHtml() {
+      if (!S.ui.scVersions || !this.versions) return '';
+      const v = this.versions;
+      const line = (l: DiffLine) => (l.kind === 'gap' ? `<div class="dl muted">… ${esc(l.text)}</div>` : `<div class="dl ${l.kind === 'same' ? '' : l.kind}">${l.kind === 'del' ? '-' : l.kind === 'add' ? '+' : ' '} ${esc(l.text)}</div>`);
+      const row = (scope: 'project' | 'user', s: Snapshot) => {
+        const diff = this.diffs[`${scope}/${s.name}`];
+        return `<div class="snap-row"><span class="snap-when" title="${esc(s.name)}">${esc(new Date(s.at).toLocaleString())}</span><span class="muted small">${esc(ago(s.at))}</span>
+          <span class="grow"></span>
+          <button class="btn sm ghost" data-action="snap-diff" data-scope="${scope}" data-name="${esc(s.name)}" aria-expanded="${diff ? 'true' : 'false'}">${icon('eye')}Changes</button>
+          <button class="btn sm" data-action="snap-restore" data-scope="${scope}" data-name="${esc(s.name)}">${icon('refresh')}Restore</button></div>
+          ${diff ? (diff.length ? `<div class="diff snap-diff">${diff.map(line).join('')}</div>` : '<p class="muted small">The same as the config is now.</p>') : ''}`;
+      };
+      const part = (scope: 'project' | 'user', label: string, list: Snapshot[]) => (list.length ? `<h4 class="sc-list-head">${label}</h4>${list.map((s) => row(scope, s)).join('')}` : '');
+      const none = !v.project.length && !v.user.length;
+      return `<section class="card sc-versions">
+          <div class="row"><h3 class="grow">${icon('clock')}Earlier versions of config.yaml</h3><button class="icon-btn" data-action="sc-versions" aria-label="Close">${icon('x')}</button></div>
+          <p class="muted small">Kept as the dashboard changes the config: the version before a change, at most one every 15 minutes, the last 48. <b>Changes</b> shows what restoring one would change in the config as it is now; <b>Restore</b> puts the whole file back, keeping the one it replaces as a version too. This project's are in <code>.orch/config-snapshots</code>, yours in <code>~/.claudestrator/config-snapshots</code>.</p>
+          ${none ? '<p class="muted">None yet: the first is kept with the next change made here.</p>' : `${part('project', "This project's", v.project)}${part('user', 'Yours (all your projects)', v.user)}`}
+        </section>`;
     },
     refresh() {
       return this.load();
@@ -1730,12 +1759,13 @@ interface Views {
         `<div class="page-head">
           <div><h1>${icon('wand')}Scenarios</h1>
           <p class="lead">What a task is for, and which agents do it in what order. Pick one in the task composer, or let your words pick it. ⋮ on a scenario shows it as a diagram and edits it.</p></div>
-          <div class="row"><button class="btn ghost" data-action="open-config">${icon('edit')}config.yaml</button><button class="btn" data-action="backup-save" title="Save this project's agents, pipeline and scenarios to a file">${icon('download')}Save backup</button><button class="btn" data-action="backup-restore" title="Bring agents, pipeline and scenarios back from a backup file; ones with the same name are replaced">${icon('upload')}Restore</button><span class="menu-wrap split-btn"><button class="btn primary" data-action="sc-new">${icon('plus')}New scenario</button><button class="btn primary split-caret" data-action="eff-menu" aria-haspopup="menu" aria-label="New scenario as a list or a diagram">▾</button>
+          <div class="row"><button class="btn ghost" data-action="open-config">${icon('edit')}config.yaml</button><button class="btn ghost" data-action="sc-versions" aria-expanded="${S.ui.scVersions ? 'true' : 'false'}" title="config.yaml as it was before the dashboard's last changes: see what changed, put one back">${icon('clock')}Earlier versions</button><button class="btn" data-action="backup-save" title="Save this project's agents, pipeline and scenarios to a file">${icon('download')}Save backup</button><button class="btn" data-action="backup-restore" title="Bring agents, pipeline and scenarios back from a backup file; ones with the same name are replaced">${icon('upload')}Restore</button><span class="menu-wrap split-btn"><button class="btn primary" data-action="sc-new">${icon('plus')}New scenario</button><button class="btn primary split-caret" data-action="eff-menu" aria-haspopup="menu" aria-label="New scenario as a list or a diagram">▾</button>
             <div class="menu sc-new-menu" role="menu">
               <button role="menuitem" data-action="sc-new">${icon('list')}<span class="sc-text"><b>List</b><span class="muted small">Agents in order, as chips. Approvals and the review loop are added from their outputs.</span></span></button>
               <button role="menuitem" data-action="nav-diagram">${icon('branch')}<span class="sc-text"><b>Diagram <span class="chip small">new</span></b><span class="muted small">Steps on a canvas: instructions per step, Parallel, Branch, Loop and You approve.</span></span></button>
             </div></span></div>
         </div>
+        ${this.versionsHtml()}
         ${panel ? `<section class="card sc-detail sc-panel ${S.ui.scDraft ? 'sc-draft' : ''}">${panel}</section>` : ''}
         <div class="sc-tiles">${ids.map(tile).join('')}</div>
         ${removed.length ? `<div class="sc-removed"><h4 class="sc-list-head">Removed</h4>${removed.map((r) => { const label = SCENARIO_INFO[r.id]?.label ?? r.label; return `<button class="btn ghost sm" data-action="sc-restore" data-id="${esc(r.id)}" data-label="${esc(label)}" title="${esc(SCENARIO_INFO[r.id]?.hint ?? r.description ?? '')}">${icon('refresh')}Bring back ${esc(label)}</button>`; }).join('')}</div>` : ''}
@@ -2278,6 +2308,29 @@ interface Views {
       const parts = [r.agents.length ? plural(r.agents.length, 'agent') : '', r.pipeline ? 'the pipeline' : '', r.scenarios.length ? plural(r.scenarios.length, 'scenario') : ''].filter(Boolean);
       const left = r.skipped.length ? `; left out: ${r.skipped.map((x) => x.id).join(', ')}` : '';
       toast(`Restored ${parts.join(', ')}${left}`, r.skipped.length ? 'warn' : 'ok');
+    },
+    'sc-versions': async () => {
+      S.ui.scVersions = !S.ui.scVersions;
+      persist();
+      await views.scenarios.load();
+    },
+    'snap-diff': async (el) => {
+      const v = views.scenarios;
+      const scope = el.dataset.scope === 'user' ? 'user' : 'project';
+      const key = `${scope}/${el.dataset.name}`;
+      if (v.diffs[key]) delete v.diffs[key];
+      else {
+        const diff = await attempt('configSnapshotDiff', { scope, name: el.dataset.name || '' });
+        if (diff === undefined) return;
+        v.diffs[key] = diff;
+      }
+      v.render();
+    },
+    'snap-restore': async (el) => {
+      const r = await attempt('restoreConfigSnapshot', { scope: el.dataset.scope === 'user' ? 'user' : 'project', name: el.dataset.name || '' });
+      if (!r || !r.restored) return;
+      await views.scenarios.load();
+      toast('config.yaml is back as it was; the version it replaced is kept too', 'ok');
     },
     'toggle-group': (el) => {
       const id = el.dataset.id;
