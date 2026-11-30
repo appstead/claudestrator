@@ -9,7 +9,9 @@ import * as path from 'path';
 import { AGENT_ENV } from '../../core/src/settings';
 import { daemonPaths, readInfo } from '../../core/src/daemon/discovery';
 import { DaemonClient } from '../src/daemon-client';
-import { USAGE, parseArgs, publishes, type CliCommand } from './cli-args';
+import { USAGE, parseArgs, type CliCommand } from './cli-args';
+import { publishes } from '../../core/src/protocol';
+import { SKILLS } from '../../core/src/skills';
 import { formatReport, formatScenarios, formatTasks, formatTranscriptLine } from './cli-format';
 import type { EngineHost } from '../../core/src/daemon/discovery';
 import type { TaskReport, WaitUntil } from '../../core/src/bridge';
@@ -113,7 +115,7 @@ async function log(client: DaemonClient, taskId: string, follow: boolean, lines:
   }
 }
 
-async function run(command: Exclude<CliCommand, { cmd: 'help' }>, client: DaemonClient, ws: string, b: Awaited<ReturnType<typeof build>>): Promise<number> {
+async function run(command: Exclude<CliCommand, { cmd: 'help' | 'skill' }>, client: DaemonClient, ws: string, b: Awaited<ReturnType<typeof build>>): Promise<number> {
   const json = 'json' in command && command.json;
   const show = (value: unknown, human: () => string): number => (out(json ? JSON.stringify(value) : human()), 0);
   switch (command.cmd) {
@@ -187,6 +189,10 @@ async function main(argv: readonly string[]): Promise<number> {
   }
   if (p.command.cmd === 'help') {
     out(USAGE);
+    return 0;
+  }
+  if (p.command.cmd === 'skill') {
+    out(SKILLS.find((s) => s.name === 'claudestrator-cli')!.files['SKILL.md']!.trimEnd());
     return 0;
   }
   const json = 'json' in p.command && p.command.json;

@@ -7,7 +7,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-import { parseArgs, publishes } from '../daemon/cli-args';
+import { parseArgs } from '../daemon/cli-args';
 import { formatTranscriptLine } from '../daemon/cli-format';
 import { installLauncher, launcherPath, launcherText, onPath, refreshLauncher } from '../src/cli-install';
 import { alive, daemonPaths, prepareDirs, readInfo } from '../../core/src/daemon/discovery';
@@ -31,6 +31,7 @@ test('cli: the arguments say the command; a mistake in them is why, for exit cod
   assert.deepEqual(ok(['log', 'T-1', '--follow']).command, { cmd: 'log', taskId: 'T-1', follow: true, lines: 40 });
   assert.deepEqual(ok(['daemon', 'stop', '--when-idle']).command, { cmd: 'daemon', action: 'stop', whenIdle: true, json: false });
   assert.deepEqual(ok([]).command, { cmd: 'help' });
+  assert.deepEqual(ok(['--skill']).command, { cmd: 'skill' });
   for (const [argv, error] of [
     [['launch'], 'unknown command launch'],
     [['start'], "start takes the task's text, in quotes"],
@@ -45,15 +46,6 @@ test('cli: the arguments say the command; a mistake in them is why, for exit cod
   ] as const) {
     assert.deepEqual(parseArgs(argv), { ok: false, error }, argv.join(' '));
   }
-});
-
-test('cli: an answer that pushes, opens PRs or posts to Jira is one that publishes', () => {
-  assert.equal(publishes('confirm-push', 'push'), true);
-  assert.equal(publishes('confirm-push', 'push-comment'), true);
-  assert.equal(publishes('confirm-push', 'local'), false);
-  assert.equal(publishes('post-review', 'post'), true);
-  assert.equal(publishes('approve-plan', 'approve-post'), true);
-  assert.equal(publishes('approve-plan', 'approve'), false);
 });
 
 test("cli: a transcript reads as the agent's words, its tool calls, refusals and checks", () => {
@@ -122,6 +114,8 @@ test('cli: a task started and waited for at its plan, answered, followed to its 
     });
   try {
     assert.equal((await cli(['start'])).code, 2, 'a mistake in the arguments');
+    const skill = await cli(['--skill']);
+    assert.match(skill.stdout, /^---\nname: claudestrator-cli\n/, 'its skill, for a session to read');
     const agent = await cli(['tasks'], { CLAUDESTRATOR_AGENT: '1' });
     assert.equal(agent.code, 1);
     assert.match(agent.stderr, /an agent of a Claudestrator task cannot drive Claudestrator/);

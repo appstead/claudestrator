@@ -5,6 +5,7 @@ export const WAIT_UNTIL: readonly WaitUntil[] = ['checkpoint', 'done', 'failed',
 
 export type CliCommand =
   | { cmd: 'help' }
+  | { cmd: 'skill' }
   | { cmd: 'tasks' | 'scenarios'; json: boolean }
   | { cmd: 'start'; text: string; scenario: string | null; repos: string[]; wait: boolean; until: WaitUntil[]; timeoutS: number | null; json: boolean }
   | { cmd: 'status' | 'explain' | 'stop' | 'resume'; taskId: string; json: boolean }
@@ -27,6 +28,7 @@ export const USAGE = `claudestrator: start, follow, answer and stop Claudestrato
   claudestrator stop <task> | resume <task>
   claudestrator log <task> [--follow] [--lines <n>]
   claudestrator daemon status [--json] | daemon stop [--when-idle]
+  claudestrator --skill        what a Claude Code session needs to know to use it (its claudestrator-cli skill)
 
   --workspace <dir>  the folder with .claudestrator/; else the nearest one up from here
   A wait with no --until ends at any of them; with no --timeout it waits as long as it takes.
@@ -35,7 +37,7 @@ export const USAGE = `claudestrator: start, follow, answer and stop Claudestrato
 
 /** Options that take a value. */
 const VALUED = new Set(['--workspace', '--scenario', '--repos', '--until', '--timeout', '--feedback', '--lines']);
-const FLAGS = new Set(['--json', '--wait', '--yes', '--follow', '--when-idle', '--help', '-h']);
+const FLAGS = new Set(['--json', '--wait', '--yes', '--follow', '--when-idle', '--help', '-h', '--skill']);
 
 /** The options each command takes, besides --workspace. */
 const TAKES: Record<string, readonly string[]> = {
@@ -75,6 +77,7 @@ export function parseArgs(argv: readonly string[]): Parsed {
   const one = (o: string): string | null => (opts.get(o) ?? []).slice(-1)[0] ?? null;
   const workspace = one('--workspace');
   if (has('--help') || has('-h')) return { ok: true, command: { cmd: 'help' }, workspace };
+  if (has('--skill')) return { ok: true, command: { cmd: 'skill' }, workspace };
   const [cmd, ...rest] = words;
   if (cmd === undefined) return { ok: true, command: { cmd: 'help' }, workspace };
   const takes = TAKES[cmd];
@@ -152,11 +155,3 @@ export function parseArgs(argv: readonly string[]): Parsed {
   }
 }
 
-/** The answers that send something out: a push and its PRs, a review posted on a PR, a comment on a Jira issue. */
-const PUBLISHING: Readonly<Record<string, readonly string[]>> = {
-  'confirm-push': ['push', 'push-comment'],
-  'post-review': ['post'],
-  'approve-plan': ['approve-post'],
-};
-
-export const publishes = (checkpointId: string, option: string): boolean => (PUBLISHING[checkpointId] ?? []).includes(option);
