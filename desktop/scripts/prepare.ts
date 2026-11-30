@@ -1,6 +1,7 @@
 // Builds what the app bundle copies in besides its own entry points (electrobun.config.ts, `copy`), into .gen/:
 // - .gen/engine/worker.js: the engine's thread, bundled with `vscode` aliased to core/src/vscode-shim.ts, as the
 //   JetBrains sidecar's build does, and next to it the sandbox runtime the engine starts as a process of its own;
+// - .gen/engine/dist/vscode/daemon/cli.js: the `claudestrator` command line;
 // - .gen/page: the dashboard page (core/scripts/build-page.mjs), as every host serves it.
 // Needs `npm ci` in core/ (the page's TypeScript, `yaml`, the sandbox runtime).
 //
@@ -46,6 +47,22 @@ if (!built.success) {
 }
 const [worker] = built.outputs;
 console.log(`engine: ${worker ? `${(worker.size / 1024).toFixed(0)} KB` : '?'} in ${Math.round(performance.now() - started)} ms`);
+
+// The `claudestrator` command line, where the engine's host code finds it (<engine>/dist/vscode/daemon/cli.js): the
+// launcher Install the Command-Line Tool writes runs it with the app's Bun. CommonJS, for its __dirname.
+const cli = await Bun.build({
+  entrypoints: [resolve(here, '../vscode/daemon/cli.ts')],
+  outdir: join(out, 'engine', 'dist', 'vscode', 'daemon'),
+  target: 'bun',
+  format: 'cjs',
+  minify: { whitespace: true, syntax: true, identifiers: false },
+  external: [SANDBOX],
+});
+if (!cli.success) {
+  for (const log of cli.logs) console.error(log);
+  process.exit(1);
+}
+console.log(`command line: ${cli.outputs[0] ? `${(cli.outputs[0].size / 1024).toFixed(0)} KB` : '?'}`);
 
 // The sandbox runtime and what it needs, as installed in the core: no Windows helper (no sandbox there), and none of
 // the sources, browser builds, types and docs that come with the packages (as jetbrains/sidecar/build.mjs ships it).

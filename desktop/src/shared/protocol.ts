@@ -20,7 +20,7 @@ export type ToEngine =
   | { type: 'shutdown' };
 
 /** What the app menu asks of the engine besides showing a screen. */
-export type Command = 'pickRoot' | 'revealRoot' | 'openConfig';
+export type Command = 'pickRoot' | 'revealRoot' | 'openConfig' | 'installCli';
 
 /** Engine worker → main thread. */
 export type FromEngine =

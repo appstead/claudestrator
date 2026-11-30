@@ -46,6 +46,8 @@ export function appMenu({ devTools }: { devTools: boolean }): ApplicationMenuIte
         item('Open config.yaml', { kind: 'command', command: 'openConfig' }),
         item('Add Work Directories…', { kind: 'go', screen: 'repos' }),
         divider,
+        item('Install the Command-Line Tool', { kind: 'command', command: 'installCli' }),
+        divider,
         { role: 'close' },
       ],
     },
@@ -77,7 +79,7 @@ export function clickedAction(event: unknown): MenuAction | null {
     case 'go':
       return data.screen === 'start' || SCREENS.some(([s]) => s === data.screen) ? { kind: 'go', screen: data.screen as Screen } : null;
     case 'command':
-      return data.command === 'pickRoot' || data.command === 'revealRoot' || data.command === 'openConfig' ? { kind: 'command', command: data.command } : null;
+      return data.command === 'pickRoot' || data.command === 'revealRoot' || data.command === 'openConfig' || data.command === 'installCli' ? { kind: 'command', command: data.command } : null;
     case 'newTask':
     case 'reload':
     case 'devTools':

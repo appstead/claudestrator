@@ -222,3 +222,71 @@ describe('other machines', () => {
     }
   });
 });
+
+describe('the command line', () => {
+  test("reaches the app's tasks on its socket, for the app's directory, and follows it to another; the app neither drains nor takes settings", async () => {
+    const { mkdirSync, existsSync, realpathSync } = await import('node:fs');
+    const { serveEngine } = await import('../src/engine/serve');
+    const { Engine } = await import('../../core/src/engine');
+    const { HookServer } = await import('../../core/src/hookserver');
+    const { daemonPaths, readInfo, readToken } = await import('../../core/src/daemon/discovery');
+    const { openConnection } = await import('../../core/src/daemon/client');
+    const home = realpathSync(temp());
+    const dir = (name: string) => {
+      const ws = join(home, name);
+      mkdirSync(join(ws, '.claudestrator'), { recursive: true });
+      writeFileSync(join(ws, '.claudestrator', 'config.yaml'), 'repos: {}\n');
+      return ws;
+    };
+    const first = dir('Claudestrator');
+    const second = dir('Other');
+    const hooks = new HookServer();
+    const engineOf = (workspace: string) => new Engine({ workspace, runner: { start: async () => { throw new Error('no agent here'); } } as never, hooks });
+    const listeners: ((e: unknown) => void)[] = [];
+    const orch = { root: first, engine: engineOf(first), onEngine: (fn: (e: unknown) => void) => listeners.push(fn), ensureReady: async () => {}, engines: () => [orch.engine], pendingPermissions: () => [] };
+    const logged: string[] = [];
+    const socket = serveEngine({ orch: orch as never, version: '0.8.0', home, log: (_l, m) => logged.push(m) });
+    const paths = (ws: string) => daemonPaths({ home, workspace: ws, host: 'desktop', version: '0.8.0' });
+    try {
+      await socket.sync();
+      const info = (await readInfo(paths(first)))!;
+      expect(info.pid).toBe(process.pid);
+      const pushes: unknown[] = [];
+      const conn = await openConnection({ socket: info.socket, token: (await readToken(paths(first)))!, client: 'cli', onPush: (m) => pushes.push(m) });
+      expect(await conn.call('tasks', {})).toEqual([]);
+      await expect(conn.call('drain', {})).rejects.toThrow(/it ends when you quit it/);
+      await expect(conn.call('settings', { settings: {}, secrets: {} })).rejects.toThrow(/settings of its own/);
+      listeners.forEach((fn) => fn({ name: 'checkpoint', data: { taskId: 'T-1', checkpoint: { id: 'approve-plan' }, title: 'x' } }));
+      for (let i = 0; i < 50 && !pushes.length; i++) await Bun.sleep(10);
+      expect(pushes).toEqual([{ type: 'checkpoint', taskId: 'T-1' }]);
+      conn.close();
+
+      // The command line, as its launcher runs it from a folder with no config: the app's directory, its engine.
+      // Run apart, not waited for in a block: this process serves the socket it talks to.
+      const run = async (args: string[], cwd: string, env: Record<string, string> = {}) => {
+        const p = Bun.spawn([process.execPath, join(import.meta.dir, '..', '..', 'vscode', 'daemon', 'cli.ts'), ...args], { cwd, stdout: 'pipe', stderr: 'pipe', env: { ...process.env, HOME: home, CLAUDESTRATOR_CLI_HOST: 'desktop', CLAUDESTRATOR_CLI_VERSION: '0.8.0', CLAUDESTRATOR_AGENT: '', ...env } });
+        const [code, stdout, stderr] = await Promise.all([p.exited, new Response(p.stdout).text(), new Response(p.stderr).text()]);
+        return { code, stdout, stderr };
+      };
+      const status = await run(['daemon', 'status', '--json'], home, { CLAUDESTRATOR_CLI_WORKSPACE: first });
+      expect(status.code).toBe(0);
+      expect(JSON.parse(status.stdout)).toMatchObject({ pid: process.pid, version: '0.8.0', running: [] });
+      const stop = await run(['daemon', 'stop'], first);
+      expect(stop.code).toBe(1);
+      expect(stop.stderr).toMatch(/the engine is Claudestrator, the desktop app .*: quit it there/);
+
+      // Another directory chosen in the app: the socket follows it.
+      orch.root = second;
+      orch.engine = engineOf(second);
+      await socket.sync();
+      expect(await readInfo(paths(first))).toBeNull();
+      expect((await readInfo(paths(second)))!.pid).toBe(process.pid);
+    } finally {
+      await socket.dispose();
+      hooks.dispose();
+    }
+    expect(existsSync(paths(second).info)).toBe(false);
+    expect(logged).toEqual([]);
+    rmSync(home, { recursive: true, force: true });
+  }, 30_000);
+});

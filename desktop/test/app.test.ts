@@ -39,6 +39,7 @@ describe('the menu', () => {
     expect(click({ kind: 'go', screen: 'repos' })).toEqual({ kind: 'go', screen: 'repos' });
     expect(click({ kind: 'go', screen: 'start' })).toEqual({ kind: 'go', screen: 'start' });
     expect(click({ kind: 'command', command: 'pickRoot' })).toEqual({ kind: 'command', command: 'pickRoot' });
+    expect(click({ kind: 'command', command: 'installCli' })).toEqual({ kind: 'command', command: 'installCli' });
     expect(click({ kind: 'newTask' })).toEqual({ kind: 'newTask' });
   });
 

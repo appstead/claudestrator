@@ -16,6 +16,8 @@ import { noticeFor, noticeLevel } from './notices';
 import { defaultsFrom, openSettings } from './settings';
 import { createTerminals, type Terminals } from './terminal';
 import { openMachines } from './machines';
+import { serveEngine, type EngineSocket } from './serve';
+import { installLauncher, refreshLauncher } from '../../../vscode/src/cli-install';
 
 declare const self: Worker;
 
@@ -61,6 +63,8 @@ interface Started {
   orch: Orchestrator;
   context: shim.ExtensionContext;
   terminals: Terminals;
+  /** The app's engine on a socket, for `claudestrator` from a shell. */
+  socket: EngineSocket;
 }
 let started: Started | undefined;
 
@@ -101,7 +105,19 @@ async function start(msg: Extract<ToEngine, { type: 'init' }>): Promise<Started>
   const other = openMachines({ onChange: () => orch.fire(), log: (level, message) => log({ level, message }) });
   orch.machines = other.machines;
   void other.reload();
-  return { orch, context, terminals };
+  // `claudestrator` from a shell reaches this app's tasks; a launcher installed from here follows its directory.
+  const socket = serveEngine({ orch, version: msg.version, log: (level, message) => log({ level, message }) });
+  const follow = (): void =>
+    void socket
+      .sync()
+      .then(async () => {
+        const launcher = orch.cliLauncher();
+        if (launcher) await refreshLauncher(launcher);
+      })
+      .catch((e: Error) => log({ level: 'warn', message: `the command line was not updated: ${e.message}` }));
+  follow();
+  orch.onDidChange(() => orch.root !== socket.root() && follow());
+  return { orch, context, terminals, socket };
 }
 
 /** Appends lines as the engine logs them; a log grown past LOG_MAX starts over. */
@@ -133,6 +149,13 @@ async function command(s: Started, c: Command): Promise<void> {
     case 'openConfig':
       if (s.orch.root) await openConfig(s.orch.root, 'project');
       return;
+    case 'installCli': {
+      const launcher = s.orch.cliLauncher();
+      if (!launcher) return;
+      const { file, onPath } = await installLauncher(launcher);
+      post({ type: 'toast', kind: 'ok', text: `Installed ${file}. ${onPath ? 'Try `claudestrator tasks` in a terminal.' : `Add ${path.dirname(file)} to your PATH in your shell's profile, then try \`claudestrator tasks\`.`}` });
+      return;
+    }
     default: {
       const unhandled: never = c;
       return unhandled;
@@ -156,6 +179,7 @@ async function handle(s: Started, msg: Exclude<ToEngine, { type: 'init' | 'res' 
       await s.orch.stopAll().catch((e: Error) => console.error('[engine] stopping failed', e.message));
       // The ssh links to other machines end with the app; their tasks go on there.
       s.orch.machines?.dispose();
+      await s.socket.dispose();
       flush();
       return send({ type: 'stopped' });
     default: {
