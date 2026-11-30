@@ -35,6 +35,8 @@ interface TaskLine {
   title: string;
   scenario: string;
   status: string;
+  /** Its status's key: `waiting` for a question, `running`, `elsewhere`, `done`, `failed`, `stopped`… */
+  state: string;
   updatedAt: string;
 }
 

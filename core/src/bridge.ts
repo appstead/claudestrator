@@ -89,7 +89,7 @@ function engineOps(engineOf: () => Engine | null): BridgeOps {
       const e = engine();
       const cards = await Promise.all((await e.svc.list()).map((entry) => view.summary(e, entry)));
       return cards
-        .map((c) => ({ taskId: c.taskId, title: c.title, scenario: c.scenarioLabel || c.scenario, status: c.status.label, updatedAt: c.updatedAt }))
+        .map((c) => ({ taskId: c.taskId, title: c.title, scenario: c.scenarioLabel || c.scenario, status: c.status.label, state: c.status.key, updatedAt: c.updatedAt }))
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
     },
     async task(taskId) {

@@ -16,7 +16,7 @@ function fakeOps() {
   const asked: unknown[] = [];
   const ops: BridgeOps = {
     scenarios: async () => [{ id: 'deliver', label: 'Deliver', description: 'Plan → …' }],
-    tasks: async () => [{ taskId: 'T-1', title: 'Cap bets', scenario: 'deliver', status: 'Approve the plan', updatedAt: '2026-11-18T10:00:00Z' }],
+    tasks: async () => [{ taskId: 'T-1', title: 'Cap bets', scenario: 'deliver', status: 'Approve the plan', state: 'waiting', updatedAt: '2026-11-18T10:00:00Z' }],
     task: async (taskId) => {
       if (taskId !== 'T-1') throw new Error(`there is no task ${taskId}`);
       return { taskId, title: 'Cap bets', scenario: 'deliver', status: 'Approve the plan', phase: 'stages', branch: null, prs: {}, costUsd: 0.1, taskDir: '/ws/.orch/tasks/T-1', steps: [], checkpoint: { id: 'approve-plan', options: ['approve', 'change', 'stop'], text: '## Summary' }, error: null, why: ['It waits for your answer: Approve the plan.'] };
@@ -159,7 +159,7 @@ test('terminal: the session is told the repos, agents, scenarios and tasks, and 
   const r = await loadConfig({ workspace: ws, home: path.join(ws, 'home') });
   assert.ok(r.ok);
   const config: Config = r.config;
-  const prompt = terminalPrompt({ workspace: ws, config, configFile: path.join(ws, '.claudestrator', 'config.yaml'), tasks: [{ taskId: 'T-1', title: 'Cap bets', scenario: 'deliver', status: 'Approve the plan', updatedAt: '2026-11-18' }] });
+  const prompt = terminalPrompt({ workspace: ws, config, configFile: path.join(ws, '.claudestrator', 'config.yaml'), tasks: [{ taskId: 'T-1', title: 'Cap bets', scenario: 'deliver', status: 'Approve the plan', state: 'waiting', updatedAt: '2026-11-18' }] });
   assert.ok(prompt.includes(`- api: ${path.join(ws, 'api')} (base branch main; the bets API)`), prompt);
   assert.match(prompt, /- watcher \(audit, haiku[^)]*\): Reads the dashboards\./);
   assert.match(prompt, /- deliver: Deliver\. Plan → your approval/);
