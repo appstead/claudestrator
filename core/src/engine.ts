@@ -37,6 +37,7 @@ import type { StartPoint, TaskRepo } from './git';
 import type { BlockedRepo, CheckpointContext, CommentResult, ComposerArgs, Preview, TranscriptItem, UsageItem } from './wire';
 import type { AgentStoppedPayload, Checkpoint, Config, Effort, EventBody, EventOf, GatesStatus, Pipeline, PlanMeta, PlanRepo, ProtectedChange, ProtectedMode, Source, Spec, Step, StepRef, TaskGroup, TaskInstruction, TaskState, WorkReport } from './types';
 import type { Holds } from './explain';
+import { SeenTasks, memorySeen } from './seen';
 
 const WRITE_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
 const REPORT_OUTPUTS = new Set(['readiness', 'audit']);
@@ -232,6 +233,8 @@ interface EngineOptions {
   secretFiles?: (() => string[]) | undefined;
   /** How a command starts in the sandbox (srt); tests pass one that records the policy. */
   sandbox?: ((policy: SandboxPolicy) => Launcher) | undefined;
+  /** Which finished tasks you have opened since they finished, as the host keeps it; none kept past the process without one. */
+  seen?: SeenTasks | undefined;
 }
 
 interface PermissionAnswer {
@@ -442,6 +445,7 @@ class Engine extends EventEmitter {
   limitsBy = new Map<string, EngineLimits>();
   svc: TaskService;
   stallMs: number;
+  seen: SeenTasks;
   /** When each session of a task (`watchKey`) last showed a sign of work: any output, a tool call, a question to you. */
   activity = new Map<string, number>();
   /** What each member of a task's parallel group is doing; the task shows them together. */
@@ -471,6 +475,7 @@ class Engine extends EventEmitter {
     this.liveUsage = new Map();
     this.svc = new TaskService({ workspace: opts.workspace, now: opts.now, onAppend: (taskId) => this.emit('changed', taskId) });
     this.stallMs = opts.stallMs ?? STALL_MS;
+    this.seen = opts.seen ?? new SeenTasks(memorySeen(), opts.now);
   }
 
   /** Always read fresh: an edited instruction applies to the very next agent run. */

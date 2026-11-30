@@ -272,6 +272,8 @@ export interface Card {
   live: Live | null;
   error: TaskError | null | undefined;
   stopReason: string | undefined;
+  /** It finished since you last opened it: its result is new to you. */
+  unseen: boolean;
   round: number;
   maxRounds: number;
   phase: string;

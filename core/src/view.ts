@@ -8,6 +8,7 @@ import { transcriptKey } from './engine';
 import { resultOf } from './report';
 import { parseInvocation } from './intake';
 import { explain, type Holds } from './explain';
+import type { SeenTasks } from './seen';
 import type { GroupType, OrchEvent, Source, StepRef, StepWhen, TaskState } from './types';
 
 /** A step of a branch whose condition is known already and keeps it out. */
@@ -26,6 +27,8 @@ interface ViewEngine {
   inTurn: ReadonlyMap<string, number>;
   /** What holds the task back beside its state: what `why` says. */
   holds(taskId: string): Promise<Holds>;
+  /** Which finished tasks you have opened since: a card says whether its result is new to you. */
+  seen: Pick<SeenTasks, 'isNew'>;
   svc: {
     events(taskId: string): Promise<OrchEvent[]>;
     state(taskId: string): Promise<TaskState>;
@@ -291,6 +294,7 @@ function corruptCard(taskId: string, error: string | undefined, at = new Date(0)
     live: null,
     error: { message: `its log cannot be read: ${error || 'unknown error'}` },
     stopReason: undefined,
+    unseen: false,
     round: 0,
     maxRounds: 0,
     phase: 'done',
@@ -330,6 +334,7 @@ async function summary(engine: ViewEngine, entry: TaskEntry): Promise<Card> {
     live: engine.live(taskId),
     error,
     stopReason: state.status === 'stopped' && lastStop && lastStop.type === 'stopped' ? lastStop.reason : undefined,
+    unseen: state.status === 'done' && engine.seen.isNew(taskId, state.updatedAt),
     round: state.review.round,
     maxRounds: state.review.maxRounds,
     phase: state.phase,

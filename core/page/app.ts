@@ -642,7 +642,7 @@ interface Views {
     const on = S.route.name === 'task' && S.route.taskId === t.taskId;
     const since = t.status.key === 'running' && t.live && t.live.since;
     const hint = since ? `<span data-since="${since}"></span>` : t.status.group === 'done' ? esc(ago(t.updatedAt)) : t.status.group === 'attention' ? esc((t.checkpoint && CHECKPOINT_WORD[t.checkpoint.id]) || t.status.label) : '';
-    return `<button class="tree-task tone-${t.status.tone} ${on ? 'active' : ''}" data-action="open-task" data-id="${esc(t.taskId)}" data-vscode-context="${taskMenu(t)}" title="${esc(`${t.title} · ${t.taskId} · ${t.status.label}\n${MOD}-click: open in a tab`)}"${on ? ' aria-current="page"' : ''}>${icon(statusIcon(t))}<span class="tt-title">${esc(t.title)}</span>${hint ? `<span class="tt-hint">${hint}</span>` : ''}</button>`;
+    return `<button class="tree-task tone-${t.status.tone} ${on ? 'active' : ''}" data-action="open-task" data-id="${esc(t.taskId)}" data-vscode-context="${taskMenu(t)}" title="${esc(`${t.title} · ${t.taskId} · ${t.status.label}\n${MOD}-click: open in a tab`)}"${on ? ' aria-current="page"' : ''}>${icon(statusIcon(t))}<span class="tt-title">${esc(t.title)}</span>${newDot(t)}${hint ? `<span class="tt-hint">${hint}</span>` : ''}</button>`;
   }
 
   /**
@@ -1097,6 +1097,11 @@ interface Views {
     if (list.join() !== before.join()) setTabs(list);
   });
 
+
+  /** A finished task whose result you have not opened since: a dot, as an unread message has. */
+  function newDot(t: Pick<Card, 'unseen'>) {
+    return t.unseen ? '<span class="new-dot" role="img" aria-label="New result" title="Finished since you last opened it"></span>' : '';
+  }
 
   function statusBadge(st: Pick<Status, 'key' | 'tone' | 'label'>, live: Live | null | undefined) {
     const spin = st.key === 'running' ? '<span class="pulse"></span>' : '';
@@ -1632,7 +1637,7 @@ interface Views {
     return `<article class="task-card tone-${t.status.tone}" data-action="open-task" data-id="${t.taskId}" tabindex="0">
       <span class="tc-marker" aria-hidden="true">${icon(statusIcon(t))}</span>
       <div class="tc-main">
-        <div class="tc-title">${esc(t.title)}</div>
+        <div class="tc-title">${esc(t.title)}${newDot(t)}</div>
         <div class="tc-meta">
           <span class="chip mono">${esc(t.taskId)}</span>
           ${scenarioChip(t.scenario, t.scenarioLabel)}

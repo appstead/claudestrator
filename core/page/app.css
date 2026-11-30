@@ -264,6 +264,7 @@ button.rail-health { width: 100%; padding: 2px 0; border: 0; background: transpa
 .tree-sec { padding-left: 18px; }
 .tree-task { padding-left: 38px; color: var(--cs-text-primary); }
 .tree-task > .ic { width: 14px; height: 14px; color: var(--tone, var(--cs-text-secondary)); }
+.new-dot { display: inline-block; flex: none; width: 7px; height: 7px; margin: 0 6px; border-radius: 50%; background: var(--cs-status-ok-text); vertical-align: middle; }
 .tree-task.tone-muted > .ic { color: var(--cs-text-secondary); }
 .tt-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tt-hint { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--cs-font-xs); color: var(--cs-text-secondary); font-variant-numeric: tabular-nums; }

@@ -128,7 +128,11 @@ repos:
     s = await waitFor(async () => (h.engine.isRunning(taskId) ? null : await h.engine.svc.state(taskId)));
     assert.equal(s.status, 'done');
     assert.equal(s.outcome, 'local');
-    assert.equal((await view.summary(h.engine, { taskId, state: s })).status.label, 'Kept local');
+    const card = await view.summary(h.engine, { taskId, state: s });
+    assert.equal(card.status.label, 'Kept local');
+    assert.equal(card.unseen, true, 'finished since you last opened it');
+    h.engine.seen.see(taskId, s.updatedAt);
+    assert.equal((await view.summary(h.engine, { taskId, state: s })).unseen, false, 'opened: no longer new');
   } finally {
     h.hooks.dispose();
   }
