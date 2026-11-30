@@ -22,7 +22,7 @@ import { taskRepos, taskDiff } from '../../core/src/git';
 import { findRepos, describeRepo, reposFromFolders, repoLayerOf, WORKSPACE_MAP, safeName } from '../../core/src/setup';
 import { expand } from '../../core/src/env';
 import { effectiveFor } from '../../core/src/defaults';
-import { AGENT_COLORS, OUTPUTS, EFFORTS, validateSetting } from '../../core/src/protocol';
+import { AGENT_COLORS, OUTPUTS, EFFORTS, publishes, validateSetting } from '../../core/src/protocol';
 import { parsePageRequest, openable, SESSION_ID } from '../../core/src/requests';
 import { fixProblem, fixableCheckpoint, fixDirs, fixPrompt, fixArgs } from '../../core/src/fix';
 import { conflictPrompt, deleteMerged, syncRepo } from '../../core/src/sync';
@@ -327,6 +327,7 @@ class DashboardPanel implements RpcHandlers {
       awake: this.orch.awakeTool,
       defaults: this.orch.defaults ? { models: this.orch.defaults.models, byModel: this.orch.defaults.byModel } : null,
       permissions: this.orch.pendingPermissions(),
+      machines: this.orch.machines ? this.orch.machines.list() : null,
     };
   }
 
@@ -358,6 +359,32 @@ class DashboardPanel implements RpcHandlers {
 
   async $startBranches() {
     return this.engine.startBranches();
+  }
+
+  // ---------- other machines (the desktop app's) ----------
+
+  machines() {
+    if (!this.orch.machines) throw new Error('This app reaches no other machine');
+    return this.orch.machines;
+  }
+
+  async $machineAnswer({ machine, taskId, option }: Rpc['machineAnswer']['params']) {
+    const m = this.machines();
+    const task = m.list().find((x) => x.name === machine)?.tasks.find((t) => t.taskId === taskId);
+    // A push, its PRs, a review on a PR or a Jira comment goes out from that machine: said first, as the command line does.
+    if (task && task.checkpoint && publishes(task.checkpoint.id, option)) {
+      const go = await vscode.window.showWarningMessage(`${option} on ${machine}: ${taskId} sends this out.`, { modal: true, detail: task.checkpoint.text.slice(0, 2000) }, 'Send');
+      if (go !== 'Send') throw Object.assign(new Error('cancelled'), { code: 'cancelled' });
+    }
+    await m.answer({ machine, taskId, option });
+  }
+
+  async $machineStop({ machine, taskId }: Rpc['machineStop']['params']) {
+    await this.machines().stop(machine, taskId);
+  }
+
+  async $machineResume({ machine, taskId }: Rpc['machineResume']['params']) {
+    await this.machines().resume(machine, taskId);
   }
 
   async $setAwake({ taskId, awake }: Rpc['setAwake']['params']) {

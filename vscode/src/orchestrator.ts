@@ -10,6 +10,7 @@ import { HookServer } from '../../core/src/hookserver';
 import { SeenTasks } from '../../core/src/seen';
 import { TerminalSessions } from './terminals';
 import { DaemonClient } from './daemon-client';
+import type { Machines } from '../../core/src/machines';
 import { daemonPaths, readInfo } from '../../core/src/daemon/discovery';
 import type { EngineHost } from '../../core/src/daemon/discovery';
 import type { LauncherArgs } from './cli-install';
@@ -128,6 +129,8 @@ class Orchestrator {
   /** The background engine this window hands its tasks to (`claudestrator.background`), and the questions its agents wait on. */
   background: DaemonClient | null = null;
   remotePermissions = new Map<string, PermissionRequest>();
+  /** Your other machines, where the host reaches them over ssh (the desktop app); null elsewhere. */
+  machines: Machines | null = null;
   /** The MCP server a terminal session started from here reaches Claudestrator through; started with the first one. */
   bridge: BridgeServer | null = null;
   mcpLogins: Map<string, McpLogin>;

@@ -658,3 +658,25 @@ test('panel: Resolve with Claude opens Claude Code in the repo whose merge stopp
   await assert.rejects(() => p.$syncResolve({ runId: 'r0', repo: 'api' }), /no longer the last one/);
   assert.equal(opened.length, 1);
 });
+
+test("panel: a task of another machine is answered there; an answer that sends something out is asked about first", async () => {
+  const answered: unknown[] = [];
+  const view = { name: 'box', state: 'connected', error: null, retryAt: null, tasks: [{ taskId: 'T-2', title: 'Rate limits', status: 'Confirm push', state: 'waiting', updatedAt: '', checkpoint: { id: 'confirm-push', options: ['push', 'local'], text: 'api: 2 commits' } }] };
+  const machines = { list: () => [view], answer: async (a: unknown) => void answered.push(a), stop: async () => {}, resume: async () => {} };
+  const p = integrationsPanel({ machines });
+  const asked: string[] = [];
+  let answer: string | undefined;
+  vscodeStub.window.showWarningMessage = async (text: string) => (asked.push(text), answer);
+  try {
+    await assert.rejects(p.$machineAnswer({ machine: 'box', taskId: 'T-2', option: 'push' }), /cancelled/);
+    assert.deepEqual([asked, answered], [['push on box: T-2 sends this out.'], []], 'not sent without your yes');
+    answer = 'Send';
+    await p.$machineAnswer({ machine: 'box', taskId: 'T-2', option: 'push' });
+    await p.$machineAnswer({ machine: 'box', taskId: 'T-2', option: 'local' });
+    assert.deepEqual(answered, [{ machine: 'box', taskId: 'T-2', option: 'push' }, { machine: 'box', taskId: 'T-2', option: 'local' }]);
+    assert.equal(asked.length, 2, 'keeping it local asks nothing');
+    await assert.rejects(integrationsPanel({ machines: null }).$machineStop({ machine: 'box', taskId: 'T-2' }), /reaches no other machine/);
+  } finally {
+    delete vscodeStub.window.showWarningMessage;
+  }
+});
