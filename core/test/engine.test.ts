@@ -1241,3 +1241,22 @@ test('engine: Git LFS files are not uploaded where a .lfsconfig the agents chang
     h.hooks.dispose();
   }
 });
+
+test("engine: an answer and a resume go on where the engine's launcher says; the default runs here", async () => {
+  const ws = workspace(['api'], 'pipeline: [planner, developer]\nrepos:\n  api: {}\n');
+  const h = await harness(ws, { FAKE_REPOS: 'api' });
+  try {
+    const { taskId } = await h.engine.start({ text: 'Plan the feature' });
+    const s = await runTask(h.engine, taskId);
+    assert.equal(s.checkpoint && s.checkpoint.id, 'approve-plan');
+    const launched: string[] = [];
+    h.engine.launcher = { launch: (id) => launched.push(id) };
+    await h.engine.answer(taskId, 'approve-plan', 'approve');
+    await h.engine.stop(taskId);
+    await h.engine.resume(taskId);
+    assert.deepEqual(launched, [taskId, taskId], 'handed over, twice');
+    assert.equal(h.engine.isRunning(taskId), false, 'and nothing ran here');
+  } finally {
+    h.hooks.dispose();
+  }
+});

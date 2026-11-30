@@ -243,6 +243,11 @@ interface EngineOptions {
   serviceRunner?: ServiceRunner | undefined;
 }
 
+/** Where a task's run goes on once it is started, resumed or answered. */
+export interface TaskLauncher {
+  launch(taskId: string): void;
+}
+
 interface PermissionAnswer {
   allow: boolean;
   message?: string;
@@ -438,6 +443,8 @@ class Engine extends EventEmitter {
   /** Each running task's run, which settles once it has recorded its last event. */
   runEnds = new Map<string, Promise<void>>();
   running: Set<string>;
+  /** Where a task's run goes on: in this process by default; a host may hand it to another (the background engine). */
+  launcher: TaskLauncher = { launch: (taskId) => this.runHere(taskId) };
   prepared: Set<string>;
   /** The confirm-push question's context per task, with the checkpoint it was made for (`at`). */
   pushContext = new Map<string, { at: string; value: CheckpointContext }>();
@@ -922,8 +929,13 @@ class Engine extends EventEmitter {
     else this.limitsBy.delete(this.account());
   }
 
-  /** Runs in the background and reports failures as events instead of throwing. */
+  /** Starts a task's run (a start, a resume, an answer): where `launcher` says it goes on. */
   launch(taskId: string): void {
+    this.launcher.launch(taskId);
+  }
+
+  /** Runs in this process, in the background, and reports failures as events instead of throwing. */
+  runHere(taskId: string): void {
     if (this.running.has(taskId)) return;
     this.errors.delete(taskId);
     this.run(taskId).catch(async (e) => {
