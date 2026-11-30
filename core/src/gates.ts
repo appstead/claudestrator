@@ -225,6 +225,8 @@ interface GatesArgs {
   launch?: Launcher | undefined;
   /** `policy.checkEnv`: credential-like variables the gates keep. */
   keepEnv?: string[] | undefined;
+  /** What the repo's services give its checks while they run (a database's URL). */
+  env?: Record<string, string> | undefined;
 }
 
 /**
@@ -236,7 +238,7 @@ function changedUnder(file: string, when: string): boolean {
   return w === '' || w === '.' || file === w || file.startsWith(`${w}/`);
 }
 
-async function runGates({ repo, dir, logDir, timeoutMs = 15 * 60000, force = false, onGate, signal, launch, keepEnv }: GatesArgs): Promise<RepoGates> {
+async function runGates({ repo, dir, logDir, timeoutMs = 15 * 60000, force = false, onGate, signal, launch, keepEnv, env = {} }: GatesArgs): Promise<RepoGates> {
   const git = new GitRepo(dir);
   if (!(await git.isRepo())) {
     return { repo: repo.name, status: 'fail', results: [{ repo: repo.name, gate: '(repo)', status: 'fail' }], summary: `FAIL ${repo.name}: not a git repo at ${dir}` };
@@ -276,7 +278,7 @@ async function runGates({ repo, dir, logDir, timeoutMs = 15 * 60000, force = fal
     const started = Date.now();
     // A check's own time limit (`timeout`, in seconds) over the default: an integration suite may need longer.
     const limitMs = gate.timeout ? gate.timeout * 1000 : timeoutMs;
-    const r = await runShell(gate.cmd, { cwd, timeoutMs: limitMs, env: { ...withoutCredentials(getChildEnv(), keepEnv), ...PLAIN_ENV }, signal, launch });
+    const r = await runShell(gate.cmd, { cwd, timeoutMs: limitMs, env: { ...withoutCredentials(getChildEnv(), keepEnv), ...env, ...PLAIN_ENV }, signal, launch });
     const ms = Date.now() - started;
     const log = path.join(logDir, `${slug(repo.name)}.${slug(gate.name)}.log`);
     const refused = launch !== undefined && r.code !== 0 ? sandboxRefusal(r.output) : null;

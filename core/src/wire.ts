@@ -438,9 +438,24 @@ export interface ReviewItemView {
   inline: boolean;
 }
 
+/** A service a task's checks wait for your approval of, to run outside the sandbox as it is now. */
+export interface PendingService {
+  repo: string;
+  name: string;
+  run: string;
+  stop?: string;
+  /** Its files the agents changed (none: it waits because the project's config names it). */
+  inputs: string[];
+  reason: string;
+  /** What the approval is for: this command, with these files as they are. */
+  hash: string;
+}
+
 export interface CheckpointContext {
   format: 'markdown' | 'log';
   text: string;
+  /** Red checks that wait for your approval of the services they need. */
+  services?: PendingService[];
   /** After a split: the tasks the ticket's sub-tasks became. */
   children?: string[];
   file?: string | undefined;

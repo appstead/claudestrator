@@ -1280,7 +1280,7 @@ function loosened(layers: Layer[]): Diagnostic[] {
 function configPaths(workspace: string, config: Pick<Config, 'sources'>): string[] {
   const orch = (p: string): string => path.join(workspace, ORCH_DIR, p);
   // All of .orch but the worktrees, where agents work: what Claudestrator itself writes there (the checks' logs too).
-  return [...new Set([path.join(workspace, CONFIG_DIR), orch('tasks'), orch('current'), orch('gates'), orch('config-snapshots'), orch('.gitignore'), ...config.sources.map((f) => path.resolve(f))])];
+  return [...new Set([path.join(workspace, CONFIG_DIR), orch('tasks'), orch('current'), orch('gates'), orch('services'), orch('config-snapshots'), orch('.gitignore'), ...config.sources.map((f) => path.resolve(f))])];
 }
 
 // ---------- editing the project layer ----------

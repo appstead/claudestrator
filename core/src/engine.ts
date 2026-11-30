@@ -1,6 +1,7 @@
 // The engine: drives tasks through the state machine, runs each agent as a Claude Code session, runs gates,
 // commits, pushes and opens draft PRs. Independent of VS Code; the extension listens to its events.
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import * as crypto from 'crypto';
 import { EventEmitter } from 'events';
@@ -18,15 +19,16 @@ import type { BitbucketClient } from './bitbucket';
 import { TaskService, type DispatchResult } from './store';
 import { AS_TEXT, exec, getChildEnv, GitRepo, branchAt, taskRepos, prepareRepos, taskDiff, removeWorktrees, worktreeDir, atStart, SLOW_GIT_MS } from './git';
 import { runGates, runShell, sandboxNote, withoutCredentials } from './gates';
+import { Services, ServiceApprovals, approvalHash, approvalNeeded, processRunner, type ServiceRunner, type ServiceStatus } from './services';
 import { guardBash, inGitMetadata, inside, outsideLabel } from './guard';
 import { buildAgentPrompt, parseStageReport, lastJsonBlock, withStepInstructions, workReport, workTurn, type PromptRepo, type StageReport } from './prompt';
 import { commitSubject, prTitle, prBody } from './pr';
 import { renderReport, jiraText } from './report';
-import type { Live, PermissionRequest, RepoStatus } from './wire';
+import type { Live, PendingService, PermissionRequest, RepoStatus } from './wire';
 import type { ClaudeRunner, ClaudeSession, Limits, SessionRequest, TurnResult } from './runner';
 import { mcpServerAllowed, mcpToolAllowed } from './mcp';
 import { HOOK_TIMEOUT_S, TOKEN_ENV, type HookServer, type Decision, type ToolCall } from './hookserver';
-import { sessionSettings, credentialVars, REGISTRIES, SECRET_PATHS } from './settings';
+import { sessionSettings, credentialVars, GITHUB_TOKENS, REGISTRIES, SECRET_PATHS } from './settings';
 import { probeSandbox, sandboxLauncher, sandboxProblem, shq, type Launcher, type SandboxPolicy } from './sandbox';
 import { REPORT_SCHEMAS } from './schemas';
 import { scanDiff } from './secrets';
@@ -35,7 +37,7 @@ import type { StageSource } from './pipeline';
 import type { RepoGates } from './gates';
 import type { StartPoint, TaskRepo } from './git';
 import type { BlockedRepo, CheckpointContext, CommentResult, ComposerArgs, Preview, TranscriptItem, UsageItem } from './wire';
-import type { AgentStoppedPayload, Checkpoint, Config, Effort, EventBody, EventOf, GatesStatus, Pipeline, PlanMeta, PlanRepo, ProtectedChange, ProtectedMode, Source, Spec, Step, StepRef, TaskGroup, TaskInstruction, TaskState, WorkReport } from './types';
+import type { AgentStoppedPayload, Checkpoint, Config, Effort, RepoConfig, EventBody, EventOf, GatesStatus, Pipeline, PlanMeta, PlanRepo, ProtectedChange, ProtectedMode, Source, Spec, Step, StepRef, TaskGroup, TaskInstruction, TaskState, WorkReport } from './types';
 import type { Holds } from './explain';
 import { SeenTasks, memorySeen } from './seen';
 
@@ -235,6 +237,8 @@ interface EngineOptions {
   sandbox?: ((policy: SandboxPolicy) => Launcher) | undefined;
   /** Which finished tasks you have opened since they finished, as the host keeps it; none kept past the process without one. */
   seen?: SeenTasks | undefined;
+  /** How a repo's services start, end and are reached; tests pass fakes. */
+  serviceRunner?: ServiceRunner | undefined;
 }
 
 interface PermissionAnswer {
@@ -446,6 +450,12 @@ class Engine extends EventEmitter {
   svc: TaskService;
   stallMs: number;
   seen: SeenTasks;
+  /** The repos' services that run now, shared by the tasks that need them. */
+  services: Services;
+  /** Which services you let run outside the sandbox, as they are: in your own folder, never the project's. */
+  serviceApprovals: ServiceApprovals;
+  /** The services a task's checks wait for your approval of, by task. */
+  serviceWaits = new Map<string, PendingService[]>();
   /** When each session of a task (`watchKey`) last showed a sign of work: any output, a tool call, a question to you. */
   activity = new Map<string, number>();
   /** What each member of a task's parallel group is doing; the task shows them together. */
@@ -476,6 +486,17 @@ class Engine extends EventEmitter {
     this.svc = new TaskService({ workspace: opts.workspace, now: opts.now, onAppend: (taskId) => this.emit('changed', taskId) });
     this.stallMs = opts.stallMs ?? STALL_MS;
     this.seen = opts.seen ?? new SeenTasks(memorySeen(), opts.now);
+    this.services = new Services({
+      runner: opts.serviceRunner ?? processRunner(),
+      logDir: path.join(opts.workspace, '.orch', 'services'),
+      // Yours, as a terminal of yours has it: a service is a command you approved. Without GitHub's tokens, which none needs.
+      env: () => {
+        const env = { ...getChildEnv() };
+        for (const name of GITHUB_TOKENS) delete env[name];
+        return env;
+      },
+    });
+    this.serviceApprovals = new ServiceApprovals(path.join(opts.home ?? os.homedir(), '.claudestrator', 'services-approved.json'), opts.workspace);
   }
 
   /** Always read fresh: an edited instruction applies to the very next agent run. */
@@ -1046,6 +1067,9 @@ class Engine extends EventEmitter {
       await lease.release();
       this.running.delete(taskId);
       this.runEnds.delete(taskId);
+      // Its services stay while it waits for you (a retry of its checks needs them), and go once it ended or stopped.
+      const end = await this.svc.state(taskId).catch(() => null);
+      if (!end || end.status !== 'waiting') await this.services.release(taskId);
       ended();
       this.prepared.delete(taskId);
       this.setLive(taskId, null);
@@ -1841,16 +1865,24 @@ class Engine extends EventEmitter {
               // The checks see the repo as a commit would: without Claude Code's empty staging folders, which its
               // session makes again before its next command.
               await new GitRepo(r.dir).removeWriteStaging();
+              // "Only if changed" compares with the base this task's branch started from; so do the services' files.
+              const repo = { ...config.repos[r.name]!, baseBranch: taskRepos(this.workspace, state, config, [r.name])[0]!.base };
+              if (repo.services.length) live({ phase: 'gates', step, key, text: `Starting the services of ${r.name}` });
+              const services = await this.prepareServices({ taskId, repo, dir: r.dir, signal: abort.signal });
+              if ('problem' in services) {
+                runs.push({ repo: r.name, status: 'fail', results: [{ repo: r.name, gate: '(services)', status: 'fail', unfixable: services.problem }], summary: `FAIL ${r.name} services: ${services.problem}` });
+                continue;
+              }
               runs.push(
                 await runGates({
-                  // "Only if changed" compares with the base this task's branch started from.
-                  repo: { ...config.repos[r.name]!, baseBranch: taskRepos(this.workspace, state, config, [r.name])[0]!.base },
+                  repo,
                   dir: r.dir,
                   logDir: path.join(taskDir, 'gates', `r${state.review.round}`),
                   onGate: (name) => live({ phase: 'gates', step, key, text: `Gate "${name}" in ${r.name} (attempt ${attempt})` }),
                   signal: abort.signal,
                   launch: this.sandboxFor(config, [r.dir], { runsOutside }),
                   keepEnv: config.policy.checkEnv,
+                  env: services.env,
                 })
               );
               if (await stopped()) return;
@@ -2581,6 +2613,7 @@ class Engine extends EventEmitter {
     const gates = this.gateRuns.get(taskId);
     if (gates) gates.abort();
     await Promise.all((this.sessions.get(taskId) ?? []).map((x) => x.interrupt()));
+    if (!this.running.has(taskId)) await this.services.release(taskId);
   }
 
   /**
@@ -2606,6 +2639,7 @@ class Engine extends EventEmitter {
     await Promise.all(sessions.map((x) => x.terminate(graceMs)));
     // Then a moment for each run to record how its session ended (its cost, where to resume it).
     await Promise.all(ids.map((id) => this.settled(id, graceMs)));
+    await this.services.stopAll();
   }
 
   /** What a human needs to decide a checkpoint: `{ format: 'markdown'|'log', text, files? }`. */
@@ -2655,7 +2689,8 @@ class Engine extends EventEmitter {
       case 'gate-failure': {
         const gates = (await this.svc.events(s.taskId)).filter((e): e is EventOf<'gates_ran'> => e.type === 'gates_ran');
         const g = gates[gates.length - 1];
-        return { format: 'log', text: g ? g.summary : cp.reason || '' };
+        const services = this.serviceWaits.get(s.taskId);
+        return { format: 'log', text: g ? g.summary : cp.reason || '', ...(services && services.length && { services }) };
       }
       case 'confirm-push': {
         // Several git calls per repo, asked again on every refresh of the task screen; nothing they read changes while
@@ -2748,6 +2783,8 @@ class Engine extends EventEmitter {
       await this.settled(taskId);
     }
     await this.svc.remove(taskId);
+    await this.services.release(taskId);
+    this.serviceWaits.delete(taskId);
     this.errors.delete(taskId);
     this.emit('changed', taskId);
   }
@@ -2759,7 +2796,59 @@ class Engine extends EventEmitter {
     if (!repo) throw new EngineError('unknown_repo', `no repo "${repoName}" in the config`);
     const dir = path.resolve(this.workspace, repo.path);
     await this.ensureSandbox(config);
-    return runGates({ repo, dir, logDir: path.join(this.workspace, '.orch', 'gates'), force, launch: this.sandboxFor(config, [dir], { runsOutside: await this.runsOutside([dir]) }), keepEnv: config.policy.checkEnv });
+    // Its services run for this one run of its checks, as for a task of their own.
+    const user = `checks:${repoName}`;
+    try {
+      const services = await this.prepareServices({ taskId: user, repo, dir });
+      if ('problem' in services) return { repo: repoName, status: 'fail' as const, results: [{ repo: repoName, gate: '(services)', status: 'fail' as const, unfixable: services.problem }], summary: `FAIL ${repoName} services: ${services.problem}` };
+      return await runGates({ repo, dir, logDir: path.join(this.workspace, '.orch', 'gates'), force, launch: this.sandboxFor(config, [dir], { runsOutside: await this.runsOutside([dir]) }), keepEnv: config.policy.checkEnv, env: services.env });
+    } finally {
+      await this.services.release(user);
+    }
+  }
+
+  /**
+   * Starts the repo's services for the task, each once you let it run as it is, and waits until they are ready. Their
+   * variables for the checks, or why they cannot run: waiting for your approval (kept for the task screen in
+   * `serviceWaits`), or one that did not start. `repo.baseBranch` is where the task started: a file of a service that
+   * changed since is one the agents changed.
+   */
+  async prepareServices({ taskId, repo, dir, signal }: { taskId: string; repo: RepoConfig; dir: string; signal?: AbortSignal | undefined }): Promise<{ env: Record<string, string> } | { problem: string }> {
+    this.serviceWaits.delete(taskId);
+    if (!repo.services.length) return { env: {} };
+    const changed = repo.services.some((s) => s.inputs.length) ? new Set(await new GitRepo(dir).changedFiles(repo.baseBranch).catch(() => [] as string[])) : new Set<string>();
+    const waits: PendingService[] = [];
+    for (const service of repo.services) {
+      const inputs: Record<string, string | null> = {};
+      for (const f of service.inputs) inputs[f] = await fs.promises.readFile(path.join(dir, f), 'utf8').catch(() => null);
+      const hash = approvalHash(repo.name, service, inputs);
+      const changedInputs = service.inputs.filter((f) => changed.has(f.replace(/\\/g, '/').replace(/^(\.\/)+/, '')));
+      const reason = approvalNeeded({ service, changedInputs, approved: await this.serviceApprovals.has(hash) });
+      if (reason) waits.push({ repo: repo.name, name: service.name, run: service.run, ...(service.stop && { stop: service.stop }), inputs: changedInputs, reason, hash });
+    }
+    if (waits.length) {
+      this.serviceWaits.set(taskId, waits);
+      return { problem: waits.map((w) => `service ${w.name} runs outside the sandbox and waits for your approval: ${w.reason}. Approve it, then retry the checks.`).join('\n') };
+    }
+    const env: Record<string, string> = {};
+    for (const service of repo.services) {
+      const why = await this.services.acquire({ taskId, repo: repo.name, dir, service, signal });
+      if (why) return { problem: `service ${service.name} did not start: ${why}` };
+      Object.assign(env, service.env);
+    }
+    return { env };
+  }
+
+  /** You let the services a task's checks wait for run as they are: the next run of its checks starts them. */
+  async approveServices(taskId: string): Promise<void> {
+    for (const w of this.serviceWaits.get(taskId) ?? []) await this.serviceApprovals.add(w.hash);
+    this.serviceWaits.delete(taskId);
+    this.emit('changed', taskId);
+  }
+
+  /** The services that run now, for the Repos page. */
+  serviceStatus(): ServiceStatus[] {
+    return this.services.status();
   }
 
   async repoStatus() {
