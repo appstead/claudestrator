@@ -168,6 +168,7 @@ interface Views {
     'sidebar-left': 'M4 4h16v16H4zM9 4v16',
     'sidebar-right': 'M4 4h16v16H4zM15 4v16',
     activity: 'M22 12h-4l-3 9L9 3l-3 9H2',
+    server: 'M3 4h18v6H3zM3 14h18v6H3zM7 7h.01M7 17h.01',
     gauge: 'M12 14l4-4M3.34 19a10 10 0 1 1 17.32 0',
     plug: 'M9 2v6M15 2v6M6 8h12v4a6 6 0 0 1-12 0zM12 18v4',
     key: 'M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.78 7.78 5.5 5.5 0 0 1 7.78-7.78zM15.5 7.5l3 3L22 7l-3-3',
@@ -1119,6 +1120,44 @@ interface Views {
     return t.unseen ? '<span class="new-dot" role="img" aria-label="New result" title="Finished since you last opened it"></span>' : '';
   }
 
+  /** What a task of another machine can be asked: its question answered, a stop, a resume. */
+  const MACHINE_TONE: Record<string, string> = { waiting: 'warn', running: 'accent', elsewhere: 'accent', done: 'ok', failed: 'error', corrupt: 'error', stopped: 'muted', interrupted: 'warn', ready: 'muted' };
+  const RESUMABLE_STATES = ['stopped', 'failed', 'interrupted', 'ready'];
+
+  /** Your other machines (the desktop app's machines.yaml): each one's state, and its tasks, newest first. */
+  function machinesHtml(machines: MachineView[] | null) {
+    if (!machines || !machines.length) return '';
+    const machine = (m: MachineView) => {
+      const state =
+        m.state === 'connected'
+          ? `<span class="badge tone-ok">connected</span>`
+          : m.state === 'connecting'
+            ? `<span class="badge tone-muted">connecting…</span>`
+            : `<span class="badge tone-error">unreachable</span>`;
+      const why = m.state === 'unreachable' && m.error ? `<div class="small muted">${esc(m.error)}${m.retryAt ? ` · tries again at ${esc(clock(m.retryAt))}` : ''}</div>` : '';
+      const task = (t: MachineTask) => {
+        const attrs = `data-machine="${esc(m.name)}" data-task="${esc(t.taskId)}"`;
+        const cp = t.checkpoint;
+        const answer = cp
+          ? `<details class="machine-question"><summary>${esc(cp.id)}: what it asks</summary><pre class="log small">${esc(cp.text)}</pre></details>
+             <div class="row">${cp.options.map((o) => `<button class="btn sm" data-action="machine-answer" ${attrs} data-option="${esc(o)}">${esc(o)}</button>`).join('')}</div>`
+          : '';
+        const stop = ['running', 'elsewhere', 'waiting'].includes(t.state) ? `<button class="btn ghost sm" data-action="machine-stop" ${attrs}>${icon('pause')}Stop</button>` : '';
+        const resume = RESUMABLE_STATES.includes(t.state) ? `<button class="btn ghost sm" data-action="machine-resume" ${attrs}>${icon('play')}Resume</button>` : '';
+        return `<div class="machine-task card">
+          <div class="row"><b class="grow">${esc(t.taskId)} · ${esc(t.title)}</b><span class="badge tone-${MACHINE_TONE[t.state] || 'muted'}">${esc(t.status)}</span><span class="muted small">${esc(ago(t.updatedAt))}</span>${stop}${resume}</div>
+          ${answer}
+        </div>`;
+      };
+      const list = m.tasks.length ? m.tasks.map(task).join('') : m.state === 'connected' ? '<p class="muted small">No tasks there yet.</p>' : '';
+      return `<section class="group machine">
+        <div class="group-head">${icon('server')}<span>${esc(m.name)}</span>${state}</div>
+        ${why}${list}
+      </section>`;
+    };
+    return `<h2 class="machines-title">Other machines</h2>${machines.map(machine).join('')}`;
+  }
+
   function statusBadge(st: Pick<Status, 'key' | 'tone' | 'label'>, live: Live | null | undefined) {
     const spin = st.key === 'running' ? '<span class="pulse"></span>' : '';
     return `<span class="badge tone-${st.tone}">${spin}${esc(live && live.text && st.key === 'running' ? live.text : st.label)}</span>`;
@@ -1260,6 +1299,7 @@ interface Views {
           <section class="composer card" data-region-static="composer"></section>
           <div data-region="health"></div>
           <div data-region="tasks"></div>
+          <div data-region="machines"></div>
         </div>`;
       await loadOverview();
       if (current !== views.home) return; // you went on to another screen meanwhile
@@ -1308,6 +1348,7 @@ interface Views {
       patch('inbox-summary', esc(inboxSummary(o!.tasks)));
       patch('health', homeHealth(o!.health));
       patch('tasks', this.tasksHtml(o!.tasks));
+      patch('machines', machinesHtml(o!.machines));
     },
     tasksHtml(tasks) {
       if (!tasks.length) {
@@ -2374,6 +2415,15 @@ interface Views {
       S.ui.showFinished = !S.ui.showFinished;
       persist();
       if (S.route.name === 'home') views.home.render();
+    },
+    'machine-answer': async (el) => {
+      if (await attempt('machineAnswer', { machine: el.dataset.machine!, taskId: el.dataset.task!, option: el.dataset.option! }, `${el.dataset.task}: ${el.dataset.option}`)) refreshSoon();
+    },
+    'machine-stop': async (el) => {
+      if (await attempt('machineStop', { machine: el.dataset.machine!, taskId: el.dataset.task! }, `${el.dataset.task} stopped`)) refreshSoon();
+    },
+    'machine-resume': async (el) => {
+      if (await attempt('machineResume', { machine: el.dataset.machine!, taskId: el.dataset.task! }, `${el.dataset.task} goes on`)) refreshSoon();
     },
     'show-all-done': () => {
       S.ui.showAllDone = true;

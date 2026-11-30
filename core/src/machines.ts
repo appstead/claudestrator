@@ -11,6 +11,9 @@ import * as YAML from 'yaml';
 import { openConnection, type Connection } from './daemon/client';
 import { DAEMON_PROTOCOL, type DaemonCalls } from './daemon/protocol';
 import type { TaskLine } from './terminal';
+import type { MachineTask, MachineView } from './wire';
+
+export type { MachineTask, MachineView };
 
 export interface MachineConfig {
   /** How the dashboard names it; one per machine. */
@@ -129,26 +132,6 @@ export function sshProcess(): Ssh {
       return { ready, onExit: (fn) => void (ended === null ? exits.push(fn) : fn(ended)), close: () => void child.kill() };
     },
   };
-}
-
-/** A task of a machine as the dashboard lists it; the question it waits at, when it does. */
-export interface MachineTask {
-  taskId: string;
-  title: string;
-  status: string;
-  state: string;
-  updatedAt: string;
-  checkpoint: { id: string; options: string[]; text: string } | null;
-}
-
-export interface MachineView {
-  name: string;
-  state: 'connecting' | 'connected' | 'unreachable';
-  /** Why it is unreachable, as ssh or the engine said. */
-  error: string | null;
-  /** When it tries again, while unreachable. */
-  retryAt: number | null;
-  tasks: MachineTask[];
 }
 
 /** Trying again after a failure: from this long, doubling, up to the cap; once connected, from the start again. */

@@ -6,6 +6,8 @@
 
 type Route = import('../src/wire').Route;
 type Overview = import('../src/wire').Overview;
+type MachineView = import('../src/wire').MachineView;
+type MachineTask = import('../src/wire').MachineTask;
 type DefaultsView = import('../src/wire').DefaultsView;
 type Chip = import('../src/pipeline').Chip;
 type FlowItem = import('../src/flow').FlowItem;

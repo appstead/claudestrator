@@ -728,6 +728,28 @@ export interface TaskSection {
   taskIds: string[];
 }
 
+/** A task of another machine as the dashboard lists it; the question it waits at, when it does. */
+export interface MachineTask {
+  taskId: string;
+  title: string;
+  status: string;
+  /** Its status's key: `waiting`, `running`, `done`, `stopped`… */
+  state: string;
+  updatedAt: string;
+  checkpoint: { id: string; options: string[]; text: string } | null;
+}
+
+/** Another machine (`~/.claudestrator/machines.yaml`, the desktop app's), reached over ssh. */
+export interface MachineView {
+  name: string;
+  state: 'connecting' | 'connected' | 'unreachable';
+  /** Why it is unreachable, as ssh or its engine said. */
+  error: string | null;
+  /** When it tries again (ms since the epoch), while unreachable. */
+  retryAt: number | null;
+  tasks: MachineTask[];
+}
+
 export interface Overview {
   root: string | null;
   rootName: string | null;
@@ -751,6 +773,8 @@ export interface Overview {
   permissions: PermissionRequest[];
   /** Languages offered for plans, reports and PR texts. */
   languages: string[];
+  /** Your other machines and their tasks, where the host reaches them (the desktop app); null elsewhere. */
+  machines: MachineView[] | null;
 }
 
 /** An agent in the agents page, without its (long) instructions. */
@@ -1120,6 +1144,10 @@ export interface Rpc {
   /** The branches origin has in the configured repos, as last fetched: what the composer offers to start a task from. */
   startBranches: { params: void; result: string[] };
   /** Keeps the computer awake while the task runs, or stops (null). */
+  /** Answers, stops or resumes a task of another machine. */
+  machineAnswer: { params: { machine: string; taskId: string; option: string }; result: Void };
+  machineStop: { params: { machine: string; taskId: string }; result: Void };
+  machineResume: { params: { machine: string; taskId: string }; result: Void };
   setAwake: { params: { taskId: string; awake: AwakeChoice | null }; result: Void };
   skills: { params: void; result: SkillView[] };
   /** Writes the skill into the scope's skills folder, over an older version. */
