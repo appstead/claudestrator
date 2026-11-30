@@ -116,7 +116,7 @@ Each agent is a `claude -p` session of your installed Claude Code CLI, under you
   - **Report** (readiness and audit): the verdict with every criterion and its evidence, or the findings with a filter per severity. *Open report* opens `report.md`; *Post to Jira* comments the result on the issue; *Start a task to close the gaps* / *Start a task to fix it* opens a delivery task prefilled with what was found.
   - **Activity** (the event log), **Files** (ticket, plan, reports, reviews, check logs) and **Ticket & plan**.
   - **Why?** beside the status in the header says why the task is where it is: the question it waits at, an agent asking your permission or quiet for 5 minutes and more (the watchdog stops it at 20), another window running it, why it stopped or failed. For a task you could resume it adds what a Resume would run into now: the account's used-up 5-hour or weekly limit, another branch-mode task on the same checkouts or `limits.parallelTasks`, a spent budget. Claude Code in the Claudestrator terminal reads the same reasons in `task_status`.
-  - **Stop / Resume**: stopping kills the agent; resuming re-runs the same step. Tasks survive VS Code restarts. A task runs in one VS Code window at a time: another window on the same workspace shows it as *Running in another window* (its Stop stops it there too), and neither it nor a branch-mode task that would switch the same checkouts starts there meanwhile.
+  - **Stop / Resume**: stopping kills the agent; resuming re-runs the same step. Tasks survive VS Code restarts. A task runs in one VS Code window at a time: another window on the same workspace shows it as *Running in another window* (its Stop stops it there too), and neither it nor a branch-mode task that would switch the same checkouts starts there meanwhile. To keep tasks running with the window closed, see [Tasks in the background](#tasks-in-the-background).
 - **Status line, as in Claude Code**:
   - every step shows its model, effort, context used (`ctx ▰▱ 53%`), tokens, cost and turns, live while the agent works;
   - the header and the status bar show the account's 5-hour and weekly limits with time to reset. They come from what Claude Code reports to the agents, or, before any agent ran, from your status line's snapshots in `<account>/statusline/` (ctx-man writes them).
@@ -350,6 +350,19 @@ Without services, start them yourself:
 4. Settings → Safety: name those variables in **Variables checks and git hooks still get** (`policy.checkEnv`). A URL with a password (`postgres://u:pw@…`, `redis://:pw@…`) counts as a credential, and the checks get it only when it is named there. The agents' shells never get it: the checks run the suite after their step, and their result is the one that counts.
 
 Then retry the step.
+
+### Tasks in the background
+
+With **`claudestrator.background`** on, a task you start, resume or answer runs in a background engine of the workspace folder instead of the window: a Node process of its own (VS Code's, started by the extension), one per folder and build. Close the window, or every window, and its agents, checks, services and guard go on. A window that opens on the folder later finds it.
+
+- **What you see.** A window on the folder shows such a task as *Running in the background*, with its steps and output as they are recorded; *Why?* says the same with the engine's process. Stop there stops it in the engine, and a message reaches its agent.
+- **Questions.** An agent's question (*Ask me before an agent edits a file or runs a command*) shows in every window open on the folder, as one of its own, and the first answer counts. With no window open, the operating system says so (macOS, and Linux with `notify-send`), as it does when a task needs you or finishes; open a window to answer. A question no one answers in 14 minutes is denied, as in a window.
+- **What needs a window.** Dialogs, *Fix in chat*, *Continue in terminal* and MCP sign-ins open in a window, not in the engine. The account limits the engine's agents report reach a window only through your status line's snapshots, and *new* marks stay each window's.
+- **Settings and secrets.** The engine takes the settings and the Atlassian and Bitbucket tokens of the window that connects to it, and the changes you make there. It keeps the settings, never the tokens, to start with when no window has connected yet.
+- **Its files.** `~/.claudestrator/engines/<folder>-vscode-<version>/`: `engine.json` (its process and socket), `engine.token` (readable by you only; a client without it is cut off), `engine.log` (started over past 5 MB). No agent and no check reads that folder, and their sandbox reaches no socket.
+- **When it ends.** It exits 10 minutes after its last task stopped running and its last window closed. **Claudestrator: Stop the Background Engine** stops it at once: its tasks stop, and each resumes from the same step. After an update, the new version's engine takes the new tasks, and the old one finishes its own and exits.
+- **Off again.** New tasks run in the window; those the engine runs go on there until they stop or wait for you.
+- **Remote-SSH.** The engine runs on the remote machine, so a dropped connection does not stop the tasks: the window that reconnects sees them.
 
 ## Requirements
 
