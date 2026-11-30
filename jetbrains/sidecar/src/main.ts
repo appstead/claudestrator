@@ -100,7 +100,7 @@ const calls: Record<string, (params: CallParams) => Promise<unknown>> = {
 async function start(msg: Extract<Incoming, { type: 'init' }>): Promise<void> {
   shim.setSettings(msg.settings, []);
   shim.setWorkspaceFolders(msg.workspaceFolders);
-  context = shim.createContext({ storageDir: msg.storageDir, extensionDir: msg.extensionDir, version: msg.version });
+  context = shim.createContext({ storageDir: msg.storageDir, extensionDir: msg.extensionDir, version: msg.version, host: 'jetbrains' });
   orch = new Orchestrator(toVscodeContext(context));
   orch.onDidChange(() => void pushState());
   orch.onEngine(({ name, data }) => {

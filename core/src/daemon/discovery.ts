@@ -45,18 +45,25 @@ const safe = (version: string): string => version.replace(/[^\w.-]/g, '_');
 /** The engines' folder in your home. */
 export const enginesDir = (home: string): string => path.join(home, ...ENGINES_DIR.split('/'));
 
-interface PathsArgs {
+/** Whose engine it is: VS Code's and a JetBrains IDE's run apart on one folder (their lease keeps a task in one). */
+export type EngineHost = 'vscode' | 'jetbrains';
+
+interface EngineOf {
   home: string;
   /** The workspace folder's real path (`fs.realpath`): a link and its target share one engine. */
   workspace: string;
-  /** The build's version: an update gets an engine of its own, and the old one drains. */
+  host: EngineHost;
+  /** The build's version: an update gets an engine of its own, and the old one of its host drains. */
   version: string;
+}
+
+interface PathsArgs extends EngineOf {
   platform?: NodeJS.Platform;
   tmp?: string;
 }
 
-export function daemonPaths({ home, workspace, version, platform = process.platform, tmp = os.tmpdir() }: PathsArgs): DaemonPaths {
-  const name = `${workspaceKey(workspace)}-${safe(version)}`;
+export function daemonPaths({ home, workspace, host, version, platform = process.platform, tmp = os.tmpdir() }: PathsArgs): DaemonPaths {
+  const name = `${workspaceKey(workspace)}-${host}-${safe(version)}`;
   const dir = path.join(enginesDir(home), name);
   const inDir = path.join(dir, 'sock');
   const uid = process.getuid ? process.getuid() : 'user';
@@ -64,9 +71,9 @@ export function daemonPaths({ home, workspace, version, platform = process.platf
   return { dir, socket, info: path.join(dir, 'engine.json'), token: path.join(dir, 'engine.token'), log: path.join(dir, 'engine.log'), lock: path.join(dir, 'engine.lock'), settings: path.join(dir, 'engine-settings.json') };
 }
 
-/** The other builds' engine folders of this workspace: the engines that drain when this build's starts. */
-export async function otherEngines(home: string, realWorkspace: string, version: string): Promise<string[]> {
-  const prefix = `${workspaceKey(realWorkspace)}-`;
+/** The engine folders of this workspace of the host's other builds: the engines that drain when this build's starts. */
+export async function otherEngines({ home, workspace, host, version }: EngineOf): Promise<string[]> {
+  const prefix = `${workspaceKey(workspace)}-${host}-`;
   const mine = `${prefix}${safe(version)}`;
   const names = await fs.promises.readdir(enginesDir(home)).catch(() => [] as string[]);
   return names.filter((n) => n.startsWith(prefix) && n !== mine).map((n) => path.join(enginesDir(home), n));

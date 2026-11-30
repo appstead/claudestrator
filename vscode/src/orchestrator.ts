@@ -11,6 +11,7 @@ import { SeenTasks } from '../../core/src/seen';
 import { TerminalSessions } from './terminals';
 import { DaemonClient } from './daemon-client';
 import { daemonPaths, readInfo } from '../../core/src/daemon/discovery';
+import type { EngineHost } from '../../core/src/daemon/discovery';
 import { BridgeServer, engineOps } from '../../core/src/bridge';
 import { bridgeMcpConfig, terminalAgents, terminalArgs, terminalPrompt } from '../../core/src/terminal';
 import { setChildEnv, getChildEnv } from '../../core/src/git';
@@ -358,7 +359,8 @@ class Orchestrator {
     const root = this.root;
     if (!engine || !root) return;
     engine.backgroundPid = null;
-    if (settings().get('background') !== true) {
+    const host = settings().get('background') === true ? this.engineHost() : null;
+    if (!host) {
       engine.launcher = { launch: (taskId) => engine.runHere(taskId) };
       return;
     }
@@ -368,7 +370,7 @@ class Orchestrator {
       version: this.context.extension.packageJSON.version,
       main: this.daemonMain(),
       extensionDir: this.context.extensionPath,
-      client: 'vscode',
+      host,
       snapshot: () => this.hostSnapshot(),
       onPush: (msg) => this.onBackground(engine, msg),
       onPid: (pid) => {
@@ -395,12 +397,19 @@ class Orchestrator {
 
   /** Stops this build's background engine of the folder (SIGTERM: its tasks stop, and resume from the same step); what happened, in a line. */
   async stopBackground(): Promise<string> {
-    if (!this.root) return 'Open a folder first.';
+    const host = this.engineHost();
+    if (!this.root || !host) return 'Open a folder first.';
     const real = await fs.promises.realpath(this.root);
-    const info = await readInfo(daemonPaths({ home: os.homedir(), workspace: real, version: this.context.extension.packageJSON.version }));
+    const info = await readInfo(daemonPaths({ home: os.homedir(), workspace: real, host, version: this.context.extension.packageJSON.version }));
     if (!info) return 'No background engine runs for this folder.';
     process.kill(info.pid, 'SIGTERM');
     return `The background engine (process ${info.pid}) stops. Its tasks resume from the same step when you resume them${settings().get('background') === true ? '; the next task you start starts it again' : ''}.`;
+  }
+
+  /** Whose background engine this window uses: VS Code's, or (the extension's code in its sidecar) a JetBrains IDE's; none elsewhere. */
+  engineHost(): EngineHost | null {
+    const name: unknown = this.context.extension.packageJSON.name;
+    return name === 'claudestrator' ? 'vscode' : name === 'claudestrator-jetbrains' ? 'jetbrains' : null;
   }
 
   /** The background engine's entry, in this build. */

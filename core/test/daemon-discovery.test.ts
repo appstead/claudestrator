@@ -14,21 +14,22 @@ const tmp = (prefix: string): string => fs.realpathSync(fs.mkdtempSync(path.join
 const posix = { skip: process.platform === 'win32' && 'POSIX sockets and file modes' };
 
 test('daemon discovery: one folder per workspace and build; a socket path too long for the platform goes to the temp folder; a pipe on Windows', () => {
-  const p = daemonPaths({ home: '/home/me', workspace: '/w/app', version: '1.2.3', platform: 'linux', tmp: '/tmp' });
+  const p = daemonPaths({ home: '/home/me', workspace: '/w/app', host: 'vscode', version: '1.2.3', platform: 'linux', tmp: '/tmp' });
   const key = workspaceKey('/w/app');
-  assert.equal(p.dir, `/home/me/.claudestrator/engines/${key}-1.2.3`);
+  assert.equal(p.dir, `/home/me/.claudestrator/engines/${key}-vscode-1.2.3`);
   assert.equal(p.socket, `${p.dir}/sock`);
   assert.equal(p.info, `${p.dir}/engine.json`);
-  assert.notEqual(daemonPaths({ home: '/home/me', workspace: '/w/app', version: '1.2.4', platform: 'linux' }).dir, p.dir, 'another build');
+  assert.notEqual(daemonPaths({ home: '/home/me', workspace: '/w/app', host: 'vscode', version: '1.2.4', platform: 'linux' }).dir, p.dir, 'another build');
+  assert.notEqual(daemonPaths({ home: '/home/me', workspace: '/w/app', host: 'jetbrains', version: '1.2.3', platform: 'linux' }).dir, p.dir, 'another host');
   assert.notEqual(workspaceKey('/w/other'), key);
-  const long = daemonPaths({ home: `/home/${'x'.repeat(90)}`, workspace: '/w/app', version: '1.2.3', platform: 'darwin', tmp: '/var/T' });
-  assert.match(long.socket, new RegExp(`^/var/T/claudestrator-[^/]+/${key}-1\\.2\\.3\\.sock$`));
-  assert.equal(daemonPaths({ home: 'C:\\Users\\me', workspace: 'C:\\w', version: '1.0.0+x', platform: 'win32' }).socket, `\\\\.\\pipe\\claudestrator-${workspaceKey('C:\\w')}-1.0.0_x`);
+  const long = daemonPaths({ home: `/home/${'x'.repeat(90)}`, workspace: '/w/app', host: 'vscode', version: '1.2.3', platform: 'darwin', tmp: '/var/T' });
+  assert.match(long.socket, new RegExp(`^/var/T/claudestrator-[^/]+/${key}-vscode-1\\.2\\.3\\.sock$`));
+  assert.equal(daemonPaths({ home: 'C:\\Users\\me', workspace: 'C:\\w', host: 'jetbrains', version: '1.0.0+x', platform: 'win32' }).socket, `\\\\.\\pipe\\claudestrator-${workspaceKey('C:\\w')}-jetbrains-1.0.0_x`);
 });
 
 test('daemon discovery: the folder and token are yours only; tokens compare whole', posix, async () => {
   const home = tmp('cs-daemon-home-');
-  const p = daemonPaths({ home, workspace: '/w/app', version: '1.0.0' });
+  const p = daemonPaths({ home, workspace: '/w/app', host: 'vscode', version: '1.0.0' });
   fs.mkdirSync(p.dir, { recursive: true, mode: 0o755 });
   await prepareDirs(p);
   assert.equal(fs.statSync(p.dir).mode & 0o777, 0o700, 'made private, also when it was there');
@@ -44,7 +45,7 @@ test('daemon discovery: the folder and token are yours only; tokens compare whol
 
 test("daemon discovery: a record is believed while its process lives and its socket answers; then it is gone, and so are the other builds' folders", posix, async () => {
   const home = tmp('cs-daemon-info-');
-  const p = daemonPaths({ home, workspace: '/w/app', version: '1.0.0' });
+  const p = daemonPaths({ home, workspace: '/w/app', host: 'vscode', version: '1.0.0' });
   await prepareDirs(p);
   assert.equal(await readInfo(p), null, 'none');
   fs.writeFileSync(p.info, '{broken');
@@ -75,7 +76,8 @@ test("daemon discovery: a record is believed while its process lives and its soc
   await removeInfo(p);
   assert.equal(fs.existsSync(p.info) || fs.existsSync(p.token) || fs.existsSync(p.lock), false);
 
-  await prepareDirs(daemonPaths({ home, workspace: '/w/app', version: '0.9.0' }));
-  await prepareDirs(daemonPaths({ home, workspace: '/w/other', version: '0.9.0' }));
-  assert.deepEqual((await otherEngines(home, '/w/app', '1.0.0')).map((d) => path.basename(d)), [`${workspaceKey('/w/app')}-0.9.0`]);
+  await prepareDirs(daemonPaths({ home, workspace: '/w/app', host: 'vscode', version: '0.9.0' }));
+  await prepareDirs(daemonPaths({ home, workspace: '/w/app', host: 'jetbrains', version: '0.5.0' }));
+  await prepareDirs(daemonPaths({ home, workspace: '/w/other', host: 'vscode', version: '0.9.0' }));
+  assert.deepEqual((await otherEngines({ home, workspace: '/w/app', host: 'vscode', version: '1.0.0' })).map((d) => path.basename(d)), [`${workspaceKey('/w/app')}-vscode-0.9.0`], "not the JetBrains IDE's");
 });

@@ -443,14 +443,15 @@ interface ExtensionContext {
   extensionPath: string;
   extensionUri: Uri;
   /** Its settings stand for those a package.json declares: the background engine gets them as VS Code's own. */
-  extension: { packageJSON: { version: string; contributes: { configuration: { properties: Settings } } } };
+  extension: { packageJSON: { name: string; version: string; contributes: { configuration: { properties: Settings } } } };
   globalState: Memento;
   secrets: { get(key: string): Promise<string | undefined>; store(key: string, value: string): Promise<void>; delete(key: string): Promise<void> };
   subscriptions: Disposable[];
 }
 
 /** Secrets (the Atlassian token) go to the IDE's password safe, not to a file. */
-function createContext(options: { storageDir: string; extensionDir: string; version: string }): ExtensionContext {
+/** `host` names the application (`jetbrains`, `desktop`): the extension's name is `claudestrator-<host>` there. */
+function createContext(options: { storageDir: string; extensionDir: string; version: string; host: string }): ExtensionContext {
   fs.mkdirSync(options.storageDir, { recursive: true });
   return {
     globalStorageUri: Uri.file(options.storageDir),
@@ -458,6 +459,7 @@ function createContext(options: { storageDir: string; extensionDir: string; vers
     extensionUri: Uri.file(options.extensionDir),
     extension: {
       packageJSON: {
+        name: `claudestrator-${options.host}`,
         version: options.version,
         // The host's settings as they are now, read when asked.
         contributes: {

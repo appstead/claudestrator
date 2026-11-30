@@ -65,7 +65,7 @@ test('background: tasks outlive the window that started them; another window ans
       version,
       main: MAIN,
       extensionDir: path.join(__dirname, '..', '..', '..'),
-      client: 'vscode',
+      host: 'vscode',
       snapshot: async () => ({ settings: { 'claudestrator.claudePath': FAKE, 'claudestrator.askPermissions': true, 'claudestrator.background': true }, secrets: {} }),
       onPush: (m) => pushes.push(m),
       onPid: (pid) => (engine.backgroundPid = pid),
@@ -78,8 +78,8 @@ test('background: tasks outlive the window that started them; another window ans
     const asked = (taskId: string) => until(() => pushes.find((m): m is Extract<FromDaemon, { type: 'permission' }> => m.type === 'permission' && m.request.taskId === taskId), `a question of ${taskId}`);
     return { engine, client, pushes, fellBack, pushed, asked };
   }
-  const v1 = daemonPaths({ home, workspace: ws, version: '1.0.0' });
-  const v2 = daemonPaths({ home, workspace: ws, version: '2.0.0' });
+  const v1 = daemonPaths({ home, workspace: ws, host: 'vscode', version: '1.0.0' });
+  const v2 = daemonPaths({ home, workspace: ws, host: 'vscode', version: '2.0.0' });
 
   try {
     // Window A starts a task and closes; the engine runs it to the plan.

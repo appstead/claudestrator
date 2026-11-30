@@ -8,7 +8,7 @@ import * as shim from '../../core/src/vscode-shim';
 import { checkpointTitle } from '../../core/src/describe';
 import { DAEMON_PROTOCOL } from '../../core/src/daemon/protocol';
 import { Orchestrator } from '../src/orchestrator';
-import type { DaemonPaths } from '../../core/src/daemon/discovery';
+import type { DaemonPaths, EngineHost } from '../../core/src/daemon/discovery';
 import type { DaemonCalls, DaemonMethod, FromDaemon, Hello, HostSettings, Secrets } from '../../core/src/daemon/protocol';
 import type { EngineEvent } from '../../core/src/wire';
 import type { DaemonTarget } from './server';
@@ -20,6 +20,7 @@ const WINDOW_ONLY = ['claudestrator.workspaceFolder', 'claudestrator.background'
 interface BackgroundArgs {
   workspace: string;
   paths: DaemonPaths;
+  host: EngineHost;
   version: string;
   extensionDir: string;
   log: (level: LogLevel, message: string, taskId?: string) => void;
@@ -167,8 +168,8 @@ export class BackgroundEngine implements DaemonTarget {
 
   #orchestrator(): Promise<Orchestrator> {
     if (this.#orch) return this.#orch;
-    const { paths, extensionDir, version } = this.#args;
-    const context = shim.createContext({ storageDir: path.join(paths.dir, 'storage'), extensionDir, version });
+    const { paths, extensionDir, version, host } = this.#args;
+    const context = shim.createContext({ storageDir: path.join(paths.dir, 'storage'), extensionDir, version, host });
     const orch = new Orchestrator(toVscodeContext(context));
     orch.onEngine((e) => this.#onEngine(e));
     orch.onDidChange(() => this.#args.changed());

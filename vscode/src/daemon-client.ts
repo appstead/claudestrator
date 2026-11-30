@@ -7,6 +7,7 @@ import * as net from 'net';
 import * as path from 'path';
 
 import { daemonPaths, otherEngines, readInfo, readToken } from '../../core/src/daemon/discovery';
+import type { EngineHost } from '../../core/src/daemon/discovery';
 import { DAEMON_PROTOCOL, frame, lineReader, parseFromDaemon } from '../../core/src/daemon/protocol';
 import type { TaskLauncher } from '../../core/src/engine';
 import type { DaemonCalls, DaemonClientKind, DaemonMethod, FromDaemon, HostSettings, Secrets } from '../../core/src/daemon/protocol';
@@ -28,7 +29,8 @@ interface ClientArgs {
   /** The engine's entry (`dist/vscode/daemon/main.js`), and the folder it treats as the extension's. */
   main: string;
   extensionDir: string;
-  client: DaemonClientKind;
+  /** Whose engine: this host's (an engine of the other host on the folder is left alone). */
+  host: EngineHost;
   /** What the engine gets of this window: its settings and secrets, read now. */
   snapshot: () => Promise<{ settings: HostSettings; secrets: Secrets }>;
   /** A push of the engine's (a question, a checkpoint, a finished task, a log line). */
@@ -171,7 +173,7 @@ export class DaemonClient implements TaskLauncher {
   async #open(start: boolean): Promise<Conn> {
     const a = this.#args;
     const real = await fs.promises.realpath(a.root);
-    const paths = daemonPaths({ home: a.home, workspace: real, version: a.version });
+    const paths = daemonPaths({ home: a.home, workspace: real, host: a.host, version: a.version });
     let info = await readInfo(paths);
     if (!info && !start) throw fail('not_running', 'no background engine runs');
     if (!info) {
@@ -187,7 +189,7 @@ export class DaemonClient implements TaskLauncher {
     const token = await readToken(paths);
     if (!token) throw fail('no_token', 'the background engine has no token');
     const pending = new Map<number, Pending>();
-    const { s, pid } = await hello(info.socket, token, { host: await a.snapshot(), client: a.client }, (msg) => {
+    const { s, pid } = await hello(info.socket, token, { host: await a.snapshot(), client: a.host }, (msg) => {
       if (msg.type !== 'res') return a.onPush(msg);
       const p = pending.get(msg.id);
       if (!p) return;
@@ -216,7 +218,7 @@ export class DaemonClient implements TaskLauncher {
     const a = this.#args;
     a.log('info', `starting the background engine for ${real}`);
     // In VS Code this is Electron's binary, which runs as plain Node with ELECTRON_RUN_AS_NODE.
-    const child = spawn(process.execPath, [a.main, '--workspace', real, '--version', a.version, '--extension-dir', a.extensionDir], {
+    const child = spawn(process.execPath, [a.main, '--workspace', real, '--host', a.host, '--version', a.version, '--extension-dir', a.extensionDir], {
       detached: true,
       stdio: 'ignore',
       windowsHide: true,
@@ -232,12 +234,12 @@ export class DaemonClient implements TaskLauncher {
     if (this.#drained) return;
     this.#drained = true;
     const a = this.#args;
-    for (const dir of await otherEngines(a.home, real, a.version)) {
+    for (const dir of await otherEngines({ home: a.home, workspace: real, host: a.host, version: a.version })) {
       const files = { info: path.join(dir, 'engine.json'), token: path.join(dir, 'engine.token') };
       const [info, token] = await Promise.all([readInfo(files), readToken(files)]);
       if (!info || !token) continue;
       try {
-        const { s } = await hello(info.socket, token, { client: a.client }, () => undefined);
+        const { s } = await hello(info.socket, token, { client: a.host }, () => undefined);
         s.write(frame({ type: 'req', id: 1, method: 'drain', params: {} }));
         s.end();
         a.log('info', `the background engine of build ${info.version} (process ${info.pid}) drains: it finishes its tasks, and this build's takes new ones`);

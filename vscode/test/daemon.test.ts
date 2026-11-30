@@ -92,11 +92,11 @@ test('daemon: it runs a task a window hands it to its first question, tells the 
   const ws = workspace();
   const version = `test-${process.pid}`;
   const env = { ...process.env, ...GIT_ENV, HOME: home, FAKE_STATE: state, FAKE_LOG: path.join(state, 'calls.ndjson'), FAKE_REPOS: 'api' };
-  const child = spawn(process.execPath, [MAIN, '--workspace', ws, '--version', version, '--extension-dir', path.join(__dirname, '..', '..', '..')], { env, stdio: ['ignore', 'ignore', 'pipe'] });
+  const child = spawn(process.execPath, [MAIN, '--workspace', ws, '--host', 'vscode', '--version', version, '--extension-dir', path.join(__dirname, '..', '..', '..')], { env, stdio: ['ignore', 'ignore', 'pipe'] });
   let stderr = '';
   child.stderr.on('data', (d) => (stderr += d));
   const exited = new Promise<number | null>((resolve) => child.on('exit', resolve));
-  const paths = daemonPaths({ home, workspace: ws, version });
+  const paths = daemonPaths({ home, workspace: ws, host: 'vscode', version });
   try {
     const info = await until(() => readInfo(paths), 20000).catch((e: Error) => assert.fail(`${e.message}: ${stderr}`));
     assert.equal(info.pid, child.pid);

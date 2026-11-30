@@ -1,6 +1,6 @@
 // The background engine's process, started by a window with `claudestrator.background` on:
-//   node main.js --workspace <folder> --version <build> --extension-dir <dir>
-// One per workspace folder and build. It holds its folder's lock, listens on its socket, says it is up in engine.json,
+//   node main.js --workspace <folder> --host vscode|jetbrains --version <build> --extension-dir <dir>
+// One per workspace folder, host and build. It holds its folder's lock, listens on its socket, says it is up in engine.json,
 // and exits once it has had no task and no window for a while, or, drained, once its tasks are through.
 import Module from 'module';
 import * as fs from 'fs';
@@ -36,9 +36,11 @@ function arg(name: string): string {
 
 async function main(): Promise<void> {
   const workspace = await fs.promises.realpath(arg('workspace'));
+  const host = arg('host');
+  if (host !== 'vscode' && host !== 'jetbrains') throw new Error(`--host ${host}: vscode or jetbrains`);
   const version = arg('version');
   const extensionDir = arg('extension-dir');
-  const paths = daemonPaths({ home: os.homedir(), workspace, version });
+  const paths = daemonPaths({ home: os.homedir(), workspace, host, version });
   await prepareDirs(paths);
   // Another window started this folder's engine a moment ago: that one serves.
   if (!(await takeLock(paths))) return;
@@ -56,6 +58,7 @@ async function main(): Promise<void> {
   const engine = new BackgroundEngine({
     workspace,
     paths,
+    host,
     version,
     extensionDir,
     log: (level, message, taskId) => log.write(level, message, taskId),
