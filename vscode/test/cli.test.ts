@@ -42,7 +42,8 @@ test('cli: the arguments say the command; a mistake in them is why, for exit cod
     [['tasks', '--yes'], 'tasks takes no --yes'],
     [['status', 'T-1', '--force'], 'unknown option --force'],
     [['start', 'x', '--scenario'], '--scenario needs a value'],
-    [['daemon', 'restart'], 'daemon takes status or stop'],
+    [['daemon', 'restart'], 'daemon takes status, stop or ensure'],
+    [['daemon', 'status', '--print'], '--print goes with daemon ensure'],
   ] as const) {
     assert.deepEqual(parseArgs(argv), { ok: false, error }, argv.join(' '));
   }
@@ -150,6 +151,8 @@ test('cli: a task started and waited for at its plan, answered, followed to its 
 
     const info = (await readInfo(paths))!;
     assert.match((await cli(['daemon', 'status'])).stdout, new RegExp(`process ${info.pid}`));
+    const reach = JSON.parse((await cli(['daemon', 'ensure', '--print'])).stdout) as { socket: string; token: string; pid: number };
+    assert.deepEqual([reach.socket, reach.pid, reach.token], [info.socket, info.pid, fs.readFileSync(paths.token, 'utf8')], 'how the desktop reaches it over ssh');
     assert.equal((await cli(['daemon', 'stop'])).code, 0);
     const until = Date.now() + 10000;
     while (alive(info.pid) && Date.now() < until) await new Promise((r) => setTimeout(r, 100));

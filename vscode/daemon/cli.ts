@@ -7,7 +7,7 @@ import * as os from 'os';
 import * as path from 'path';
 
 import { AGENT_ENV } from '../../core/src/settings';
-import { daemonPaths, readInfo } from '../../core/src/daemon/discovery';
+import { daemonPaths, readInfo, readToken } from '../../core/src/daemon/discovery';
 import { DaemonClient } from '../src/daemon-client';
 import { USAGE, parseArgs, type CliCommand } from './cli-args';
 import { publishes } from '../../core/src/protocol';
@@ -161,6 +161,16 @@ async function run(command: Exclude<CliCommand, { cmd: 'help' | 'skill' }>, clie
       return log(client, command.taskId, command.follow, command.lines);
     case 'daemon': {
       const paths = daemonPaths({ home: os.homedir(), workspace: ws, host: b.host, version: b.version });
+      if (command.action === 'ensure') {
+        // A call starts it if none runs.
+        const status = await client.call('status', {});
+        const info = await readInfo(paths);
+        const token = await readToken(paths);
+        if (!info || !token) throw new CliError('not_running', 'the background engine went away as it started');
+        // Its token on stdout, only when asked: the desktop reads it over ssh and keeps it in memory.
+        if (command.print) return show({ socket: info.socket, token, protocol: info.protocol, pid: info.pid, version: info.version }, () => JSON.stringify({ socket: info.socket, token, protocol: info.protocol, pid: info.pid, version: info.version }));
+        return show(status, () => `The background engine runs (process ${status.pid}).`);
+      }
       const info = await readInfo(paths);
       if (!info) return show({ running: false }, () => `No background engine runs for ${ws}.`);
       if (command.action === 'status') {

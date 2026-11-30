@@ -12,7 +12,9 @@ export type CliCommand =
   | { cmd: 'wait'; taskId: string; until: WaitUntil[]; timeoutS: number | null; json: boolean }
   | { cmd: 'answer'; taskId: string; option: string; feedback: string | null; yes: boolean; json: boolean }
   | { cmd: 'log'; taskId: string; follow: boolean; lines: number }
-  | { cmd: 'daemon'; action: 'status' | 'stop'; whenIdle: boolean; json: boolean };
+  | { cmd: 'daemon'; action: 'status' | 'stop'; whenIdle: boolean; json: boolean }
+  /** Starts the engine if none runs; with --print, prints how to reach it (its socket and token), for the desktop's ssh. */
+  | { cmd: 'daemon'; action: 'ensure'; print: boolean; json: boolean };
 
 export type Parsed = { ok: true; command: CliCommand; workspace: string | null } | { ok: false; error: string };
 
@@ -27,7 +29,7 @@ export const USAGE = `claudestrator: start, follow, answer and stop Claudestrato
   claudestrator answer <task> <option> [--feedback "<text>"] [--yes] [--json]
   claudestrator stop <task> | resume <task>
   claudestrator log <task> [--follow] [--lines <n>]
-  claudestrator daemon status [--json] | daemon stop [--when-idle]
+  claudestrator daemon status [--json] | daemon stop [--when-idle] | daemon ensure [--print]
   claudestrator --skill        what a Claude Code session needs to know to use it (its claudestrator-cli skill)
 
   --workspace <dir>  the folder with .claudestrator/; else the nearest one up from here
@@ -37,7 +39,7 @@ export const USAGE = `claudestrator: start, follow, answer and stop Claudestrato
 
 /** Options that take a value. */
 const VALUED = new Set(['--workspace', '--scenario', '--repos', '--until', '--timeout', '--feedback', '--lines']);
-const FLAGS = new Set(['--json', '--wait', '--yes', '--follow', '--when-idle', '--help', '-h', '--skill']);
+const FLAGS = new Set(['--json', '--wait', '--yes', '--follow', '--when-idle', '--print', '--help', '-h', '--skill']);
 
 /** The options each command takes, besides --workspace. */
 const TAKES: Record<string, readonly string[]> = {
@@ -51,7 +53,7 @@ const TAKES: Record<string, readonly string[]> = {
   wait: ['--until', '--timeout', '--json'],
   answer: ['--feedback', '--yes', '--json'],
   log: ['--follow', '--lines'],
-  daemon: ['--when-idle', '--json'],
+  daemon: ['--when-idle', '--print', '--json'],
 };
 
 export function parseArgs(argv: readonly string[]): Parsed {
@@ -146,8 +148,10 @@ export function parseArgs(argv: readonly string[]): Parsed {
     }
     case 'daemon': {
       const [action] = rest;
-      if (rest.length !== 1 || (action !== 'status' && action !== 'stop')) return { ok: false, error: 'daemon takes status or stop' };
+      if (rest.length !== 1 || (action !== 'status' && action !== 'stop' && action !== 'ensure')) return { ok: false, error: 'daemon takes status, stop or ensure' };
       if (has('--when-idle') && action !== 'stop') return { ok: false, error: '--when-idle goes with daemon stop' };
+      if (has('--print') && action !== 'ensure') return { ok: false, error: '--print goes with daemon ensure' };
+      if (action === 'ensure') return { ok: true, command: { cmd, action, print: has('--print'), json }, workspace };
       return { ok: true, command: { cmd, action, whenIdle: has('--when-idle'), json }, workspace };
     }
     default:
