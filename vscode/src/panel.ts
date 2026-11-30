@@ -610,6 +610,11 @@ class DashboardPanel implements RpcHandlers {
     this.orch.terminals.show(id);
   }
 
+  /** You read what the services would run, and let them: the next run of the checks starts them. */
+  async $approveServices({ taskId }: { taskId: string }) {
+    await this.engine.approveServices(taskId);
+  }
+
   async $claudeTerminal() {
     await this.orch.openClaudeTerminal();
   }
@@ -935,13 +940,22 @@ class DashboardPanel implements RpcHandlers {
     const r = await this.orch.config();
     const configured = r.ok ? r.config.repos : {};
     const status = r.ok ? await this.engine.repoStatus() : [];
+    const running = this.engine.serviceStatus();
     const known = new Set(Object.values(configured).map((x) => path.resolve(this.root, x.path)));
     const detected = this.root ? (await findRepos(this.root)).filter((d) => !known.has(d.dir)) : [];
     const ctxDir = path.join(this.root, cfg.CONFIG_DIR);
     return {
       ok: r.ok,
       errors: r.ok ? [] : r.errors.map((e) => e.message),
-      repos: await Promise.all(Object.values(configured).map(async (x) => ({ ...x, status: status.find((s) => s.name === x.name), suggested: (await describeRepo(path.resolve(this.root, x.path))).gates }))),
+      repos: await Promise.all(
+        Object.values(configured).map(async ({ services, ...x }) => ({
+          ...x,
+          status: status.find((s) => s.name === x.name),
+          suggested: (await describeRepo(path.resolve(this.root, x.path))).gates,
+          services: services.map((s) => ({ name: s.name, run: s.run, from: s.from, state: running.find((y) => y.repo === x.name && y.name === s.name)?.state ?? null })),
+          servicesWaiting: this.engine.serviceWaits.get(`checks:${x.name}`) ?? [],
+        }))
+      ),
       detected,
       context: r.ok ? await Promise.all(r.config.context.map(async (f) => ({ file: f, rel: path.relative(this.root, f), exists: await exists(f), ref: path.relative(ctxDir, f) }))) : [],
       baseBranch: r.ok ? r.config.baseBranch : 'main',

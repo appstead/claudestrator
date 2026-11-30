@@ -319,7 +319,30 @@ Settings → Safety (`policy.protectedChanges`) chooses how far this goes: `ask`
 
 ### Integration tests with a database
 
-Checks run in the sandbox, which has no Docker and gets none of your credentials, so a suite that starts Postgres or Redis in a container (Testcontainers, `docker compose`) fails there. No change of the code fixes that: such a check comes to you at once, with these steps.
+Checks run in the sandbox, which has no Docker and gets none of your credentials, so a suite that starts Postgres or Redis in a container (Testcontainers, `docker compose`) fails there. No change of the code fixes that. Name the services the checks need on the repo instead: Claudestrator starts them outside the sandbox before the repo's checks, waits until they are ready, gives the checks their variables, and stops them once no task needs them.
+
+```yaml
+repos:
+  api:
+    gates:
+      - { name: test, cmd: npm run test:integration }
+    services:
+      db:
+        run: docker compose -f docker-compose.test.yml up postgres redis
+        ready: { port: 5434 }                # or { log: "database system is ready to accept connections" }
+        timeout: 120                         # seconds to be ready (default 120)
+        stop: docker compose -f docker-compose.test.yml down   # else its process group is ended
+        env: { TEST_DATABASE_URL: "postgres://app:pw@127.0.0.1:5434/app_test" }
+        inputs: [docker-compose.test.yml]    # the repo's files it reads
+```
+
+- **Ready.** A service is ready once its port on 127.0.0.1 takes a connection, or once its output prints a line that matches `log` (a regular expression). One that ends before, or is not ready in `timeout`, comes to you at once as a check no agent can fix, with the end of its output; its log is in `.orch/services/`.
+- **Shared.** Tasks that need the same service (in worktree mode) share one process. It stays while its task waits for you and stops, with its `stop` first, once the last task ended or stopped, and with VS Code.
+- **Variables.** `env` goes to the repo's checks while the service runs, never to the agents' shells: the checks run the suite after their step, and their result is the one that counts. Take a database and Redis db of their own: the tests may wipe them.
+- **Your yes.** A service runs on your machine, outside the sandbox, as you. One named in your own `~/.claudestrator/config.yaml` runs as it is. One the project's config names (a commit can change it), or one whose `inputs` the agents changed since the task's base, waits for your yes: the red checks' screen (and *Run checks now* on the Repos page) shows what it runs, why it waits and what the agents changed, and *Let it run and check again* lets exactly that command with those files run. The same is not asked about again; your approvals are kept in `~/.claudestrator/services-approved.json`. Approve a project's service once from the Repos page before tasks need it, and no task stops for it. A library cannot name a service.
+- **macOS.** The checks' sandbox reaches no local port without **Let commands open local ports** (Settings → Safety, `policy.localPorts`); the config warns while it is off.
+
+Without services, start them yourself:
 
 1. Start the services yourself, outside the sandbox, on `127.0.0.1`, with a test database and Redis db of their own: the tests may wipe them.
 2. Settings → Safety: turn on **Let commands open local ports** (`policy.localPorts`). On macOS the sandbox otherwise reaches no local port, and with it, every service on your machine.

@@ -362,6 +362,28 @@ test('panel: an earlier config.yaml is put back only once you confirm, and the o
   assert.equal((await p.$configSnapshots()).project.length, 2);
 });
 
+test('panel: the Repos page lists a repo’s services without their variables, and approves only what the engine found waiting', async () => {
+  const ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-svc-panel-')));
+  const service = { name: 'db', run: 'docker compose up', ready: { port: 5434 }, timeout: 120, env: { TEST_DATABASE_URL: 'postgres://u:secret@127.0.0.1:5434/t' }, inputs: [], from: 'project' };
+  const waiting = [{ repo: 'api', name: 'db', run: 'docker compose up', inputs: [], reason: "the project's config names it", hash: 'h' }];
+  const approved: string[] = [];
+  const engine = {
+    repoStatus: async () => [],
+    serviceStatus: () => [{ repo: 'api', name: 'db', state: 'ready', users: ['T-1'], log: '/x' }],
+    serviceWaits: new Map([['checks:api', waiting]]),
+    approveServices: async (taskId: string) => void approved.push(taskId),
+  };
+  const config = { repos: { api: { name: 'api', path: 'api', baseBranch: 'main', gates: [], services: [service] } }, context: [], baseBranch: 'main', repoSets: {} };
+  const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { root: ws, engine, config: async () => ({ ok: true, config }) } });
+  const data = await p.$repos();
+  const repo = data.repos[0]!;
+  assert.deepEqual(repo.services, [{ name: 'db', run: 'docker compose up', from: 'project', state: 'ready' }]);
+  assert.deepEqual(repo.servicesWaiting, waiting);
+  assert.doesNotMatch(JSON.stringify(data), /secret/, 'a variable may hold a password: it stays with the host');
+  await p.$approveServices({ taskId: 'checks:api' });
+  assert.deepEqual(approved, ['checks:api']);
+});
+
 test('panel: the sidebar deletes a task and opens config.yaml without a dashboard', async () => {
   const { deleteTask, openConfig } = await import('../src/panel');
   const done: string[] = [];
