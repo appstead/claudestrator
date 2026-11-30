@@ -28,6 +28,10 @@ Claudestrator without an editor around it: the engine and the dashboard of the [
 
 Tasks keep running while the window is closed: on macOS the app stays in the Dock, as before; on Linux and Windows, while tasks run, it stays in the tray (*Show Claudestrator*, *Quit Claudestrator*), and quits with the window when none runs. Quitting while tasks run asks first: *Stop Them and Quit* (each resumes from the same step next time), *Keep Them Running* (the window closes, the app stays), or *Cancel*. The app is its own background: it starts no separate engine.
 
+## The command line
+
+*File → Install the Command-Line Tool* puts `claudestrator` in `~/.local/bin`: the extension's command line, run with the app's Bun. While the app runs, its engine listens on a socket as a background engine does (`~/.claudestrator/engines/<directory>-desktop-<version>/`, a token readable by you only), for the Claudestrator directory chosen now; the command line reaches it from any folder, in that directory unless a `.claudestrator/config.yaml` above the folder names another. It never starts the app (with the app closed it says to open it) and `daemon stop` does not quit it. Its commands are the extension's ([vscode/README.md, The command line](../vscode/README.md#the-command-line)). The same socket is what another machine's app reaches over ssh (Other machines, below).
+
 ## Other machines
 
 Tasks that run on your other machines show on Tasks too, under *Other machines*: each machine's state, its tasks, the question one waits at (with what it asks), and its answers, Stop and Resume. List them in `~/.claudestrator/machines.yaml`; the app reads it again as it changes.
@@ -40,7 +44,7 @@ machines:
     cli: ~/.local/bin/claudestrator   # its claudestrator (this is the default)
 ~~~
 
-- **There:** VS Code (or a JetBrains IDE) with Claudestrator, and *Install the Command-Line Tool* run once. The app runs `claudestrator daemon ensure --print` over ssh, which starts that folder's background engine if none runs, and forwards its socket to one here (`ssh -L`, OpenSSH 6.7 or newer). Its token comes back over ssh and stays in memory.
+- **There:** VS Code, a JetBrains IDE or this app with Claudestrator, and *Install the Command-Line Tool* run once (with the app, it must be open there). The app runs `claudestrator daemon ensure --print` over ssh, which starts that folder's background engine if none runs, and forwards its socket to one here (`ssh -L`, OpenSSH 6.7 or newer). Its token comes back over ssh and stays in memory.
 - **ssh:** with a key, no password (`BatchMode=yes`: there is no terminal to type one in).
 - **Down:** a machine that does not answer says why, and is tried again later and later (up to 5 minutes); the others go on. Its tasks go on there.
 - **Sending out:** an answer that pushes, opens PRs or posts to Jira asks you first, with what goes out.
@@ -132,5 +136,4 @@ From the repo root: `npm run release:desktop`. It runs the tests, works out the 
 - **No updates over the web**: `release.baseUrl` is not set, so a new version is installed from its .dmg.
 - **Windows and Linux** are untested. Terminals open with `x-terminal-emulator` on Linux and not at all on Windows, where a sign-in says to run the command yourself. The sandbox runs on macOS and Linux only, as in the other hosts.
 - **Notifications have no buttons.** Electrobun's do not take any: you answer on the dashboard.
-- **No command line.** `claudestrator` (the VS Code extension's and the JetBrains plugin's) talks to a background engine, and the desktop app runs its tasks in its own process instead. Use it from one of them, on the same folder.
 - **Files open in their default app** (`Utils.openPath`), not in an editor beside the dashboard.
