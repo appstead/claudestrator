@@ -3,19 +3,16 @@
 // another build is asked to drain: it finishes its own tasks, and this build's engine takes the new ones.
 import { spawn } from 'child_process';
 import * as fs from 'fs';
-import * as net from 'net';
 import * as path from 'path';
 
 import { daemonPaths, otherEngines, readInfo, readToken } from '../../core/src/daemon/discovery';
 import type { EngineHost } from '../../core/src/daemon/discovery';
-import { DAEMON_PROTOCOL, frame, lineReader, parseFromDaemon } from '../../core/src/daemon/protocol';
+import { openConnection, type Connection } from '../../core/src/daemon/client';
 import type { TaskLauncher } from '../../core/src/engine';
-import type { DaemonCalls, DaemonClientKind, DaemonMethod, FromDaemon, HostSettings, Secrets } from '../../core/src/daemon/protocol';
+import type { DaemonCalls, DaemonMethod, FromDaemon, HostSettings, Secrets } from '../../core/src/daemon/protocol';
 
 /** How long a started engine gets to say it is up. */
 const START_MS = 10_000;
-/** How long the engine gets to welcome a hello, and to answer a call. */
-const ANSWER_MS = 30_000;
 /** Reconnecting after the engine went away: from this long, doubling, up to the cap. */
 const RETRY_MS = 1000;
 const RETRY_MAX_MS = 30_000;
@@ -42,62 +39,11 @@ interface ClientArgs {
   fallback: (taskId: string) => void;
 }
 
-interface Pending {
-  resolve(value: unknown): void;
-  reject(error: Error): void;
-  timer: NodeJS.Timeout | undefined;
-}
-
-interface Conn {
-  socket: net.Socket;
-  pid: number;
-  pending: Map<number, Pending>;
-}
-
 const fail = (code: string, message: string): Error => Object.assign(new Error(message), { code });
-
-/** Connects, says hello with the token, and waits for the welcome. */
-function hello(socket: string, token: string, msg: { host?: { settings: HostSettings; secrets: Secrets }; client: DaemonClientKind }, onLine: (msg: FromDaemon) => void): Promise<{ s: net.Socket; pid: number; protocol: number }> {
-  return new Promise((resolve, reject) => {
-    const s = net.connect(socket);
-    let welcomed = false;
-    const timer = setTimeout(() => {
-      s.destroy();
-      reject(fail('no_answer', 'the background engine did not answer'));
-    }, ANSWER_MS);
-    s.once('error', (e) => {
-      clearTimeout(timer);
-      if (!welcomed) reject(fail('unreachable', `the background engine cannot be reached: ${e.message}`));
-    });
-    s.once('close', () => {
-      clearTimeout(timer);
-      if (!welcomed) reject(fail('refused', 'the background engine closed the connection (its token changed?)'));
-    });
-    s.on(
-      'data',
-      lineReader(
-        (line) => {
-          const r = parseFromDaemon(line);
-          if (!r.ok) return;
-          if (!welcomed && r.msg.type === 'welcome') {
-            welcomed = true;
-            clearTimeout(timer);
-            resolve({ s, pid: r.msg.pid, protocol: r.msg.protocol });
-            return;
-          }
-          onLine(r.msg);
-        },
-        () => s.destroy()
-      )
-    );
-    s.write(frame({ type: 'hello', token, protocol: DAEMON_PROTOCOL, ...msg }));
-  });
-}
 
 export class DaemonClient implements TaskLauncher {
   readonly #args: ClientArgs;
-  #conn: Promise<Conn> | null = null;
-  #nextId = 1;
+  #conn: Promise<Connection> | null = null;
   #retry: NodeJS.Timeout | null = null;
   #retryMs = RETRY_MS;
   #drained = false;
@@ -121,20 +67,8 @@ export class DaemonClient implements TaskLauncher {
   }
 
   /** Calls the engine (started if none runs); `timeoutMs` null waits for its answer as long as it takes (a wait). */
-  async call<M extends DaemonMethod>(method: M, params: DaemonCalls[M]['params'], { timeoutMs = ANSWER_MS }: { timeoutMs?: number | null } = {}): Promise<DaemonCalls[M]['value']> {
-    const conn = await this.#connect(true);
-    const id = this.#nextId++;
-    return new Promise((resolve, reject) => {
-      const timer =
-        timeoutMs === null
-          ? undefined
-          : setTimeout(() => {
-              conn.pending.delete(id);
-              reject(fail('no_answer', `the background engine did not answer ${method}`));
-            }, timeoutMs);
-      conn.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, timer });
-      conn.socket.write(frame({ type: 'req', id, method, params } as never));
-    });
+  async call<M extends DaemonMethod>(method: M, params: DaemonCalls[M]['params'], opts: { timeoutMs?: number | null } = {}): Promise<DaemonCalls[M]['value']> {
+    return (await this.#connect(true)).call(method, params, opts);
   }
 
   /** The window's settings or secrets changed: the engine gets them, if it runs. */
@@ -149,7 +83,7 @@ export class DaemonClient implements TaskLauncher {
   dispose(): void {
     this.#disposed = true;
     if (this.#retry) clearTimeout(this.#retry);
-    void this.#conn?.then((c) => c.socket.destroy(), () => undefined);
+    void this.#conn?.then((c) => c.close(), () => undefined);
     this.#conn = null;
   }
 
@@ -163,7 +97,7 @@ export class DaemonClient implements TaskLauncher {
     this.#retryMs = Math.min(this.#retryMs * 2, RETRY_MAX_MS);
   }
 
-  #connect(start: boolean): Promise<Conn> {
+  #connect(start: boolean): Promise<Connection> {
     if (this.#disposed) return Promise.reject(fail('disposed', 'this window no longer uses the background engine'));
     if (this.#conn) return this.#conn;
     const run = this.#open(start);
@@ -174,7 +108,7 @@ export class DaemonClient implements TaskLauncher {
     return run;
   }
 
-  async #open(start: boolean): Promise<Conn> {
+  async #open(start: boolean): Promise<Connection> {
     const a = this.#args;
     const real = await fs.promises.realpath(a.root);
     const paths = daemonPaths({ home: a.home, workspace: real, host: a.host, version: a.version });
@@ -192,31 +126,16 @@ export class DaemonClient implements TaskLauncher {
     }
     const token = await readToken(paths);
     if (!token) throw fail('no_token', 'the background engine has no token');
-    const pending = new Map<number, Pending>();
-    const host = a.snapshot ? await a.snapshot() : null;
-    const { s, pid } = await hello(info.socket, token, { ...(host && { host }), client: a.snapshot ? a.host : 'cli' }, (msg) => {
-      if (msg.type !== 'res') return a.onPush(msg);
-      const p = pending.get(msg.id);
-      if (!p) return;
-      pending.delete(msg.id);
-      clearTimeout(p.timer);
-      if (msg.ok) p.resolve(msg.value);
-      else p.reject(fail(msg.error.code, msg.error.message));
-    });
-    s.on('error', () => undefined);
-    s.on('close', () => {
-      for (const p of pending.values()) {
-        clearTimeout(p.timer);
-        p.reject(fail('closed', 'the background engine went away'));
-      }
-      pending.clear();
+    const host = a.snapshot ? await a.snapshot() : undefined;
+    const conn = await openConnection({ socket: info.socket, token, client: a.snapshot ? a.host : 'cli', host, onPush: a.onPush });
+    conn.onClose(() => {
       this.#conn = null;
       a.onPid(null);
       this.#later();
     });
     this.#retryMs = RETRY_MS;
-    a.onPid(pid);
-    return { socket: s, pid, pending };
+    a.onPid(conn.pid);
+    return conn;
   }
 
   #spawn(real: string): void {
@@ -244,9 +163,8 @@ export class DaemonClient implements TaskLauncher {
       const [info, token] = await Promise.all([readInfo(files), readToken(files)]);
       if (!info || !token) continue;
       try {
-        const { s } = await hello(info.socket, token, { client: a.host }, () => undefined);
-        s.write(frame({ type: 'req', id: 1, method: 'drain', params: {} }));
-        s.end();
+        const conn = await openConnection({ socket: info.socket, token, client: a.host });
+        await conn.call('drain', {}).finally(() => conn.close());
         a.log('info', `the background engine of build ${info.version} (process ${info.pid}) drains: it finishes its tasks, and this build's takes new ones`);
       } catch (e) {
         a.log('warn', `the background engine of build ${info.version} was not asked to drain: ${(e as Error).message}`);
