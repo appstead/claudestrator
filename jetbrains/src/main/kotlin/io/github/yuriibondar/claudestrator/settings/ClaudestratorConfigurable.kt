@@ -34,6 +34,7 @@ class ClaudestratorConfigurable(private val project: Project) : BoundSearchableC
             }
             group("Behavior") {
                 row { checkBox("Ask me before an agent edits a file or runs a command").bindSelected(s::askPermissions).comment("Off: the built-in guard decides (no force-push, no pushes before you confirm, edits only inside the stage's repo, no destructive rm/git).") }
+                row { checkBox("Keep tasks running after the IDE closes").bindSelected(s::background).comment("Tasks run in a background engine of the project folder, with the same Node. A question for you reaches any IDE or VS Code open on the folder, or a notification of the system; one with no answer is denied after 14 minutes. Its log: ~/.claudestrator/engines/*/engine.log.") }
                 row("Notifications:") {
                     comboBox(ClaudestratorSettings.NOTIFICATIONS, textListCellRenderer { notificationLabels[it] ?: it ?: "" })
                         .bindItem({ s.notifications }, { it?.let { v -> s.notifications = v } })

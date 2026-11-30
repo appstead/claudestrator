@@ -15,6 +15,7 @@ class ClaudestratorSettings : PersistentStateComponent<ClaudestratorSettings.Sta
         var claudeConfigDir: String = ""
         var settingSources: MutableList<String> = mutableListOf("project", "local")
         var askPermissions: Boolean = false
+        var background: Boolean = false
         var notifications: String = "all"
         var nodePath: String = ""
         var atlassianSite: String = ""

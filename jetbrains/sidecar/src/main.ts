@@ -89,7 +89,8 @@ const calls: Record<string, (params: CallParams) => Promise<unknown>> = {
   },
   async permissionReply(params) {
     if (typeof params.requestId !== 'string') throw new Error('requestId is missing');
-    orch!.engine?.permissionReply(params.requestId, params.allow === true);
+    // Also a question of the background engine's agents.
+    orch!.permissionReply(params.requestId, params.allow === true);
   },
   async taskFolderFile(params) {
     return `${orch!.engine!.svc.dir(taskId(params))}/events.ndjson`;
