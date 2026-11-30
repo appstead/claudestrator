@@ -42,6 +42,8 @@ export class BackgroundEngine implements DaemonTarget {
   #secrets: Secrets = {};
   #orch: Promise<Orchestrator> | null = null;
   #started: Orchestrator | null = null;
+  /** A window has said hello with its settings. */
+  #heard = false;
   draining = false;
 
   constructor(args: BackgroundArgs) {
@@ -68,25 +70,22 @@ export class BackgroundEngine implements DaemonTarget {
     return this.#started ? this.#started.engines().flatMap((e) => [...e.running]) : [];
   }
 
-  /** Starts, with the settings it last had, before a window said hello: none yet, nothing to start with. */
-  async startCached(): Promise<boolean> {
+  /** The settings it last had from a window, for an engine no window has said hello to (one the command line started). */
+  async #loadCached(): Promise<void> {
     const text = await fs.promises.readFile(this.#args.paths.settings, 'utf8').catch(() => null);
-    if (text === null || this.#orch) return Boolean(this.#orch);
-    let cached: unknown;
+    let cached: unknown = null;
     try {
-      cached = JSON.parse(text);
+      cached = text === null ? null : JSON.parse(text);
     } catch {
-      return false;
+      // a broken cache: the defaults
     }
-    if (typeof cached !== 'object' || cached === null || Array.isArray(cached)) return false;
-    this.#apply(cached as HostSettings, this.#secrets);
-    void this.#orchestrator();
-    return true;
+    if (typeof cached === 'object' && cached !== null && !Array.isArray(cached) && !this.#heard) this.#apply(cached as HostSettings, this.#secrets);
   }
 
   hello(h: Hello): void {
     // A client that only asks (the CLI, an engine of a newer build that drains this one) changes nothing.
     if (!h.host) return;
+    this.#heard = true;
     this.#apply(h.host.settings, h.host.secrets);
     void this.#orchestrator();
   }
@@ -203,7 +202,7 @@ export class BackgroundEngine implements DaemonTarget {
     const orch = new Orchestrator(toVscodeContext(context));
     orch.onEngine((e) => this.#onEngine(e));
     orch.onDidChange(() => this.#args.changed());
-    this.#orch = orch.init().then(() => {
+    this.#orch = (this.#heard ? Promise.resolve() : this.#loadCached()).then(() => orch.init()).then(() => {
       this.#started = orch;
       this.#args.log('info', `the engine runs for ${this.#args.workspace}`);
       return orch;

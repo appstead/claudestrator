@@ -48,7 +48,27 @@ async function main(): Promise<void> {
   const log = new EngineLog(paths.log);
   log.write('info', `started (pid ${process.pid}, build ${version}, Node ${process.versions.node})`);
   process.on('unhandledRejection', (e) => log.write('error', `unhandled rejection: ${e instanceof Error ? e.stack || e.message : String(e)}`));
+  try {
+    await serve({ workspace, host, version, extensionDir, paths, log });
+  } catch (e) {
+    // Started detached, its stderr goes nowhere: the log is where a window's "did not start" points.
+    log.write('error', `did not start: ${(e as Error).stack || (e as Error).message}`);
+    await removeInfo(paths).catch(() => undefined);
+    await log.flushed();
+    process.exit(1);
+  }
+}
 
+interface ServeArgs {
+  workspace: string;
+  host: 'vscode' | 'jetbrains';
+  version: string;
+  extensionDir: string;
+  paths: ReturnType<typeof daemonPaths>;
+  log: EngineLog;
+}
+
+async function serve({ workspace, host, version, extensionDir, paths, log }: ServeArgs): Promise<void> {
   // The extension's code is loaded only now, with `vscode` in place.
   const { BackgroundEngine } = await import('./engine');
   const token = await newToken(paths);
@@ -70,8 +90,6 @@ async function main(): Promise<void> {
   server = new DaemonServer({ socket: paths.socket, token, version, target: engine, log: (level, message) => log.write(level, message) });
   await server.listen();
   await writeInfo(paths, { pid: process.pid, socket: paths.socket, protocol: DAEMON_PROTOCOL, version, startedAt: new Date().toISOString() });
-  // Started again with no window (say, by hand): the settings it last had.
-  setTimeout(() => void engine.startCached(), 2000).unref();
 
   let exiting = false;
   const exit = async (why: string, stop: boolean): Promise<void> => {

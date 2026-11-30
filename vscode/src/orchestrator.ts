@@ -12,6 +12,7 @@ import { TerminalSessions } from './terminals';
 import { DaemonClient } from './daemon-client';
 import { daemonPaths, readInfo } from '../../core/src/daemon/discovery';
 import type { EngineHost } from '../../core/src/daemon/discovery';
+import type { LauncherArgs } from './cli-install';
 import { BridgeServer, engineOps } from '../../core/src/bridge';
 import { bridgeMcpConfig, terminalAgents, terminalArgs, terminalPrompt } from '../../core/src/terminal';
 import { setChildEnv, getChildEnv } from '../../core/src/git';
@@ -410,6 +411,21 @@ class Orchestrator {
   engineHost(): EngineHost | null {
     const name: unknown = this.context.extension.packageJSON.name;
     return name === 'claudestrator' ? 'vscode' : name === 'claudestrator-jetbrains' ? 'jetbrains' : null;
+  }
+
+  /** The `claudestrator` launcher of this build: this host's Node and its command line; none where there is no background engine. */
+  cliLauncher(): LauncherArgs | null {
+    const host = this.engineHost();
+    if (!host) return null;
+    return {
+      home: os.homedir(),
+      platform: process.platform,
+      localAppData: process.env.LOCALAPPDATA,
+      node: process.execPath,
+      script: path.join(this.context.extensionPath, 'dist', 'vscode', 'daemon', 'cli.js'),
+      host,
+      version: this.context.extension.packageJSON.version,
+    };
   }
 
   /** The background engine's entry, in this build. */

@@ -264,6 +264,11 @@
         "icon": "$(output)"
       },
       {
+        "command": "claudestrator.installCli",
+        "title": "Install the Command-Line Tool",
+        "category": "Claudestrator"
+      },
+      {
         "command": "claudestrator.stopBackgroundEngine",
         "title": "Stop the Background Engine",
         "category": "Claudestrator"

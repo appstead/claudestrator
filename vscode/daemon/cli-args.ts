@@ -1,0 +1,162 @@
+// What `claudestrator …` was asked to do, read from its arguments; a mistake in them is exit code 2 with why.
+import type { WaitUntil } from '../../core/src/bridge';
+
+export const WAIT_UNTIL: readonly WaitUntil[] = ['checkpoint', 'done', 'failed', 'stopped'];
+
+export type CliCommand =
+  | { cmd: 'help' }
+  | { cmd: 'tasks' | 'scenarios'; json: boolean }
+  | { cmd: 'start'; text: string; scenario: string | null; repos: string[]; wait: boolean; until: WaitUntil[]; timeoutS: number | null; json: boolean }
+  | { cmd: 'status' | 'explain' | 'stop' | 'resume'; taskId: string; json: boolean }
+  | { cmd: 'wait'; taskId: string; until: WaitUntil[]; timeoutS: number | null; json: boolean }
+  | { cmd: 'answer'; taskId: string; option: string; feedback: string | null; yes: boolean; json: boolean }
+  | { cmd: 'log'; taskId: string; follow: boolean; lines: number }
+  | { cmd: 'daemon'; action: 'status' | 'stop'; whenIdle: boolean; json: boolean };
+
+export type Parsed = { ok: true; command: CliCommand; workspace: string | null } | { ok: false; error: string };
+
+export const USAGE = `claudestrator: start, follow, answer and stop Claudestrator's tasks from a shell.
+
+  claudestrator tasks [--json]
+  claudestrator scenarios [--json]
+  claudestrator start "<text>" [--scenario <id>] [--repos a,b] [--wait] [--until checkpoint|done|failed|stopped]… [--timeout <s>] [--json]
+  claudestrator status <task> [--json]
+  claudestrator explain <task> [--json]
+  claudestrator wait <task> [--until …]… [--timeout <s>] [--json]
+  claudestrator answer <task> <option> [--feedback "<text>"] [--yes] [--json]
+  claudestrator stop <task> | resume <task>
+  claudestrator log <task> [--follow] [--lines <n>]
+  claudestrator daemon status [--json] | daemon stop [--when-idle]
+
+  --workspace <dir>  the folder with .claudestrator/; else the nearest one up from here
+  A wait with no --until ends at any of them; with no --timeout it waits as long as it takes.
+  An answer that pushes, opens PRs or posts to Jira needs --yes: without it, it prints what would go out.
+  Exit codes: 0 done, 1 failed or timed out (why on stderr), 2 a mistake in the arguments.`;
+
+/** Options that take a value. */
+const VALUED = new Set(['--workspace', '--scenario', '--repos', '--until', '--timeout', '--feedback', '--lines']);
+const FLAGS = new Set(['--json', '--wait', '--yes', '--follow', '--when-idle', '--help', '-h']);
+
+/** The options each command takes, besides --workspace. */
+const TAKES: Record<string, readonly string[]> = {
+  tasks: ['--json'],
+  scenarios: ['--json'],
+  start: ['--scenario', '--repos', '--wait', '--until', '--timeout', '--json'],
+  status: ['--json'],
+  explain: ['--json'],
+  stop: ['--json'],
+  resume: ['--json'],
+  wait: ['--until', '--timeout', '--json'],
+  answer: ['--feedback', '--yes', '--json'],
+  log: ['--follow', '--lines'],
+  daemon: ['--when-idle', '--json'],
+};
+
+export function parseArgs(argv: readonly string[]): Parsed {
+  const words: string[] = [];
+  const opts = new Map<string, string[]>();
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]!;
+    if (a === '--') {
+      words.push(...argv.slice(i + 1));
+      break;
+    }
+    const eq = /^(--[a-z-]+)=(.*)$/s.exec(a);
+    const name = eq ? eq[1]! : a;
+    if (VALUED.has(name)) {
+      const value = eq ? eq[2]! : argv[++i];
+      if (value === undefined) return { ok: false, error: `${name} needs a value` };
+      opts.set(name, [...(opts.get(name) ?? []), value]);
+    } else if (FLAGS.has(a)) opts.set(a, ['']);
+    else if (a.startsWith('-') && a !== '-') return { ok: false, error: `unknown option ${a}` };
+    else words.push(a);
+  }
+  const has = (o: string): boolean => opts.has(o);
+  const one = (o: string): string | null => (opts.get(o) ?? []).slice(-1)[0] ?? null;
+  const workspace = one('--workspace');
+  if (has('--help') || has('-h')) return { ok: true, command: { cmd: 'help' }, workspace };
+  const [cmd, ...rest] = words;
+  if (cmd === undefined) return { ok: true, command: { cmd: 'help' }, workspace };
+  const takes = TAKES[cmd];
+  if (!takes) return { ok: false, error: `unknown command ${cmd}` };
+  for (const o of opts.keys()) if (o !== '--workspace' && !takes.includes(o)) return { ok: false, error: `${cmd} takes no ${o}` };
+  const json = has('--json');
+
+  const until = (): WaitUntil[] | string => {
+    const list = (opts.get('--until') ?? []).flatMap((u) => u.split(',')).map((u) => u.trim()).filter(Boolean);
+    const wrong = list.find((u) => !(WAIT_UNTIL as readonly string[]).includes(u));
+    if (wrong) return `--until ${wrong}: one of ${WAIT_UNTIL.join(', ')}`;
+    return list.length ? [...new Set(list as WaitUntil[])] : [...WAIT_UNTIL];
+  };
+  const timeout = (): number | null | string => {
+    const t = one('--timeout');
+    if (t === null) return null;
+    const n = Number(t);
+    return Number.isFinite(n) && n >= 0 ? n : `--timeout ${t}: a number of seconds`;
+  };
+  const task = (): string | null => rest[0] ?? null;
+  const exactly = (n: number, what: string): string | null => (rest.length === n ? null : `${cmd} takes ${what}`);
+
+  switch (cmd) {
+    case 'tasks':
+    case 'scenarios': {
+      const e = exactly(0, 'no arguments');
+      return e ? { ok: false, error: e } : { ok: true, command: { cmd, json }, workspace };
+    }
+    case 'start': {
+      const e = exactly(1, 'the task\'s text, in quotes');
+      if (e) return { ok: false, error: e };
+      const u = until();
+      const t = timeout();
+      if (typeof u === 'string') return { ok: false, error: u };
+      if (typeof t === 'string') return { ok: false, error: t };
+      if ((has('--until') || has('--timeout')) && !has('--wait')) return { ok: false, error: '--until and --timeout go with --wait' };
+      const repos = (one('--repos') ?? '').split(',').map((r) => r.trim()).filter(Boolean);
+      return { ok: true, command: { cmd, text: rest[0]!, scenario: one('--scenario'), repos, wait: has('--wait'), until: u, timeoutS: t, json }, workspace };
+    }
+    case 'status':
+    case 'explain':
+    case 'stop':
+    case 'resume': {
+      const e = exactly(1, 'a task id');
+      return e ? { ok: false, error: e } : { ok: true, command: { cmd, taskId: task()!, json }, workspace };
+    }
+    case 'wait': {
+      const e = exactly(1, 'a task id');
+      const u = until();
+      const t = timeout();
+      if (e) return { ok: false, error: e };
+      if (typeof u === 'string') return { ok: false, error: u };
+      if (typeof t === 'string') return { ok: false, error: t };
+      return { ok: true, command: { cmd, taskId: task()!, until: u, timeoutS: t, json }, workspace };
+    }
+    case 'answer': {
+      const e = exactly(2, 'a task id and an option');
+      return e ? { ok: false, error: e } : { ok: true, command: { cmd, taskId: rest[0]!, option: rest[1]!, feedback: one('--feedback'), yes: has('--yes'), json }, workspace };
+    }
+    case 'log': {
+      const e = exactly(1, 'a task id');
+      const lines = Number(one('--lines') ?? 40);
+      if (e) return { ok: false, error: e };
+      if (!Number.isInteger(lines) || lines < 1) return { ok: false, error: `--lines ${one('--lines')}: a number of lines` };
+      return { ok: true, command: { cmd, taskId: task()!, follow: has('--follow'), lines }, workspace };
+    }
+    case 'daemon': {
+      const [action] = rest;
+      if (rest.length !== 1 || (action !== 'status' && action !== 'stop')) return { ok: false, error: 'daemon takes status or stop' };
+      if (has('--when-idle') && action !== 'stop') return { ok: false, error: '--when-idle goes with daemon stop' };
+      return { ok: true, command: { cmd, action, whenIdle: has('--when-idle'), json }, workspace };
+    }
+    default:
+      return { ok: false, error: `unknown command ${cmd}` };
+  }
+}
+
+/** The answers that send something out: a push and its PRs, a review posted on a PR, a comment on a Jira issue. */
+const PUBLISHING: Readonly<Record<string, readonly string[]>> = {
+  'confirm-push': ['push', 'push-comment'],
+  'post-review': ['post'],
+  'approve-plan': ['approve-post'],
+};
+
+export const publishes = (checkpointId: string, option: string): boolean => (PUBLISHING[checkpointId] ?? []).includes(option);

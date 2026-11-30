@@ -31,8 +31,8 @@ interface ClientArgs {
   extensionDir: string;
   /** Whose engine: this host's (an engine of the other host on the folder is left alone). */
   host: EngineHost;
-  /** What the engine gets of this window: its settings and secrets, read now. */
-  snapshot: () => Promise<{ settings: HostSettings; secrets: Secrets }>;
+  /** What the engine gets of this window: its settings and secrets, read now. Null for a client that only asks (the command line). */
+  snapshot: (() => Promise<{ settings: HostSettings; secrets: Secrets }>) | null;
   /** A push of the engine's (a question, a checkpoint, a finished task, a log line). */
   onPush: (msg: FromDaemon) => void;
   /** The engine's process once connected; null once the connection is gone. */
@@ -45,7 +45,7 @@ interface ClientArgs {
 interface Pending {
   resolve(value: unknown): void;
   reject(error: Error): void;
-  timer: NodeJS.Timeout;
+  timer: NodeJS.Timeout | undefined;
 }
 
 interface Conn {
@@ -120,14 +120,18 @@ export class DaemonClient implements TaskLauncher {
     void this.#connect(false).catch(() => this.#later());
   }
 
-  async call<M extends DaemonMethod>(method: M, params: DaemonCalls[M]['params']): Promise<DaemonCalls[M]['value']> {
+  /** Calls the engine (started if none runs); `timeoutMs` null waits for its answer as long as it takes (a wait). */
+  async call<M extends DaemonMethod>(method: M, params: DaemonCalls[M]['params'], { timeoutMs = ANSWER_MS }: { timeoutMs?: number | null } = {}): Promise<DaemonCalls[M]['value']> {
     const conn = await this.#connect(true);
     const id = this.#nextId++;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        conn.pending.delete(id);
-        reject(fail('no_answer', `the background engine did not answer ${method}`));
-      }, ANSWER_MS);
+      const timer =
+        timeoutMs === null
+          ? undefined
+          : setTimeout(() => {
+              conn.pending.delete(id);
+              reject(fail('no_answer', `the background engine did not answer ${method}`));
+            }, timeoutMs);
       conn.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, timer });
       conn.socket.write(frame({ type: 'req', id, method, params } as never));
     });
@@ -135,9 +139,9 @@ export class DaemonClient implements TaskLauncher {
 
   /** The window's settings or secrets changed: the engine gets them, if it runs. */
   pushSettings(): void {
-    if (!this.#conn) return;
-    void this.#args
-      .snapshot()
+    const snapshot = this.#args.snapshot;
+    if (!this.#conn || !snapshot) return;
+    void snapshot()
       .then((snap) => this.call('settings', snap))
       .catch((e: Error) => this.#args.log('warn', `the background engine did not get the new settings: ${e.message}`));
   }
@@ -189,7 +193,8 @@ export class DaemonClient implements TaskLauncher {
     const token = await readToken(paths);
     if (!token) throw fail('no_token', 'the background engine has no token');
     const pending = new Map<number, Pending>();
-    const { s, pid } = await hello(info.socket, token, { host: await a.snapshot(), client: a.host }, (msg) => {
+    const host = a.snapshot ? await a.snapshot() : null;
+    const { s, pid } = await hello(info.socket, token, { ...(host && { host }), client: a.snapshot ? a.host : 'cli' }, (msg) => {
       if (msg.type !== 'res') return a.onPush(msg);
       const p = pending.get(msg.id);
       if (!p) return;

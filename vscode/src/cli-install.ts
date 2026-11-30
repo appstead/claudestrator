@@ -1,0 +1,68 @@
+// The `claudestrator` command on your PATH: a small launcher that runs this build's command line with this build's
+// Node. The extension's folder changes with each update, so each start rewrites a launcher it wrote before (and
+// leaves alone a file of that name it did not write).
+import * as fs from 'fs';
+import * as path from 'path';
+
+import type { EngineHost } from '../../core/src/daemon/discovery';
+
+/** The first lines of a launcher this code wrote: one without it is not ours to rewrite. */
+const MARK = 'claudestrator launcher';
+
+export interface LauncherArgs {
+  home: string;
+  platform: NodeJS.Platform;
+  /** Windows' %LOCALAPPDATA%, where the launcher goes there. */
+  localAppData?: string | undefined;
+  /** The Node that runs it (VS Code's own, as Node) and the command line's script. */
+  node: string;
+  script: string;
+  host: EngineHost;
+  version: string;
+}
+
+/** Where the launcher goes: ~/.local/bin/claudestrator, or %LOCALAPPDATA%\claudestrator\claudestrator.cmd. */
+export function launcherPath({ home, platform, localAppData }: Pick<LauncherArgs, 'home' | 'platform' | 'localAppData'>): string {
+  return platform === 'win32' ? path.win32.join(localAppData || path.win32.join(home, 'AppData', 'Local'), 'claudestrator', 'claudestrator.cmd') : path.posix.join(home, '.local', 'bin', 'claudestrator');
+}
+
+const sq = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
+
+export function launcherText({ platform, node, script, host, version }: LauncherArgs): string {
+  if (platform === 'win32') {
+    return ['@echo off', `rem ${MARK}: written by Claudestrator, and rewritten as it updates.`, `set "CLAUDESTRATOR_CLI_HOST=${host}"`, `set "CLAUDESTRATOR_CLI_VERSION=${version}"`, 'set "ELECTRON_RUN_AS_NODE=1"', `"${node}" "${script}" %*`, ''].join('\r\n');
+  }
+  return ['#!/bin/sh', `# ${MARK}: written by Claudestrator, and rewritten as it updates.`, `CLAUDESTRATOR_CLI_HOST=${host} CLAUDESTRATOR_CLI_VERSION=${sq(version)} ELECTRON_RUN_AS_NODE=1 exec ${sq(node)} ${sq(script)} "$@"`, ''].join('\n');
+}
+
+/** Whether the folder is on the PATH, as a shell would find the command there. */
+export function onPath(dir: string, PATH: string, platform: NodeJS.Platform): boolean {
+  const norm = (p: string): string => (platform === 'win32' ? p.replace(/[\\/]+$/, '').toLowerCase() : p.replace(/\/+$/, ''));
+  return PATH.split(platform === 'win32' ? ';' : ':').some((p) => norm(p) === norm(dir));
+}
+
+async function write(file: string, text: string): Promise<void> {
+  await fs.promises.mkdir(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  await fs.promises.writeFile(tmp, text, { mode: 0o755 });
+  await fs.promises.rename(tmp, file);
+}
+
+/** Writes the launcher; a file of that name that is not one of ours stays, and the install says why. */
+export async function installLauncher(args: LauncherArgs): Promise<{ file: string; onPath: boolean }> {
+  const file = launcherPath(args);
+  const before = await fs.promises.readFile(file, 'utf8').catch(() => null);
+  if (before !== null && !before.includes(MARK)) throw new Error(`${file} is there already, and Claudestrator did not write it: move it, then install again`);
+  await write(file, launcherText(args));
+  return { file, onPath: onPath(path.dirname(file), process.env.PATH || '', args.platform) };
+}
+
+/** Rewrites a launcher of ours that runs another build; true when it did. None there, or not ours: nothing. */
+export async function refreshLauncher(args: LauncherArgs): Promise<boolean> {
+  const file = launcherPath(args);
+  const before = await fs.promises.readFile(file, 'utf8').catch(() => null);
+  const text = launcherText(args);
+  if (before === null || !before.includes(MARK) || before === text) return false;
+  await write(file, text);
+  return true;
+}

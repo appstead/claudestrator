@@ -6,6 +6,7 @@ import { DashboardPanel, deleteTask, openConfig } from './src/panel';
 import * as view from '../core/src/view';
 import { commandTaskId } from '../core/src/requests';
 import { CHECKPOINT_TITLE } from '../core/src/describe';
+import { installLauncher, refreshLauncher } from './src/cli-install';
 import type { Route } from './src/panel';
 import type { StoredLimits } from './src/orchestrator';
 
@@ -121,6 +122,9 @@ function activate(context: vscode.ExtensionContext) {
     await updateLimits(limitsItem, orch);
   };
 
+  // A `claudestrator` launcher installed before runs this build from now on.
+  const launcher = orch.cliLauncher();
+  if (launcher) void refreshLauncher(launcher).catch((e: Error) => write({ level: 'warn', message: `The claudestrator launcher was not updated: ${e.message}` }));
   orch.init().then(refresh, (e: Error) => {
     write({ level: 'error', message: `Claudestrator could not start: ${e.stack || e.message}` });
     void vscode.window.showErrorMessage(view.plainNotice(`Claudestrator could not start: ${e.message}`));
@@ -260,6 +264,17 @@ function activate(context: vscode.ExtensionContext) {
       vscode.window.showInformationMessage(h.claude.ok && h.git.ok ? 'Claudestrator is ready.' : 'Claudestrator needs attention.', { modal: true, detail });
     }),
     reg('claudestrator.showLog', () => log.show()),
+    reg('claudestrator.installCli', async () => {
+      const launcher = orch.cliLauncher();
+      if (!launcher) return;
+      try {
+        const { file, onPath } = await installLauncher(launcher);
+        const tip = onPath ? 'Try `claudestrator tasks` in a terminal of a Claudestrator workspace.' : `Its folder is not on your PATH yet: add ${path.dirname(file)} to it in your shell's profile.`;
+        void vscode.window.showInformationMessage(`Installed ${file}. ${tip}`);
+      } catch (e) {
+        void vscode.window.showErrorMessage(view.plainNotice(`The command-line tool was not installed: ${(e as Error).message}`));
+      }
+    }),
     reg('claudestrator.stopBackgroundEngine', async () => {
       const go = await vscode.window.showWarningMessage('Stop the background engine?', { modal: true, detail: 'The tasks it runs stop now; each resumes from the same step when you resume it.' }, 'Stop');
       if (go) void vscode.window.showInformationMessage(await orch.stopBackground());
