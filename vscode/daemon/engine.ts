@@ -6,6 +6,7 @@ import * as path from 'path';
 
 import * as shim from '../../core/src/vscode-shim';
 import { checkpointTitle } from '../../core/src/describe';
+import { engineOps } from '../../core/src/bridge';
 import { DAEMON_PROTOCOL } from '../../core/src/daemon/protocol';
 import { Orchestrator } from '../src/orchestrator';
 import type { DaemonPaths, EngineHost } from '../../core/src/daemon/discovery';
@@ -137,11 +138,40 @@ export class BackgroundEngine implements DaemonTarget {
         this.#args.log('info', 'draining: a newer engine takes new tasks; this one exits once its own are through');
         setImmediate(this.#args.changed);
         return null;
+      // The bridge's operations, as the MCP bridge of a window does them: over this engine.
+      case 'scenarios':
+        return (await this.#ops()).scenarios();
+      case 'tasks':
+        return (await this.#ops()).tasks();
+      case 'task':
+        return (await this.#ops()).task((params as DaemonCalls['task']['params']).taskId);
+      case 'start': {
+        if (this.draining) throw Object.assign(new Error('this engine is draining: a newer one takes new tasks'), { code: 'draining' });
+        return (await this.#ops(true)).start(params as DaemonCalls['start']['params']);
+      }
+      case 'answer':
+        await (await this.#ops(true)).answer(params as DaemonCalls['answer']['params']);
+        return null;
+      case 'stop':
+        await (await this.#ops()).stop((params as DaemonCalls['stop']['params']).taskId);
+        return null;
+      case 'resume':
+        await (await this.#ops(true)).resume((params as DaemonCalls['resume']['params']).taskId);
+        return null;
+      case 'wait':
+        return (await this.#ops()).wait(params as DaemonCalls['wait']['params']);
       default: {
         const unknown: never = method;
         throw new Error(`unknown method ${String(unknown)}`);
       }
     }
+  }
+
+  /** The bridge's operations over this engine; `ready`: after the health checks, for what runs an agent. */
+  async #ops(ready = false): Promise<ReturnType<typeof engineOps>> {
+    const orch = await this.#orchestrator();
+    if (ready) await orch.ensureReady();
+    return engineOps(() => orch.engine);
   }
 
   /** Stops what runs (its tasks resume from the same step) and lets go of the rest. */

@@ -135,6 +135,17 @@ test('daemon: it runs a task a window hands it to its first question, tells the 
     const status = await window.call('status');
     assert.ok(status.ok && (status.value as { running: string[] }).running.length === 0);
 
+    // The bridge's operations, as the command line calls them.
+    const started = await window.call('start', { text: 'Plan another feature' });
+    assert.ok(started.ok, JSON.stringify(started));
+    const second = (started.value as { taskId: string }).taskId;
+    const waited = await window.call('wait', { taskId: second, until: ['checkpoint'], timeoutMs: 60000 });
+    assert.ok(waited.ok && (waited.value as { matched: string; report: { checkpoint: { id: string } } }).report.checkpoint.id === 'approve-plan', JSON.stringify(waited));
+    const listed = await window.call('tasks');
+    assert.deepEqual(listed.ok && (listed.value as { taskId: string }[]).map((t) => t.taskId).sort(), [taskId, second].sort());
+    const wrong = await window.call('answer', { taskId: second, option: 'push' });
+    assert.match(wrong.ok ? '' : wrong.error.message, /push is not an answer to approve-plan/);
+
     await window.call('drain');
     assert.equal(await exited, 0, 'nothing runs: it exits at once');
     assert.equal(fs.existsSync(paths.info) || fs.existsSync(paths.token) || fs.existsSync(paths.socket), false, 'and leaves nothing that says it is up');
