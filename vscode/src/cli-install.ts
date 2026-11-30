@@ -57,12 +57,15 @@ export async function installLauncher(args: LauncherArgs): Promise<{ file: strin
   return { file, onPath: onPath(path.dirname(file), process.env.PATH || '', args.platform) };
 }
 
-/** Rewrites a launcher of ours that runs another build; true when it did. None there, or not ours: nothing. */
+/**
+ * Rewrites a launcher of ours that runs another build of this host; true when it did. None there, not ours, or one
+ * installed from the other host (VS Code, a JetBrains IDE): nothing, as the last install chose.
+ */
 export async function refreshLauncher(args: LauncherArgs): Promise<boolean> {
   const file = launcherPath(args);
   const before = await fs.promises.readFile(file, 'utf8').catch(() => null);
   const text = launcherText(args);
-  if (before === null || !before.includes(MARK) || before === text) return false;
+  if (before === null || !before.includes(MARK) || !before.includes(`CLAUDESTRATOR_CLI_HOST=${args.host}`) || before === text) return false;
   await write(file, text);
   return true;
 }

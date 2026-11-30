@@ -69,6 +69,9 @@ test('cli: the launcher runs this build with its Node, passes the arguments as t
   assert.deepEqual(ran, { args: ['start', "it's a 'quoted' $HOME"], host: 'vscode', version: '1.2.3' });
   assert.equal(await refreshLauncher({ ...args, version: '1.2.4' }), true, 'an update rewrites it');
   assert.match(fs.readFileSync(file, 'utf8'), /CLAUDESTRATOR_CLI_VERSION='1\.2\.4'/);
+  await installLauncher({ ...args, host: 'jetbrains' });
+  assert.equal(await refreshLauncher(args), false, "one installed from the JetBrains IDE stays its own");
+  await installLauncher(args);
   fs.writeFileSync(file, '#!/bin/sh\necho mine\n');
   assert.equal(await refreshLauncher(args), false, 'one you wrote stays');
   await assert.rejects(installLauncher(args), /Claudestrator did not write it/);
