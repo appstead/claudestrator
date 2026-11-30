@@ -28,6 +28,24 @@ Claudestrator without an editor around it: the engine and the dashboard of the [
 
 Tasks keep running while the window is closed: on macOS the app stays in the Dock, as before; on Linux and Windows, while tasks run, it stays in the tray (*Show Claudestrator*, *Quit Claudestrator*), and quits with the window when none runs. Quitting while tasks run asks first: *Stop Them and Quit* (each resumes from the same step next time), *Keep Them Running* (the window closes, the app stays), or *Cancel*. The app is its own background: it starts no separate engine.
 
+## Other machines
+
+Tasks that run on your other machines show on Tasks too, under *Other machines*: each machine's state, its tasks, the question one waits at (with what it asks), and its answers, Stop and Resume. List them in `~/.claudestrator/machines.yaml`; the app reads it again as it changes.
+
+~~~yaml
+machines:
+  - name: build box               # how Tasks names it
+    ssh: build                    # a host of ~/.ssh/config, or user@host
+    workspace: ~/work/app         # the workspace folder there
+    cli: ~/.local/bin/claudestrator   # its claudestrator (this is the default)
+~~~
+
+- **There:** VS Code (or a JetBrains IDE) with Claudestrator, and *Install the Command-Line Tool* run once. The app runs `claudestrator daemon ensure --print` over ssh, which starts that folder's background engine if none runs, and forwards its socket to one here (`ssh -L`, OpenSSH 6.7 or newer). Its token comes back over ssh and stays in memory.
+- **ssh:** with a key, no password (`BatchMode=yes`: there is no terminal to type one in).
+- **Down:** a machine that does not answer says why, and is tried again later and later (up to 5 minutes); the others go on. Its tasks go on there.
+- **Sending out:** an answer that pushes, opens PRs or posts to Jira asks you first, with what goes out.
+- A task's full screen (its steps and output) is that machine's own dashboard.
+
 ## Claudestrator directory and work directories
 
 - **The Claudestrator directory** is where Claudestrator keeps its own files: `.claudestrator/config.yaml` (agents, scenarios, repos, checks) and `.orch/` (tasks with their plans, reports and transcripts, and the worktrees of tasks that use them). It is `~/Claudestrator` until you choose another one (File → Choose Claudestrator Directory…, or Settings → Claudestrator directory). For the engine, this is the workspace folder that VS Code opens.
