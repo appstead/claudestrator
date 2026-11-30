@@ -16,6 +16,7 @@ import * as libraries from '../../core/src/library';
 import { buildPipeline, fixedFlow, outline, scenarioPipeline, taskPipeline, fitsScenario } from '../../core/src/pipeline';
 import { editableFrom } from '../../core/src/machine';
 import { flowOf } from '../../core/src/flow';
+import { soundFor, soundLevel } from '../../core/src/sounds';
 import { taskRepos, taskDiff } from '../../core/src/git';
 import { findRepos, describeRepo, reposFromFolders, repoLayerOf, WORKSPACE_MAP, safeName } from '../../core/src/setup';
 import { expand } from '../../core/src/env';
@@ -126,6 +127,8 @@ class DashboardPanel implements RpcHandlers {
   listen(): void {
     const orch = this.orch;
     orch.onEngine((e) => {
+      const sound = soundFor(e, soundLevel(settings().get('sound')));
+      if (sound) void this.post({ type: 'sound', kind: sound });
       switch (e.name) {
         case 'output':
           // Only the task on screen streams; a Write's whole file of another task need not cross to the page.
@@ -1098,6 +1101,7 @@ class DashboardPanel implements RpcHandlers {
       settingSources: s.get<string[]>('settingSources'),
       askPermissions: s.get<boolean>('askPermissions'),
       notifications: s.get<string>('notifications'),
+      sound: soundLevel(s.get('sound')),
       workspaceFolder: s.get<string>('workspaceFolder'),
       root: this.root,
       accounts: await this.orch.accounts(),

@@ -146,6 +146,32 @@ test('panel: a report that would load images from the web is opened as text, not
   }
 });
 
+test('panel: a task that needs you or finishes plays the sound the setting asks for, and none when it is off', async () => {
+  let engine: ((e: { name: string; data: unknown }) => void) | undefined;
+  const on = () => ({ dispose() {} });
+  const orch = { onEngine: (fn: typeof engine) => ((engine = fn), { dispose() {} }), onDidChange: on, onDidChangeConfig: on };
+  const { p, posted } = panel();
+  Object.assign(p, { orch, disposables: [], viewing: null });
+  p.listen();
+  const checkpoint = { name: 'checkpoint', data: { taskId: 'T-1', checkpoint: { id: 'approve-plan' }, title: 'x' } };
+  const finished = { name: 'finished', data: { taskId: 'T-1', state: {} } };
+  const sounds = () => posted.filter((m) => m.type === 'sound').map((m) => (m as { kind: string }).kind);
+  try {
+    settingValues.delete('sound');
+    engine!(checkpoint);
+    assert.deepEqual(sounds(), [], 'off unless you turn it on');
+    settingValues.set('sound', 'needsYou');
+    engine!(checkpoint);
+    engine!(finished);
+    assert.deepEqual(sounds(), ['needsYou'], 'a finished task is quiet at needsYou');
+    settingValues.set('sound', 'all');
+    engine!(finished);
+    assert.deepEqual(sounds(), ['needsYou', 'done']);
+  } finally {
+    settingValues.delete('sound');
+  }
+});
+
 test('panel: the page gets the streamed output of the task it shows, and of no other', async () => {
   let engine: ((e: { name: string; data: unknown }) => void) | undefined;
   const on = () => ({ dispose() {} });

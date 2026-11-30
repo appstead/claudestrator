@@ -497,6 +497,21 @@
           "default": "all",
           "description": "When Claudestrator shows a notification."
         },
+        "claudestrator.sound": {
+          "type": "string",
+          "enum": [
+            "off",
+            "needsYou",
+            "all"
+          ],
+          "enumDescriptions": [
+            "Never",
+            "When a task needs you: a question, a permission, a failure",
+            "When a task needs you, and when one finishes"
+          ],
+          "default": "off",
+          "description": "When the dashboard plays a sound. It plays while the dashboard is open, also in the background."
+        },
         "claudestrator.workspaceFolder": {
           "type": "string",
           "default": "",
