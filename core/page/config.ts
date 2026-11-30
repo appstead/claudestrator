@@ -962,6 +962,12 @@ interface Views {
           <select class="input" data-change="set-setting" data-key="notifications">
             ${[['all', 'When a task needs you, finishes or fails'], ['needsYou', 'Only when a task needs you'], ['off', 'Never']].map(([v, l]) => `<option value="${v}" ${s.notifications === v ? 'selected' : ''}>${l}</option>`).join('')}
           </select>
+          <label class="field"><span>Sound</span>
+            <select class="input" data-change="set-setting" data-key="sound">
+              ${[['off', 'No sound'], ['needsYou', 'When a task needs you'], ['all', 'When a task needs you or finishes']].map(([v, l]) => `<option value="${v}" ${s.sound === v ? 'selected' : ''}>${l}</option>`).join('')}
+            </select>
+          </label>
+          <p class="muted small">The dashboard plays it while it is open, also behind other windows, once you have clicked in it.</p>
         </section>
 
         <section class="card settings-card" id="sec-config"><h3>${icon('file')}Config files</h3>

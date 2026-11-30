@@ -5,6 +5,7 @@
 import type { Audit, AuditFinding, CheckpointId, Effort, Finding, GroupType, IntakeSettings, JsonObject, OrchEvent, Output, ParseResult, PlanMeta, Readiness, ReadinessValue, ReadinessVerdict, ReportSeverity, Runs, Scenario, Severity, CriterionStatus, WorkReport } from './types';
 
 import { PROTECTED_MODES } from './protected';
+import { SOUND_LEVELS } from './sounds';
 const OUTPUTS: Output[] = ['plan', 'code', 'tests', 'verdict', 'readiness', 'audit'];
 /**
  * What a task is for. `deliver` runs the pipeline to draft PRs; the others run read-only agents and end with a report:
@@ -266,6 +267,7 @@ const SETTINGS: Record<string, Check> = {
   settingSources: T.arr(T.oneOf(['user', 'project', 'local'])),
   askPermissions: T.bool(),
   notifications: T.oneOf(['all', 'needsYou', 'off']),
+  sound: T.oneOf(SOUND_LEVELS),
 };
 
 /** Problems with a setting the page wants to write: an unknown key, or a value of the wrong shape. */

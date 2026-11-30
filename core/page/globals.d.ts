@@ -27,6 +27,7 @@ type Account = import('../src/wire').Account;
 type AccountEntry = import('../src/wire').AccountEntry;
 type Preview = import('../src/wire').Preview;
 type HostMessage = import('../src/wire').HostMessage;
+type SoundKind = import('../src/sounds').SoundKind;
 type ScenarioStep = import('../src/types').ScenarioStep;
 type StepWhen = import('../src/types').StepWhen;
 type Condition = import('../src/types').Condition;

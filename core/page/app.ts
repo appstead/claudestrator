@@ -2576,6 +2576,36 @@ interface Views {
     }, 150);
   }
 
+  /**
+   * The page's sounds, made here rather than loaded: two short soft tones for a question waiting for you, a rising pair
+   * for a finished task. A browser lets a page play only after you have clicked or typed in it once, so the audio starts
+   * with your first click or key; a sound before that is skipped, never queued.
+   */
+  let audio: AudioContext | null = null;
+  const startAudio = () => {
+    if (!audio && typeof AudioContext !== 'undefined') audio = new AudioContext();
+    if (audio && audio.state === 'suspended') void audio.resume();
+  };
+  window.addEventListener('pointerdown', startAudio, { capture: true });
+  window.addEventListener('keydown', startAudio, { capture: true });
+  const TONES: Record<SoundKind, [number, number][]> = { needsYou: [[880, 0], [880, 0.18]], done: [[660, 0], [990, 0.14]] };
+  function playSound(kind: SoundKind) {
+    if (!audio || audio.state !== 'running') return;
+    const t0 = audio.currentTime + 0.02;
+    for (const [freq, at] of TONES[kind]) {
+      const osc = audio.createOscillator();
+      const gain = audio.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0, t0 + at);
+      gain.gain.linearRampToValueAtTime(0.08, t0 + at + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + at + 0.14);
+      osc.connect(gain).connect(audio.destination);
+      osc.start(t0 + at);
+      osc.stop(t0 + at + 0.15);
+    }
+  }
+
   /** Whether the page asked the host where to start and went there; a screen sent before that waits in `early`. */
   let booted = false;
   let early: Route | null = null;
@@ -2611,6 +2641,9 @@ interface Views {
       case 'permission':
       case 'permissionDone':
         loadOverview().then(() => current && current.onPermission && current.onPermission());
+        return;
+      case 'sound':
+        playSound(msg.kind);
         return;
       case 'output':
       case 'live':

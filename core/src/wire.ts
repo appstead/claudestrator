@@ -36,6 +36,7 @@ import type { Chip } from './pipeline';
 import type { FlowItem } from './flow';
 import type { TermSession } from './terminals';
 import type { Reason } from './explain';
+import type { SoundKind, SoundLevel } from './sounds';
 
 // ---------- where the dashboard is ----------
 
@@ -957,6 +958,8 @@ export interface SettingsData {
   settingSources: string[] | undefined;
   askPermissions: boolean | undefined;
   notifications: string | undefined;
+  /** `claudestrator.sound`: off, needsYou or all. */
+  sound: SoundLevel;
   workspaceFolder: string | undefined;
   root: string | null;
   accounts: AccountEntry[];
@@ -1122,4 +1125,6 @@ export type HostMessage =
   | { type: 'toast'; kind: string; text: string; taskId?: string | undefined }
   | { type: 'permission'; request: PermissionRequest }
   | { type: 'permissionDone'; requestId: string }
+  /** A task needs you or finished, and the sound setting asks for it: the page plays it. */
+  | { type: 'sound'; kind: SoundKind }
   | TaskPush;
