@@ -45,8 +45,11 @@ const safe = (version: string): string => version.replace(/[^\w.-]/g, '_');
 /** The engines' folder in your home. */
 export const enginesDir = (home: string): string => path.join(home, ...ENGINES_DIR.split('/'));
 
-/** Whose engine it is: VS Code's and a JetBrains IDE's run apart on one folder (their lease keeps a task in one). */
-export type EngineHost = 'vscode' | 'jetbrains';
+/**
+ * Whose engine it is: VS Code's and a JetBrains IDE's run apart on one folder (their lease keeps a task in one). The
+ * desktop app's is the app itself, which listens on the same kind of socket while it runs.
+ */
+export type EngineHost = 'vscode' | 'jetbrains' | 'desktop';
 
 interface EngineOf {
   home: string;

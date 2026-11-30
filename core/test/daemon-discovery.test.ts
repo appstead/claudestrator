@@ -21,6 +21,7 @@ test('daemon discovery: one folder per workspace and build; a socket path too lo
   assert.equal(p.info, `${p.dir}/engine.json`);
   assert.notEqual(daemonPaths({ home: '/home/me', workspace: '/w/app', host: 'vscode', version: '1.2.4', platform: 'linux' }).dir, p.dir, 'another build');
   assert.notEqual(daemonPaths({ home: '/home/me', workspace: '/w/app', host: 'jetbrains', version: '1.2.3', platform: 'linux' }).dir, p.dir, 'another host');
+  assert.equal(path.basename(daemonPaths({ home: '/home/me', workspace: '/w/app', host: 'desktop', version: '0.7.3', platform: 'linux' }).dir), `${key}-desktop-0.7.3`, "the desktop app's");
   assert.notEqual(workspaceKey('/w/other'), key);
   const long = daemonPaths({ home: `/home/${'x'.repeat(90)}`, workspace: '/w/app', host: 'vscode', version: '1.2.3', platform: 'darwin', tmp: '/var/T' });
   assert.match(long.socket, /^\/var\/T\/claudestrator-[^/]+\/[0-9a-f]{16}\.sock$/);
