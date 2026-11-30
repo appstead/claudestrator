@@ -3,6 +3,8 @@
 // and pushes, and the OS sandbox around every shell command (Seatbelt on macOS, bubblewrap on Linux and WSL2).
 import * as path from 'path';
 
+import { ENGINES_DIR } from './daemon/discovery';
+
 /**
  * Credentials an agent never reads, with its file tools or from a shell command. Claude Code's rule syntax: `~/` is
  * the home folder, `//` the filesystem root. Tokens of GitHub (`gh`, git's credential store) and of package registries
@@ -28,6 +30,8 @@ const SECRET_FILES = [
   '~/.claude.json',
   '~/.claude*/.claude.json',
   '~/.claude*/.credentials.json',
+  // The background engine's token, record and socket: with them a command could run tasks and answer their questions.
+  `~/${ENGINES_DIR}/**`,
   // Read by builds too, so only Read is refused them: a build's own tool still reads its registry's settings.
   '~/.m2/settings.xml',
   '~/.gradle/gradle.properties',
@@ -66,6 +70,7 @@ const SECRET_PATHS = [
   '~/.claude.json',
   '~/.claude*/.claude.json',
   '~/.claude*/.credentials.json',
+  `~/${ENGINES_DIR}`,
   '~/.config/git/credentials',
   '~/.terraform.d/credentials.tfrc.json',
   '~/.pgpass',

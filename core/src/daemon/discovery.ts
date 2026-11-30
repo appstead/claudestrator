@@ -34,7 +34,8 @@ export interface DaemonInfo {
 
 /** The longest socket path the platform takes (macOS: 104 bytes with the terminating zero), with a little room. */
 const SOCKET_PATH_MAX = 100;
-const ENGINES = path.join('.claudestrator', 'engines');
+/** The engines' folder, under your home: no agent or check reads it (settings.ts). */
+export const ENGINES_DIR = '.claudestrator/engines';
 
 /** A workspace folder's key: the start of its real path's hash. Its engines' folders begin with it. */
 export const workspaceKey = (realWorkspace: string): string => crypto.createHash('sha256').update(realWorkspace).digest('hex').slice(0, 12);
@@ -42,7 +43,7 @@ export const workspaceKey = (realWorkspace: string): string => crypto.createHash
 const safe = (version: string): string => version.replace(/[^\w.-]/g, '_');
 
 /** The engines' folder in your home. */
-export const enginesDir = (home: string): string => path.join(home, ENGINES);
+export const enginesDir = (home: string): string => path.join(home, ...ENGINES_DIR.split('/'));
 
 interface PathsArgs {
   home: string;

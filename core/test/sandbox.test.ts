@@ -60,6 +60,33 @@ test('sandbox: a check writes only in its repo, never its git hooks, reads no se
   assert.equal(hook.output, 'refs/heads/x 1 refs/heads/x 0\n', 'a hook reads its stdin');
 });
 
+test("sandbox: a check reads no background engine's token, and cannot reach its socket", { skip: process.platform === 'win32' && 'a named pipe' }, async (t) => {
+  const missing = await available();
+  if (missing) return t.skip(`no sandbox here: ${missing}`);
+  const repo = tmp('cs-sbx-eng-repo-');
+  // As the engine has them: its folder, which the sandbox never reads, and a socket in a folder it may read.
+  const engine = tmp('cs-sbx-engine-');
+  fs.writeFileSync(path.join(engine, 'engine.token'), 'f'.repeat(64), { mode: 0o600 });
+  const sockDir = fs.mkdtempSync('/tmp/cs-sbx-sock-');
+  const sock = path.join(sockDir, 's');
+  const server = (await import('net')).createServer((c) => c.end('WELCOME\n')).listen(sock);
+  await new Promise((r) => server.once('listening', r));
+  try {
+    const launch = sandboxLauncher({ allowWrite: [repo], denyWrite: [], denyRead: [engine], network: [], localPorts: false });
+    const run = (cmd: string) => runShell(cmd, { cwd: repo, env: process.env, timeoutMs: 60000, launch });
+    const read = await run(`cat ${shq(path.join(engine, 'engine.token'))}`);
+    assert.notEqual(read.code, 0, read.output);
+    const client = `${shq(process.execPath)} -e ${shq("require('net').connect(process.argv[1]).on('data', (d) => { process.stdout.write(String(d)); process.exit(0); }).on('error', (e) => { console.log(e.code); process.exit(3); })")} ${shq(sock)}`;
+    const outside = await runShell(client, { cwd: repo, env: process.env, timeoutMs: 60000 });
+    assert.match(outside.output, /WELCOME/, 'outside the sandbox it connects');
+    const connect = await run(client);
+    assert.notEqual(connect.code, 0, connect.output);
+    assert.doesNotMatch(connect.output, /WELCOME/);
+  } finally {
+    server.close();
+  }
+});
+
 test('sandbox: a test opens a local port only with policy.localPorts (on macOS; Linux has a loopback of its own)', async (t) => {
   const missing = await available();
   if (missing) return t.skip(`no sandbox here: ${missing}`);

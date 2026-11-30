@@ -28,6 +28,12 @@ test('settings: secrets are never read and pushes never run, also when the guard
   assert.ok(!deny.some((r) => /\.env\.example/.test(r)), 'an example env file stays readable');
 });
 
+test("settings: the background engine's folder (its token, record and socket) is read by no agent and no command", () => {
+  const s = sessionSettings({ hooks: { PreToolUse: [] }, guard: '127.0.0.1:4100', writeRoots: ['/ws/api'], protect: [], secrets: [], envVars: [], cwd: '/ws/api', sandbox: true, network: [], writable: [], localPorts: false });
+  assert.ok(denyOf(s).includes('Read(~/.claudestrator/engines/**)'));
+  assert.ok(sandboxOf(s).filesystem.denyRead.includes('~/.claudestrator/engines'));
+});
+
 test('settings: the sandbox lets a stage write only its repos, never their git metadata, and reach only the registries', async () => {
   const code = sandboxOf(sessionSettings({ hooks: {}, guard: '127.0.0.1:4100', writeRoots: ['/ws/api', '/elsewhere/web'], protect: [], secrets: [], envVars: [], cwd: '/ws/api', sandbox: true, network: ['npm.acme.corp'], writable: [], localPorts: false }));
   assert.equal(code.enabled, true);
