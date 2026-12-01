@@ -176,3 +176,16 @@ test('guard: awk that runs a command, sed -f and split --filter are read, and sq
     assert.equal(await allowed(command, withFiles), true, command);
   }
 });
+
+const LOTS = '{,}'.repeat(12);
+
+test('guard: a brace list too long to expand is no path the guard can read: it refuses what writes to it, and lets reading go', async () => {
+  for (const command of [
+    `rm -rf ${LOTS}{x,/home/u}`,
+    `chmod 777 ${LOTS}{x,/home/u/.ssh}`,
+    `cp /dev/null ${LOTS}{x,/home/u/.bashrc}`,
+    `echo hi > ${LOTS}{x,/home/u/.bashrc}`,
+  ]) assert.equal(await allowed(command), false, command);
+  assert.equal(await allowed(`echo ${LOTS}{x,y}`), true, 'echoing what it expands to writes nothing');
+  assert.equal(await allowed('rm -rf {a,b}{c,d}'), true, 'a list within the limit is read as the shell expands it');
+});

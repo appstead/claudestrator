@@ -18,7 +18,7 @@ interface Ch {
   q: boolean;
 }
 
-/** The most words one brace list may become: past it the word stays as written, and a command made of it is refused. */
+/** The most words one brace list may become: past it the word is one whose value is not known (see `expandBraces`). */
 const MAX_EXPANSION = 1000;
 
 const ANSI_ESCAPES: Record<string, string> = { a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v' };
@@ -52,12 +52,19 @@ function ansiC(line: string, i: number): [string, number] {
 /** The most calls the expansion of one word may take: nested lists multiply, and the limit on words is only checked as they come out. */
 const MAX_WORK = 20 * MAX_EXPANSION;
 
-/** `{a,b}` and `{1..3}` as the shell expands them, outside quotes; anything else stays as written (too much work too). */
+/**
+ * What a word whose brace list is too long to expand becomes. The shell expands it all (`{,}` twelve times then
+ * `{x,/home/u}` is 8192 words, half of them /home/u), so the word as written says nothing of what it names: it is
+ * given as a variable, whose value the guard does not know and refuses as the target of a command that writes.
+ */
+const UNKNOWN_WORD: Ch[] = [...'$TOO_MANY_BRACE_EXPANSIONS'].map((c) => ({ c, q: false }));
+
+/** `{a,b}` and `{1..3}` as the shell expands them, outside quotes; anything else stays as written. */
 function expandBraces(w: Ch[]): Ch[][] {
   try {
     return expandWithin(w, { left: MAX_WORK });
   } catch (error) {
-    if (error === OUT_OF_WORK) return [w];
+    if (error === OUT_OF_WORK) return [UNKNOWN_WORD];
     throw error;
   }
 }
@@ -104,7 +111,7 @@ function expandWithin(w: Ch[], budget: { left: number }): Ch[][] {
     const out: Ch[][] = [];
     for (const alt of alts) {
       out.push(...expandWithin([...pre, ...alt, ...post], budget));
-      if (out.length > MAX_EXPANSION) return [w];
+      if (out.length > MAX_EXPANSION) throw OUT_OF_WORK;
     }
     return out;
   }

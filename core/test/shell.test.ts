@@ -66,9 +66,12 @@ test('shell: random garbage is split, tokenized and stripped without throwing or
   assert.ok(Date.now() - started < 20_000, 'it should not take long');
 });
 
-test('shell: a brace list that would explode stays as written', () => {
+test('shell: a brace list that would explode becomes a word of unknown value, not the word as written', () => {
   const started = Date.now();
   assert.doesNotThrow(() => wordsOf(`echo ${'{a,b}'.repeat(40)}`));
+  // The shell expands this to 8192 words, half of them /home/u: written out it would look like a name in the folder.
+  assert.deepEqual(wordsOf(`rm -rf ${'{,}'.repeat(12)}{x,/home/u}`), ['rm', '-rf', '$TOO_MANY_BRACE_EXPANSIONS']);
+  assert.deepEqual(wordsOf('echo {a,b}{c,d}'), ['echo', 'ac', 'ad', 'bc', 'bd'], 'a list within the limit is expanded as before');
   assert.doesNotThrow(() => simpleCommands('('.repeat(5000) + 'x' + ')'.repeat(5000)));
   assert.ok(Date.now() - started < 5_000);
 });
