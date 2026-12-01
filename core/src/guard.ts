@@ -15,6 +15,8 @@ type Dir = string | null;
 interface Segment {
   text: string;
   and: boolean;
+  /** Whether its output is piped into the next simple command (`a | b`: a). */
+  piped: boolean;
 }
 
 /**
@@ -25,6 +27,8 @@ interface Simple {
   words: string[];
   redirects: string[];
   herestring: string | null;
+  /** The simple commands piped into this one, the first of the pipeline first: where xargs reads from. Empty: none the guard can see (a file, a here-string, a redirection). */
+  producers: string[];
 }
 
 /** What the guard knows about the call: the policy, where it runs, and how to look at git and files. */
@@ -217,9 +221,13 @@ async function guardIn(command: string, ctx: GuardContext, start: Dir): Promise<
   const anywhere = new Set<Dir>(here);
   const pushed: Dir[] = [];
   let loops = 0;
-  for (const { text, and } of simpleCommands(command)) {
+  const segments = simpleCommands(command);
+  for (const [index, { text, and }] of segments.entries()) {
     const dirs = and ? here : [...anywhere];
-    const simple: Simple = { ...withoutRedirects(wordsOf(text)), redirects: redirectTargets(text) };
+    // What is piped in: the segments before it that pipe on, unless the command reads a file or a here-document instead.
+    const producers: string[] = [];
+    for (let j = index - 1; j >= 0 && segments[j]!.piped && !/</.test(unquoted(text)); j--) producers.unshift(segments[j]!.text);
+    const simple: Simple = { ...withoutRedirects(wordsOf(text)), redirects: redirectTargets(text), producers };
     for (const w of simple.words) {
       if (LOOPS.has(w)) loops++;
       else if (w === 'done') loops = Math.max(0, loops - 1);
@@ -301,7 +309,15 @@ async function checkSimple(simple: Simple, dir: Dir, ctx: GuardContext): Promise
   // xargs and parallel add what they read from input to the command: a recursive delete of paths nobody sees.
   if (split.fed && cmd === 'rm' && recursive(args)) return deny('rm -r of paths xargs or parallel read from input is not allowed: the guard cannot see them; name them, or use find … -exec rm -r {} +');
   if (split.fed && ctx.writeRoots && fedWriter(cmd, args)) return deny(`${cmd} of paths xargs or parallel read from input is not allowed: the guard cannot see them; name them, or use find … -exec ${cmd} … {} +`);
-  const writes = checkWrites([...simple.redirects, ...writeTargets(cmd, args)], cmd, dir, ctx);
+  // What they feed to a command that deletes, edits or changes the files it is given (`xargs rm -f`, `xargs sed -i`,
+  // `xargs chmod`): those stay allowed while what they read can only be names inside what this stage writes.
+  if (split.fed && ctx.writeRoots && !args.some((a) => a.includes(INPUT)) && writeTargets(cmd, [...args, INPUT]).includes(INPUT)) {
+    const escapes = split.fromFile ? 'they are read from a file' : await feedEscapes(simple.producers, dir, ctx);
+    if (escapes) return deny(`${cmd} of paths xargs or parallel read from input is not allowed: ${escapes}; name the paths, or pipe in ls, find, grep -l or git ls-files over folders this stage writes`);
+  }
+  const scripts = await scriptEffects(cmd, args, dir, ctx);
+  if (scripts.reason) return deny(scripts.reason);
+  const writes = checkWrites([...simple.redirects, ...writeTargets(cmd, args), ...scripts.writes], cmd, dir, ctx);
   if (!writes.allow) return writes;
   const links = checkLinks(cmd, args, dir, ctx);
   if (!links.allow) return links;
@@ -316,6 +332,112 @@ function fedWriter(cmd: string, args: string[]): boolean {
   if (!FED_WRITERS.has(cmd) || args.some((a) => a.includes(INPUT))) return false;
   if (cmd === 'cp' || cmd === 'mv' || cmd === 'ln' || cmd === 'install') return targetDirectory(args) === undefined;
   return true;
+}
+
+/** The options of `ls` that take a value, so that the value is not taken for a folder. */
+const LS_VALUED = ['-w', '-I', '-T', '--width', '--ignore', '--hide', '--sort', '--format', '--time', '--time-style', '--block-size', '--tabsize', '--indicator-style', '--quoting-style'];
+
+/** The options of grep that take a value. */
+const GREP_VALUED = 'efmABCdD';
+const GREP_LONG = ['--regexp', '--file', '--max-count', '--after-context', '--before-context', '--context', '--include', '--exclude', '--exclude-dir', '--exclude-from', '--directories', '--devices', '--label', '--binary-files'];
+
+/** Whether a `find` has a test or an action that prints something other than the paths it finds (or runs a command). */
+const FIND_PRINTS_MORE = new Set(['-printf', '-fprintf', '-fprint', '-fprint0', '-ls', '-fls', '-exec', '-execdir', '-ok', '-okdir']);
+
+/** The paths a `find` starts from: the words before its first test, past the options that precede them (`-L`, `-H`, `-P`, `-Ddebug`, `-O3`). */
+function findRoots(args: string[]): string[] {
+  let from = 0;
+  while (from < args.length) {
+    const a = args[from]!;
+    if (a === '-H' || a === '-L' || a === '-P' || /^-O\d$/.test(a)) from++;
+    else if (a === '-D') from += 2;
+    else break;
+  }
+  const rest = args.slice(from);
+  const firstTest = rest.findIndex((a) => a.startsWith('-') || a === '!' || a === '(');
+  const listed = (firstTest === -1 ? rest : rest.slice(0, firstTest)).filter(Boolean);
+  return listed.length ? listed : ['.'];
+}
+
+/**
+ * Why what a command prints could name paths outside the folders this stage writes; null for a command that lists only
+ * inside them: `ls`, `find`, `grep -l` or `git ls-files` over folders it writes.
+ */
+async function listsOutside(cmd: string, args: string[], dir: Dir, ctx: GuardContext): Promise<string | null> {
+  const flags = flagSet(args);
+  const inRoots = (operands: string[]): string | null => {
+    const verdict = checkWrites(operands, `${cmd} lists`, dir, ctx);
+    return verdict.allow ? null : verdict.reason;
+  };
+  const reachesGit = async (root: string): Promise<boolean> => !(await checkRm(['-r', '--', resolveIn(dir, root, ctx)!], dir, ctx)).allow;
+  switch (cmd) {
+    case 'ls':
+      // -a lists `.` and `..`, a long listing prints where a link leads.
+      if (['-a', '-A', '--all', '--almost-all', '-l', '-g', '-o', '-n'].some((f) => flags.has(f)) || args.some((a) => /^--format=(long|verbose)$/.test(a))) return 'ls -a and its long formats list names and link targets the guard cannot place';
+      return inRoots(plainWords(args, LS_VALUED));
+    case 'find': {
+      const found = args.find((a) => FIND_PRINTS_MORE.has(a));
+      if (found) return `find ${found} prints more than paths`;
+      for (const root of findRoots(args)) {
+        const outside = inRoots([root]);
+        if (outside) return outside;
+        if ((await reachesGit(root)) && !sparesGit(args, root)) return `find ${root} would list .git: match by -name (not .git, config, HEAD…), or run it from a folder inside the repository`;
+      }
+      return null;
+    }
+    case 'grep':
+    case 'egrep':
+    case 'fgrep': {
+      if (!['-l', '-L', '--files-with-matches', '--files-without-match'].some((f) => flags.has(f))) return 'grep prints the lines it finds unless it is given -l';
+      const p = parseOptions(args, GREP_VALUED, GREP_LONG);
+      const operands = p.values('-e', '--regexp', '-f', '--file').length ? p.plain : p.plain.slice(1);
+      const search = ['-r', '-R', '--recursive'].some((f) => flags.has(f)) || p.values('-d', '--directories').includes('recurse');
+      const roots = search && !operands.length ? ['.'] : operands;
+      const outside = inRoots(roots);
+      if (outside) return outside;
+      // A search through the repository's root reaches .git, unless it leaves it out.
+      for (const root of search ? roots : []) {
+        if ((await reachesGit(root)) && !p.values('--exclude-dir').includes('.git')) return `grep -r ${root} would list files in .git: add --exclude-dir=.git, or search a folder inside the repository`;
+      }
+      return null;
+    }
+    case 'git':
+      return args[0] === 'ls-files' ? inRoots(plainWords(args.slice(1), ['-x', '--exclude', '-X', '--exclude-from', '--exclude-per-directory', '--with-tree', '--format', '--abbrev'])) : 'git lists paths the guard cannot place unless it is `git ls-files`';
+    default:
+      return `${cmd} prints what the guard cannot place`;
+  }
+}
+
+/** Whether a command only passes on the lines it reads (not from files it is given): `sort`, `uniq`, `head`, `tail`, `tac`, and a `grep` with a pattern and nothing to search. */
+function passesOn(cmd: string, args: string[]): boolean {
+  if (['sort', 'uniq', 'head', 'tail', 'tac'].includes(cmd)) return args.every((a) => a.startsWith('-') || /^\d+$/.test(a)); // `-n 5`, `-k 2`
+  if (!/^e?f?grep$/.test(cmd)) return false;
+  const flags = flagSet(args);
+  if (['-r', '-R', '--recursive', '-f', '--file'].some((f) => flags.has(f)) || args.some((a) => /^(-f|--file|-d|--directories)/.test(a))) return false;
+  const p = parseOptions(args, GREP_VALUED, GREP_LONG);
+  return p.plain.length <= (p.values('-e', '--regexp').length ? 0 : 1);
+}
+
+/**
+ * Why the paths a pipe feeds to xargs or parallel may lie outside what this stage writes: they come from a file, from
+ * a command that can say anything (`echo /home/u/x`, `cat list`), or from one that lists folders this stage does not
+ * write. Null: the pipe starts with one that lists inside them, and anything between only passes lines on.
+ */
+async function feedEscapes(producers: string[], dir: Dir, ctx: GuardContext): Promise<string | null> {
+  if (!producers.length) return 'they are read from a file, a here-string or a terminal the guard cannot see';
+  // Names print relative to where the command runs, as xargs resolves them.
+  const here = checkWrites(['.'], 'xargs', dir, ctx);
+  if (!here.allow) return here.reason;
+  for (const [index, text] of producers.entries()) {
+    const [first, ...args] = splitPrefixes(withoutRedirects(wordsOf(text)).words).argv;
+    if (first === undefined) return 'one of the commands piped in cannot be read';
+    const cmd = path.basename(first);
+    // The first has nothing to pass on: it must list.
+    if (index > 0 && passesOn(cmd, args)) continue;
+    const outside = await listsOutside(cmd, args, dir, ctx);
+    if (outside) return outside;
+  }
+  return null;
 }
 
 /** A path the guard cannot place: relative to a folder it lost track of. */
@@ -548,29 +670,57 @@ function sqliteWrites(args: string[]): string[] {
   return [...database, ...named.filter((f) => f !== '-' && f !== 'stdout' && f !== 'stderr')];
 }
 
-/** The sed scripts of a command: each -e/--expression, else the first plain word (-f's file is not read here). */
-function sedScripts(args: string[]): string[] {
+/**
+ * What a sed command line holds: the scripts (each -e/--expression, else the first plain word), the files of -f/--file,
+ * the files it reads (or, with -i, rewrites), and whether it edits in place. Options are read as sed reads them: `-e`
+ * and `-f` take the rest of a cluster or the next word (`-es/a/b/`, `-ne p`), `-i` the rest of it as its suffix.
+ */
+function parseSed(args: string[]): { scripts: string[]; scriptFiles: string[]; files: string[]; inPlace: boolean } {
   const scripts: string[] = [];
-  let plainSeen = false;
-  let fromOption = false;
+  const scriptFiles: string[] = [];
+  const plain: string[] = [];
+  let inPlace = false;
+  let ended = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
-    if (a === '--') break;
-    if (a === '-e' || a === '--expression' || /^-[A-Za-z]*e$/.test(a)) {
-      if (args[i + 1] !== undefined) scripts.push(args[++i]!);
-      fromOption = true;
-    } else if (a.startsWith('--expression=')) {
-      scripts.push(a.slice('--expression='.length));
-      fromOption = true;
-    } else if (a === '-f' || a === '--file' || /^-[A-Za-z]*f$/.test(a)) {
-      i++;
-      fromOption = true;
-    } else if (!a.startsWith('-') && !plainSeen && !fromOption) {
-      plainSeen = true;
-      scripts.push(a);
+    // The empty word is BSD's suffix of `-i ''`: no file.
+    if (a === '') continue;
+    if (ended || a === '-' || !a.startsWith('-')) plain.push(a);
+    else if (a === '--') ended = true;
+    else if (a.startsWith('--')) {
+      const eq = a.indexOf('=');
+      const name = eq === -1 ? a : a.slice(0, eq);
+      const value = (): string => (eq === -1 ? (args[++i] ?? '') : a.slice(eq + 1));
+      if (name === '--expression') scripts.push(value());
+      else if (name === '--file') scriptFiles.push(value());
+      else if (name === '--line-length' && eq === -1) i++;
+      else if (name === '--in-place') inPlace = true;
+    } else {
+      for (let j = 1; j < a.length; j++) {
+        const c = a[j]!;
+        if (c === 'e' || c === 'f' || c === 'l') {
+          const value = a.slice(j + 1) || (args[++i] ?? '');
+          if (c === 'e') scripts.push(value);
+          else if (c === 'f') scriptFiles.push(value);
+          break;
+        }
+        if (c === 'i') {
+          inPlace = true;
+          break;
+        }
+      }
     }
   }
-  return scripts;
+  if (!scripts.length && !scriptFiles.length && plain.length) scripts.push(plain.shift()!);
+  return { scripts, scriptFiles, files: plain, inPlace };
+}
+
+/** Whether a sed script runs a command: the `e` command, or the `e` flag of `s///` (GNU sed). */
+function sedRuns(script: string): boolean {
+  const line = String.raw`(?:^|[;{}\n])\s*`;
+  const one = String.raw`(?:\d+|\$|/(?:[^/\\\n]|\\.)*/)`;
+  const address = String.raw`(?:${one}(?:\s*,\s*(?:${one}|\+\d+|~\d+))?\s*!?\s*)?`;
+  return new RegExp(`${line}${address}e(?=\\s|;|}|$)`).test(script) || new RegExp(String.raw`${line}${address}s([^\s\\\w])(?:(?!\1)[^\\\n]|\\.)*\1(?:(?!\1)[^\\\n]|\\.)*\1[A-Za-z0-9]*e`).test(script);
 }
 
 /** The files a sed script writes: `w file` / `W file` (the name runs to the end of the line) and the `w file` flag of `s///`. */
@@ -598,12 +748,106 @@ function awkWrites(args: string[]): string[] {
       i++;
     } else if (!a.startsWith('-')) programs.push(a);
   }
-  const text = programs[0] ?? '';
+  return [...files, ...awkPrintWrites(programs[0] ?? '')];
+}
+
+/** The files an awk program's `print > "file"` and `printf … >> file` write; one named by a variable is FROM_SERVER. */
+function awkPrintWrites(text: string): string[] {
+  const files: string[] = [];
   for (const m of text.matchAll(/\bprintf?\b[^;}\n]*?>>?[ \t]*("(?:[^"\\]|\\.)*"|[A-Za-z_$][\w$]*)/g)) {
     const target = m[1]!;
     files.push(target.startsWith('"') ? target.slice(1, -1) : FROM_SERVER);
   }
   return files;
+}
+
+/** Whether an awk program runs a command: `system()`, `print | "cmd"`, `"cmd" | getline`. */
+function awkRuns(text: string): boolean {
+  const bare = text.replace(/"(?:[^"\\]|\\.)*"/g, '""');
+  return /\bsystem\s*\(/.test(text) || /\|&?\s*getline/.test(bare) || /\bprintf?\b[^;}\n|]*(?<!\|)\|(?!\|)\s*["'A-Za-z_$(]/.test(bare);
+}
+
+/** The awk programs of a command (-f and -E name files, -e and --source give text, else the first plain word) and the files to read them from. */
+function awkPrograms(args: string[]): { programs: string[]; files: string[] } {
+  const files = optionValues(args, ['-f', '--file', '-E', '--exec']);
+  const programs = optionValues(args, ['-e', '--source']);
+  const plain = plainWords(args, ['-f', '--file', '-E', '--exec', '-e', '--source', '-v', '--assign', '-F', '--field-separator', '-i', '--include', '-l', '--load']);
+  return { programs: files.length || programs.length ? programs : plain.slice(0, 1), files };
+}
+
+/**
+ * What a command runs or writes that is not in its arguments' paths: a script file it reads (`sed -f`, `awk -f`), a
+ * program of its own (`awk system()`, sed's `e`), a command it is given (`split --filter`), the commands sqlite3 reads on
+ * its input. A script the guard cannot read is refused. Only for a stage that is held to its folders.
+ */
+async function scriptEffects(cmd: string, args: string[], dir: Dir, ctx: GuardContext): Promise<{ reason: string | null; writes: string[] }> {
+  const nothing = { reason: null, writes: [] };
+  if (!ctx.writeRoots) return nothing;
+  const readable = async (file: string): Promise<string | null> => {
+    if (file === '-' || /\$(?!\{?HOME\}?(\/|$))|`/.test(file)) return null;
+    const abs = resolveIn(dir, file, ctx);
+    return abs === null ? null : ctx.readFile(abs);
+  };
+  switch (cmd) {
+    case 'sed': {
+      const { scripts, scriptFiles } = parseSed(args);
+      const writes: string[] = [];
+      for (const file of scriptFiles) {
+        const text = await readable(file);
+        if (text === null) return { reason: `sed -f ${file}: the guard cannot read the script; give its commands with -e`, writes };
+        scripts.push(text);
+        writes.push(...sedScriptWrites(text));
+      }
+      return { reason: scripts.some(sedRuns) ? 'sed running a command (the e command, the e flag of s///) is not allowed: the guard cannot see what it runs' : null, writes };
+    }
+    case 'awk':
+    case 'gawk':
+    case 'mawk':
+    case 'nawk': {
+      const { programs, files } = awkPrograms(args);
+      const writes: string[] = [];
+      for (const file of files) {
+        const text = await readable(file);
+        if (text === null) return { reason: `${cmd} -f ${file}: the guard cannot read the program; give it as an argument`, writes };
+        programs.push(text);
+        writes.push(...awkPrintWrites(text));
+      }
+      return { reason: programs.some(awkRuns) ? `${cmd} running a command (system(), a pipe to or from one) is not allowed: the guard cannot see what it runs; use the shell's own pipes` : null, writes };
+    }
+    case 'split':
+    case 'gsplit':
+      // `--filter` runs a shell command on each chunk.
+      for (const filter of optionValues(args, ['--filter'])) {
+        const verdict = await guardIn(filter, ctx, dir);
+        if (!verdict.allow) return { reason: `split --filter: ${verdict.reason}`, writes: [] };
+      }
+      return nothing;
+    case 'sqlite3': {
+      if (args.some((a) => ['-version', '--version', '-help', '--help'].includes(a))) return nothing;
+      if (args.includes('-init')) return { reason: 'sqlite3 -init runs the commands of a file the guard does not read', writes: [] };
+      const [, ...sql] = plainWords(args, ['-cmd', '-init', '-separator', '-newline', '-nullvalue', '-vfs', '-mmap', '-nonce', '-A']);
+      // Without SQL in the arguments it reads commands from its input (`<<EOF .output /path`, `.shell`, `.read`).
+      if (!sql.length) return { reason: 'sqlite3 reading its commands from its input is not allowed: pass the SQL as an argument', writes: [] };
+      return { reason: [...sql, ...optionValues(args, ['-cmd'])].some((t) => /(?:^|[;\n])\s*\.(?:shell|system)\b/i.test(t)) ? 'sqlite3 .shell and .system run commands the guard cannot see' : null, writes: [] };
+    }
+    default:
+      return nothing;
+  }
+}
+
+
+/**
+ * The files chmod, chown or chgrp change: the plain words after the mode or the owner (`-x` and `-rw` are modes, not
+ * options), or all of them with `--reference`, which takes the mode from a file.
+ */
+function ownedFiles(args: string[]): string[] {
+  const words: string[] = [];
+  let ended = false;
+  for (const a of args) {
+    if (ended || !a.startsWith('-') || /^-[rwxXst]+$/.test(a)) words.push(a);
+    else if (a === '--') ended = true;
+  }
+  return args.some((a) => a === '--reference' || a.startsWith('--reference=')) ? words : words.slice(1);
 }
 
 /** Files a command writes by what it is: not what a build or a test run writes on the side. */
@@ -671,7 +915,7 @@ function writeTargets(cmd: string, args: string[]): string[] {
     case 'chmod':
     case 'chown':
     case 'chgrp':
-      return plain.slice(1);
+      return ownedFiles(args);
     case 'dd':
       return args.filter((a) => a.startsWith('of=')).map((a) => a.slice(3));
     case 'openssl':
@@ -697,10 +941,13 @@ function writeTargets(cmd: string, args: string[]): string[] {
     case 'mawk':
     case 'nawk':
       return awkWrites(args);
-    case 'sed':
+    case 'sed': {
+      const sed = parseSed(args);
+      const scripted = sed.scripts.flatMap(sedScriptWrites);
+      return sed.inPlace ? [...sed.files, ...scripted] : scripted;
+    }
     case 'perl': {
-      const scripted = cmd === 'sed' ? sedScripts(args).flatMap(sedScriptWrites) : [];
-      if (!args.some((a) => /^-[A-Za-z]*i/.test(a) || a.startsWith('--in-place'))) return scripted;
+      if (!args.some((a) => /^-[A-Za-z]*i/.test(a) || a.startsWith('--in-place'))) return [];
       // The files are the plain arguments after the script: the one given with -e/-f, else the first plain one.
       const files: string[] = [];
       let script = false;
@@ -713,7 +960,7 @@ function writeTargets(cmd: string, args: string[]): string[] {
         else if (!script) script = true;
         else files.push(a);
       }
-      return [...files, ...scripted];
+      return files;
     }
     default:
       return [];
@@ -901,7 +1148,7 @@ async function checkCommand({ cmd, args, herestring }: Call, dir: Dir, ctx: Guar
   if (ctx.agent && drivesClaudestrator(tool, args)) return deny('agents do not drive Claudestrator (claudestrator): starting, answering and stopping tasks is for the person it works for');
   const run = runs(tool, args);
   if (run) {
-    const verdict = await checkSimple({ words: run, redirects: [], herestring }, dir, ctx);
+    const verdict = await checkSimple({ words: run, redirects: [], herestring, producers: [] }, dir, ctx);
     if (!verdict.allow) return verdict;
   }
   if (ctx.agent && publishes(tool, args)) return deny(`${cmd} ${plainWords(args, VALUED[tool] ?? []).slice(0, 2).join(' ')} publishes a package or an image, or changes one in its registry; releases are for humans`);
@@ -1159,19 +1406,31 @@ const GIT_NAMES = ['.git', 'config', 'HEAD', 'index', 'objects', 'refs', 'hooks'
  */
 async function checkFind(args: string[], dir: Dir, ctx: GuardContext): Promise<Verdict> {
   let deletes = args.includes('-delete') ? '-delete' : '';
+  // What it changes of what it finds (a delete, an edit in place, a chmod, a script with {} in it): from a stage held to its folders, only there.
+  let changes = deletes;
   for (let i = 0; i < args.length; i++) {
     if (!['-exec', '-execdir', '-ok', '-okdir'].includes(args[i]!)) continue;
     const end = args.findIndex((a, j) => j > i && (a === ';' || a === '+' || a === '\\;'));
-    const argv = args.slice(i + 1, end === -1 ? undefined : end).filter((a) => a !== '{}' && a !== '\\');
-    const verdict = await checkSimple({ words: argv, redirects: [], herestring: null }, dir, ctx);
+    const run = args.slice(i + 1, end === -1 ? undefined : end).filter((a) => a !== '\\');
+    const argv = run.filter((a) => a !== '{}');
+    const verdict = await checkSimple({ words: argv, redirects: [], herestring: null, producers: [] }, dir, ctx);
     if (!verdict.allow) return verdict;
     const [first, ...rest] = stripPrefixes(argv);
     if (first !== undefined && path.basename(first) === 'rm' && recursive(rest)) deletes = `${args[i]} rm -r`;
+    const [command, ...marked] = stripPrefixes(run.map((a) => a.split('{}').join(INPUT)));
+    if (!changes && command !== undefined && (writeTargets(path.basename(command), marked).includes(INPUT) || (SHELLS.has(path.basename(command)) && marked.some((a) => a.includes(INPUT))))) changes = `${args[i]} ${path.basename(command)}`;
+  }
+  const roots = findRoots(args);
+  if (changes && ctx.writeRoots) {
+    for (const root of roots) {
+      const verdict = checkWrites([root], `find ${root} … ${changes}`, dir, ctx);
+      if (!verdict.allow) return verdict;
+      if (!(await checkRm(['-r', '--', resolveIn(dir, root, ctx)!], dir, ctx)).allow && !sparesGit(args, root)) {
+        return deny(`find ${root} … ${changes} could change .git or what is in it: match by -name (not .git, config, HEAD…), without ! or -o, or run it from a folder inside the repository`);
+      }
+    }
   }
   if (!deletes) return allow;
-  const firstTest = args.findIndex((a) => a.startsWith('-') || a === '!' || a === '(');
-  const listed = (firstTest === -1 ? args : args.slice(0, firstTest)).filter(Boolean);
-  const roots = listed.length ? listed : ['.'];
   // Without a test (`find dir -delete`) the whole folder goes, as with `rm -r dir`. With one (`-name '*.log'`) only
   // matches inside it do: that folder must be where `rm -r` of something inside it would be allowed.
   const filtered = args.some((a) => FIND_TESTS.has(a));
@@ -1283,7 +1542,7 @@ function simpleCommands(command: string): Segment[] {
     const top = stack[stack.length - 1];
     if (top && quote === null && ch === top.close) {
       const empty = !current.trim();
-      segments.push({ text: current, and });
+      segments.push({ text: current, and, piped: false });
       stack.pop();
       current = top.outer + (top.leaves ?? (empty ? '()' : ''));
       quote = top.quote;
@@ -1342,8 +1601,8 @@ function simpleCommands(command: string): Segment[] {
       // Part of a redirection, not a separator: `&> f`, `>& f`, `>| f` write f.
       current += ch;
     } else if (ch === ';' || ch === '\n' || ch === '|' || ch === '&' || ch === ')') {
-      segments.push({ text: current, and });
       const twice = (ch === '|' || ch === '&') && text[i + 1] === ch;
+      segments.push({ text: current, and, piped: ch === '|' && !twice });
       and = ch === '&' && twice && !nested;
       nested = false;
       current = '';
@@ -1351,10 +1610,10 @@ function simpleCommands(command: string): Segment[] {
       else if (ch === '|' && text[i + 1] === '&') i++; // |& pipes stderr too
     } else current += ch;
   }
-  segments.push({ text: current, and });
+  segments.push({ text: current, and, piped: false });
   // Unclosed substitutions: what was around them is still a command.
-  while (stack.length) segments.push({ text: stack.pop()!.outer, and: false });
-  return segments.map((s) => ({ text: s.text.trim(), and: s.and })).filter((s) => s.text);
+  while (stack.length) segments.push({ text: stack.pop()!.outer, and: false, piped: false });
+  return segments.map((s) => ({ text: s.text.trim(), and: s.and, piped: s.piped })).filter((s) => s.text);
 }
 
 /** The line with quoted text blanked out, so `echo "<<EOF"` is not taken for a heredoc. */
@@ -1448,11 +1707,12 @@ function replaceString(opt: string, next: string | undefined): string | null {
  * when xargs or parallel add arguments they read from input. What their replace strings stand for (`xargs -I{} rm
  * {}`, parallel's `{}` and `{.}`) becomes $INPUT.
  */
-function splitPrefixes(argv: string[]): { env: string[]; argv: string[]; fed: boolean } {
+function splitPrefixes(argv: string[]): { env: string[]; argv: string[]; fed: boolean; fromFile: boolean } {
   const env: string[] = [];
   const holes: (string | RegExp)[] = [];
   const fill = (words: string[]): string[] => words.map((w) => holes.reduce<string>((s, h) => (typeof h === 'string' ? s.split(h).join(INPUT) : s.replace(h, INPUT)), w));
   let fed = false;
+  let fromFile = false;
   let i = 0;
   while (i < argv.length) {
     const a = argv[i]!;
@@ -1494,14 +1754,16 @@ function splitPrefixes(argv: string[]): { env: string[]; argv: string[]; fed: bo
         const value = split[1] || argv[i + 1] || '';
         const rest = argv.slice(i + (split[1] ? 1 : 2));
         const inner = splitPrefixes([...tokenize(value), ...rest]);
-        return { env: [...env, ...inner.env], argv: fill(inner.argv), fed: fed || inner.fed };
+        return { env: [...env, ...inner.env], argv: fill(inner.argv), fed: fed || inner.fed, fromFile: fromFile || inner.fromFile };
       }
       // `script -c 'cmd'`, also at the end of a cluster (`-qc`), or `--command=cmd`.
       const long = opt.match(/^(--[^=]+)=(.*)$/s);
       const shell = wrapper.shell?.some((s) => s === (long ? long[1] : opt) || (/^-[A-Za-z]$/.test(s) && /^-[A-Za-z]+$/.test(opt) && opt.endsWith(s[1]!)));
-      if (shell) return { env, argv: fill(['sh', '-c', long ? long[2]! : (argv[i + 1] ?? '')]), fed };
+      if (shell) return { env, argv: fill(['sh', '-c', long ? long[2]! : (argv[i + 1] ?? '')]), fed, fromFile };
       const hole = name === 'xargs' || name === 'parallel' ? replaceString(opt, argv[i + 1]) : null;
       if (hole) holes.push(hole);
+      // `-a FILE` and `--arg-file`: what xargs or parallel read is a file's, not a pipe's.
+      if ((name === 'xargs' || name === 'parallel') && /^(-[A-Za-z0-9]*a|--arg-file(=.*)?)$/.test(opt)) fromFile = true;
       if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(opt)) {
         env.push(opt); // env VAR=value cmd
         i++;
@@ -1517,10 +1779,10 @@ function splitPrefixes(argv: string[]): { env: string[]; argv: string[]; fed: bo
     if (name === 'parallel' && (i >= argv.length || /^:{3,4}\+?$/.test(argv[i]!))) {
       const inputs = argv.slice(i + 1);
       const one = argv[i] === ':::' && !inputs.some((w) => /^:{3,4}\+?$/.test(w));
-      return { env, argv: one ? ['sh', '-c', inputs.join('\n')] : ['sh', '-s'], fed };
+      return { env, argv: one ? ['sh', '-c', inputs.join('\n')] : ['sh', '-s'], fed, fromFile };
     }
   }
-  return { env, argv: fill(argv.slice(i)), fed };
+  return { env, argv: fill(argv.slice(i)), fed, fromFile: fromFile || (fed && argv.slice(i).some((w) => /^::::\+?$/.test(w))) };
 }
 
 /**
