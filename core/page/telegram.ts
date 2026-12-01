@@ -84,15 +84,21 @@
   function confirmed(message: unknown): Promise<unknown> {
     if (typeof message !== 'object' || message === null) return Promise.resolve(message);
     const m = message as { type?: unknown; id?: unknown; method?: unknown; params?: { checkpointId?: unknown; option?: unknown } };
+    if (m.type !== 'req') return Promise.resolve(message);
     const { checkpointId, option } = m.params ?? {};
-    if (m.type !== 'req' || m.method !== 'answer' || typeof checkpointId !== 'string' || typeof option !== 'string' || !publishing[checkpointId]?.includes(option)) return Promise.resolve(message);
+    let question: string | null = null;
+    if (m.method === 'answer' && typeof checkpointId === 'string' && typeof option === 'string' && publishing[checkpointId]?.includes(option)) question = `“${option}” sends this out. Send it?`;
+    else if (m.method === 'postReport') question = 'Post this report on the Jira issue?';
+    else if (m.method === 'retryComment') question = 'Post this comment on the Jira issue again?';
+    if (!question) return Promise.resolve(message);
+    const ask = question;
     return new Promise((resolve) => {
       const yes = (ok: boolean): void => {
         if (!ok && typeof m.id === 'number') answer(m.id, 'Not sent');
         resolve(ok ? { ...m, params: { ...m.params, confirmed: true } } : null);
       };
-      if (tg) tg.showConfirm(`“${option}” sends this out. Send it?`, yes);
-      else yes(confirm(`“${option}” sends this out. Send it?`));
+      if (tg) tg.showConfirm(ask, yes);
+      else yes(confirm(ask));
     });
   }
 

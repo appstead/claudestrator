@@ -226,6 +226,25 @@ test('mini app: an answer that sends something out goes only with the person’s
   }
 });
 
+test('mini app: a report or a comment posted on the Jira issue goes only with the person’s yes', async () => {
+  const t = await served();
+  try {
+    const { token } = (await (await t.auth(launch())).json()) as { token: string };
+    const ask = (id: number, method: string, params: Record<string, unknown>) => t.rpc(token, { type: 'req', id, method, params });
+    await ask(1, 'postReport', { taskId: 'T-1' });
+    await ask(2, 'retryComment', { taskId: 'T-1', seq: 3, confirmed: 'yes' });
+    await ask(3, 'postReport', { taskId: 'T-1', confirmed: true });
+    await ask(4, 'retryComment', { taskId: 'T-1', seq: 3, confirmed: true });
+    assert.deepEqual(t.opened[0]!.asked.map((m) => (m as { id: number }).id), [3, 4], 'only the confirmed ones');
+    assert.deepEqual(await events(t.base, token, 2), [
+      { type: 'res', id: 1, ok: false, error: 'This posts on the Jira issue: confirm it first' },
+      { type: 'res', id: 2, ok: false, error: 'This posts on the Jira issue: confirm it first' },
+    ]);
+  } finally {
+    t.server.close();
+  }
+});
+
 test('mini app: Telegram’s launch data signs in once; the page’s own session stands in for it to switch folders', async () => {
   const t = await served();
   try {
