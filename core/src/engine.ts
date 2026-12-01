@@ -7,8 +7,8 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { EventEmitter } from 'events';
-import { loadConfig, configPaths, pendingProjectApproval, approveProjectConfig } from './config';
-import { exists, ownTempRoot } from './files';
+import { loadConfig, pendingProjectApproval, approveProjectConfig } from './config';
+import { exists } from './files';
 import { BRANCH_PATTERN, EFFORTS, REPO_NAME, SCENARIOS, publishes } from './protocol';
 import { buildPipeline, fixedFlow, scenarioKind, taskPipeline, fitsScenario, onRepos, reposBeforePlan } from './pipeline';
 import { nextAction, groupPending, runOf, artifactPath, branchName, sameStep, editableFrom, spentOf, stepRepos, unknownRepos, onlyHumanFindings, TASK_FILES, type NextAction, type RunAction } from './machine';
@@ -20,16 +20,16 @@ import { PR_REVIEW } from './config';
 import type { BitbucketClient } from './bitbucket';
 import { TaskService, type DispatchResult } from './store';
 import { AS_TEXT, exec, getChildEnv, GitRepo, taskRepos, prepareRepos, taskDiff, removeWorktrees, worktreeDir, atStart, SLOW_GIT_MS } from './git';
-import { runGates, withoutCredentials } from './gates';
+import { runGates } from './gates';
 import { Services, ServiceApprovals, approvalHash, approvalNeeded, processRunner, type ServiceRunner, type ServiceStatus } from './services';
 import { inGitMetadata, inside } from './guard';
 import { buildAgentPrompt, parseStageReport, lastJsonBlock, withStepInstructions, workReport, workTurn, type PromptRepo, type StageReport } from './prompt';
 import { renderReport, jiraText } from './report';
 import type { Live, PendingService, PermissionRequest, RepoStatus } from './wire';
 import type { ClaudeRunner, ClaudeSession, SessionRequest, TurnResult } from './runner';
-import { TOKEN_ENV, type HookServer, type Decision, type ToolCall } from './hookserver';
-import { sessionSettings, credentialVars, GITHUB_TOKENS, REGISTRIES, SECRET_PATHS } from './settings';
-import { probeSandbox, sandboxLauncher, sandboxProblem, type Launcher, type SandboxPolicy } from './sandbox';
+import { type HookServer, type Decision, type ToolCall } from './hookserver';
+import { GITHUB_TOKENS } from './settings';
+import { sandboxLauncher, type Launcher, type SandboxPolicy } from './sandbox';
 import { REPORT_SCHEMAS } from './schemas';
 import { scanDiff } from './secrets';
 import { EngineError } from './errors';
@@ -46,6 +46,7 @@ import type { AgentStoppedPayload, Checkpoint, Config, Effort, RepoConfig, Event
 import type { Holds } from './explain';
 import { SeenTasks, memorySeen } from './seen';
 import { Permissions, type DecideArgs, type PendingPermission } from './engine-permissions';
+import { AgentSandbox, type AgentSettingsArgs } from './engine-sandbox';
 import { stepLabel, transcriptKey, usedUpWindow, type EngineLimits, type PermissionAnswer, type TurnWatch } from './engine-shared';
 
 const REPORT_OUTPUTS = new Set(['readiness', 'audit']);
@@ -232,6 +233,7 @@ class Engine extends EventEmitter {
    */
   readonly #stoppables = new Map<string, Set<AbortController>>();
   readonly #policy = new Permissions(this);
+  readonly #sandbox = new AgentSandbox(this);
   /** What the agents of the running tasks are doing now. */
   readonly tracker: LiveTracker;
   readonly #account: () => string;
@@ -1290,102 +1292,32 @@ class Engine extends EventEmitter {
     await this.svc.flushTranscripts();
   }
 
-  /**
-   * A session's settings (`--settings`): the guard hook in front of every tool call, and what Claude Code enforces
-   * itself: deny rules for secrets and pushes, and the sandbox around shell commands (writes only in `writeRoots`).
-   */
-  agentSettings({ writeRoots, cwd, config, runsOutside = [], envFiles = [], sandbox = config.policy.sandbox }: { writeRoots: string[]; cwd: string; config: Config; runsOutside?: string[]; envFiles?: string[]; sandbox?: boolean }): Record<string, unknown> {
-    return sessionSettings({
-      hooks: this.hooks.settings(),
-      guard: this.hooks.host(),
-      writeRoots,
-      protect: [...configPaths(this.workspace, config), ...runsOutside, ownTempRoot()],
-      secrets: [...this.secretFiles(), ...envFiles],
-      // The guard token is named so Claude Code does not take it for a credential; shell commands still never see it.
-      envVars: [...credentialVars(getChildEnv()), TOKEN_ENV],
-      cwd,
-      sandbox,
-      network: config.policy.network,
-      writable: config.policy.writable,
-      localPorts: config.policy.localPorts,
-    });
+  agentSettings(args: AgentSettingsArgs): Record<string, unknown> {
+    return this.#sandbox.agentSettings(args);
   }
 
-  /**
-   * The dotenv files of the repos an agent reads, which neither its Read tool nor its commands may read: a deny rule
-   * covers Read by name anywhere, but the sandbox needs them by path (bubblewrap binds files, not patterns).
-   */
-  async envFiles(dirs: string[]): Promise<string[]> {
-    const found = await Promise.all([...new Set(dirs)].map(async (d) => ((await exists(d)) ? new GitRepo(d).envFiles() : [])));
-    return found.flat();
+  envFiles(dirs: string[]): Promise<string[]> {
+    return this.#sandbox.envFiles(dirs);
   }
 
-  /**
-   * How checks and git hooks start, writing only in `allowWrite` (never its `.git` unless `git`), reading no
-   * credential, reaching only the registries: the agents' own sandbox, since they run code the agents changed. None
-   * with `policy.sandbox: false` or on native Windows, where the agents have none either.
-   */
-  sandboxFor(config: Config, allowWrite: string[], { git = false, runsOutside = [] }: { git?: boolean; runsOutside?: string[] } = {}): Launcher | undefined {
-    if (!config.policy.sandbox || process.platform === 'win32') return undefined;
-    return this.sandbox({
-      allowWrite: [...allowWrite, ...config.policy.writable],
-      denyWrite: [...(git ? [] : allowWrite.map((d) => path.join(d, '.git'))), ...runsOutside, ...configPaths(this.workspace, config)],
-      denyRead: [...SECRET_PATHS, ...this.secretFiles()],
-      network: [...REGISTRIES, ...config.policy.network],
-      localPorts: config.policy.localPorts,
-    });
+  sandboxFor(config: Config, allowWrite: string[], opts?: { git?: boolean; runsOutside?: string[] }): Launcher | undefined {
+    return this.#sandbox.sandboxFor(config, allowWrite, opts);
   }
 
-  /**
-   * The hosts an MCP read of this task may name: `policy.network`, and the Atlassian site the task comes from or tickets
-   * are read on, which Atlassian's tools take as their cloud id.
-   */
-  async webHosts(s: TaskState, config: Config): Promise<string[]> {
-    if (s.source.kind === 'linear') return [...config.policy.network, hostOf(s.source.url)];
-    const client = this.atlassian();
-    const via = s.source.kind === 'jira' || s.source.kind === 'confluence' ? await this.mcpIntake('atlassian').catch(() => null) : null;
-    const sites = [s.source.kind === 'jira' ? s.source.site : s.source.kind === 'confluence' ? s.source.url : undefined, client && client.site, via && via.site];
-    return [...config.policy.network, ...sites.filter((x): x is string => Boolean(x)).map(hostOf)];
+  webHosts(s: TaskState, config: Config): Promise<string[]> {
+    return this.#sandbox.webHosts(s, config);
   }
 
-  /**
-   * What of these checkouts runs outside the sandbox, so no agent and no check writes it:
-   * - the folder git runs hooks from, where it sits in the working tree (husky's `.husky/_`, `core.hooksPath`): what
-   *   lands there runs with your next git command, and it is git-ignored, so no diff would show it;
-   * - Claude Code's settings of the repo (`.claude/`, `.mcp.json`): the next agent's session loads them (the `project`
-   *   setting source), and their hooks and MCP servers, and the scripts those name, run outside its sandbox;
-   * - its `CLAUDE.local.md`: the next agent's session (and yours) takes it as instructions, and it is git-ignored, so no
-   *   diff would show what an agent planted there.
-   */
-  async runsOutside(dirs: string[]): Promise<string[]> {
-    const hooks = await Promise.all(dirs.map((d) => new GitRepo(d).hooksDir()));
-    // VS Code's too: a task of `.vscode/tasks.json` can run when the folder opens, and its settings name programs.
-    const claude = dirs.flatMap((d) => [path.join(d, '.claude'), path.join(d, '.mcp.json'), path.join(d, '.vscode'), path.join(d, 'CLAUDE.local.md')]);
-    return [...new Set([...hooks.filter((h): h is string => h !== null && !inGitMetadata(h)), ...claude])];
+  runsOutside(dirs: string[]): Promise<string[]> {
+    return this.#sandbox.runsOutside(dirs);
   }
 
-  /**
-   * Fails at once, before an agent runs, when checks and hooks are to run in a sandbox this machine cannot start
-   * (Linux without bubblewrap, socat or ripgrep; a VS Code with too old a Node), rather than after the agent's work.
-   */
-  async ensureSandbox(config: Config): Promise<void> {
-    const launch = this.sandboxFor(config, [this.workspace]);
-    if (!launch || this.sandboxReady) return;
-    const problem = (this.sandbox === sandboxLauncher && sandboxProblem()) || (await probeSandbox(launch, withoutCredentials(getChildEnv())));
-    if (problem) {
-      const fix = process.platform === 'linux' ? 'install bubblewrap, socat and ripgrep, or ' : '';
-      throw new EngineError('sandbox_unavailable', `checks and git hooks run in the sandbox (policy.sandbox), and it does not start here: ${problem}. To go on, ${fix}turn the sandbox off in Settings → Safety.`);
-    }
-    this.sandboxReady = true;
+  ensureSandbox(config: Config): Promise<void> {
+    return this.#sandbox.ensureSandbox(config);
   }
 
-  /**
-   * The environment of a session besides the inherited one: its guard token, and with the sandbox off, Claude Code's
-   * scrub, which strips credentials from what its shell commands, hooks and MCP servers inherit (the sandbox does that
-   * for shell commands by name).
-   */
-  agentEnv(hookEnv: Record<string, string>, config: Config, sandbox: boolean = config.policy.sandbox): Record<string, string> {
-    return { ...hookEnv, ...(!sandbox && { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1' }) };
+  agentEnv(hookEnv: Record<string, string>, config: Config, sandbox?: boolean): Record<string, string> {
+    return this.#sandbox.agentEnv(hookEnv, config, sandbox);
   }
 
   /**
