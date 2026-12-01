@@ -2,8 +2,8 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<!-- As the JetBrains plugin's page (PageHtml.kt): only these files run; the socket is Electrobun's RPC to the app. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' views:; style-src 'self' views: 'unsafe-inline'; img-src 'self' views: data: https:; font-src 'self' views: data:; connect-src ws://127.0.0.1:*">
+<!-- As the JetBrains plugin's page (PageHtml.kt): only these files run, no image loads from the network; the socket is Electrobun's RPC to the app (its port is picked at run time, so connect-src can only name the loopback host). -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' views:; style-src 'self' views: 'unsafe-inline'; img-src 'self' views: data:; font-src 'self' views: data:; connect-src ws://127.0.0.1:*">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Claudestrator</title>
 <link rel="stylesheet" href="theme.css">
