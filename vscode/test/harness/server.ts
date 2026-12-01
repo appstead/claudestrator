@@ -210,6 +210,7 @@ void (async () => {
   const phone = new URLSearchParams(location.search).get('host') === 'telegram';
   if (phone) {
     window.__csHost = 'telegram';
+    window.__csMethods = new Set(${JSON.stringify([...REMOTE_METHODS])});
     document.body.classList.add('cs-phone');
   }
   window.acquireVsCodeApi = () => ({
