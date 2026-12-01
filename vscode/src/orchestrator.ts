@@ -43,6 +43,8 @@ import type { FromDaemon, HostSettings, Secrets } from '../../core/src/daemon/pr
 
 /** How long one reading of the tasks serves the task list, the dashboard and the quick pick that refresh together. */
 const CARDS_MS = 1000;
+/** How long the background engine gets to confirm it has an answer to an agent's question. */
+const PERMISSION_REPLY_MS = 10_000;
 
 /** Which account the agents use and why: from settings and the environment, without reading a file. */
 type AccountChoice = Pick<Account, 'dir' | 'shownDir' | 'label' | 'source' | 'sourceText'>;
@@ -1267,15 +1269,28 @@ class Orchestrator {
     return this.retired.find((e) => e.running.has(taskId)) ?? this.engine;
   }
 
-  /** Answers a permission question of any engine's agent; false when none is waiting for it. */
-  permissionReply(requestId: string, allow: boolean, message?: string): boolean {
+  /**
+   * Answers a permission question of any engine's agent. True once the engine that asked has the answer (the background
+   * engine confirms it); false when none waits for it any more; an error when the background engine cannot be reached
+   * or does not answer in time, and the question stays listed for another try.
+   */
+  async permissionReply(requestId: string, allow: boolean, message?: string): Promise<boolean> {
     if (this.engines().some((e) => e.permissionReply(requestId, allow, message))) return true;
-    if (!this.background || !this.remotePermissions.delete(requestId)) return false;
-    // Taken off here at once; the engine says so to its other windows.
-    this._onEngine.fire({ name: 'permissionDone', data: requestId });
-    this.fire();
-    this.background.call('permissionReply', { requestId, allow, ...(message !== undefined && { message }) }).catch((e: Error) => this._onEngine.fire({ name: 'log', data: { level: 'warn', message: `[background] your answer did not reach the engine: ${e.message}` } }));
-    return true;
+    if (!this.background || !this.remotePermissions.has(requestId)) return false;
+    let applied: boolean;
+    try {
+      applied = await this.background.call('permissionReply', { requestId, allow, ...(message !== undefined && { message }) }, { timeoutMs: PERMISSION_REPLY_MS });
+    } catch (e) {
+      const why = (e as Error).message;
+      this._onEngine.fire({ name: 'log', data: { level: 'warn', message: `[background] your answer did not reach the engine: ${why}` } });
+      throw new Error(`Your answer did not reach the background engine: ${why}`);
+    }
+    // The engine has answered, yes or no: it no longer waits, and its other windows are told so.
+    if (this.remotePermissions.delete(requestId)) {
+      this._onEngine.fire({ name: 'permissionDone', data: requestId });
+      this.fire();
+    }
+    return applied;
   }
 
   pendingPermissions(): PermissionRequest[] {

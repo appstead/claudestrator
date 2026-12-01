@@ -514,7 +514,7 @@ class PageSession implements RpcHandlers {
   }
 
   async $permission({ requestId, allow, message }: Rpc['permission']['params']) {
-    if (!this.orch.permissionReply(requestId, allow, message)) throw new Error('That request is no longer waiting');
+    if (!(await this.orch.permissionReply(requestId, allow, message))) throw new Error('That request is no longer waiting');
   }
 
   async $openFile({ taskId, file, preview }: { taskId?: string; file: string; preview?: boolean }): Promise<unknown> {

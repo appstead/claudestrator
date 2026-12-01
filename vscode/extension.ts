@@ -158,8 +158,13 @@ function activate(context: vscode.ExtensionContext) {
       // A command the notification cannot show whole is allowed on the dashboard, where you read all of it.
       const { text, whole } = view.permissionNotice(p);
       const choice = await vscode.window.showWarningMessage(text, { detail: `Task ${p.taskId}` }, ...(whole ? ['Allow'] : []), 'Deny', 'Open');
-      if ((choice === 'Allow' || choice === 'Deny') && !orch.permissionReply(p.requestId, choice === 'Allow')) void vscode.window.showInformationMessage(view.plainNotice(`${p.agent}'s question was answered already: on the dashboard, or denied when nobody answered in time.`));
-      else if (choice === 'Open') open(context, { name: 'task', taskId: p.taskId });
+      if (choice === 'Allow' || choice === 'Deny') {
+        const answered = await orch.permissionReply(p.requestId, choice === 'Allow').catch((err: Error) => {
+          void vscode.window.showErrorMessage(view.plainNotice(err.message));
+          return true;
+        });
+        if (!answered) void vscode.window.showInformationMessage(view.plainNotice(`${p.agent}'s question was answered already: on the dashboard, or denied when nobody answered in time.`));
+      } else if (choice === 'Open') open(context, { name: 'task', taskId: p.taskId });
     }
   }, null, context.subscriptions);
 

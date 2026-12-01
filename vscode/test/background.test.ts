@@ -99,7 +99,8 @@ test('background: tasks outlive the window that started them; another window ans
     assert.equal(b.engine.backgroundPid, old.pid);
     const shown = await view.detail(b.engine, taskId);
     assert.deepEqual([shown.status.label, shown.inBackground], ['Running in the background', true], 'B shows where it runs');
-    assert.equal(await b.client.call('permissionReply', { requestId: q.request.requestId, allow: true }), true);
+    assert.equal(await b.client.call('permissionReply', { requestId: 'never-asked', allow: true }), false, 'an unknown question is not confirmed');
+    assert.equal(await b.client.call('permissionReply', { requestId: q.request.requestId, allow: true }), true, 'a waiting one is, once the engine has the answer');
     await b.pushed('checkpoint', taskId);
     assert.equal((await b.engine.svc.state(taskId)).checkpoint!.id, 'confirm-push');
 
