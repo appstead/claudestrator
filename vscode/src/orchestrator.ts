@@ -133,7 +133,7 @@ class Orchestrator {
   /** The Telegram bot's token, and the bot it runs (remote.ts): one per process with a token, one of which polls. */
   telegramToken: string | undefined;
   telegram: TelegramRemote | null = null;
-  watchers: vscode.FileSystemWatcher[];
+  watchers: vscode.Disposable[];
   _onDidChange: vscode.EventEmitter<void>;
   onDidChange: vscode.Event<void>;
   _onDidChangeConfig: vscode.EventEmitter<void>;
@@ -160,6 +160,8 @@ class Orchestrator {
   checking: Promise<Health> | null = null;
   resolving: { key: string; run: Promise<Defaults | null | undefined> } | null = null;
   fireTimer: NodeJS.Timeout | null | undefined;
+  /** What waits on a terminal: ended with the orchestrator, not left polling past it. */
+  #owned = new Set<vscode.Disposable>();
   /** What keeps the computer awake here, once looked for (with the health checks). */
   awakeTool: AwakeTool | null = null;
   /** The tasks that keep the computer awake while they run. */
@@ -407,8 +409,33 @@ class Orchestrator {
     terminal.sendText(command);
     const sub = vscode.window.onDidCloseTerminal((t) => {
       if (t !== terminal) return;
-      sub.dispose();
+      owner.dispose();
       void this.checkAwake();
+    });
+    const owner = this.own(() => sub.dispose());
+  }
+
+  /** Registers what must stop with the orchestrator; disposing the result stops it at once, and only once. */
+  own(stop: () => void): vscode.Disposable {
+    const owner: vscode.Disposable = { dispose: () => this.#owned.delete(owner) && stop() };
+    this.#owned.add(owner);
+    return owner;
+  }
+
+  /**
+   * Calls `ended` once with the terminal's exit code (undefined: it was closed without one), when its process ends or
+   * the terminal closes. exitStatus is set when the process ends, even while the terminal stays open.
+   */
+  untilEnded(terminal: vscode.Terminal, ended: (code: number | undefined) => void): void {
+    const end = (code: number | undefined): void => {
+      owner.dispose();
+      ended(code);
+    };
+    const poll = setInterval(() => terminal.exitStatus && end(terminal.exitStatus.code), 1000);
+    const sub = vscode.window.onDidCloseTerminal((t) => t === terminal && end(t.exitStatus ? t.exitStatus.code : undefined));
+    const owner = this.own(() => {
+      clearInterval(poll);
+      sub.dispose();
     });
   }
 
@@ -658,7 +685,9 @@ class Orchestrator {
   watch(root: string): void {
     const base = vscode.Uri.file(root);
     let timer: NodeJS.Timeout | undefined;
+    let stopped = false;
     const changed = (): void => {
+      if (stopped) return;
       clearTimeout(timer);
       timer = setTimeout(() => this.fire(), 300);
     };
@@ -679,6 +708,7 @@ class Orchestrator {
     tasks.onDidDelete(changed);
     let ctimer: NodeJS.Timeout | undefined;
     const configChanged = (): void => {
+      if (stopped) return;
       clearTimeout(ctimer);
       ctimer = setTimeout(() => {
         this._onDidChangeConfig.fire();
@@ -689,7 +719,15 @@ class Orchestrator {
     cfg.onDidChange(configChanged);
     cfg.onDidCreate(configChanged);
     cfg.onDidDelete(configChanged);
-    this.watchers.push(tasks, cfg);
+    // The debounce timers end with the watchers: a refresh for a root that was left, or for a disposed orchestrator, never fires.
+    const timers: vscode.Disposable = {
+      dispose: () => {
+        stopped = true;
+        clearTimeout(timer);
+        clearTimeout(ctimer);
+      },
+    };
+    this.watchers.push(tasks, cfg, timers);
   }
 
   disposeWatchers(): void {
@@ -864,11 +902,7 @@ class Orchestrator {
     const terminal = vscode.window.createTerminal({ name: `Claude sign-in · ${label}`, shellPath: this.claudeCommand(), shellArgs: ['auth', 'login'], cwd: os.homedir(), env: { PATH: getChildEnv().PATH, CLAUDE_CONFIG_DIR: dir || null }, iconPath: new vscode.ThemeIcon('account') });
     terminal.show();
     this.claudeLoginTerminal = terminal;
-    // eslint-disable-next-line prefer-const -- assigned after the closures that read it
-    let sub: vscode.Disposable | undefined;
-    const done = (): void => {
-      clearInterval(poll);
-      if (sub) sub.dispose();
+    this.untilEnded(terminal, () => {
       this.claudeLoginTerminal = null;
       this.runAside(
         this.refreshAuth().then(async () => {
@@ -880,9 +914,7 @@ class Orchestrator {
         }),
         'Checking the Claude sign-in'
       );
-    };
-    const poll = setInterval(() => terminal.exitStatus && done(), 1000);
-    sub = vscode.window.onDidCloseTerminal((t) => t === terminal && done());
+    });
   }
 
   /** The folders of accounts removed here. */
@@ -1113,20 +1145,13 @@ class Orchestrator {
     const entry: McpLogin = { since: Date.now(), terminal, lines: [] };
     this.mcpLogins.set(name, entry);
     this.fire();
-    // eslint-disable-next-line prefer-const -- assigned after the closures that read it
-    let sub: vscode.Disposable | undefined;
-    const finish = (code: number | undefined): void => {
+    this.untilEnded(terminal, (code) => {
       if (this.mcpLogins.get(name) !== entry) return;
-      clearInterval(poll);
-      if (sub) sub.dispose();
       this.mcpLogins.delete(name);
       const message = code === 0 ? `${name}: signed in` : code === undefined ? `${name}: sign-in terminal closed; checking the server again` : `${name}: sign-in did not finish (exit ${code}); see the terminal`;
       this._onEngine.fire({ name: 'mcpLogin', data: { server: name, ok: code === 0, kind: code === 0 ? 'ok' : code === undefined ? 'info' : 'error', message } });
       void this.refreshMcp();
-    };
-    // exitStatus is set when the process ends, even while the terminal stays open.
-    const poll = setInterval(() => terminal.exitStatus && finish(terminal.exitStatus.code), 1000);
-    sub = vscode.window.onDidCloseTerminal((t) => t === terminal && finish(t.exitStatus ? t.exitStatus.code : undefined));
+    });
   }
 
   mcpShowLogin(name: string): void {
@@ -1255,6 +1280,9 @@ class Orchestrator {
     if (this.bridge) this.bridge.dispose();
     if (this.configSub) this.configSub.dispose();
     this.disposeWatchers();
+    for (const owner of [...this.#owned]) owner.dispose();
+    clearTimeout(this.fireTimer ?? undefined);
+    this.fireTimer = null;
     this.terminals.dispose();
     this.hooks.dispose();
     this._onDidChange.dispose();

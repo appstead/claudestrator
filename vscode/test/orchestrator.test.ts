@@ -434,3 +434,64 @@ test("orchestrator: whose engine this is, by the extension's name; the desktop a
   assert.equal(of('claudestrator').cliLauncher()!.workspace, null, 'VS Code: the folder it is run in');
   assert.equal(of('other').cliLauncher(), null);
 });
+
+test('orchestrator: what waits on a terminal ends once with its exit code, and with the orchestrator when it goes first', (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const orch = orchestratorFor('/nowhere');
+  const listening = closeListeners.length;
+  const terminal = { exitStatus: undefined as { code: number } | undefined };
+  const ended: (number | undefined)[] = [];
+  orch.untilEnded(terminal as never, (code) => void ended.push(code));
+  assert.equal(closeListeners.length, listening + 1);
+  t.mock.timers.tick(1000);
+  assert.equal(ended.length, 0, 'still running');
+  terminal.exitStatus = { code: 3 };
+  t.mock.timers.tick(1000);
+  for (const fn of [...closeListeners]) fn(terminal as never);
+  t.mock.timers.tick(5000);
+  assert.equal(JSON.stringify(ended), '[3]', 'once, with the code the process ended with');
+  assert.equal(closeListeners.length, listening, 'no listener is left');
+
+  const open = { exitStatus: undefined as { code: number } | undefined };
+  orch.untilEnded(open as never, (code) => void ended.push(code));
+  const mine = closeListeners[closeListeners.length - 1]!;
+  orch.dispose();
+  open.exitStatus = { code: 0 };
+  t.mock.timers.tick(5000);
+  for (const fn of [...closeListeners]) fn(open as never);
+  assert.equal(JSON.stringify(ended), '[3]', 'a disposed orchestrator hears of nothing');
+  assert.ok(!closeListeners.includes(mine), 'neither poll nor listener outlives it');
+});
+
+test('orchestrator: a config change under a root that was left, or a disposal, does not refresh later', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const handlers: (() => void)[] = [];
+  const original = vscodeStub.workspace.createFileSystemWatcher;
+  vscodeStub.workspace.createFileSystemWatcher = () => ({ onDidChange: (fn: () => void) => void handlers.push(fn), onDidCreate() {}, onDidDelete() {}, dispose() {} }) as unknown as typeof watcher;
+  try {
+    const orch = orchestratorFor('/nowhere');
+    const refreshed: string[] = [];
+    orch.onDidChangeConfig(() => void refreshed.push('config'));
+    orch.refreshDefaults = async () => (refreshed.push('defaults'), null);
+    orch.watch('/ws-a');
+    const configChanged = handlers[1]!;
+    configChanged();
+    t.mock.timers.tick(500);
+    assert.deepEqual(refreshed, ['config', 'defaults'], 'a change is told once the burst is over');
+
+    refreshed.length = 0;
+    configChanged();
+    orch.disposeWatchers();
+    configChanged();
+    t.mock.timers.tick(500);
+    assert.deepEqual(refreshed, [], "the old root's change does not run for the new one");
+
+    orch.watch('/ws-b');
+    orch.dispose();
+    handlers[3]!();
+    t.mock.timers.tick(500);
+    assert.deepEqual(refreshed, [], 'nor after the orchestrator is gone');
+  } finally {
+    vscodeStub.workspace.createFileSystemWatcher = original;
+  }
+});
