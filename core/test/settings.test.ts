@@ -34,6 +34,13 @@ test("settings: the background engine's folder (its token, record and socket) is
   assert.ok(sandboxOf(s).filesystem.denyRead.includes('~/.claudestrator/engines'));
 });
 
+test("settings: the Telegram bot's tokens and paired chats are read by no agent and no command, the user's config and libraries are", () => {
+  const s = sessionSettings({ hooks: { PreToolUse: [] }, guard: '127.0.0.1:4100', writeRoots: ['/ws/api'], protect: [], secrets: [], envVars: [], cwd: '/ws/api', sandbox: true, network: [], writable: [], localPorts: false });
+  for (const rule of ['Read(~/.claudestrator/telegram/**)', 'Read(~/.claudestrator/telegram.json)']) assert.ok(denyOf(s).includes(rule), rule);
+  for (const p of ['~/.claudestrator/telegram', '~/.claudestrator/telegram.json']) assert.ok(sandboxOf(s).filesystem.denyRead.includes(p), p);
+  assert.ok(!denyOf(s).some((r) => /Read\(~\/\.claudestrator\/(\*\*|config\.yaml)/.test(r)), 'the user-level config and its context files are read by agents');
+});
+
 test('settings: the sandbox lets a stage write only its repos, never their git metadata, and reach only the registries', async () => {
   const code = sandboxOf(sessionSettings({ hooks: {}, guard: '127.0.0.1:4100', writeRoots: ['/ws/api', '/elsewhere/web'], protect: [], secrets: [], envVars: [], cwd: '/ws/api', sandbox: true, network: ['npm.acme.corp'], writable: [], localPorts: false }));
   assert.equal(code.enabled, true);
