@@ -99,7 +99,7 @@ const calls: Record<string, (params: CallParams) => Promise<unknown>> = {
   async permissionReply(params) {
     if (typeof params.requestId !== 'string') throw new Error('requestId is missing');
     // Also a question of the background engine's agents.
-    orch!.permissionReply(params.requestId, params.allow === true);
+    await orch!.permissionReply(params.requestId, params.allow === true);
   },
   /** Writes the `claudestrator` launcher: this plugin's command line, with the Node the engine runs on. */
   async installCli() {
