@@ -441,12 +441,20 @@ interface Views {
   }
 
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** When the calls waiting under a key began: the last of them runs by DEBOUNCE_MAX_MS after the first, not after the quiet. */
+  const waiting = new Map<string, number>();
+  const DEBOUNCE_MAX_MS = 1000;
   function debounce(key: string, fn: () => unknown, ms = 200) {
     clearTimeout(timers.get(key));
+    const now = Date.now();
+    const since = waiting.get(key) ?? now;
+    waiting.set(key, since);
+    // Events that never pause (a streaming task) would push a plain debounce back for as long as they last.
     timers.set(key, setTimeout(() => {
       timers.delete(key);
+      waiting.delete(key);
       fn();
-    }, ms));
+    }, Math.max(0, Math.min(ms, since + DEBOUNCE_MAX_MS - now))));
   }
 
   // ---------- shell ----------
