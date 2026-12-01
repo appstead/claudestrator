@@ -2,18 +2,13 @@
 // window's, for the page server (core/src/remote/server.ts). What the server lets through is only what the phone may
 // ask (REMOTE_METHODS); a question the computer would ask in a modal cannot be answered from the phone.
 import * as path from 'path';
-import { PageSession, PAGE_SCRIPTS, deleteTask, type Question } from './panel';
+import { PageSession, PAGE_SCRIPTS, type Question } from './panel';
 import type { Orchestrator } from './orchestrator';
 import type { PageOpener } from '../../core/src/remote/hub';
 
 class PhoneSession extends PageSession {
   override async confirm({ message }: Question): Promise<boolean> {
     throw new Error(`${message} Answer that at the computer.`);
-  }
-
-  /** The phone's page asked in Telegram's own dialog before it sent this (CS.deleteFromPhone). */
-  override async $deleteTask({ taskId }: { taskId: string }) {
-    return deleteTask({ engine: this.engine, taskId, confirm: async () => true });
   }
 }
 
