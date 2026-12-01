@@ -72,7 +72,7 @@ class TelegramRemote {
     const id = crypto.createHash('sha256').update(args.token).digest('hex').slice(0, 16);
     this.#lock = path.join(args.home, '.claudestrator', 'telegram', `${id}.lock`);
     this.#paths = hubPaths({ home: args.home, botKey: id });
-    void this.#start();
+    void this.#attempt();
   }
 
   /** Polling (the hub), joined to another process's hub (`elsewhere`), or why neither. */
@@ -116,8 +116,18 @@ class TelegramRemote {
   #later(ms = this.#a.retryMs ?? RETRY_MS): void {
     if (this.#disposed) return;
     clearTimeout(this.#timer);
-    this.#timer = setTimeout(() => void this.#start(), ms);
+    this.#timer = setTimeout(() => void this.#attempt(), ms);
     this.#timer.unref?.();
+  }
+
+  /** `#start`, whose failure (a lock that cannot be taken, a folder that cannot be made) is told and tried again. */
+  async #attempt(): Promise<void> {
+    try {
+      await this.#start();
+    } catch (e) {
+      this.#a.log('warn', `Telegram: ${(e as Error).message}; trying again`);
+      this.#later();
+    }
   }
 
   async #start(): Promise<void> {

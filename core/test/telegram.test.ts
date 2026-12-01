@@ -463,6 +463,25 @@ const until = async (what: () => boolean): Promise<void> => {
   assert.ok(what(), 'it never came to be');
 };
 
+test('remote: a lock that cannot be taken is told and tried again, not left as an unhandled rejection', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cs-tg-'));
+  const home = path.join(dir, 'a-file');
+  await fs.writeFile(home, 'not a folder');
+  const logs: string[] = [];
+  const failures: unknown[] = [];
+  const onRejection = (e: unknown): void => void failures.push(e);
+  process.on('unhandledRejection', onRejection);
+  const remote = new TelegramRemote({ token: '123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw0', home, local: () => null, log: (_l, m) => logs.push(m), retryMs: 5, files: null, tunnel: TUNNELS.cloudflared, findTunnel: async () => null, api: quietTelegram() });
+  try {
+    await until(() => logs.filter((m) => /trying again/.test(m)).length >= 2);
+    assert.equal(remote.state, 'starting');
+    assert.deepEqual(failures, []);
+  } finally {
+    process.off('unhandledRejection', onRejection);
+    remote.dispose();
+  }
+});
+
 test('remote: of the processes with the token one polls; when it ends, another takes over', async () => {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), 'cs-tg-'));
   const local = () => ({ workspace: WS, engine: { ops: {} as BotOps, permissionReply: () => false }, page: null });
