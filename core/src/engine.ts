@@ -8,20 +8,19 @@ import * as os from 'os';
 import * as path from 'path';
 import { EventEmitter } from 'events';
 import { loadConfig, pendingProjectApproval, approveProjectConfig } from './config';
-import { exists } from './files';
 import { publishes } from './protocol';
 import { fixedFlow, taskPipeline, fitsScenario, onRepos } from './pipeline';
 import { nextAction, groupPending, runOf, artifactPath, branchName, sameStep, editableFrom, spentOf, stepRepos, unknownRepos, onlyHumanFindings, TASK_FILES, type NextAction, type RunAction } from './machine';
 import { contentAfter, humanFinding, isInstructionsOnly, isProtectedFile, refusedSettings } from './protected';
-import { prFetchRef, prRef, type Remote, type Run } from './forge';
-import { placeFindings, postPreview, reviewPost, type ReviewPost } from './review';
+import { type Remote, type Run } from './forge';
+import { placeFindings, postPreview, type ReviewPost } from './review';
 import type { BitbucketClient } from './bitbucket';
 import { TaskService, type DispatchResult } from './store';
-import { AS_TEXT, exec, getChildEnv, GitRepo, taskRepos, prepareRepos, taskDiff, removeWorktrees, worktreeDir, atStart, SLOW_GIT_MS } from './git';
+import { AS_TEXT, exec, getChildEnv, GitRepo, taskRepos, prepareRepos, removeWorktrees, worktreeDir, atStart } from './git';
 import { runGates } from './gates';
 import { Services, ServiceApprovals, processRunner, type ServiceRunner, type ServiceStatus } from './services';
 import { inGitMetadata, inside } from './guard';
-import { buildAgentPrompt, parseStageReport, lastJsonBlock, withStepInstructions, workReport, workTurn, type PromptRepo, type StageReport } from './prompt';
+import { buildAgentPrompt, parseStageReport, withStepInstructions, workReport, workTurn, type PromptRepo, type StageReport } from './prompt';
 import { renderReport, jiraText } from './report';
 import type { Live, PendingService, PermissionRequest, RepoStatus } from './wire';
 import type { ClaudeRunner, ClaudeSession, SessionRequest, TurnResult } from './runner';
@@ -48,6 +47,7 @@ import { AgentSandbox, type AgentSettingsArgs } from './engine-sandbox';
 import { Composer, type ScenarioChoice, type ScenarioDefaults } from './engine-composer';
 import { Repos } from './engine-repos';
 import { Tickets } from './engine-intake';
+import { ReviewInputs } from './engine-review';
 import { Turns, type ProgressArgs, type RecordStoppedArgs } from './engine-turns';
 import { RepoChecks,type PrepareServicesArgs, type ServiceEnv } from './engine-services';
 import { stepLabel, transcriptKey, usedUpWindow, type EngineLimits, type McpIntake, type PermissionAnswer, type Tracker, type TurnWatch } from './engine-shared';
@@ -190,6 +190,7 @@ class Engine extends EventEmitter {
   readonly #composer = new Composer(this);
   readonly #turns = new Turns(this);
   readonly #tickets = new Tickets(this);
+  readonly #review = new ReviewInputs(this);
   /** What the agents of the running tasks are doing now. */
   readonly tracker: LiveTracker;
   readonly #account: () => string;
@@ -765,97 +766,24 @@ class Engine extends EventEmitter {
     return null;
   }
 
-  /**
-   * The checks you went on past while still red, each as it last ran: the reviewer reads a diff, and a failing test
-   * the tester wrote for a bug (a bug it may not fix) shows there only as a test, not as red.
-   */
-  async redChecks(s: TaskState): Promise<string | null> {
-    const events = await this.svc.events(s.taskId);
-    const last = (step: Step): EventOf<'gates_ran'> | undefined =>
-      events.filter((e): e is EventOf<'gates_ran'> => e.type === 'gates_ran' && e.agent === step.agent && (e.repo ?? undefined) === step.repo).pop();
-    const red = s.gateFailures.map(last).filter((e): e is EventOf<'gates_ran'> => Boolean(e && e.status === 'fail'));
-    return red.length ? [...new Set(red.map((e) => e.summary))].join('\n') : null;
+  redChecks(s: TaskState): Promise<string | null> {
+    return this.#review.redChecks(s);
   }
 
   async spentUsd(taskId: string): Promise<number> {
     return spentOf(await this.svc.events(taskId));
   }
 
-  /**
-   * The diff the reviewers of this round read, written to `reviews/r<round>/diff.patch`. The reviewers of a Parallel
-   * start at once: they share the one collected for the first of them, not each collect and write it again.
-   */
-  async reviewDiff(s: TaskState, config: Config): Promise<{ path: string; empty: boolean }> {
-    const rel = `reviews/r${s.review.round}/diff.patch`;
-    const key = `${s.taskId}/${rel}`;
-    const running = this.reviewDiffs.get(key);
-    if (running) return running;
-    const collect = (async () => {
-      const diff = s.spec && s.spec.pr ? await this.prDiff(s, config) : await taskDiff(taskRepos(this.workspace, s, config, s.repos.map((r) => r.name)));
-      return { path: await this.svc.writeArtifact(s.taskId, rel, diff.text), empty: diff.empty };
-    })();
-    this.reviewDiffs.set(key, collect);
-    try {
-      return await collect;
-    } finally {
-      // Collected again by a later review of the round (one run again), which reads the repos as they are then.
-      this.reviewDiffs.delete(key);
-    }
+  reviewDiff(s: TaskState, config: Config): Promise<{ path: string; empty: boolean }> {
+    return this.#review.reviewDiff(s, config);
   }
 
-  /**
-   * A pull request's code at the commit the task read, in a worktree of its own (your checkout stays as it is), and its
-   * diff against where its branch left the one it merges into: what its reviewers read. Fetched once; a reviewer run
-   * again finds the worktree there. A pull request with new commits since is reviewed as it was read: its comments go on
-   * that commit.
-   */
-  async prDiff(s: TaskState, config: Config): Promise<{ text: string; empty: boolean }> {
-    const pr = s.spec!.pr!;
-    const src = s.source as Extract<Source, { kind: 'pr' }>;
-    const r = config.repos[pr.repo];
-    if (!r) throw new EngineError('pr_repo_unknown', `${pr.repo}, the repo of ${prRef(src)}, is not in the config any more`);
-    const main = new GitRepo(path.resolve(this.workspace, r.path));
-    const dir = worktreeDir(this.workspace, s.taskId, pr.repo);
-    const fetch = async (ref: string): Promise<string> => {
-      const f = await main.gitWith({ timeoutMs: SLOW_GIT_MS }, 'fetch', '--no-tags', 'origin', ref);
-      if (f.code !== 0) throw new EngineError('pr_fetch_failed', `${pr.repo}: git fetch origin ${ref} failed: ${(f.stderr || f.stdout).trim().split('\n').slice(-3).join(' ')}`);
-      return (await main.git('rev-parse', 'FETCH_HEAD')).stdout.trim();
-    };
-    const baseTip = await fetch(pr.base);
-    await fetch(prFetchRef(src, pr));
-    const sha = (await main.git('rev-parse', '--verify', '--quiet', `${pr.headSha}^{commit}`)).stdout.trim();
-    if (!sha) throw new EngineError('pr_moved', `${prRef(src)} no longer has the commit ${pr.headSha.slice(0, 12)} it had when the task read it (force-pushed?): start its review again`);
-    const here = new GitRepo(dir);
-    if (!(await exists(dir)) || (await here.git('rev-parse', 'HEAD')).stdout.trim() !== sha) {
-      if (await exists(dir)) await main.git('worktree', 'remove', '--force', dir);
-      const add = await main.gitWith({ timeoutMs: SLOW_GIT_MS }, 'worktree', 'add', '--detach', dir, sha);
-      if (add.code !== 0) {
-        await main.git('worktree', 'remove', '--force', dir);
-        await fs.promises.rm(dir, { recursive: true, force: true });
-        throw new EngineError('pr_checkout_failed', `${pr.repo}: the worktree of ${prRef(src)} could not be made: ${add.stderr.trim()}`);
-      }
-    }
-    // GitLab says where its diff starts; elsewhere it is where the branch left the one it merges into.
-    const known = pr.baseSha && (await main.git('rev-parse', '--verify', '--quiet', `${pr.baseSha}^{commit}`)).stdout.trim();
-    const from = known || (await main.git('merge-base', baseTip, sha)).stdout.trim() || baseTip;
-    const diff = await here.git('--no-pager', 'diff', ...AS_TEXT, '--no-color', from, sha);
-    if (diff.code !== 0) throw new EngineError('pr_diff_failed', `${pr.repo}: the diff of ${prRef(src)} could not be read: ${diff.stderr.trim()}`);
-    return { text: `################ ${pr.repo} (${prRef(src)}: ${pr.head} → ${pr.base}, at ${sha.slice(0, 12)})\n${diff.stdout}`, empty: !diff.stdout.trim() };
+  prDiff(s: TaskState, config: Config): Promise<{ text: string; empty: boolean }> {
+    return this.#review.prDiff(s, config);
   }
 
-  /** What a pull request's review would post: from the reviewers' verdicts, on the diff they read. */
-  async reviewToPost(s: TaskState, config: Config): Promise<ReviewPost> {
-    const pr = s.spec!.pr!;
-    const verdicts = s.review.verdicts;
-    const summaries = await Promise.all(
-      verdicts.map(async (v) => {
-        const block = lastJsonBlock(await this.svc.readArtifact(s.taskId, v.artifact).catch(() => ''));
-        const value = block.ok ? (block.value as { summary?: unknown }) : null;
-        return { agent: v.agent, status: v.status, summary: value && typeof value.summary === 'string' ? value.summary : '' };
-      })
-    );
-    const diff = await this.svc.readArtifact(s.taskId, `reviews/r${s.review.round}/diff.patch`).catch(() => '');
-    return reviewPost({ verdicts, summaries, diff, repo: pr.repo, dir: worktreeDir(this.workspace, s.taskId, pr.repo), forbidAttribution: config.policy.forbidAiAttribution, omit: s.reviewOmit ?? [] });
+  reviewToPost(s: TaskState, config: Config): Promise<ReviewPost> {
+    return this.#review.reviewToPost(s, config);
   }
 
   /** The task's budget is spent: it stops, and no agent starts. */

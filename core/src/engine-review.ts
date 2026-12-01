@@ -1,0 +1,113 @@
+// What the reviewers of a task read, and what a pull request's review would post: the diff of a round, a pull request's
+// code in a worktree of its own, the checks that were still red.
+import * as fs from 'fs';
+import * as path from 'path';
+import { exists } from './files';
+import { prRef, prFetchRef } from './forge';
+import { AS_TEXT, GitRepo, SLOW_GIT_MS, taskDiff, taskRepos, worktreeDir } from './git';
+import { lastJsonBlock } from './prompt';
+import { reviewPost, type ReviewPost } from './review';
+import { EngineError } from './errors';
+import type { TaskService } from './store';
+import type { Config, EventOf, Source, Step, TaskState } from './types';
+
+/** What the review inputs read of the engine. */
+export interface ReviewContext {
+  readonly workspace: string;
+  readonly svc: TaskService;
+  /** The review diffs being collected, by task and file: the reviewers of a Parallel share one. */
+  readonly reviewDiffs: Map<string, Promise<{ path: string; empty: boolean }>>;
+}
+
+export class ReviewInputs {
+  constructor(private readonly ctx: ReviewContext) {}
+
+  /**
+   * The checks you went on past while still red, each as it last ran: the reviewer reads a diff, and a failing test
+   * the tester wrote for a bug (a bug it may not fix) shows there only as a test, not as red.
+   */
+  async redChecks(s: TaskState): Promise<string | null> {
+    const events = await this.ctx.svc.events(s.taskId);
+    const last = (step: Step): EventOf<'gates_ran'> | undefined =>
+      events.filter((e): e is EventOf<'gates_ran'> => e.type === 'gates_ran' && e.agent === step.agent && (e.repo ?? undefined) === step.repo).pop();
+    const red = s.gateFailures.map(last).filter((e): e is EventOf<'gates_ran'> => Boolean(e && e.status === 'fail'));
+    return red.length ? [...new Set(red.map((e) => e.summary))].join('\n') : null;
+  }
+
+  /**
+   * The diff the reviewers of this round read, written to `reviews/r<round>/diff.patch`. The reviewers of a Parallel
+   * start at once: they share the one collected for the first of them, not each collect and write it again.
+   */
+  async reviewDiff(s: TaskState, config: Config): Promise<{ path: string; empty: boolean }> {
+    const rel = `reviews/r${s.review.round}/diff.patch`;
+    const key = `${s.taskId}/${rel}`;
+    const running = this.ctx.reviewDiffs.get(key);
+    if (running) return running;
+    const collect = (async () => {
+      const diff = s.spec && s.spec.pr ? await this.prDiff(s, config) : await taskDiff(taskRepos(this.ctx.workspace, s, config, s.repos.map((r) => r.name)));
+      return { path: await this.ctx.svc.writeArtifact(s.taskId, rel, diff.text), empty: diff.empty };
+    })();
+    this.ctx.reviewDiffs.set(key, collect);
+    try {
+      return await collect;
+    } finally {
+      // Collected again by a later review of the round (one run again), which reads the repos as they are then.
+      this.ctx.reviewDiffs.delete(key);
+    }
+  }
+
+  /**
+   * A pull request's code at the commit the task read, in a worktree of its own (your checkout stays as it is), and its
+   * diff against where its branch left the one it merges into: what its reviewers read. Fetched once; a reviewer run
+   * again finds the worktree there. A pull request with new commits since is reviewed as it was read: its comments go on
+   * that commit.
+   */
+  async prDiff(s: TaskState, config: Config): Promise<{ text: string; empty: boolean }> {
+    const pr = s.spec!.pr!;
+    const src = s.source as Extract<Source, { kind: 'pr' }>;
+    const r = config.repos[pr.repo];
+    if (!r) throw new EngineError('pr_repo_unknown', `${pr.repo}, the repo of ${prRef(src)}, is not in the config any more`);
+    const main = new GitRepo(path.resolve(this.ctx.workspace, r.path));
+    const dir = worktreeDir(this.ctx.workspace, s.taskId, pr.repo);
+    const fetch = async (ref: string): Promise<string> => {
+      const f = await main.gitWith({ timeoutMs: SLOW_GIT_MS }, 'fetch', '--no-tags', 'origin', ref);
+      if (f.code !== 0) throw new EngineError('pr_fetch_failed', `${pr.repo}: git fetch origin ${ref} failed: ${(f.stderr || f.stdout).trim().split('\n').slice(-3).join(' ')}`);
+      return (await main.git('rev-parse', 'FETCH_HEAD')).stdout.trim();
+    };
+    const baseTip = await fetch(pr.base);
+    await fetch(prFetchRef(src, pr));
+    const sha = (await main.git('rev-parse', '--verify', '--quiet', `${pr.headSha}^{commit}`)).stdout.trim();
+    if (!sha) throw new EngineError('pr_moved', `${prRef(src)} no longer has the commit ${pr.headSha.slice(0, 12)} it had when the task read it (force-pushed?): start its review again`);
+    const here = new GitRepo(dir);
+    if (!(await exists(dir)) || (await here.git('rev-parse', 'HEAD')).stdout.trim() !== sha) {
+      if (await exists(dir)) await main.git('worktree', 'remove', '--force', dir);
+      const add = await main.gitWith({ timeoutMs: SLOW_GIT_MS }, 'worktree', 'add', '--detach', dir, sha);
+      if (add.code !== 0) {
+        await main.git('worktree', 'remove', '--force', dir);
+        await fs.promises.rm(dir, { recursive: true, force: true });
+        throw new EngineError('pr_checkout_failed', `${pr.repo}: the worktree of ${prRef(src)} could not be made: ${add.stderr.trim()}`);
+      }
+    }
+    // GitLab says where its diff starts; elsewhere it is where the branch left the one it merges into.
+    const known = pr.baseSha && (await main.git('rev-parse', '--verify', '--quiet', `${pr.baseSha}^{commit}`)).stdout.trim();
+    const from = known || (await main.git('merge-base', baseTip, sha)).stdout.trim() || baseTip;
+    const diff = await here.git('--no-pager', 'diff', ...AS_TEXT, '--no-color', from, sha);
+    if (diff.code !== 0) throw new EngineError('pr_diff_failed', `${pr.repo}: the diff of ${prRef(src)} could not be read: ${diff.stderr.trim()}`);
+    return { text: `################ ${pr.repo} (${prRef(src)}: ${pr.head} → ${pr.base}, at ${sha.slice(0, 12)})\n${diff.stdout}`, empty: !diff.stdout.trim() };
+  }
+
+  /** What a pull request's review would post: from the reviewers' verdicts, on the diff they read. */
+  async reviewToPost(s: TaskState, config: Config): Promise<ReviewPost> {
+    const pr = s.spec!.pr!;
+    const verdicts = s.review.verdicts;
+    const summaries = await Promise.all(
+      verdicts.map(async (v) => {
+        const block = lastJsonBlock(await this.ctx.svc.readArtifact(s.taskId, v.artifact).catch(() => ''));
+        const value = block.ok ? (block.value as { summary?: unknown }) : null;
+        return { agent: v.agent, status: v.status, summary: value && typeof value.summary === 'string' ? value.summary : '' };
+      })
+    );
+    const diff = await this.ctx.svc.readArtifact(s.taskId, `reviews/r${s.review.round}/diff.patch`).catch(() => '');
+    return reviewPost({ verdicts, summaries, diff, repo: pr.repo, dir: worktreeDir(this.ctx.workspace, s.taskId, pr.repo), forbidAttribution: config.policy.forbidAiAttribution, omit: s.reviewOmit ?? [] });
+  }
+}
