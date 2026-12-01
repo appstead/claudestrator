@@ -409,6 +409,9 @@ const WRAPPERS: Record<string, { valued: string[]; positional?: number; shell?: 
   nice: { valued: ['-n', '--adjustment'] },
   ionice: { valued: ['-c', '-n', '-p', '--class', '--classdata'] },
   timeout: { valued: ['-s', '-k', '--signal', '--kill-after'], positional: 1 },
+  // They run their first argument as a command of their own (`busybox rm -f x`).
+  busybox: { valued: [] },
+  toybox: { valued: [] },
   stdbuf: { valued: ['-i', '-o', '-e'] },
   // `-i`, `-e` and `-l` take their value attached, if any.
   xargs: { valued: ['-I', '-n', '-P', '-L', '-d', '-E', '-s', '-a', '--max-args', '--max-procs', '--delimiter', '--arg-file', '--max-lines', '--max-chars', '--eof', '--process-slot-var'] },
