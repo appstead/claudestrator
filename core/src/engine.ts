@@ -1,5 +1,5 @@
 // The engine: drives tasks through the state machine, runs each agent as a Claude Code session, runs gates,
-// commits, pushes and opens draft PRs. Independent of VS Code; the extension listens to its events.
+// commits, pushes and opens draft PRs. Independent of any editor; a host listens to its events.
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -996,11 +996,11 @@ class Engine extends EventEmitter {
   async exclusiveHold(taskId: string): Promise<string | null> {
     const touchesRepos = (st: TaskState): boolean => st.gitMode === 'branch' && st.pipeline.stages.some(onRepos);
     if (!touchesRepos(await this.svc.state(taskId))) return null;
-    // Here, and in another VS Code window on this workspace: its tasks switch the same checkouts.
+    // Here, and in another window (or the background engine) on this workspace: its tasks switch the same checkouts.
     for (const other of new Set([...this.running, ...(await this.svc.runningElsewhere())])) {
       if (other === taskId) continue;
       const s = await this.svc.state(other).catch(() => null);
-      if (s && touchesRepos(s)) return `${other} is running${this.running.has(other) ? '' : ' in another VS Code window'} and branch mode shares your checkouts. Wait for it, or switch Git mode to worktrees in Settings.`;
+      if (s && touchesRepos(s)) return `${other} is running${this.running.has(other) ? '' : ' in another window'} and branch mode shares your checkouts. Wait for it, or switch Git mode to worktrees in Settings.`;
     }
     return null;
   }
@@ -1058,7 +1058,7 @@ class Engine extends EventEmitter {
     let lease: Awaited<ReturnType<TaskService['takeLease']>>;
     try {
       lease = await this.svc.takeLease(taskId);
-      if (!lease.ok) throw new EngineError('running_elsewhere', lease.pid === process.pid ? `${taskId} still runs in this window, from before its workspace folder changed; wait for it, or stop it` : `${taskId} runs in another VS Code window (process ${lease.pid}); it goes on there`);
+      if (!lease.ok) throw new EngineError('running_elsewhere', lease.pid === process.pid ? `${taskId} still runs in this window, from before its workspace folder changed; wait for it, or stop it` : `${taskId} runs in another window (process ${lease.pid}); it goes on there`);
     } catch (e) {
       this.running.delete(taskId);
       throw e;
@@ -2695,8 +2695,8 @@ class Engine extends EventEmitter {
   }
 
   /**
-   * Another process wrote this task's log: a Stop in another VS Code window (or the CLI) of a task this one runs stops
-   * its agent here too, instead of at its next tool call.
+   * Another process wrote this task's log: a Stop in another window (or the CLI) of a task this one runs stops its
+   * agent here too, instead of at its next tool call.
    */
   async changedElsewhere(taskId: string): Promise<void> {
     if (!this.running.has(taskId) || (await this.svc.state(taskId)).status !== 'stopped') return;
@@ -2706,13 +2706,14 @@ class Engine extends EventEmitter {
   }
 
   /**
-   * Stops every task this window runs, for a window that closes. VS Code ends the extension host soon after, so an agent
+   * Stops every task this process runs, for a window or an engine that closes. Its host ends it soon after, so an agent
    * that has not ended within a few seconds is killed with its process group then, not by a timer that never fires.
+   * `reason` is what the tasks' logs say stopped them.
    */
-  async stopAll(graceMs = 2500): Promise<void> {
+  async stopAll(graceMs = 2500, reason = 'the window closed its workspace'): Promise<void> {
     const ids = [...this.running];
     const sessions = ids.flatMap((id) => this.sessions.get(id) ?? []);
-    await Promise.all(ids.map((id) => this.stop(id, 'VS Code closed the workspace').catch(() => {})));
+    await Promise.all(ids.map((id) => this.stop(id, reason).catch(() => {})));
     await Promise.all(sessions.map((x) => x.terminate(graceMs)));
     // Then a moment for each run to record how its session ended (its cost, where to resume it).
     await Promise.all(ids.map((id) => this.settled(id, graceMs)));
@@ -2853,7 +2854,7 @@ class Engine extends EventEmitter {
   async remove(taskId: string): Promise<void> {
     this.pushContext.delete(taskId);
     const elsewhere = await this.svc.runsElsewhere(taskId);
-    if (elsewhere !== null) throw new EngineError('running_elsewhere', `${taskId} runs in another VS Code window (process ${elsewhere}); stop it there first`);
+    if (elsewhere !== null) throw new EngineError('running_elsewhere', `${taskId} runs in another window (process ${elsewhere}); stop it there first`);
     if (this.running.has(taskId)) {
       await this.stop(taskId);
       await this.settled(taskId);
