@@ -72,7 +72,8 @@ function connect(socket: string) {
     async call(method: string, params: unknown = {}) {
       const n = ++id;
       c.write(`${JSON.stringify({ type: 'req', id: n, method, params })}\n`);
-      return until(() => got.find((m): m is Extract<FromDaemon, { type: 'res' }> => m.type === 'res' && m.id === n) ?? null);
+      // Longer than any `wait` the test asks the daemon for, so that its answer, not this, decides.
+      return until(() => got.find((m): m is Extract<FromDaemon, { type: 'res' }> => m.type === 'res' && m.id === n) ?? null, 90000);
     },
     end: () => c.destroy(),
   };
@@ -128,12 +129,15 @@ test('daemon: it runs a task a window hands it to its first question, tells the 
       return st.checkpoint ? st : null;
     });
     assert.equal(s.checkpoint!.id, 'approve-plan', JSON.stringify(s.checkpoint));
-    assert.equal(await here.svc.runsElsewhere(taskId), null, 'its run let go of the task at the question');
+    // The question is told before the run lets go of its lease: under load the release comes a moment later.
+    await until(async () => (await here.svc.runsElsewhere(taskId)) === null).catch(() => assert.fail('its run let go of the task at the question'));
 
     const bad = await window.call('launch', {});
     assert.deepEqual(bad.ok ? null : bad.error, { code: 'bad_request', message: 'launch: taskId is missing' });
-    const status = await window.call('status');
-    assert.ok(status.ok && (status.value as { running: string[] }).running.length === 0);
+    await until(async () => {
+      const status = await window.call('status');
+      return status.ok && (status.value as { running: string[] }).running.length === 0;
+    }).catch(() => assert.fail('nothing runs once the task waits for its question'));
 
     // The bridge's operations, as the command line calls them.
     const started = await window.call('start', { text: 'Plan another feature' });
