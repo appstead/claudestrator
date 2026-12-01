@@ -319,6 +319,8 @@ class Orchestrator {
       runner,
       hooks: this.hooks,
       seen,
+      // The account its sessions start under, as the runner's env names it.
+      account: () => this.accountChoice().dir || '',
       atlassian: () => this.atlassian(),
       bitbucket: () => this.bitbucket(),
       mcpIntake: (tracker) => this.mcpIntakeServer(tracker),

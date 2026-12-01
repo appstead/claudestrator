@@ -70,7 +70,7 @@ test('engine: Stop ends everything of a task that runs, and one that ended leave
   assert.equal(engine.stoppableRunning(taskId), false);
 });
 
-test('engine: a run whose lease cannot be let go still ends here, and the task runs again', async () => {
+test("engine: a run whose lease cannot be let go still ends here, and the task runs again", async () => {
   const ws = workspace(['api'], 'repos:\n  api: {}\n');
   const h = await harness(ws, { FAKE_REPOS: 'api' });
   const logs: string[] = [];
@@ -95,8 +95,8 @@ test("engine: a question of one member of a group is on that member's line, whic
   const engine = bare('repos:\n  api: {}\n', { askPermissions: () => true });
   const config = await engine.config();
   const ws = engine.workspace;
-  engine.setMemberLive('T-1', 'developer @ api', { phase: 'agent', text: 'developer @ api is working' });
-  engine.setMemberLive('T-1', 'other', { phase: 'agent', text: 'other is working' });
+  engine.tracker.setMember('T-1', 'developer @ api', { phase: 'agent', text: 'developer @ api is working' });
+  engine.tracker.setMember('T-1', 'other', { phase: 'agent', text: 'other is working' });
   let seen = '';
   engine.on('permission', (req: PermissionRequest) => {
     seen = engine.live('T-1')!.text;

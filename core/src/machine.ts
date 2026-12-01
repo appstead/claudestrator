@@ -3,13 +3,13 @@
 import { CHECKPOINT_OPTIONS, INTAKE, JIRA_ONLY_OPTIONS, REPO_NAME, isBlocking, isInfoEvent } from './protocol';
 import { onRepos, reposBeforePlan } from './pipeline';
 import { stepRuns } from './conditions';
-import type { Checkpoint, CheckpointId, Finding, NextMode, Output, OrchEvent, PlanMeta, PlanQuestion, PlanRepo, ProtectedChange, RecordedVerdict, Stage, Step, StepRef, TaskState, Transition } from './types';
+import type { Checkpoint, CheckpointId, Finding, NextMode, Output, OrchEvent, PlanMeta, PlanQuestion, PlanRepo, ProtectedChange, RecordedVerdict, Stage, Step, StepRef, TaskState, Transition, TransitionErrorCode } from './types';
 
 /** The event of one type: `Ev<'stopped'>`. */
 type Ev<T extends OrchEvent['type']> = Extract<OrchEvent, { type: T }>;
 
 const ok = (state: TaskState): Transition => ({ ok: true, state });
-const fail = (code: string, message: string): Transition => ({ ok: false, error: { code, message } });
+const fail = (code: TransitionErrorCode, message: string): Transition => ({ ok: false, error: { code, message } });
 
 const sameStep = (a: StepRef, b: StepRef): boolean => a.agent === b.agent && (a.repo ?? null) === (b.repo ?? null);
 const describe = (s: StepRef): string => (s.repo ? `${s.agent} @ ${s.repo}` : s.agent);

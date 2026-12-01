@@ -428,9 +428,11 @@ interface PrepareResult {
   note?: string;
   error?: string;
 }
+/** Why the task's repos could not be put on its branch. */
+type PrepareErrorCode = 'no_plan' | 'repos_not_ready' | 'switch_failed';
 type Prepared =
   | { ok: true; branch: string; repos: PrepareResult[] }
-  | { ok: false; code: string; error: string; branch?: string; blocked?: Blocked[] };
+  | { ok: false; code: PrepareErrorCode; error: string; branch?: string; blocked?: Blocked[] };
 
 /**
  * Puts every plan repo on the task branch. All-or-nothing: if any repo is not ready, nothing changes.
@@ -556,5 +558,5 @@ async function removeWorktrees(workspace: string, state: TaskState, config: Repo
   return out;
 }
 
-export type { ExecResult, ExecOptions, TaskRepo, Prepared, PrepareResult, StartPoint };
+export type { ExecResult, ExecOptions, TaskRepo, Prepared, PrepareErrorCode, PrepareResult, StartPoint };
 export { AS_TEXT, OWNER_KEY, writeStagingDirs, exec, launch, setShim, setChildEnv, getChildEnv, GitRepo, branchAt, worktreeDir, taskRepos, prepareRepos, taskDiff, removeWorktrees, isOwn, atStart, SLOW_GIT_MS };

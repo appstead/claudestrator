@@ -8,7 +8,7 @@ import { replay, transition, nextAction, TASK_FILES } from './machine';
 import { deriveTaskId } from './intake';
 import type { TaskEntry } from './view';
 import type { NextAction } from './machine';
-import type { Config, Effort, EventBody, IntakeSettings, EventOf, OrchEvent, NewEvent, Pipeline, Source, TaskGroup, TaskInstruction, TaskState } from './types';
+import type { Config, Effort, EventBody, IntakeSettings, EventOf, OrchEvent, NewEvent, Pipeline, Source, TaskGroup, TaskInstruction, TaskState, TransitionErrorCode } from './types';
 import type { TranscriptItem } from './wire';
 
 const ORCH_DIR = '.orch';
@@ -215,9 +215,12 @@ interface StartRequest {
   intake?: IntakeSettings | undefined;
 }
 
+/** Why a dispatch was refused: the state machine's reason, or an event that is not one to dispatch. */
+type DispatchErrorCode = TransitionErrorCode | 'invalid_event' | 'use_start';
+
 type DispatchResult =
   | { ok: true; event: OrchEvent; state: TaskState; next: NextAction }
-  | { ok: false; error: { code: string; message: string }; state: TaskState | null };
+  | { ok: false; error: { code: DispatchErrorCode; message: string }; state: TaskState | null };
 
 class TaskService {
   workspace: string;
@@ -474,7 +477,7 @@ class TaskService {
     return { ok: true, event: stored, state: r.state, next: nextAction(r.state) };
   }
 
-  async reject(taskId: string, state: TaskState | null, body: unknown, error: { code: string; message: string }): Promise<DispatchResult> {
+  async reject(taskId: string, state: TaskState | null, body: unknown, error: { code: DispatchErrorCode; message: string }): Promise<DispatchResult> {
     if (state) await this.append(taskId, { type: 'transition_rejected', event: body, code: error.code, error: error.message, at: this.now().toISOString() });
     return { ok: false, error, state };
   }
