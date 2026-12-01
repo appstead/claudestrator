@@ -83,6 +83,9 @@ const PARAMS: { [M in keyof Rpc]: Check } = {
   testAtlassian: none,
   saveBitbucket: obj({ 'email?': T.str(), 'token?': T.str() }),
   testBitbucket: none,
+  saveTelegram: obj({ token: T.str() }),
+  telegramPair: none,
+  telegramUnpair: none,
   mcp: obj({ 'refresh?': T.bool() }),
   mcpLogin: named,
   setMcpHidden: obj({ name: T.str(1, 200), hidden: T.bool() }),
@@ -161,6 +164,20 @@ function parsePageRequest(msg: unknown): Parsed | null {
   return { ok: true, request: { id: m.id, method: m.method, params: m.params } as PageRequest };
 }
 
+/**
+ * What the page may ask from the phone (the Telegram Mini App): look at tasks and answer them, start, stop and resume
+ * them, edit a task's steps, set up agents and scenarios (models, efforts, steps, groups, instructions), and pick which
+ * signed-in Claude account the agents run as, delete a task (the page asks first, in Telegram's dialog). Not what opens
+ * something on the computer (a file, a terminal, a dialog), deletes anything else, installs, signs in, or reaches a token:
+ * whoever holds the phone is not at the computer. The page hides what it cannot ask (`body.cs-phone`, app.css).
+ */
+const REMOTE_METHODS: ReadonlySet<keyof Rpc> = new Set<keyof Rpc>([
+  'boot', 'view', 'overview', 'health', 'detect', 'config', 'settings', 'skills', 'checkAwake', 'configSnapshots', 'setAccount',
+  'task', 'transcript', 'run', 'stop', 'deleteTask', 'answer', 'message', 'permission', 'setAwake', 'postReport', 'retryComment', 'approveServices', 'editPipeline',
+  'preview', 'start', 'startBranches',
+  'updateAgent', 'setValue', 'setPipeline', 'setScenario', 'previewScenario', 'saveScenario', 'restoreScenario', 'saveGroup', 'saveInstruction',
+]);
+
 /** A Claude Code session id as the CLI makes them; anything else never reaches a terminal's command line. */
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/;
 
@@ -189,4 +206,4 @@ function commandTaskId(arg: unknown): string | undefined {
 }
 
 export type { PageRequest };
-export { parsePageRequest, openable, commandTaskId, SESSION_ID };
+export { parsePageRequest, openable, commandTaskId, SESSION_ID, REMOTE_METHODS };

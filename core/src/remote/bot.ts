@@ -1,0 +1,593 @@
+// The Telegram bot: what needs you reaches your phone, with the answers as buttons, and a few commands to look at and
+// start tasks. It answers one person (pairing.ts) and stays silent for everyone else. It polls Telegram (`getUpdates`),
+// so nothing on this computer listens to the internet.
+//
+// What it says is the least a decision needs: the task's title, the question, the agent and the tool. The plan, diffs,
+// commands and paths stay on this computer: what the bot sends passes through Telegram's servers.
+//
+// It speaks for every folder Claudestrator has open (hub.ts): each event comes with its folder, each button names the
+// folder it acts in, and with more than one folder each message says which.
+import { CHECKPOINT_TITLE } from '../describe';
+import { publishes } from '../protocol';
+import type { BridgeOps, TaskReport } from '../bridge';
+import type { EngineEvent } from '../wire';
+import { TelegramError, parseSent, parseUpdate, type TelegramApi, type Update } from './telegram';
+import { claim, pairedWith, type Paired, type PairingState } from './pairing';
+import type { Workspace, WorkspaceProvider } from './hub';
+
+type BotOps = Pick<BridgeOps, 'scenarios' | 'tasks' | 'task' | 'start' | 'answer' | 'stop' | 'resume'>;
+
+/** What the bot does to the engine: the bridge's operations, and an answer to an agent's question. */
+interface BotEngine {
+  ops: BotOps;
+  permissionReply(requestId: string, allow: boolean): boolean;
+}
+
+interface PairingStore {
+  read(): Promise<PairingState>;
+  write(state: PairingState): Promise<void>;
+}
+
+interface BotClock {
+  now(): number;
+  /** Resolves after `ms`, or at once when `signal` aborts. */
+  sleep(ms: number, signal: AbortSignal): Promise<void>;
+}
+
+interface BotArgs {
+  api: TelegramApi;
+  botId: number;
+  /** The folders open now: this process's first. */
+  workspaces: () => readonly WorkspaceProvider[];
+  pairing: PairingStore;
+  clock?: BotClock;
+  log: (level: 'info' | 'warn', message: string) => void;
+}
+
+/** Why polling ended: told to, another process polls this bot, or Telegram does not know the token. */
+type BotEnd = 'stopped' | 'conflict' | 'rejected';
+
+/** What a button does. Its `callback_data` is a key into a map of these: Telegram allows only 64 bytes there. */
+type Action = { ws: string } & (
+  | { kind: 'permission'; requestId: string; allow: boolean }
+  | { kind: 'answer'; taskId: string; at: string; option: string; confirmed: boolean }
+  | { kind: 'cancel'; taskId: string; at: string }
+  | { kind: 'task'; taskId: string }
+  | { kind: 'stop'; taskId: string }
+  | { kind: 'resume'; taskId: string }
+  | { kind: 'new-in'; text: string }
+  | { kind: 'new'; text: string; scenario: string }
+);
+
+/** A button: what it does here, or the Mini App it opens (at a task, with `task`). */
+type Button = { text: string; action: Action } | { text: string; app: string };
+/** Buttons as Telegram takes them under a message. */
+type Keyboard = { inline_keyboard: ({ text: string; callback_data: string } | { text: string; web_app: { url: string } })[][] };
+
+/** A question of a task the bot has shown, with its buttons: the latest per task. */
+interface ShownCheckpoint {
+  messageId: number;
+  ws: string;
+  taskId: string;
+  id: string;
+  at: string;
+  options: string[];
+  text: string;
+}
+
+/** A question to the user, `Reply` forced: their reply is the feedback of this answer. */
+interface FeedbackPrompt {
+  ws: string;
+  taskId: string;
+  at: string;
+  option: string;
+}
+
+const POLL_TIMEOUT_S = 50;
+const BACKOFF_MS = [1000, 2000, 5000, 15_000, 30_000, 60_000];
+/** Buttons remembered; the oldest go first. A button older than that says it is out of date. */
+const MAX_ACTIONS = 2000;
+/** A message is at most 4096 characters. */
+const MAX_TEXT = 4000;
+const LIST_TASKS = 10;
+
+/** The answers as buttons say them: short, the page's longer labels do not fit a phone's row. */
+const OPTION_LABEL: Record<string, string> = {
+  approve: 'Approve',
+  'approve-post': 'Approve & post to Jira',
+  change: 'Request changes',
+  retry: 'Retry',
+  continue: 'Continue',
+  stop: 'Stop task',
+  apply: 'Apply',
+  skip: 'Skip',
+  push: 'Push',
+  'push-comment': 'Push & comment on Jira',
+  local: 'Keep local',
+  post: 'Post the review',
+  close: 'Close',
+};
+/** The answers that need words, as the page asks for them: the bot asks for a reply first. */
+const FEEDBACK_REQUIRED: Readonly<Record<string, readonly string[]>> = { 'approve-step': ['retry'], 'approve-plan': ['change'] };
+
+const STATE_ICON: Record<string, string> = { waiting: '⏸', running: '▶️', elsewhere: '▶️', done: '✅', failed: '❌', corrupt: '❌', stopped: '⏹', interrupted: '⚠️', ready: '○' };
+const RUNNING = new Set(['running', 'elsewhere']);
+const RESUMABLE = new Set(['stopped', 'failed', 'interrupted', 'ready']);
+
+const HELP = [
+  '/open: the dashboard, on your phone',
+  '/tasks: the latest tasks',
+  '/task <id>: one task, with what you can do with it',
+  '/new <what to do>: start a task',
+  'Questions of your tasks and their agents come here as they are asked.',
+].join('\n');
+
+const COMMANDS = [
+  { command: 'open', description: 'The dashboard, on your phone' },
+  { command: 'tasks', description: 'The latest tasks' },
+  { command: 'task', description: 'One task: /task <id>' },
+  { command: 'new', description: 'Start a task: /new <what to do>' },
+  { command: 'help', description: 'What the bot does' },
+];
+
+const label = (option: string): string => OPTION_LABEL[option] ?? option;
+const cut = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+const icon = (state: string): string => STATE_ICON[state] ?? '•';
+const questionOf = (id: string): string => CHECKPOINT_TITLE[id] ?? id;
+/** A task, or an agent's question, of a folder: ids are a folder's own. */
+const keyOf = (ws: string, id: string): string => `${ws}\n${id}`;
+
+/** `/cmd@bot args` → its name and what follows; null for a text that is no command. */
+function parseCommand(text: string): { name: string; args: string } | null {
+  const m = /^\/([A-Za-z0-9_]+)(?:@[A-Za-z0-9_]+)?(?:\s+([\s\S]*))?$/.exec(text.trim());
+  return m ? { name: m[1]!.toLowerCase(), args: (m[2] ?? '').trim() } : null;
+}
+
+const realClock: BotClock = {
+  now: () => Date.now(),
+  sleep: (ms, signal) =>
+    new Promise((resolve) => {
+      if (signal.aborted) return resolve();
+      const t = setTimeout(resolve, ms);
+      signal.addEventListener('abort', () => (clearTimeout(t), resolve()), { once: true });
+    }),
+};
+
+class TelegramBot {
+  readonly #a: BotArgs;
+  readonly #clock: BotClock;
+  readonly #abort = new AbortController();
+  readonly #actions = new Map<string, Action>();
+  #seq = 0;
+  /** The latest question shown per task (keyOf). */
+  readonly #checkpoints = new Map<string, ShownCheckpoint>();
+  /** The message of each agent's question, by folder and request (keyOf). */
+  readonly #permissions = new Map<string, number>();
+  readonly #prompts = new Map<number, FeedbackPrompt>();
+  /** What the engine tells, one at a time: a task's question before its end. */
+  #queue: Promise<void> = Promise.resolve();
+  /** The Mini App's address while its tunnel is up; null: no dashboard on the phone now. */
+  #app: string | null = null;
+
+  constructor(args: BotArgs) {
+    this.#a = args;
+    this.#clock = args.clock ?? realClock;
+  }
+
+  /** Polls until stopped, or until polling cannot go on (another process polls this bot, a token Telegram rejects). */
+  async run(): Promise<BotEnd> {
+    const signal = this.#abort.signal;
+    let offset = 0;
+    let failures = 0;
+    try {
+      await this.#call('setMyCommands', { commands: COMMANDS });
+    } catch (e) {
+      const end = this.#fatal(e);
+      if (end) return end;
+    }
+    while (!signal.aborted) {
+      let result: unknown;
+      try {
+        result = await this.#a.api.call('getUpdates', { offset, timeout: POLL_TIMEOUT_S, allowed_updates: ['message', 'callback_query'] }, signal);
+      } catch (e) {
+        if (signal.aborted) break;
+        const end = this.#fatal(e);
+        if (end) return end;
+        const wait = e instanceof TelegramError && e.retryAfter !== null ? e.retryAfter * 1000 : BACKOFF_MS[Math.min(failures, BACKOFF_MS.length - 1)]!;
+        if (failures === 0) this.#a.log('warn', `Telegram: ${(e as Error).message}; trying again`);
+        failures++;
+        await this.#clock.sleep(wait, signal);
+        continue;
+      }
+      if (failures) this.#a.log('info', 'Telegram: reachable again');
+      failures = 0;
+      for (const raw of Array.isArray(result) ? result : []) {
+        const update = parseUpdate(raw);
+        if (!update) continue;
+        offset = Math.max(offset, update.updateId + 1);
+        // Each on its own: starting a task must not hold up the next button.
+        this.#handle(update).catch((e: Error) => this.#a.log('warn', `Telegram: ${e.message}`));
+      }
+    }
+    return 'stopped';
+  }
+
+  stop(): void {
+    this.#abort.abort();
+  }
+
+  /** What a folder's engine says; the bot passes on what needs the person, to the person it is paired with. */
+  onEvent(ws: Workspace, e: EngineEvent): void {
+    switch (e.name) {
+      case 'permission':
+      case 'permissionDone':
+      case 'checkpoint':
+      case 'finished':
+        this.#queue = this.#queue.then(() => this.#notify(ws, e)).catch((err: Error) => this.#a.log('warn', `Telegram: ${err.message}`));
+        return;
+      default:
+        return;
+    }
+  }
+
+  /** The Mini App is at this address now (null: not reachable): the chat's menu button opens it. */
+  setApp(url: string | null): void {
+    this.#app = url;
+    this.#queue = this.#queue.then(async () => {
+      const owner = await this.#owner();
+      if (owner) await this.#menu(owner.chatId);
+    }).catch((err: Error) => this.#a.log('warn', `Telegram: ${err.message}`));
+  }
+
+  async #menu(chatId: number): Promise<void> {
+    await this.#call('setChatMenuButton', { chat_id: chatId, menu_button: this.#app ? { type: 'web_app', text: 'Claudestrator', web_app: { url: this.#app } } : { type: 'default' } });
+  }
+
+  /** A button that opens the dashboard on the phone, at a folder and a task; none while it is not reachable. */
+  #open(ws?: string, taskId?: string): Button[] {
+    if (!this.#app) return [];
+    const query = new URLSearchParams({ ...(ws && { ws }), ...(taskId && { task: taskId }) }).toString();
+    return [{ text: 'Open', app: query ? `${this.#app}/?${query}` : this.#app }];
+  }
+
+  /** The folder of an id, while it is open. */
+  #provider(ws: string): WorkspaceProvider {
+    const p = this.#a.workspaces().find((x) => x.workspace.id === ws);
+    if (!p) throw new Error('That folder is no longer open in Claudestrator');
+    return p;
+  }
+
+  /** With more than one folder open, a message says which it is about. */
+  #where(ws: Workspace): string {
+    return this.#a.workspaces().length > 1 ? `📁 ${ws.name}\n` : '';
+  }
+
+  /** Settled: every event so far passed on (tests wait on it). */
+  get idle(): Promise<void> {
+    return this.#queue;
+  }
+
+  /** A failure polling cannot go on after, as the end it is; null for one that may pass. */
+  #fatal(e: unknown): BotEnd | null {
+    if (!(e instanceof TelegramError)) return null;
+    if (e.code === 409) {
+      this.#a.log('warn', 'Telegram: another process polls this bot (another Claudestrator, or something else with its token), so this one does not');
+      return 'conflict';
+    }
+    if (e.code === 401 || e.code === 404) {
+      this.#a.log('warn', 'Telegram does not know this bot token: make a new one with @BotFather and save it in the settings');
+      return 'rejected';
+    }
+    return null;
+  }
+
+  async #owner(): Promise<Paired | null> {
+    return pairedWith(await this.#a.pairing.read(), this.#a.botId);
+  }
+
+  // ---------- Telegram ----------
+
+  /** A method, once more after the wait Telegram asks for with a 429. */
+  async #call(method: string, params: Record<string, unknown>): Promise<unknown> {
+    try {
+      return await this.#a.api.call(method, params);
+    } catch (e) {
+      if (!(e instanceof TelegramError) || e.retryAfter === null) throw e;
+      await this.#clock.sleep(e.retryAfter * 1000, this.#abort.signal);
+      return this.#a.api.call(method, params);
+    }
+  }
+
+  #keyboard(rows: readonly (readonly Button[])[]): Keyboard {
+    return { inline_keyboard: rows.filter((row) => row.length).map((row) => row.map((b) => ('app' in b ? { text: b.text, web_app: { url: b.app } } : { text: b.text, callback_data: this.#remember(b.action) }))) };
+  }
+
+  /** The buttons of a message, if it has any. */
+  #markup(rows: readonly (readonly Button[])[] | undefined): { reply_markup?: Keyboard } {
+    return rows && rows.some((row) => row.length) ? { reply_markup: this.#keyboard(rows) } : {};
+  }
+
+  #remember(action: Action): string {
+    const key = (++this.#seq).toString(36);
+    this.#actions.set(key, action);
+    if (this.#actions.size > MAX_ACTIONS) this.#actions.delete(this.#actions.keys().next().value!);
+    return key;
+  }
+
+  async #send(chatId: number, text: string, rows?: readonly (readonly Button[])[]): Promise<number> {
+    return parseSent(await this.#call('sendMessage', { chat_id: chatId, text: cut(text, MAX_TEXT), ...this.#markup(rows) }));
+  }
+
+  /** The message's text again, its buttons replaced (none: gone). */
+  async #edit(chatId: number, messageId: number, text: string, rows?: readonly (readonly Button[])[]): Promise<void> {
+    await this.#call('editMessageText', { chat_id: chatId, message_id: messageId, text: cut(text, MAX_TEXT), ...this.#markup(rows) });
+  }
+
+  async #buttons(chatId: number, messageId: number, rows: readonly (readonly Button[])[]): Promise<void> {
+    await this.#call('editMessageReplyMarkup', { chat_id: chatId, message_id: messageId, reply_markup: this.#keyboard(rows) });
+  }
+
+  /** The spinner on a pressed button stops; `text` shows for a moment (an alert, for what went wrong). */
+  async #ack(callbackId: string, text?: string, alert = false): Promise<void> {
+    await this.#call('answerCallbackQuery', { callback_query_id: callbackId, ...(text && { text: cut(text, 200), show_alert: alert }) }).catch(() => undefined);
+  }
+
+  // ---------- what the engine says ----------
+
+  async #notify(w: Workspace, e: EngineEvent): Promise<void> {
+    const owner = await this.#owner();
+    if (!owner) return;
+    const chat = owner.chatId;
+    const ws = w.id;
+    switch (e.name) {
+      case 'permission': {
+        const r = e.data;
+        const text = `${this.#where(w)}🔐 ${r.taskId}: ${r.agent}${r.repo ? ` @ ${r.repo}` : ''} asks to use ${r.tool}.\nWhat it would do is in Claudestrator. Unanswered, it is denied.`;
+        const id = await this.#send(chat, text, [[{ text: 'Allow', action: { ws, kind: 'permission', requestId: r.requestId, allow: true } }, { text: 'Deny', action: { ws, kind: 'permission', requestId: r.requestId, allow: false } }], this.#open(ws, r.taskId)]);
+        this.#permissions.set(keyOf(ws, r.requestId), id);
+        return;
+      }
+      case 'permissionDone': {
+        const key = keyOf(ws, e.data);
+        const id = this.#permissions.get(key);
+        if (id === undefined) return;
+        this.#permissions.delete(key);
+        await this.#edit(chat, id, `${this.#where(w)}🔐 Answered in Claudestrator.`);
+        return;
+      }
+      case 'checkpoint': {
+        const { taskId, checkpoint: cp, title } = e.data;
+        await this.#showCheckpoint(chat, { ws, taskId, id: cp.id, at: cp.at, options: cp.options, text: `${this.#where(w)}⏸ ${title}\n${questionOf(cp.id)} · ${taskId}` });
+        return;
+      }
+      case 'finished': {
+        const { taskId } = e.data;
+        await this.#retire(chat, ws, taskId);
+        const report = await this.#provider(ws).engine.ops.task(taskId).catch(() => null);
+        await this.#send(chat, `${this.#where(w)}${report ? this.#reportText(report) : `${taskId} ended.`}`, [[{ text: 'Details', action: { ws, kind: 'task', taskId } }, ...this.#open(ws, taskId)]]);
+        return;
+      }
+      default:
+        return;
+    }
+  }
+
+  /** Shows a task's question with its answers; the one shown before for the task loses its buttons. */
+  async #showCheckpoint(chat: number, cp: Omit<ShownCheckpoint, 'messageId'>): Promise<void> {
+    await this.#retire(chat, cp.ws, cp.taskId);
+    const messageId = await this.#send(chat, cp.text, this.#answerRows(cp));
+    this.#checkpoints.set(keyOf(cp.ws, cp.taskId), { ...cp, messageId });
+  }
+
+  #answerRows(cp: Pick<ShownCheckpoint, 'ws' | 'taskId' | 'at' | 'options'>): Button[][] {
+    const buttons = cp.options.map((option) => ({ text: label(option), action: { ws: cp.ws, kind: 'answer', taskId: cp.taskId, at: cp.at, option, confirmed: false } as const }));
+    const rows: Button[][] = [];
+    for (let i = 0; i < buttons.length; i += 2) rows.push(buttons.slice(i, i + 2));
+    // The plan, the diff, what failed: read on the phone before answering.
+    rows.push(this.#open(cp.ws, cp.taskId));
+    return rows;
+  }
+
+  /** The task's question shown before is no longer the one to answer: its buttons go. */
+  async #retire(chat: number, ws: string, taskId: string, answered?: string): Promise<void> {
+    const key = keyOf(ws, taskId);
+    const shown = this.#checkpoints.get(key);
+    if (!shown) return;
+    this.#checkpoints.delete(key);
+    await this.#edit(chat, shown.messageId, answered ? `${shown.text}\n→ ${answered}` : shown.text).catch(() => undefined);
+  }
+
+  #reportText(r: TaskReport): string {
+    const prs = Object.entries(r.prs).map(([repo, url]) => `${repo}: ${url}`);
+    return [`${icon(r.state)} ${r.title}`, `${r.status} · ${r.taskId} · ${r.scenario}`, ...(r.checkpoint ? [`Waits for: ${questionOf(r.checkpoint.id)}`] : []), ...(r.error ? [`Error: ${cut(r.error, 300)}`] : []), ...prs].join('\n');
+  }
+
+  // ---------- what the person does ----------
+
+  async #handle(u: Update): Promise<void> {
+    if (u.kind === 'other') return;
+    const state = await this.#a.pairing.read();
+    const owner = pairedWith(state, this.#a.botId);
+    if (u.kind === 'callback') {
+      if (!owner || u.userId !== owner.userId) return this.#ack(u.callbackId);
+      return this.#press(owner.chatId, u.callbackId, u.messageId, u.data);
+    }
+    const cmd = parseCommand(u.text);
+    if (!owner) {
+      if (cmd && cmd.name === 'start' && cmd.args) return this.#claim(state, u, cmd.args);
+      return;
+    }
+    if (u.userId !== owner.userId) return;
+    const chat = owner.chatId;
+    const prompt = u.replyTo === null ? undefined : this.#prompts.get(u.replyTo);
+    if (prompt && !cmd) {
+      this.#prompts.delete(u.replyTo!);
+      return this.#answer(chat, { ...prompt, feedback: u.text });
+    }
+    switch (cmd?.name) {
+      case 'tasks':
+        return this.#tasks(chat);
+      case 'task':
+        if (!cmd.args) return void (await this.#send(chat, 'Which task? /task <id>, or pick one in /tasks.'));
+        return this.#task(chat, cmd.args);
+      case 'new':
+        return this.#newTask(chat, cmd.args);
+      case 'open':
+        await this.#send(chat, this.#app ? 'The dashboard, on your phone:' : 'The dashboard is not reachable from your phone now: its tunnel is not up on the computer (see Integrations → Telegram).', [this.#open()]);
+        return;
+      default:
+        await this.#send(chat, HELP);
+    }
+  }
+
+  async #claim(state: PairingState, u: Extract<Update, { kind: 'message' }>, code: string): Promise<void> {
+    if (!state.pending || state.pending.botId !== this.#a.botId) return;
+    const r = claim({ state, botId: this.#a.botId, code, userId: u.userId, chatId: u.chatId, name: u.name, now: this.#clock.now() });
+    await this.#a.pairing.write(r.state);
+    if (!r.paired) {
+      await this.#send(u.chatId, 'That code is wrong or expired. Make a new one in Claudestrator’s settings.');
+      return;
+    }
+    this.#a.log('info', `Telegram: the bot answers ${u.name} now`);
+    await this.#send(u.chatId, `Paired with Claudestrator.\n\n${HELP}`);
+    if (this.#app) await this.#menu(u.chatId);
+  }
+
+  async #press(chat: number, callbackId: string, messageId: number, data: string): Promise<void> {
+    const action = this.#actions.get(data);
+    if (!action) return this.#ack(callbackId, 'This button is out of date: see /tasks', true);
+    try {
+      switch (action.kind) {
+        case 'permission': {
+          const ok = this.#provider(action.ws).engine.permissionReply(action.requestId, action.allow);
+          this.#permissions.delete(keyOf(action.ws, action.requestId));
+          await this.#edit(chat, messageId, ok ? `🔐 ${action.allow ? 'Allowed' : 'Denied'}.` : '🔐 It no longer waits for an answer.');
+          return this.#ack(callbackId);
+        }
+        case 'answer': {
+          const shown = this.#checkpoints.get(keyOf(action.ws, action.taskId));
+          if (!shown || shown.at !== action.at) return this.#ack(callbackId, 'This question is no longer open: see /task ' + action.taskId, true);
+          if ((FEEDBACK_REQUIRED[shown.id] ?? []).includes(action.option)) {
+            const id = await this.#call('sendMessage', { chat_id: chat, text: `${label(action.option)}: what should change? Reply to this message.`, reply_markup: { force_reply: true, input_field_placeholder: 'What to change' } });
+            this.#prompts.set(parseSent(id), { ws: action.ws, taskId: action.taskId, at: action.at, option: action.option });
+            return this.#ack(callbackId);
+          }
+          if (publishes(shown.id, action.option) && !action.confirmed) {
+            await this.#buttons(chat, messageId, [[{ text: `Yes: ${label(action.option)}`, action: { ...action, confirmed: true } }, { text: 'Back', action: { ws: action.ws, kind: 'cancel', taskId: action.taskId, at: action.at } }]]);
+            return this.#ack(callbackId, `${label(action.option)} sends it out. Sure?`);
+          }
+          await this.#ack(callbackId);
+          return this.#answer(chat, action);
+        }
+        case 'cancel': {
+          const shown = this.#checkpoints.get(keyOf(action.ws, action.taskId));
+          if (shown && shown.at === action.at) await this.#buttons(chat, messageId, this.#answerRows(shown));
+          return this.#ack(callbackId);
+        }
+        case 'task':
+          await this.#ack(callbackId);
+          return this.#task(chat, action.taskId, action.ws);
+        case 'stop':
+          await this.#provider(action.ws).engine.ops.stop(action.taskId);
+          await this.#buttons(chat, messageId, []);
+          return this.#ack(callbackId, 'Stopped');
+        case 'resume':
+          await this.#provider(action.ws).engine.ops.resume(action.taskId);
+          await this.#buttons(chat, messageId, []);
+          return this.#ack(callbackId, 'Resumed');
+        case 'new-in':
+          await this.#ack(callbackId);
+          return this.#scenarios(chat, this.#provider(action.ws), action.text, messageId);
+        case 'new': {
+          const p = this.#provider(action.ws);
+          const r = await p.engine.ops.start({ text: action.text, scenario: action.scenario });
+          await this.#edit(chat, messageId, `${this.#where(p.workspace)}▶️ ${r.created ? 'Started' : 'Already there'}: ${r.taskId}\n${cut(action.text, 300)}`, [[{ text: 'Details', action: { ws: action.ws, kind: 'task', taskId: r.taskId } }, ...this.#open(action.ws, r.taskId)]]);
+          return this.#ack(callbackId);
+        }
+        default: {
+          const unknown: never = action;
+          return unknown;
+        }
+      }
+    } catch (e) {
+      return this.#ack(callbackId, (e as Error).message, true);
+    }
+  }
+
+  async #answer(chat: number, a: { ws: string; taskId: string; at: string; option: string; feedback?: string }): Promise<void> {
+    try {
+      await this.#provider(a.ws).engine.ops.answer({ taskId: a.taskId, option: a.option, at: a.at, ...(a.feedback && { feedback: a.feedback }) });
+    } catch (e) {
+      await this.#retire(chat, a.ws, a.taskId);
+      await this.#send(chat, `Not answered: ${(e as Error).message}`);
+      return;
+    }
+    await this.#retire(chat, a.ws, a.taskId, label(a.option));
+  }
+
+  /** The latest tasks of every folder open, a folder's under its name when there is more than one. */
+  async #tasks(chat: number): Promise<void> {
+    const providers = this.#a.workspaces();
+    if (!providers.length) return void (await this.#send(chat, 'No folder is open in Claudestrator.'));
+    const lists = await Promise.all(providers.map(async (p) => ({ p, tasks: (await p.engine.ops.tasks().catch(() => [])).slice(0, LIST_TASKS) })));
+    const many = providers.length > 1;
+    const lines: string[] = [];
+    const rows: Button[][] = [];
+    for (const { p, tasks } of lists) {
+      if (many) lines.push(`📁 ${p.workspace.name}${tasks.length ? '' : ': no tasks'}`);
+      for (const t of tasks) {
+        lines.push(`${many ? '  ' : ''}${icon(t.state)} ${cut(t.title, 80)}\n${many ? '      ' : '    '}${t.status} · ${t.taskId}`);
+        rows.push([{ text: `${icon(t.state)} ${many ? `${cut(p.workspace.name, 14)} · ` : ''}${cut(t.title, 40)}`, action: { ws: p.workspace.id, kind: 'task', taskId: t.taskId } }]);
+      }
+    }
+    if (!rows.length) return void (await this.#send(chat, 'No tasks yet. /new <what to do> starts one.'));
+    await this.#send(chat, lines.join('\n'), rows);
+  }
+
+  /** A task, of the folder given or of the first open folder that has it. */
+  async #task(chat: number, taskId: string, ws?: string): Promise<void> {
+    const providers = ws ? [this.#provider(ws)] : this.#a.workspaces();
+    let found: { r: TaskReport; p: WorkspaceProvider } | null = null;
+    let error = `No folder open in Claudestrator has a task ${taskId}`;
+    for (const p of providers) {
+      try {
+        found = { r: await p.engine.ops.task(taskId), p };
+        break;
+      } catch (e) {
+        if (ws) error = (e as Error).message;
+      }
+    }
+    if (!found) return void (await this.#send(chat, error));
+    const { r, p } = found;
+    const id = p.workspace.id;
+    const text = `${this.#where(p.workspace)}${this.#reportText(r)}`;
+    if (r.checkpoint) return this.#showCheckpoint(chat, { ws: id, taskId, id: r.checkpoint.id, at: r.checkpoint.at, options: r.checkpoint.options, text });
+    const rows: Button[][] = [];
+    if (RUNNING.has(r.state)) rows.push([{ text: 'Stop', action: { ws: id, kind: 'stop', taskId } }]);
+    else if (RESUMABLE.has(r.state)) rows.push([{ text: 'Resume', action: { ws: id, kind: 'resume', taskId } }]);
+    rows.push(this.#open(id, taskId));
+    await this.#send(chat, text, rows);
+  }
+
+  /** A new task: in which folder (with more than one open), then as which scenario. */
+  async #newTask(chat: number, text: string): Promise<void> {
+    if (!text) return void (await this.#send(chat, 'What should the task do? /new <what to do>, e.g. /new Add a health endpoint to the API'));
+    const providers = this.#a.workspaces();
+    if (!providers.length) return void (await this.#send(chat, 'No folder is open in Claudestrator.'));
+    if (providers.length === 1) return this.#scenarios(chat, providers[0]!, text);
+    await this.#send(chat, `Start “${cut(text, 200)}” in:`, providers.map((p) => [{ text: `📁 ${p.workspace.name}`, action: { ws: p.workspace.id, kind: 'new-in', text } }]));
+  }
+
+  /** The scenarios of a folder to start a task as; in the message of the folder's choice, when there was one. */
+  async #scenarios(chat: number, p: WorkspaceProvider, text: string, messageId?: number): Promise<void> {
+    const scenarios = await p.engine.ops.scenarios();
+    const ws = p.workspace.id;
+    const say = scenarios.length ? `${this.#where(p.workspace)}Start “${cut(text, 200)}” as:` : `${p.workspace.name} has no scenarios.`;
+    const rows = scenarios.map((s) => [{ text: s.label, action: { ws, kind: 'new', text, scenario: s.id } as const }]);
+    if (messageId === undefined) await this.#send(chat, say, rows);
+    else await this.#edit(chat, messageId, say, rows);
+  }
+}
+
+export type { BotEngine, BotOps, BotClock, BotArgs, BotEnd, PairingStore };
+export { TelegramBot, parseCommand, OPTION_LABEL };

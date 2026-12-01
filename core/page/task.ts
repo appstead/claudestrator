@@ -15,7 +15,7 @@ interface Views {
 }
 
 (function () {
-  const { call, attempt, toast, icon, esc, md, $, $$, ago, clock, dur, money, size, plural, stepName, agentColor, S, views, go, patch, persist, statusBadge, sourceChip, permissionCard, servicesWaitHtml, autosize, shake, fmtTokens, meter, level, effortTag, scenarioChip, groupChip, sevCounts, SCENARIO_INFO, pipeRowHtml, pipeEditors, pipeDragging, modelChoices, EFFORT_LABEL, awakeMenu, awakePick, awakeHours, closeMenus } = window.CS;
+  const { PHONE, deleteFromPhone, call, attempt, toast, icon, esc, md, $, $$, ago, clock, dur, money, size, plural, stepName, agentColor, S, views, go, patch, persist, statusBadge, sourceChip, permissionCard, servicesWaitHtml, autosize, shake, fmtTokens, meter, level, effortTag, scenarioChip, groupChip, sevCounts, SCENARIO_INFO, pipeRowHtml, pipeEditors, pipeDragging, modelChoices, EFFORT_LABEL, awakeMenu, awakePick, awakeHours, closeMenus } = window.CS;
 
   type ReadinessResult = Extract<TaskResult, { kind: 'readiness' }>;
   type AuditResult = Extract<TaskResult, { kind: 'audit' }>;
@@ -472,6 +472,8 @@ interface Views {
       'open-repo': (el) => attempt('openRepo', { taskId: T.taskId, repo: el.dataset.repo }),
       reveal: () => attempt('revealTask', { taskId: T.taskId }),
       'delete-task': async () => {
+        // The phone asks in Telegram's dialog; a window's host asks in the editor's.
+        if (PHONE) return void (await deleteFromPhone(T.taskId, T.d ? T.d.title : T.taskId));
         const r = await attempt('deleteTask', { taskId: T.taskId });
         if (r && r.deleted) {
           toast(`Deleted ${T.taskId}`, 'ok');

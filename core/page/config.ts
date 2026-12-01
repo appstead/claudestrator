@@ -776,6 +776,82 @@ interface Views {
     </section>`;
   }
 
+  /** What the Telegram bot's state says, as the card's status line: null when there is nothing wrong to say. */
+  function telegramTrouble(t: TelegramSettings, bot: string): string | null {
+    if (t.state === 'rejected') return 'Telegram does not know the saved token: copy it again from @BotFather';
+    if (t.state === 'conflict') return `Something else polls ${bot} (another computer, or another program with its token), so Claudestrator does not`;
+    return null;
+  }
+
+  /** What each tunnel needs before the phone reaches the dashboard. */
+  const TUNNEL_NEEDS: Record<TunnelChoice, string> = {
+    cloudflared: 'cloudflared must be installed (<code>brew install cloudflared</code>)',
+    ngrok: 'ngrok must be installed (<code>brew install ngrok</code>), up to date and signed in (<code>ngrok config add-authtoken</code>)',
+    ssh: 'your server must let <code>ssh</code> in with a key, and its web server must serve your address from the port below',
+  };
+
+  /** Your own server, for the ssh tunnel: where ssh goes, the address, the port; and what to set up there once. */
+  function serverFields(s: ServerTunnel) {
+    const host = (() => {
+      try {
+        return new URL(s.url).host;
+      } catch {
+        return 'cs.example.com';
+      }
+    })();
+    return `<div class="field-row three">
+        <label class="field"><span>SSH host <span class="muted">user@host, or a Host of ~/.ssh/config</span></span><input id="tg-ssh-host" class="input mono" value="${esc(s.host)}" placeholder="root@203.0.113.5"></label>
+        <label class="field"><span>Address</span><input id="tg-ssh-url" class="input mono" value="${esc(s.url)}" placeholder="https://cs.example.com"></label>
+        <label class="field"><span>Port on the server</span><input id="tg-ssh-port" class="input mono" type="number" min="1024" max="65535" value="${s.port}"></label>
+      </div>
+      <div class="row"><button class="btn primary sm" data-action="tg-ssh-save">${icon('check')}Save the server</button></div>
+      <p class="muted small">Claudestrator keeps <code>ssh -N -R 127.0.0.1:${s.port}:127.0.0.1:…</code> open to the server, and opens it again when it drops. ssh must let you in with a key, without a password: run <code>ssh ${esc(s.host || 'user@host')}</code> once in a terminal to accept the server's key. On the server, point the address's DNS at it, open ports 80 and 443, and let a web server with a certificate proxy the address to the port, e.g. Caddy (it gets the certificate itself):</p>
+      <pre class="log small">${esc(`${host} {\n  reverse_proxy 127.0.0.1:${s.port}\n}`)}</pre>
+      <p class="muted small">No domain? <code>&lt;your-ip-with-dashes&gt;.sslip.io</code> resolves to your server and gets a certificate too. The encryption ends on your server, so only you see what passes.</p>`;
+  }
+
+  /** Telegram, on the Integrations page: a bot that brings your tasks' questions to your phone, paired with you alone. */
+  function telegramSection(s: SettingsData) {
+    const t = s.telegram;
+    const open = integrationOpen('telegram');
+    const bot = t.bot ? `@${t.bot}` : 'the bot';
+    const trouble = t.hasToken ? telegramTrouble(t, bot) : null;
+    const status = !t.hasToken
+      ? `<div class="tool-check">${icon('info')}<b>Your phone</b><span>not set up: a Telegram bot of yours brings your tasks' questions to your phone, with the answers as buttons</span></div>`
+      : trouble
+        ? `<div class="tool-check bad">${icon('alert')}<b>Your phone</b><span>${esc(trouble)}</span></div>`
+        : t.paired
+          ? `<div class="tool-check ok">${icon('check')}<b>Your phone</b><span>${esc(bot)} answers ${esc(t.paired)}${t.state === 'elsewhere' ? ', from another Claudestrator window or the background engine' : ''}</span></div>`
+          : `<div class="tool-check">${icon('info')}<b>Your phone</b><span>${esc(bot)} is ready: pair your phone ${open ? 'below' : 'in its settings'}</span></div>`;
+    // The dashboard on the phone: known only to the process that polls the bot (another one serves it otherwise).
+    const app = t.hasToken && !trouble && t.paired && t.state === 'polling'
+      ? t.app
+        ? `<div class="tool-check ok">${icon('check')}<b>The dashboard on your phone</b><span>the menu button of ${esc(bot)} opens it, and each message has an Open button</span></div>`
+        : `<div class="tool-check">${icon('info')}<b>The dashboard on your phone</b><span>not reachable yet: ${TUNNEL_NEEDS[t.tunnel]}. What went wrong shows as a notice</span></div>`
+      : '';
+    const until = t.code ? new Date(t.code.expiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+    const pairing = !t.hasToken
+      ? ''
+      : t.code
+        ? `<div class="banner info">${icon('send')}<div class="grow">Send ${esc(bot)} <code>/start ${esc(t.code.code)}</code> in Telegram, until ${esc(until)}${t.bot ? `, or <a data-href="https://t.me/${esc(t.bot)}?start=${esc(t.code.code)}">open it on this computer</a>` : ''}. Whoever sends it first is the one the bot answers.</div><div class="banner-actions"><button class="btn sm" data-action="tg-refresh">${icon('refresh')}Sent it</button></div></div>`
+        : `<div class="row"><button class="btn sm" data-action="tg-pair">${icon('send')}${t.paired ? 'Pair another phone' : 'Pair your phone'}</button>${t.paired ? `<button class="btn ghost sm danger" data-action="tg-unpair">Unpair ${esc(t.paired)}</button>` : ''}</div>`;
+    return `<section class="card settings-card integ-card" id="sec-telegram">${integrationHead('telegram', 'send', 'Telegram')}
+      ${status}${app}
+      ${open ? `<p class="muted small">In Telegram, send <code>/newbot</code> to <a data-href="https://t.me/BotFather">@BotFather</a> and paste the token it gives below; it is kept in ${SECRET_STORE}. Then pair your phone: the bot answers you alone. Its messages carry a task's title, its question and the agent's tool, never a plan, a diff or a command: they pass through Telegram's servers. The dashboard on the phone comes from this computer through the tunnel you choose below, and only you can sign in to it. Both run while Claudestrator does, here or in the background engine.</p>
+      <div class="field-row">
+        <label class="field"><span>Bot token ${t.hasToken ? '<span class="badge tone-ok">saved</span>' : ''}</span><input id="tg-token" class="input mono" type="password" placeholder="${t.hasToken ? '•••••••• (leave empty to keep)' : '123456789:AAH…'}"></label>
+      </div>
+      <div class="row"><button class="btn primary sm" data-action="tg-save">${icon('check')}Save</button>${t.hasToken ? `<button class="btn ghost sm danger" data-action="tg-forget">Forget token</button>` : ''}</div>
+      ${pairing}
+      <label class="field"><span>Tunnel to the phone <span class="muted">Telegram opens the dashboard only from an https address</span></span><select class="input" data-change="tg-tunnel">
+        <option value="cloudflared" ${t.tunnel === 'cloudflared' ? 'selected' : ''}>Cloudflare (cloudflared): no account, a new address on each start</option>
+        <option value="ngrok" ${t.tunnel === 'ngrok' ? 'selected' : ''}>ngrok: a free account, signed in once with ngrok config add-authtoken</option>
+        <option value="ssh" ${t.tunnel === 'ssh' ? 'selected' : ''}>Custom: your own server, over ssh</option>
+      </select></label>
+      ${t.tunnel === 'ssh' ? serverFields(t.server) : `<p class="muted small">The service ends the encryption at its servers, so what the dashboard shows passes through them readable. With ngrok's free plan the phone shows ngrok's warning page the first time: tap Visit Site.</p>`}` : ''}
+    </section>`;
+  }
+
   /** Jira & Confluence, on the Integrations page: how tickets are read, the API token, the projects tasks may come from. */
   function atlassianSection(s: SettingsData, c: ConfigData) {
     const cfg = c.ok ? c.config : null;
@@ -1127,10 +1203,10 @@ interface Views {
       patch(
         'mcp',
         `<div class="page-head"><div><h1>${icon('plug')}Integrations</h1>
-          <p class="lead">Tickets, docs and tools the agents can reach: Jira and Confluence, and the MCP servers Claude Code loads for your account; and Bitbucket, where pull requests open. The check runs <code>claude mcp list</code>, which contacts every server.</p>
+          <p class="lead">Tickets, docs and tools the agents can reach: Jira and Confluence, and the MCP servers Claude Code loads for your account; Bitbucket, where pull requests open; and Telegram, which brings your tasks' questions to your phone. The check runs <code>claude mcp list</code>, which contacts every server.</p>
           ${m.account ? `<div class="acc-line">${icon('user')}Account <b>${esc(m.account.email || m.account.label)}</b><span class="muted small">${esc(m.account.shownDir.replace(/^\/Users\/[^/]+/, '~'))} · ${esc(m.account.sourceText)}</span><button class="link small" data-action="open-account-menu">Switch account</button></div>` : ''}</div>
           <div class="row"><span class="muted small">${m.checking ? '<span class="spinner xs"></span> checking…' : m.checkedAt ? `checked ${ago(m.checkedAt)}` : ''}</span><button class="btn" data-action="mcp-refresh" ${m.checking ? 'disabled' : ''}>${icon('refresh')}Check again</button></div></div>
-        ${this.s && this.c ? `<h3 class="section-title">Tickets</h3>${atlassianSection(this.s, this.c)}<h3 class="section-title">Pull requests</h3>${bitbucketSection(this.s)}` : ''}
+        ${this.s && this.c ? `<h3 class="section-title">Tickets</h3>${atlassianSection(this.s, this.c)}<h3 class="section-title">Pull requests</h3>${bitbucketSection(this.s)}<h3 class="section-title">Phone</h3>${telegramSection(this.s)}` : ''}
         <h3 class="section-title">MCP servers</h3>
         <div class="mcp-legend">
           <span><span class="mcp-dot s-connected"></span>connected · ${count('connected')}</span>
@@ -1194,6 +1270,10 @@ interface Views {
         const value = el.value.split(/[\s,]+/).filter(Boolean);
         if (await save('setValue', { keyPath: el.dataset.path.split('.'), value: value.length ? value : undefined })) views.mcp.load();
       },
+      'tg-tunnel': async (el) => {
+        const via = el.value === 'ssh' ? 'your server' : el.value === 'ngrok' ? 'ngrok' : 'cloudflared';
+        if (await save('updateSetting', { key: 'telegramTunnel', value: el.value }, `The dashboard reaches your phone through ${via} now`)) views.mcp.load();
+      },
       // The default (in data-key) is written as no setting at all.
       'set-intake': async (el) => {
         if (await save('setValue', { keyPath: el.dataset.path.split('.'), value: el.value === el.dataset.key ? undefined : el.value }, 'Tickets read over MCP use it from the next task')) views.mcp.load();
@@ -1213,6 +1293,33 @@ interface Views {
       },
       'bb-forget': async () => {
         if (await save('saveBitbucket', { email: $<HTMLInputElement>('#bb-email')!.value, token: '' }, 'Token removed')) views.mcp.load();
+      },
+      'tg-save': async () => {
+        const token = $<HTMLInputElement>('#tg-token')!.value.trim();
+        if (!token) return toast('Paste the token @BotFather gave you', 'warn');
+        if (await save('saveTelegram', { token })) views.mcp.load();
+      },
+      'tg-forget': async () => {
+        if (await save('saveTelegram', { token: '' }, 'Token removed: the bot stops')) views.mcp.load();
+      },
+      'tg-pair': async () => {
+        if (await save('telegramPair', undefined, null)) views.mcp.load();
+      },
+      'tg-unpair': async () => {
+        if (await save('telegramUnpair', undefined, 'The bot answers no one now')) views.mcp.load();
+      },
+      'tg-refresh': async () => {
+        await views.mcp.load();
+      },
+      'tg-ssh-save': async () => {
+        const host = $<HTMLInputElement>('#tg-ssh-host')!.value.trim();
+        const url = $<HTMLInputElement>('#tg-ssh-url')!.value.trim();
+        const port = Number($<HTMLInputElement>('#tg-ssh-port')!.value);
+        for (const [key, value] of [['telegramTunnelHost', host], ['telegramTunnelUrl', url], ['telegramTunnelPort', port]] as const) {
+          if (!(await save('updateSetting', { key, value }, null))) return;
+        }
+        toast('Saved: the tunnel to your server starts', 'ok');
+        views.mcp.load();
       },
       'bb-test': async () => {
         const me = await attempt('testBitbucket');

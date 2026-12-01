@@ -1014,7 +1014,46 @@ export interface SettingsData {
   account: Account;
   atlassian: { site: string; email: string; hasToken: boolean; fromEnv: boolean; connected: boolean; mcp: { server: string; site: string | undefined } | null };
   bitbucket: { email: string; hasToken: boolean; fromEnv: boolean; connected: boolean };
+  telegram: TelegramSettings;
   health: HealthSummary;
+}
+
+/**
+ * Where this process's Telegram bot is: asking Telegram who it is, polling, another Claudestrator process polling it,
+ * something else polling it (`conflict`), a token Telegram does not know, or stopped.
+ */
+export type RemoteState = 'starting' | 'polling' | 'elsewhere' | 'conflict' | 'rejected' | 'stopped';
+
+/** The program that opens the way from the phone to the computer (`claudestrator.telegramTunnel`). */
+export type TunnelChoice = 'cloudflared' | 'ngrok' | 'ssh';
+
+/** Your own server, for the `ssh` tunnel: where ssh goes, the https address it serves, the port it forwards from. */
+export interface ServerTunnel {
+  host: string;
+  url: string;
+  port: number;
+}
+
+/** The Telegram bot, as the settings show it. */
+export interface TelegramSettings {
+  hasToken: boolean;
+  /** The bot's @username, once Telegram said it. */
+  bot: string | null;
+  /** The person it answers. */
+  paired: string | null;
+  /** A code made to pair, not yet sent. */
+  code: TelegramCode | null;
+  /** This process's bot; null without a token. */
+  state: RemoteState | null;
+  /** The dashboard's address for the phone, while this process serves it (its tunnel is up). */
+  app: string | null;
+  tunnel: TunnelChoice;
+  server: ServerTunnel;
+}
+
+export interface TelegramCode {
+  code: string;
+  expiresAt: number;
 }
 
 export interface AtlassianUser {
@@ -1096,6 +1135,11 @@ export interface Rpc {
   testAtlassian: { params: void; result: AtlassianUser };
   saveBitbucket: { params: { email?: string; token?: string }; result: Void };
   testBitbucket: { params: void; result: AtlassianUser };
+  /** Saves the bot token (checked with Telegram first); empty: forgets it, and the bot stops. */
+  saveTelegram: { params: { token: string }; result: Void };
+  /** A code to send the bot as `/start <code>`; whoever it answered before, it answers no more. */
+  telegramPair: { params: void; result: TelegramCode };
+  telegramUnpair: { params: void; result: Void };
   mcp: { params: { refresh?: boolean }; result: McpData };
   mcpLogin: { params: { name: string }; result: Void };
   /** Hides a server from the counts and warnings, or shows it again; kept on this machine. */

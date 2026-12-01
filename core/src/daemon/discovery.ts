@@ -69,7 +69,7 @@ interface PathsArgs extends EngineOf {
  * The socket: in the engine's folder; where that path is too long for a socket, under a short name in a folder of
  * yours in the temp folder (macOS's is long already), else in /tmp.
  */
-function socketPath({ dir, name, tmp }: { dir: string; name: string; tmp: string }): string {
+export function socketPath({ dir, name, tmp }: { dir: string; name: string; tmp: string }): string {
   const inDir = path.join(dir, 'sock');
   if (Buffer.byteLength(inDir) <= SOCKET_PATH_MAX) return inDir;
   const uid = process.getuid ? process.getuid() : 'user';
