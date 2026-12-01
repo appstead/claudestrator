@@ -10,6 +10,7 @@ import { buildAgentPrompt, withStepInstructions, workTurn, type PromptRepo } fro
 import { CLAUDE_AUTH } from './jira-comment';
 import { REPORT_SCHEMAS } from './schemas';
 import { realInside, realPath, filterAsync, type Propose } from './tool-policy';
+import { settingSourcesFor } from './claude-cli';
 import type { Decision, HookServer } from './hookserver';
 import type { LiveTracker } from './live';
 import type { ClaudeRunner, ClaudeSession, SessionRequest, TurnResult } from './runner';
@@ -203,7 +204,7 @@ export class StepSessions {
         settings: this.ctx.agentSettings({ writeRoots: allowWrite, cwd, config, runsOutside, sandbox: sandboxed, envFiles: await this.ctx.envFiles([...writeRoots, ...Object.values(config.repos).map((r) => path.resolve(this.ctx.workspace, r.path))]) }),
         ...(REPORT_SCHEMAS[stage.output] && { jsonSchema: REPORT_SCHEMAS[stage.output] }),
         // The code of a pull request is someone else's: its own settings (hooks, env, an MCP file) are not loaded.
-        ...(state.source.kind === 'pr' && { settingSources: ['user'] }),
+        settingSources: settingSourcesFor(state.source),
         // Only the repos a stage writes are working directories; it reads the task folder, the workspace and other repos
         // through the guard, which allows reading.
         additionalDirectories: await filterAsync([...new Set(allowWrite)], async (d) => !(await realInside(cwd, d))),
