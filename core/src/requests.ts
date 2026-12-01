@@ -166,16 +166,17 @@ function parsePageRequest(msg: unknown): Parsed | null {
 
 /**
  * What the page may ask from the phone (the Telegram Mini App): look at tasks and answer them, start, stop and resume
- * them, edit a task's steps, set up agents and scenarios (models, efforts, steps, groups, instructions), and pick which
- * signed-in Claude account the agents run as, delete a task (the page asks first, in Telegram's dialog). Not what opens
- * something on the computer (a file, a terminal, a dialog), deletes anything else, installs, signs in, or reaches a token:
- * whoever holds the phone is not at the computer. The page hides what it cannot ask (`body.cs-phone`, app.css).
+ * them, edit a task's steps, and pick which signed-in Claude account the agents run as. Nothing that writes config,
+ * policy, gates, services, agents, scenarios or instructions (`setValue` takes any key path, so one write of
+ * `policy.sandbox` or a gate's `cmd` would be code run on the computer), nothing that approves services to run or
+ * deletes a task (its confirmation is the page's own, which a client skips), and not what opens something on the
+ * computer (a file, a terminal, a dialog), installs, signs in, or reaches a token: whoever holds the phone is not at
+ * the computer. The page hides what it cannot ask (`body.cs-phone`, app.css).
  */
 const REMOTE_METHODS: ReadonlySet<keyof Rpc> = new Set<keyof Rpc>([
   'boot', 'view', 'overview', 'health', 'detect', 'config', 'settings', 'skills', 'checkAwake', 'configSnapshots', 'setAccount',
-  'task', 'transcript', 'run', 'stop', 'deleteTask', 'answer', 'message', 'permission', 'setAwake', 'postReport', 'retryComment', 'approveServices', 'editPipeline',
-  'preview', 'start', 'startBranches',
-  'updateAgent', 'setValue', 'setPipeline', 'setScenario', 'previewScenario', 'saveScenario', 'restoreScenario', 'saveGroup', 'saveInstruction',
+  'task', 'transcript', 'run', 'stop', 'answer', 'message', 'permission', 'setAwake', 'postReport', 'retryComment', 'editPipeline',
+  'preview', 'start', 'startBranches', 'previewScenario',
 ]);
 
 /** A Claude Code session id as the CLI makes them; anything else never reaches a terminal's command line. */

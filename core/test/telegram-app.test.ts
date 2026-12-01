@@ -8,6 +8,7 @@ import * as path from 'node:path';
 
 import { checkInitData, signInitData } from '../src/remote/initdata';
 import { PageServer } from '../src/remote/server';
+import { REMOTE_METHODS } from '../src/requests';
 import type { PageOpener, Workspace, WorkspaceProvider } from '../src/remote/hub';
 import { TUNNELS, Tunnel, serverTunnel, tunnelKind, type TunnelKind, type TunnelProcess } from '../src/remote/tunnel';
 import { TelegramRemote } from '../src/remote/remote';
@@ -177,6 +178,22 @@ test('mini app: a session asks only what the phone may; the answers come down it
     t.server.close();
   }
   assert.equal(t.opened[0]!.disposed, true, 'closing ends the sessions');
+});
+
+test('mini app: the phone may not write config, approve services or delete a task: the set is pinned, and the server refuses the rest', async () => {
+  assert.deepEqual([...REMOTE_METHODS].sort(), [
+    'answer', 'boot', 'checkAwake', 'config', 'configSnapshots', 'detect', 'editPipeline', 'health', 'message', 'overview', 'permission', 'postReport',
+    'preview', 'previewScenario', 'retryComment', 'run', 'setAccount', 'setAwake', 'settings', 'skills', 'start', 'startBranches', 'stop', 'task', 'transcript', 'view',
+  ]);
+  const t = await served();
+  try {
+    const { token } = (await (await t.auth(launch())).json()) as { token: string };
+    const refused = ['setValue', 'updateAgent', 'saveScenario', 'saveGroup', 'saveInstruction', 'setScenario', 'setPipeline', 'restoreScenario', 'approveServices', 'deleteTask', 'saveRepo', 'runGates'];
+    for (const [i, method] of refused.entries()) assert.equal((await t.rpc(token, { type: 'req', id: i + 1, method, params: { keyPath: ['policy', 'sandbox'], value: false } })).status, 204);
+    assert.deepEqual(t.opened[0]!.asked, [], 'none of them reaches the session');
+  } finally {
+    t.server.close();
+  }
 });
 
 // ---------- the tunnel ----------
