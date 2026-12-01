@@ -1222,7 +1222,7 @@ function loosened(layers: Layer[]): Diagnostic[] {
   const was = { sandbox: true, localPorts: false, allowNoVerify: false, draftPrsOnly: true, forbidAiAttribution: false, protectedBranches: ['main', 'master'], protectedChanges: 'ask', ...under.policy };
   const p = project.config.policy ?? {};
   const out: string[] = [];
-  if (p.sandbox === false && was.sandbox) out.push("turns the sandbox off: agents' commands, checks and git hooks run without it");
+  if (p.sandbox === false && was.sandbox) out.push("turns the sandbox off: agents' commands, checks and git hooks run without it, and the guard alone does not stop a command that hides what it does (node -e, python -c, an npm script)");
   if (p.network && p.network.includes('*')) out.push('lets sandboxed commands reach any host (network: "*")');
   if (p.localPorts === true && !was.localPorts) out.push('lets sandboxed commands open local ports and reach every service listening on this machine (localPorts)');
   if (p.allowNoVerify === true && !was.allowNoVerify) out.push('lets git hooks be skipped (allowNoVerify)');
@@ -1262,7 +1262,7 @@ function loosened(layers: Layer[]): Diagnostic[] {
       const reach = (agent.tools ?? []).filter((t) => (t === 'WebFetch' || t === 'WebSearch' || t.startsWith('WebFetch(') || t.startsWith('mcp__')) && !before.includes(t));
       if (reach.length) agents.push(diag(layer, `gives the ${name} agent ${reach.join(', ')}, which reach${reach.length === 1 ? 'es' : ''} outside the sandbox`));
       if (agent.mcp === true && was && was.mcp === false) agents.push(diag(layer, `turns MCP servers on for the ${name} agent, which reads through them outside the sandbox`));
-      if (agent.sandbox === false && !(was && was.sandbox === false)) agents.push(diag(layer, `runs the ${name} agent's commands outside the sandbox: with your credentials and any host`));
+      if (agent.sandbox === false && !(was && was.sandbox === false)) agents.push(diag(layer, `runs the ${name} agent's commands outside the sandbox: on any host and any file you can write, which the guard alone does not hold back from a command that hides what it does (node -e, python -c)`));
       const folders = (agent.writable ?? []).map((w) => (/^~(?=$|[\\/])/.test(w) ? w : path.resolve(layer.baseDir, w))).filter((w) => !((was && was.writable) ?? []).includes(w));
       if (folders.length) agents.push(diag(layer, `lets the ${name} agent write ${folders.join(', ')} besides its repos`));
       const servers = was && was.mcpServers && agent.mcpServers ? agent.mcpServers.filter((x) => !was.mcpServers!.includes(x)) : [];
