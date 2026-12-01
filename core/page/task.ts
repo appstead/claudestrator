@@ -330,7 +330,7 @@ interface Views {
       if (key !== T.viewKey || n !== T.loads) return;
       T.edge = window.loadedEdge(items);
       const el = $('#transcript')!;
-      el.innerHTML = items.length ? allowed(renderItems(items)) :`<div class="t-empty">${icon('clock')}Waiting for the agent's first words…</div>`;
+      el.innerHTML = items.length ? allowed(renderItems(items)) : `<div class="t-empty">${icon('clock')}Waiting for the agent's first words…</div>`;
       // The message its agent is writing, from its start (pieces are not in the transcript).
       if (T.live.writing(key) !== undefined) drawLive(el, true);
       const held = T.held;
