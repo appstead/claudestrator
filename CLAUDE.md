@@ -4,7 +4,7 @@ Claudestrator: a pipeline of Claude Code agents (plan → your approval → code
 
 | Folder | What | Notes |
 |---|---|---|
-| `core/` | engine (`src/`) and dashboard page (`page/`) | imports no editor API; tests in `test/` (unit, end to end against `test/fixtures/fake-claude.ts`, `live/` on real Claude Code); `scripts/build-page.mjs` builds the page into a host's folder |
+| `core/` | engine (`src/`) and dashboard page (`page/`) | imports no editor API; tests in `test/` (unit, end to end against `test/fixtures/fake-claude.ts`, `live/` on real Claude Code); `scripts/build-page.mjs` builds the page into a host's folder; `src/remote/` is the phone: the Telegram bot, the hub every window joins, the Mini App's page server and its tunnels |
 | `vscode/` | the VS Code extension | `extension.ts` wires `activate()`; `src/orchestrator.ts` drives the engine, `src/panel.ts` serves the page in a webview, `src/tree.ts` the task list; preview harness in `test/harness/`; `scripts/design-sync/` rebuilds the Penpot file's Screens page from the dashboard (its README) |
 | `jetbrains/` | the plugin for IntelliJ-based IDEs | Kotlin (`src/main/kotlin`) around a Node sidecar (`sidecar/`) that bundles `vscode/src` + `core/src` with `vscode` shimmed (`core/src/vscode-shim.ts`); see its README |
 | `desktop/` | the desktop app (Electrobun) | one Bun process: the window, menu and native dialogs on the main thread (`src/bun`), the engine (`vscode/src` + `core/src` on the same shim) in a worker (`src/engine`), the page in the system webview (`src/view`); see its README |
@@ -20,7 +20,7 @@ Everything is TypeScript (strict, `noUncheckedIndexedAccess`, `exactOptionalProp
 - `jetbrains/`: `npm ci` in `core/`, `vscode/` (the `@types/vscode` the sidecar is checked against) and `sidecar/`; `./gradlew runIde | buildPlugin | verifyPlugin`. `buildPlugin` runs the sidecar's build.
 - `desktop/`: `npm ci` in `core/` and `vscode/`, then `hutch install` in `desktop/` (Bun and the Electrobun devkit); `hutch run start | dev | build | test | typecheck`. Scripts go through `hutch run` (`hutch build`/`hutch test` are hutch's own).
 
-The page's scripts (`core/page/*.ts`) are plain browser scripts with no imports, typechecked together (`tsconfig.page.json`) and transpiled one by one. Every host lists them in the same order: `PAGE_SCRIPTS` in `vscode/src/panel.ts`, `SCRIPTS` in `jetbrains/.../ui/PageHtml.kt`, the `<script>` tags of `desktop/src/view/index.html` (the release script checks they agree). A host that is not VS Code tells the page so with `window.__csHost` (the desktop sets `'desktop'`) for the few texts that differ.
+The page's scripts (`core/page/*.ts`) are plain browser scripts with no imports, typechecked together (`tsconfig.page.json`) and transpiled one by one. Every host lists them in the same order: `PAGE_SCRIPTS` in `vscode/src/panel.ts`, `SCRIPTS` in `jetbrains/.../ui/PageHtml.kt`, the `<script>` tags of `desktop/src/view/index.html` (the release script checks they agree). A host that is not VS Code tells the page so with `window.__csHost` (the desktop sets `'desktop'`) for the few texts that differ. The phone's page (the Telegram Mini App) runs `core/page/telegram.ts` first, which sets `'telegram'` and the `body.cs-phone` class; no host lists it, the page server (`core/src/remote/server.ts`) loads it before the others. What the phone may ask is `REMOTE_METHODS` (`core/src/requests.ts`): a new request is the computer's only until it is added there, and a button of one the phone may not ask is hidden under `body.cs-phone` (`app.css`).
 
 ## Rules
 
