@@ -24,11 +24,10 @@ let pushes = 0;
 async function pushState(): Promise<void> {
   if (!orch) return;
   const n = ++pushes;
-  const engine = orch.engine;
   const o = orch;
   let cards: Awaited<ReturnType<typeof view.summary>>[];
   try {
-    cards = engine ? await Promise.all((await o.list()).map((entry) => view.summary(engine, entry))) : [];
+    cards = await o.cards();
   } catch {
     return; // a task deleted while it was read; the next push lists the rest
   }
