@@ -16,7 +16,7 @@ The part of Claudestrator that every host shares: the engine and the dashboard p
 npm ci
 npm run typecheck && npm run lint
 npm test                 # the engine end to end against a fake Claude CLI and real git repos, and the page's screens
-npm run test:live        # two real tasks on haiku at low effort (a few cents)
+npm run test:live        # real tasks on haiku at low effort (a few cents)
 npm run test:live:forges # the real gh, glab, Bitbucket and Linear, when their LIVE_* variables are set
 npm run eval             # the agents' instructions against cases with a known answer
 ```

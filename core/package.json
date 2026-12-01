@@ -9,7 +9,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc -p tsconfig.page.json",
     "lint": "eslint .",
     "test": "npm run build && node --test dist/test/*.test.js",
-    "test:live": "npm run build && node dist/test/live/smoke.js && node dist/test/live/blocks.js && node dist/test/live/base.js && node dist/test/live/terminal.js && node dist/test/live/sync.js",
+    "test:live": "npm run build && node dist/test/live/smoke.js && node dist/test/live/blocks.js && node dist/test/live/parallel.js && node dist/test/live/base.js && node dist/test/live/terminal.js && node dist/test/live/sync.js",
     "test:live:forges": "npm run build && node dist/test/live/forges.js",
     "eval": "npm run build && node dist/test/live/eval.js"
   },
