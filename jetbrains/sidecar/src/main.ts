@@ -19,9 +19,15 @@ let context: shim.ExtensionContext | undefined;
 const toVscodeContext = (c: shim.ExtensionContext): ConstructorParameters<typeof Orchestrator>[0] => c as unknown as ConstructorParameters<typeof Orchestrator>[0];
 
 let pushes = 0;
+/** What the plugin was last told, as text: an unchanged task list and limits are not sent again. */
+let lastSignature = '';
 
-/** Sends the task list and the account's state; one read while a later push started is dropped for that one. */
-async function pushState(): Promise<void> {
+/**
+ * Sends the task list and the account's usage limits when either changed since the last send (`force` sends them
+ * anyway: the plugin shows ages like "5m ago" that drift). One read while a later push started is dropped for that one.
+ * The health checks are not sent: the plugin does not show them.
+ */
+async function pushState({ force = false }: { force?: boolean } = {}): Promise<void> {
   if (!orch) return;
   const n = ++pushes;
   const o = orch;
@@ -33,7 +39,10 @@ async function pushState(): Promise<void> {
   }
   const limits = await o.limits();
   if (n !== pushes) return;
-  send({ type: 'state', root: o.root, cards, limits, health: o.health });
+  const signature = JSON.stringify([o.root, cards, limits]);
+  if (!force && signature === lastSignature) return;
+  lastSignature = signature;
+  send({ type: 'state', root: o.root, cards, limits });
 }
 
 /** The panel, created on first use as `extension.ts` does: `show` reveals it, or opens it on the given route. */
@@ -117,7 +126,7 @@ async function start(msg: Extract<Incoming, { type: 'init' }>): Promise<void> {
   const launcher = orch.cliLauncher();
   if (launcher) void refreshLauncher(launcher).catch((e: Error) => console.error('[sidecar] the claudestrator launcher was not updated:', e.message));
   // The ages in the task list ("5m ago") drift; refresh them now and then.
-  setInterval(() => void pushState(), 60_000).unref();
+  setInterval(() => void pushState({ force: true }), 60_000).unref();
   await pushState();
   send({ type: 'ready' });
 }

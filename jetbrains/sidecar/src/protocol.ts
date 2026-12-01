@@ -20,7 +20,7 @@ export type Outgoing =
   | { type: 'fatal'; message: string }
   | { type: 'post'; msg: unknown }
   | { type: 'revealDashboard' }
-  | { type: 'state'; root: string | null; cards: unknown[]; limits: unknown; health: unknown }
+  | { type: 'state'; root: string | null; cards: unknown[]; limits: unknown }
   | { type: 'engine'; name: string; data: unknown }
   | { type: 'req'; id: number; method: string; params: unknown }
   | { type: 'res'; id: number; ok: boolean; data?: unknown; error?: string };
