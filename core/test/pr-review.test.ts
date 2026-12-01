@@ -112,7 +112,7 @@ test('PR review: a pull request link is reviewed in a worktree at its head, and 
 
     // The minor one unticked: it goes nowhere.
     const minor = ctx.review!.items.find((i) => i.severity === 'minor')!.id;
-    await h.engine.answer(taskId, 'post-review', 'post', { omit: [minor] });
+    await h.engine.answer(taskId, 'post-review', 'post', { omit: [minor], confirmed: true });
     s = await waitFor(async () => (h.engine.isRunning(taskId) ? null : await h.engine.svc.state(taskId)));
     assert.equal(s.outcome, 'posted', JSON.stringify(h.engine.lastError(taskId)));
     assert.deepEqual(s.reviewPosted, { url: 'https://github.com/acme/api/pull/12#pullrequestreview-1', inline: 1 });
@@ -171,7 +171,7 @@ test('PR review: a line GitHub refuses keeps its comment out of the review, and 
   try {
     const { taskId } = await h.engine.start({ text: PR });
     await runTask(h.engine, taskId);
-    await h.engine.answer(taskId, 'post-review', 'post');
+    await h.engine.answer(taskId, 'post-review', 'post', { confirmed: true });
     const s = await waitFor(async () => (h.engine.isRunning(taskId) ? null : await h.engine.svc.state(taskId)));
     assert.equal(s.outcome, 'posted', JSON.stringify(h.engine.lastError(taskId)));
     assert.equal((posted[0]!.comments as unknown[]).length, 2, 'first as one review, which GitHub refused');

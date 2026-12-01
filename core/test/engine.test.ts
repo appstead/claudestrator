@@ -542,7 +542,7 @@ test('engine: checks and git hooks get no credential of yours, and the pre-push 
     const gates = only(await h.engine.svc.events(taskId), 'gates_ran');
     assert.ok(gates.length > 0 && gates.every((e) => e.status === 'pass'), `the gate saw no token, and the variable policy.checkEnv keeps: ${JSON.stringify(gates)}`);
 
-    await h.engine.answer(taskId, 'confirm-push', 'push');
+    await h.engine.answer(taskId, 'confirm-push', 'push', { confirmed: true });
     s = await waitFor(async () => (h.engine.isRunning(taskId) ? null : await h.engine.svc.state(taskId)));
     assert.equal(s.outcome, 'published', JSON.stringify(h.engine.lastError(taskId)));
     assert.deepEqual(s.prs, { api: 'https://github.com/acme/api/pull/7' });
@@ -564,7 +564,7 @@ test('engine: a repo on Bitbucket without a saved token stops the publish before
   try {
     const { taskId } = await h.engine.start({ text: 'Add the feature', auto: true });
     await runTask(h.engine, taskId);
-    await h.engine.answer(taskId, 'confirm-push', 'push');
+    await h.engine.answer(taskId, 'confirm-push', 'push', { confirmed: true });
     await waitFor(async () => !h.engine.isRunning(taskId));
     const err = h.engine.lastError(taskId);
     assert.equal(err && err.code, 'pr_failed');
@@ -582,7 +582,7 @@ test('engine: a failing pre-push hook stops the push and says why', async () => 
   try {
     const { taskId } = await h.engine.start({ text: 'Add the feature', auto: true });
     await runTask(h.engine, taskId);
-    await h.engine.answer(taskId, 'confirm-push', 'push');
+    await h.engine.answer(taskId, 'confirm-push', 'push', { confirmed: true });
     await waitFor(async () => !h.engine.isRunning(taskId));
     const err = h.engine.lastError(taskId);
     assert.equal(err && err.code, 'push_failed');
@@ -635,7 +635,7 @@ test('engine: when a PR description cannot list the other PRs, the PRs stay open
   try {
     const { taskId } = await h.engine.start({ text: 'Add the feature', auto: true });
     await runTask(h.engine, taskId);
-    await h.engine.answer(taskId, 'confirm-push', 'push');
+    await h.engine.answer(taskId, 'confirm-push', 'push', { confirmed: true });
     const s = await waitFor(async () => (h.engine.isRunning(taskId) ? null : await h.engine.svc.state(taskId)));
     assert.equal(s.outcome, 'published', JSON.stringify(h.engine.lastError(taskId)));
     assert.deepEqual(Object.keys(s.prs).sort(), ['api', 'web']);
@@ -976,7 +976,7 @@ test('engine: Git LFS files are uploaded with your credentials before the push, 
   try {
     const { taskId } = await h.engine.start({ text: 'Add the feature', auto: true });
     await runTask(h.engine, taskId);
-    await h.engine.answer(taskId, 'confirm-push', 'push');
+    await h.engine.answer(taskId, 'confirm-push', 'push', { confirmed: true });
     const s = await waitFor(async () => (h.engine.isRunning(taskId) ? null : await h.engine.svc.state(taskId)), 60000);
     assert.equal(s.outcome, 'published', JSON.stringify(h.engine.lastError(taskId)));
     assert.equal(fs.readFileSync(path.join(h.state, 'pre-push.log'), 'utf8').trim(), 'skip=1');
@@ -1157,7 +1157,7 @@ test('engine: Stop during a push ends it, and no PR is opened after it; every PR
   try {
     const { taskId } = await h.engine.start({ text: 'Add the feature', auto: true });
     await runTask(h.engine, taskId);
-    await h.engine.answer(taskId, 'confirm-push', 'push');
+    await h.engine.answer(taskId, 'confirm-push', 'push', { confirmed: true });
     await waitFor(() => fs.existsSync(path.join(h.state, 'receiving')), 60000);
     const started = Date.now();
     await h.engine.stop(taskId);
@@ -1232,7 +1232,7 @@ test('engine: Git LFS files are not uploaded where a .lfsconfig the agents chang
     await runTask(h.engine, taskId);
     const ctx = await h.engine.checkpointContext(await h.engine.svc.state(taskId), (await h.engine.svc.state(taskId)).checkpoint);
     assert.deepEqual(ctx.hooks, [{ repo: 'api', file: '.lfsconfig' }], 'the push question names it');
-    await h.engine.answer(taskId, 'confirm-push', 'push');
+    await h.engine.answer(taskId, 'confirm-push', 'push', { confirmed: true });
     await waitFor(() => !h.engine.isRunning(taskId), 60000);
     assert.match(h.engine.lastError(taskId)!.message, /the agents changed \.lfsconfig, which says where Git LFS uploads the files/);
     assert.equal(fs.existsSync(path.join(h.state, 'lfs.log')), false, 'nothing uploaded');

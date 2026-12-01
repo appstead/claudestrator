@@ -7,7 +7,7 @@ import * as os from 'os';
 import * as path from 'path';
 
 import { Engine, type EngineOptions } from '../src/engine';
-import { CLI_FLAGS, harness, only, workspace } from './helpers/e2e';
+import { CLI_FLAGS, harness, only, runTask, waitFor, workspace } from './helpers/e2e';
 import type { PermissionRequest } from '../src/wire';
 
 const TASK = { input: 'x', auto: false, pipeline: { mode: 'auto' as const, stages: [], reviewLoop: null }, config: { limits: { reviewRounds: 1, gateAttempts: 1 }, repos: {}, context: [], git: { mode: 'branch' as const } } };
@@ -76,8 +76,8 @@ test("engine: a run whose lease cannot be let go still ends here, and the task r
   const logs: string[] = [];
   h.engine.on('log', (l: { message: string }) => logs.push(l.message));
   const take = h.engine.svc.takeLease.bind(h.engine.svc);
-  h.engine.svc.takeLease = async (id) => {
-    const lease = await take(id);
+  h.engine.svc.takeLease = async (id, onLost) => {
+    const lease = await take(id, onLost);
     return lease.ok ? { ok: true, release: async () => (await lease.release(), Promise.reject(new Error('EACCES'))) } : lease;
   };
   try {
@@ -107,4 +107,47 @@ test("engine: a question of one member of a group is on that member's line, whic
   assert.equal(seen, 'developer @ api asks to use Bash · other is working');
   assert.equal(engine.live('T-1')!.text, 'developer @ api is working · other is working');
   assert.equal(engine.permissions.size, 0, 'answered: no timer left to deny it');
+});
+
+test('engine: an answer given while the run is still letting go of its lease is not lost, the task goes on once the run ended', async () => {
+  const ws = workspace(['api'], 'repos:\n  api: {}\n');
+  const h = await harness(ws, { FAKE_REPOS: 'api' });
+  const take = h.engine.svc.takeLease.bind(h.engine.svc);
+  // The end of the run takes its time: the window in which a launch finds the task "running".
+  h.engine.svc.takeLease = async (id, onLost) => {
+    const lease = await take(id, onLost);
+    return lease.ok ? { ok: true, release: async () => (await new Promise((r) => setTimeout(r, 300)), lease.release()) } : lease;
+  };
+  try {
+    const { taskId } = await h.engine.start({ text: 'Add the feature' });
+    h.engine.runHere(taskId);
+    await waitFor(async () => ((await h.engine.svc.state(taskId)).checkpoint ? true : null));
+    assert.ok(h.engine.isRunning(taskId), 'the run has seen the question and is letting go');
+    await h.engine.answer(taskId, 'approve-plan', 'approve');
+    const s = await waitFor(async () => {
+      const st = await h.engine.svc.state(taskId);
+      return !h.engine.isRunning(taskId) && st.checkpoint && st.checkpoint.id === 'confirm-push' ? st : null;
+    }, 60000);
+    assert.equal(s.checkpoint!.id, 'confirm-push', JSON.stringify(h.engine.lastError(taskId)));
+  } finally {
+    h.hooks.dispose();
+  }
+});
+
+test('engine: an answer that sends something out is refused unless the user confirmed it', async () => {
+  const ws = workspace(['api'], 'pipeline: [planner, developer]\nrepos:\n  api: {}\n');
+  const h = await harness(ws, { FAKE_REPOS: 'api' });
+  try {
+    const { taskId } = await h.engine.start({ text: 'Add the feature', auto: true });
+    const s = await runTask(h.engine, taskId);
+    assert.equal(s.checkpoint && s.checkpoint.id, 'confirm-push', JSON.stringify(h.engine.lastError(taskId)));
+    await assert.rejects(() => h.engine.answer(taskId, 'confirm-push', 'push'), (e: { code?: string }) => e.code === 'push_not_confirmed');
+    await assert.rejects(() => h.engine.answer(taskId, 'confirm-push', 'push-comment', { confirmed: false }), (e: { code?: string }) => e.code === 'push_not_confirmed');
+    assert.equal((await h.engine.svc.state(taskId)).checkpoint!.id, 'confirm-push', 'the question is still open');
+    // Keeping it local sends nothing out: no confirmation needed.
+    await h.engine.answer(taskId, 'confirm-push', 'local');
+    assert.equal((await waitFor(async () => (h.engine.isRunning(taskId) ? null : await h.engine.svc.state(taskId)))).outcome, 'local');
+  } finally {
+    h.hooks.dispose();
+  }
 });

@@ -74,7 +74,7 @@ test('engine: a GitHub issue (#12) becomes a ticket, a branch and a commit that 
     const d = await view.detail(h.engine, taskId);
     assert.deepEqual(d.source, { kind: 'github', label: 'acme/api#12', url: 'https://github.com/acme/api/issues/12' });
 
-    await h.engine.answer(taskId, 'confirm-push', 'push');
+    await h.engine.answer(taskId, 'confirm-push', 'push', { confirmed: true });
     s = await waitFor(async () => (h.engine.isRunning(taskId) ? null : await h.engine.svc.state(taskId)));
     assert.equal(s.outcome, 'published', JSON.stringify(h.engine.lastError(taskId)));
     assert.deepEqual(s.prs, { api: 'https://github.com/acme/api/pull/5' });
@@ -109,7 +109,7 @@ test('engine: a GitLab issue link becomes a task whose draft MR closes it, opene
     const { taskId } = await h.engine.start({ text: 'https://gitlab.com/acme/api/-/issues/3', auto: true });
     assert.equal(taskId, 'api-3');
     await runTask(h.engine, taskId);
-    await h.engine.answer(taskId, 'confirm-push', 'push');
+    await h.engine.answer(taskId, 'confirm-push', 'push', { confirmed: true });
     const s = await waitFor(async () => (h.engine.isRunning(taskId) ? null : await h.engine.svc.state(taskId)));
     assert.equal(s.outcome, 'published', JSON.stringify(h.engine.lastError(taskId)));
     assert.deepEqual(s.prs, { api: 'https://gitlab.com/acme/api/-/merge_requests/8' });
