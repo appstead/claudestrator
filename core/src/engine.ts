@@ -925,12 +925,6 @@ class Engine extends EventEmitter {
         }
       }
     } finally {
-      // What this process knows of the run goes first: a lease or a service that fails to let go must not leave the
-      // task "already running" here until a reload.
-      this.running.delete(taskId);
-      this.runEnds.delete(taskId);
-      this.prepared.delete(taskId);
-      this.tracker.set(taskId, null);
       try {
         await lease.release();
         // Its services stay while it waits for you (a retry of its checks needs them), and go once it ended or stopped.
@@ -939,6 +933,13 @@ class Engine extends EventEmitter {
       } catch (e) {
         this.log('warn', `the end of the run could not let go of everything: ${(e as Error).message}`, taskId);
       } finally {
+        // Once nothing is awaited any more: a lease or a service that fails to let go does not leave the task "already
+        // running" here, and a run that failed is not told as ended before its failure is known (`runHere` records it
+        // as the run's promise settles, right after this).
+        this.running.delete(taskId);
+        this.runEnds.delete(taskId);
+        this.prepared.delete(taskId);
+        this.tracker.set(taskId, null);
         ended();
         this.emit('changed', taskId);
       }
