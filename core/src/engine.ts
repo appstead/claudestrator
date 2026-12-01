@@ -41,13 +41,14 @@ import type { StageSource } from './pipeline';
 import type { RepoGates } from './gates';
 import type { StartPoint } from './git';
 import type { BlockedRepo, CheckpointContext, CommentResult, ComposerArgs, Preview, TranscriptItem } from './wire';
-import type { AgentStoppedPayload, Checkpoint, Config, EventBody, EventOf, GatesStatus, Pipeline, PlanMeta, PlanRepo, ProtectedChange, ProtectedMode, Source, Spec, Stage, Step, StepRef, TaskGroup, TaskInstruction, TaskState, WorkReport } from './types';
+import type { Checkpoint, Config, EventBody, EventOf, GatesStatus, Pipeline, PlanMeta, PlanRepo, ProtectedChange, ProtectedMode, Source, Spec, Stage, Step, StepRef, TaskGroup, TaskInstruction, TaskState, WorkReport } from './types';
 import type { Holds } from './explain';
 import { SeenTasks, memorySeen } from './seen';
 import { Permissions, type DecideArgs, type PendingPermission } from './engine-permissions';
 import { AgentSandbox, type AgentSettingsArgs } from './engine-sandbox';
 import { Composer, type ScenarioChoice, type ScenarioDefaults } from './engine-composer';
 import { Repos } from './engine-repos';
+import { Turns, type ProgressArgs, type RecordStoppedArgs } from './engine-turns';
 import { RepoChecks,type PrepareServicesArgs, type ServiceEnv } from './engine-services';
 import { stepLabel, transcriptKey, usedUpWindow, type EngineLimits, type PermissionAnswer, type TurnWatch } from './engine-shared';
 
@@ -158,14 +159,6 @@ function ticketGroup(key: string, spec: Spec): TaskGroup {
   return { id: key.toLowerCase(), type: type === 'epic' ? 'epic' : type === 'story' ? 'story' : 'group', label: label || key, jira: key };
 }
 
-/** What a session reports about itself when it ends. */
-interface SessionUsage {
-  model?: string | undefined;
-  effort?: string | null | undefined;
-  ctxPct?: number | undefined;
-  tokens?: number | undefined;
-}
-
 
 
 /** A run of an agent's step, as `runStep` works through it: what each of its phases reads and writes. */
@@ -237,6 +230,7 @@ class Engine extends EventEmitter {
   readonly #checks = new RepoChecks(this);
   readonly #repos = new Repos(this);
   readonly #composer = new Composer(this);
+  readonly #turns = new Turns(this);
   /** What the agents of the running tasks are doing now. */
   readonly tracker: LiveTracker;
   readonly #account: () => string;
@@ -489,16 +483,8 @@ class Engine extends EventEmitter {
     return this.errors.get(taskId) || null;
   }
 
-  /**
-   * The guard's server, started with the first agent rather than with VS Code: a window that runs none opens no port,
-   * and one that could not start (a port refused once) is tried again here instead of failing every task until a reload.
-   */
-  async guardListening(): Promise<void> {
-    try {
-      await this.hooks.listen();
-    } catch (e) {
-      throw new EngineError('guard_unavailable', `the guard server could not start, so no agent may run: ${(e as Error).message}`);
-    }
+  guardListening(): Promise<void> {
+    return this.#turns.guardListening();
   }
 
   /** The account agents start under now: its config folder, '' for Claude Code's default. */
@@ -781,82 +767,19 @@ class Engine extends EventEmitter {
 
   /** Streams an agent session's output to the UI and its transcript. */
   emitter(taskId: string, key: string): (item: TranscriptItem) => void {
-    return (item) => {
-      const t = Date.now();
-      this.tracker.output(taskId, key, item, t);
-      const stamped = { ...item, t };
-      if (item.type !== 'usage' && item.type !== 'text_delta' && item.type !== 'thinking') this.svc.appendTranscript(taskId, key, stamped);
-      this.emit('output', { taskId, key, item: stamped });
-    };
+    return this.#turns.emitter(taskId, key);
   }
 
-  /**
-   * A session's hooks that record its running totals as it goes: its id once it starts (where `claude --resume` finds
-   * it) and its cost after each turn. A session that never ends (VS Code closed, the host crashed) still counts against
-   * the budget, and can still be resumed.
-   */
-  progress(taskId: string, { agent, transcript, cwd, onOutput }: { agent: string; transcript: string; cwd: string; onOutput(item: TranscriptItem): void }): Pick<SessionRequest, 'onOutput' | 'onSession'> {
-    let sessionId: string | undefined;
-    let configDir: string | undefined;
-    const record = (payload: AgentStoppedPayload): void =>
-      void this.svc
-        .record(taskId, { type: 'agent_progress', agent, payload: { ...payload, cwd, transcript, ...(configDir && { configDir }) } })
-        .catch((e: Error) => this.log('warn', `${agent}: its progress could not be recorded (${e.message})`, taskId));
-    return {
-      onSession: (id, _model, dir) => {
-        sessionId = id;
-        configDir = dir;
-        record({ sessionId: id, costUsd: 0, turns: 0 });
-      },
-      onOutput: (item) => {
-        onOutput(item);
-        if (item.type === 'turn_end' && sessionId) record({ sessionId, costUsd: Number(item.costUsd) || 0, turns: Number(item.turns) || 0 });
-      },
-    };
+  progress(taskId: string, args: ProgressArgs): Pick<SessionRequest, 'onOutput' | 'onSession'> {
+    return this.#turns.progress(taskId, args);
   }
 
-  /**
-   * The agent's next turn. An agent that shows no sign of work for `stallMs` (a question waiting for you does not
-   * count) is interrupted, and the turn fails with that reason: a hung MCP server or network never keeps a task
-   * "working" forever.
-   */
-  async turnOf(taskId: string, session: Pick<ClaudeSession, 'turn' | 'interrupt'>, by: TurnWatch): Promise<TurnResult> {
-    this.tracker.touch(taskId, by.key);
-    this.tracker.turnStarted(taskId);
-    try {
-      return await this.watchTurn(taskId, session, by);
-    } finally {
-      this.tracker.turnEnded(taskId);
-    }
+  turnOf(taskId: string, session: Pick<ClaudeSession, 'turn' | 'interrupt'>, by: TurnWatch): Promise<TurnResult> {
+    return this.#turns.turnOf(taskId, session, by);
   }
 
-  /**
-   * Only the session's own signs of work count (`by`): another member of its parallel group, or another task, working
-   * meanwhile does not keep a hung one going. A question of its own step waiting for you counts as work.
-   */
-  async watchTurn(taskId: string, session: Pick<ClaudeSession, 'turn' | 'interrupt'>, by: TurnWatch): Promise<TurnResult> {
-    let timer: NodeJS.Timeout | undefined;
-    const every = Math.max(50, Math.min(30000, Math.floor(this.stallMs / 4)));
-    const stalled = new Promise<true>((resolve) => {
-      const check = (): void => {
-        if (this.pendingPermissions(taskId).some((p) => sameStep(p, by.step))) this.tracker.touch(taskId, by.key);
-        if (Date.now() - (this.tracker.lastActivity(taskId, by.key) ?? 0) >= this.stallMs) return resolve(true);
-        timer = setTimeout(check, every);
-      };
-      timer = setTimeout(check, every);
-    });
-    const turn = session.turn();
-    try {
-      const first = await Promise.race([turn, stalled]);
-      if (first !== true) return first;
-    } finally {
-      clearTimeout(timer);
-    }
-    const minutes = Math.max(1, Math.round(this.stallMs / 60000));
-    this.log('warn', `The agent showed no sign of work for ${minutes} min; stopping it`, taskId);
-    await session.interrupt();
-    const t = await turn;
-    return { ...t, ok: false, error: `the agent showed no sign of work for ${minutes} min and was stopped (a hung tool, MCP server or network?)` };
+  watchTurn(taskId: string, session: Pick<ClaudeSession, 'turn' | 'interrupt'>, by: TurnWatch): Promise<TurnResult> {
+    return this.#turns.watchTurn(taskId, session, by);
   }
 
   /**
@@ -988,51 +911,12 @@ class Engine extends EventEmitter {
     }
   }
 
-  /**
-   * A short session of the engine's own (reading a ticket, posting a comment): in the workspace, writing nowhere, every
-   * tool call put to `decide`. `end` lets its guard go, records how it ended (its cost, where to resume it) and waits
-   * for its transcript.
-   */
-  async helperSession({ taskId, agent, prompt, label, transcript, decide, onOutput }: HelperSession): Promise<{ session: ClaudeSession; end(t: TurnResult): Promise<void> }> {
-    await this.guardListening();
-    const hook = this.hooks.register(decide);
-    let session: ClaudeSession;
-    try {
-      const config = await this.config();
-      session = await this.runner.start({ agent, prompt, cwd: this.workspace, settings: this.agentSettings({ writeRoots: [], cwd: this.workspace, config }), additionalDirectories: [], env: this.agentEnv(hook.env, config), name: `claudestrator ${taskId} · ${label}`, ...this.progress(taskId, { agent: agent.name, transcript, cwd: this.workspace, onOutput }) });
-    } catch (e) {
-      this.hooks.unregister(hook.token);
-      throw e;
-    }
-    return {
-      session,
-      end: async (t) => {
-        this.hooks.unregister(hook.token);
-        await this.recordStopped({ taskId, agent: agent.name, session, t, cwd: this.workspace, transcript });
-      },
-    };
+  helperSession(req: HelperSession): Promise<{ session: ClaudeSession; end(t: TurnResult): Promise<void> }> {
+    return this.#turns.helperSession(req);
   }
 
-  /** Records how an agent's session ended (its cost, turns, where to resume it, what it ran with), once its transcript is written. */
-  async recordStopped({ taskId, agent, session, t, cwd, transcript }: { taskId: string; agent: string; session: ClaudeSession; t: TurnResult; cwd: string; transcript: string }): Promise<void> {
-    const u: SessionUsage = session.usage ? session.usage() : {};
-    await this.svc.record(taskId, {
-      type: 'agent_stopped',
-      agent,
-      payload: {
-        costUsd: t.costUsd || session.costUsd || 0,
-        turns: t.turns || session.turns || 0,
-        sessionId: t.sessionId || session.sessionId,
-        cwd,
-        ...(session.configDir && { configDir: session.configDir }),
-        transcript,
-        ...(u.model && { model: u.model }),
-        ...(u.effort && { effort: u.effort }),
-        ...(u.ctxPct !== undefined && { ctxPct: u.ctxPct }),
-        ...(u.tokens && { tokens: u.tokens }),
-      },
-    });
-    await this.svc.flushTranscripts();
+  recordStopped(args: RecordStoppedArgs): Promise<void> {
+    return this.#turns.recordStopped(args);
   }
 
   agentSettings(args: AgentSettingsArgs): Record<string, unknown> {
@@ -1678,13 +1562,11 @@ class Engine extends EventEmitter {
   }
 
   addSession(taskId: string, session: ClaudeSession): void {
-    this.sessions.set(taskId, [...(this.sessions.get(taskId) ?? []), session]);
+    this.#turns.addSession(taskId, session);
   }
 
   dropSession(taskId: string, session: ClaudeSession): void {
-    const left = (this.sessions.get(taskId) ?? []).filter((x) => x !== session);
-    if (left.length) this.sessions.set(taskId, left);
-    else this.sessions.delete(taskId);
+    this.#turns.dropSession(taskId, session);
   }
 
   // ---------- finishing ----------
@@ -1846,12 +1728,7 @@ class Engine extends EventEmitter {
   }
 
   sendMessage(taskId: string, text: string): void {
-    const sessions = this.sessions.get(taskId) ?? [];
-    if (!sessions.length) throw new EngineError('no_agent', 'No agent is running for this task right now');
-    if (sessions.length > 1) throw new EngineError('agents_parallel', 'Several agents of this task work at once; a message would reach only one of them. Send it when the group is through, or stop the task and say it in its retry');
-    const session = sessions[0]!;
-    if (!this.tracker.inTurn(taskId)) throw new EngineError('agent_busy', 'The agent is not working right now (its checks run, or its report is read); send it once it works again');
-    session.send(text);
+    this.#turns.sendMessage(taskId, text);
   }
 
   /** Stops the running agent (if any) and the task; resuming later re-runs the same step. */
