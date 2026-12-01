@@ -16,7 +16,7 @@ The root `package.json` is release tooling only (semantic-release rules, husky).
 Everything is TypeScript (strict, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`). Compiler options live in the root `tsconfig.base.json`; each package's `tsconfig.json` extends it.
 
 - `core/`: `npm ci`, then `npm run build | typecheck | lint | test`, `test:live`, `test:live:forges`, `eval`. Build output in `dist/` (`dist/page` is the page).
-- `vscode/`: needs `npm ci` in `core/` first. Its `tsc` has `rootDir: ".."` and compiles `core/src` with it: `dist/vscode/extension.js` (`main`), `dist/core/src/*`, and the page in `dist/page`. `npm test` runs the host's tests (`dist/vscode/test`).
+- `vscode/`: needs `npm ci` in `core/` first. Its `tsc` has `rootDir: ".."` and compiles `core/src` with it: `dist/vscode/extension.js` (`main`), `dist/core/src/*`, and the page in `dist/page`. `npm test` runs the host's tests (`dist/vscode/test`); `test:live` runs a task in the background engine on real Claude Code, then `test:live:ssh` (another machine over a real sshd it starts itself).
 - `jetbrains/`: `npm ci` in `core/`, `vscode/` (the `@types/vscode` the sidecar is checked against) and `sidecar/`; `./gradlew runIde | buildPlugin | verifyPlugin`. `buildPlugin` runs the sidecar's build.
 - `desktop/`: `npm ci` in `core/` and `vscode/`, then `hutch install` in `desktop/` (Bun and the Electrobun devkit); `hutch run start | dev | build | test | typecheck`. Scripts go through `hutch run` (`hutch build`/`hutch test` are hutch's own).
 
