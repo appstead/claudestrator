@@ -1112,8 +1112,10 @@ class Engine extends EventEmitter {
     const budget = (await this.config()).limits.budgetUsd;
     const spent = budget !== undefined ? await this.spentUsd(s.taskId) : 0;
     if (budget !== undefined && spent >= budget) return this.stopOnBudget(s.taskId, { budget, spent });
+    // What is left of the budget is shared: each member spending all of it would spend it as many times over.
+    const share = budget !== undefined ? (budget - spent) / runs.length : undefined;
     this.log('info', `${runs.map((r) => stepLabel(r.step)).join(', ')} work at once`, s.taskId);
-    const ended = await Promise.allSettled(runs.map((r) => this.runStep(s, r, { member: true }).finally(() => this.setMemberLive(s.taskId, stepLabel(r.step), null))));
+    const ended = await Promise.allSettled(runs.map((r) => this.runStep(s, r, { member: true, ...(share !== undefined && { budgetUsd: share }) }).finally(() => this.setMemberLive(s.taskId, stepLabel(r.step), null))));
     const failed = ended.find((r): r is PromiseRejectedResult => r.status === 'rejected');
     if (failed) throw failed.reason;
   }
@@ -1625,8 +1627,11 @@ class Engine extends EventEmitter {
     await this.dispatch(taskId, { type: 'stopped', reason: `budget of $${budget} spent` });
   }
 
-  /** `member`: one of a parallel group, which shows its state next to the others' and is watched on its own. */
-  async runStep(s: TaskState, next: NextAction, { member = false }: { member?: boolean } = {}): Promise<void> {
+  /**
+   * `member`: one of a parallel group, which shows its state next to the others' and is watched on its own;
+   * `budgetUsd`: its share of what is left of the budget (the group's members share it).
+   */
+  async runStep(s: TaskState, next: NextAction, { member = false, budgetUsd }: { member?: boolean; budgetUsd?: number | undefined } = {}): Promise<void> {
     const taskId = s.taskId;
     const step = (next as RunAction | Extract<NextAction, { kind: 'running' }>).step;
     const config = await this.config();
@@ -1810,7 +1815,7 @@ class Engine extends EventEmitter {
         this.limitsBy.set(account, limits);
         this.emit('limits', limits);
       })(this.account()),
-      ...(budget !== undefined && { maxBudgetUsd: Math.max(0.01, budget - spent) }),
+      ...(budget !== undefined && { maxBudgetUsd: Math.max(0.01, budgetUsd ?? budget - spent) }),
       });
     } catch (e) {
       // It did not start (a CLI too old to be guarded, its MCP config not written): a failed step to retry, not a task
