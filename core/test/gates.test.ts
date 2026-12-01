@@ -47,7 +47,7 @@ test('gates: stdout and stderr both kept, non-ASCII intact, and a stopped run sk
   assert.deepEqual(out.output.trim().split('\n').sort(), ['два', 'один', 'три']);
 
   setChildEnv({ ...process.env });
-  const repo: RepoConfig = { name: 'api', path: dir, baseBranch: 'main', gates: [{ name: 'slow', cmd: 'sleep 30' }, { name: 'lint', cmd: 'true' }] };
+  const repo: RepoConfig = { name: 'api', path: dir, baseBranch: 'main', gates: [{ name: 'slow', cmd: 'sleep 30' }, { name: 'lint', cmd: 'true' }], services: [] };
   const abort = new AbortController();
   const started = Date.now();
   // Stopped once the slow gate runs, however long the git calls before it take on a busy machine.
@@ -64,7 +64,7 @@ test('gates: Stop during the gates ends them and leaves the step to resume', { s
   try {
     const { taskId } = await h.engine.start({ text: 'Do a thing', auto: true });
     h.engine.launch(taskId);
-    await waitFor(async () => h.engine.live(taskId) && h.engine.live(taskId)!.phase === 'gates' && h.engine.gateRuns.has(taskId));
+    await waitFor(async () => h.engine.live(taskId) && h.engine.live(taskId)!.phase === 'gates' && h.engine.stoppableRunning(taskId));
     const started = Date.now();
     await h.engine.stop(taskId);
     await waitFor(async () => !h.engine.isRunning(taskId), 10000);
@@ -208,7 +208,8 @@ test('gates: Docker the sandbox refuses goes to you with how to give the test it
   fs.writeFileSync(path.join(dir, 'x.txt'), 'x\n');
   const repo = { name: 'api', path: 'api', baseBranch: 'main', gates: [{ name: 'it', cmd: "echo 'Error: Could not find a working container runtime strategy' >&2; exit 1" }] } as unknown as RepoConfig;
   const [it] = (await runGates({ repo, dir, logDir: path.join(ws, 'logs'), force: true, launch: plainLauncher })).results;
-  assert.match(it!.unfixable ?? '', /no Docker/);
+  assert.match(it!.unfixable ?? '', /no Docker: name the services it needs on the repo \(repos\.<name>\.services/, 'services are the way out');
+  assert.match(sandboxNote('Error: Could not find a working container runtime strategy'), /services named on the repo in config\.yaml/);
   assert.doesNotMatch(it!.tail ?? '', /policy\.writable/);
   // Outside the sandbox the same words are the code's (Docker not running).
   const [plain] = (await runGates({ repo, dir, logDir: path.join(ws, 'logs'), force: true })).results;

@@ -24,6 +24,32 @@ Claudestrator without an editor around it: the engine and the dashboard of the [
 - **The page** is `core/page`, served from the app's bundle (`views://dashboard/`). `src/view/index.ts` gives it `acquireVsCodeApi()` and the four themes. `src/view/theme.css` holds the palette of the design file (Penpot, "Claudestrator — Design System & Redesign": `Theme/*`) under the names of VS Code's theme variables, which the page's `--cs-*` tokens are made from. Light, dark and high contrast follow the system.
 - **Speed.** The window opens without waiting for the engine. The main thread loads only the parts of Electrobun's SDK it uses (about 210 KB of script). The engine's ~700 KB bundle is parsed by the worker in parallel. What the engine posts to the page in one turn of its loop crosses as one message: one encryption and one socket frame, however much an agent streamed. Health checks run when something first needs them.
 
+## Closing the window, quitting
+
+Tasks keep running while the window is closed: on macOS the app stays in the Dock, as before; on Linux and Windows, while tasks run, it stays in the tray (*Show Claudestrator*, *Quit Claudestrator*), and quits with the window when none runs. Quitting while tasks run asks first: *Stop Them and Quit* (each resumes from the same step next time), *Keep Them Running* (the window closes, the app stays), or *Cancel*. The app is its own background: it starts no separate engine.
+
+## The command line
+
+*File → Install the Command-Line Tool* puts `claudestrator` in `~/.local/bin`: the extension's command line, run with the app's Bun. While the app runs, its engine listens on a socket as a background engine does (`~/.claudestrator/engines/<directory>-desktop-<version>/`, a token readable by you only), for the Claudestrator directory chosen now; the command line reaches it from any folder, in that directory unless a `.claudestrator/config.yaml` above the folder names another. It never starts the app (with the app closed it says to open it) and `daemon stop` does not quit it. Its commands are the extension's ([vscode/README.md, The command line](../vscode/README.md#the-command-line)). The same socket is what another machine's app reaches over ssh (Other machines, below).
+
+## Other machines
+
+Tasks that run on your other machines show on Tasks too, under *Other machines*: each machine's state, its tasks, the question one waits at (with what it asks), and its answers, Stop and Resume. List them in `~/.claudestrator/machines.yaml`; the app reads it again as it changes.
+
+~~~yaml
+machines:
+  - name: build box               # how Tasks names it
+    ssh: build                    # a host of ~/.ssh/config, or user@host
+    workspace: ~/work/app         # the workspace folder there
+    cli: ~/.local/bin/claudestrator   # its claudestrator (this is the default)
+~~~
+
+- **There:** VS Code, a JetBrains IDE or this app with Claudestrator, and *Install the Command-Line Tool* run once (with the app, it must be open there). The app runs `claudestrator daemon ensure --print` over ssh, which starts that folder's background engine if none runs, and forwards its socket to one here (`ssh -L`, OpenSSH 6.7 or newer). Its token comes back over ssh and stays in memory.
+- **ssh:** with a key, no password (`BatchMode=yes`: there is no terminal to type one in).
+- **Down:** a machine that does not answer says why, and is tried again later and later (up to 5 minutes); the others go on. Its tasks go on there.
+- **Sending out:** an answer that pushes, opens PRs or posts to Jira asks you first, with what goes out.
+- A task's full screen (its steps and output) is that machine's own dashboard.
+
 ## Claudestrator directory and work directories
 
 - **The Claudestrator directory** is where Claudestrator keeps its own files: `.claudestrator/config.yaml` (agents, scenarios, repos, checks) and `.orch/` (tasks with their plans, reports and transcripts, and the worktrees of tasks that use them). It is `~/Claudestrator` until you choose another one (File → Choose Claudestrator Directory…, or Settings → Claudestrator directory). For the engine, this is the workspace folder that VS Code opens.

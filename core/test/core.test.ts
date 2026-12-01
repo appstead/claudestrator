@@ -2087,7 +2087,7 @@ test('view: a task without its ticket yet is titled by what was typed, without t
   const { pipeline, config: cfg } = defaultPipeline();
   const svc = new TaskService({ workspace: ws });
   const { taskId } = await svc.start({ input: 'Add the feature everywhere --auto --scenario deliver', source: { kind: 'text', text: 'Add the feature everywhere' }, auto: true, pipeline, config: cfg });
-  const engine = { isRunning: () => false, lastError: () => null, pendingPermissions: () => [], live: () => null, liveCost: new Map(), svc } as unknown as ViewEngine;
+  const engine = { isRunning: () => false, lastError: () => null, pendingPermissions: () => [], live: () => null, tracker: { cost: () => 0, usage: () => null, inTurn: () => false }, svc } as unknown as ViewEngine;
   assert.equal((await summary(engine, { taskId, state: await svc.state(taskId) })).title, 'Add the feature everywhere');
 });
 

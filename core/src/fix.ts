@@ -112,9 +112,12 @@ function fixPrompt({ taskId, title, branch, repos, taskDir, problem }: PromptArg
 /** A model as `claude --model` takes it: an alias (`opus`, `opus[1m]`) or a full id; never something read as an option. */
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:[\]-]{0,99}$/;
 
-/** `claude`'s arguments: the prompt first (`--add-dir` takes every word after it), then the model and effort chosen. */
-function fixArgs({ prompt, model, effort, addDirs }: { prompt: string; model?: string | undefined; effort?: Effort | undefined; addDirs: string[] }): string[] {
-  return [prompt, ...(model && model !== 'inherit' ? ['--model', model] : []), ...(effort ? ['--effort', effort] : []), ...(addDirs.length ? ['--add-dir', ...addDirs] : [])];
+/**
+ * `claude`'s arguments: the prompt first (`--add-dir` takes every word after it), then the model and effort chosen, and
+ * the session's settings (`--settings`, JSON: the hooks that report its state).
+ */
+function fixArgs({ prompt, model, effort, addDirs, settings }: { prompt: string; model?: string | undefined; effort?: Effort | undefined; addDirs: string[]; settings: string }): string[] {
+  return [prompt, ...(model && model !== 'inherit' ? ['--model', model] : []), ...(effort ? ['--effort', effort] : []), '--settings', settings, ...(addDirs.length ? ['--add-dir', ...addDirs] : [])];
 }
 
 export type { FixProblem };

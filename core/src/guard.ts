@@ -746,6 +746,7 @@ async function checkCommand({ cmd, args, herestring }: Call, dir: Dir, ctx: Guar
   if (cmd === 'rm') return checkRm(args, dir, ctx);
   // `npm@10`, `yarn@4` (through corepack or npx) are npm and yarn.
   const tool = cmd.replace(/(?<=.)@.*$/, '');
+  if (ctx.agent && drivesClaudestrator(tool, args)) return deny('agents do not drive Claudestrator (claudestrator): starting, answering and stopping tasks is for the person it works for');
   const run = runs(tool, args);
   if (run) {
     const verdict = await checkSimple({ words: run, redirects: [], herestring }, dir, ctx);
@@ -757,6 +758,16 @@ async function checkCommand({ cmd, args, herestring }: Call, dir: Dir, ctx: Guar
   if (ctx.agent && cmd === 'security') return deny('agents do not use the keychain (security)');
   if (ctx.agent && cmd.startsWith('git-credential')) return deny(`agents do not run ${cmd}: it prints stored credentials`);
   return allow;
+}
+
+/**
+ * Whether a command is Claudestrator's command line: by its name (also through npx or `npm exec`, which the guard
+ * unwraps), or its script run by Node (`node ~/.vscode/extensions/…/dist/vscode/daemon/cli.js`).
+ */
+function drivesClaudestrator(tool: string, args: string[]): boolean {
+  if (/^claudestrator(\.cmd|\.exe)?$/i.test(tool)) return true;
+  if (!/^(node|nodejs|bun|deno)[\d.]*(\.exe)?$/i.test(tool)) return false;
+  return args.some((a) => !a.startsWith('-') && /claudestrator/i.test(a) && /[\\/]cli\.(c?js|mjs)$/i.test(a));
 }
 
 /** tmux commands that run the shell command given after their options. */

@@ -7,22 +7,30 @@ import { describeEvent, checkpointTitle } from './describe';
 import { transcriptKey } from './engine';
 import { resultOf } from './report';
 import { parseInvocation } from './intake';
+import { explain, type Holds } from './explain';
+import type { SeenTasks } from './seen';
+import type { LiveTracker } from './live';
 import type { GroupType, OrchEvent, Source, StepRef, StepWhen, TaskState } from './types';
 
 /** A step of a branch whose condition is known already and keeps it out. */
 const skipped = (s: TaskState, when: StepWhen | undefined): boolean => Boolean(when) && evaluate(s, when!.on, when!.if) !== null && !stepRuns(s, when);
 
-import type { Card, FeedEvent, Live, PermissionRequest, Status, StepItem, TaskDetail, TaskError, TaskPush, TaskSection, TaskSource, UsageItem } from './wire';
+import type { Card, FeedEvent, Live, PermissionRequest, Status, StepItem, TaskDetail, TaskError, TaskPush, TaskSection, TaskSource } from './wire';
 /** The part of the engine the UI models read. */
 interface ViewEngine {
   isRunning(taskId: string): boolean;
+  /** The background engine's process this window hands its tasks to, once it is known: a task it runs says so. */
+  backgroundPid: number | null;
   lastError(taskId: string): TaskError | null | undefined;
   pendingPermissions(taskId: string): PermissionRequest[];
   live(taskId: string): Live | null;
-  liveCost: Map<string, Map<string, number>>;
-  liveUsage: Map<string, UsageItem & { key: string }>;
+  /** What the running agents cost so far, report of their context, and whether one works on a turn now. */
+  tracker: Pick<LiveTracker, 'cost' | 'usage' | 'inTurn'>;
   sessions: Map<string, readonly unknown[]>;
-  inTurn: ReadonlyMap<string, number>;
+  /** What holds the task back beside its state: what `why` says. */
+  holds(taskId: string): Promise<Holds>;
+  /** Which finished tasks you have opened since: a card says whether its result is new to you. */
+  seen: Pick<SeenTasks, 'isNew'>;
   svc: {
     events(taskId: string): Promise<OrchEvent[]>;
     state(taskId: string): Promise<TaskState>;
@@ -212,8 +220,8 @@ const RESUMABLE = new Set(['stopped', 'failed', 'interrupted', 'ready']);
 
 interface StatusFlags {
   running?: boolean;
-  /** Another VS Code window on this workspace runs the task now. */
-  elsewhere?: boolean;
+  /** Another process runs the task now: another window on this workspace, or the background engine. */
+  elsewhere?: 'window' | 'background' | undefined;
   error?: unknown;
   corrupt?: boolean;
   asking?: boolean;
@@ -228,7 +236,7 @@ function baseStatus(state: TaskState | null, { running, elsewhere, error, corrup
   if (corrupt) return { key: 'corrupt', label: 'Unreadable', tone: 'error', group: 'attention' };
   if (running && asking) return { key: 'running', label: 'Asks your permission', tone: 'warn', group: 'attention' };
   if (running) return { key: 'running', label: 'Running', tone: 'accent', group: 'running' };
-  if (elsewhere && state!.status === 'active') return { key: 'elsewhere', label: 'Running in another window', tone: 'accent', group: 'running' };
+  if (elsewhere && state!.status === 'active') return { key: 'elsewhere', label: elsewhere === 'background' ? 'Running in the background' : 'Running in another window', tone: 'accent', group: 'running' };
   if (state!.status === 'waiting') return { key: 'waiting', label: checkpointTitle(state!.checkpoint!), tone: 'warn', group: 'attention' };
   if (state!.status === 'done') {
     const r = resultOf(state!);
@@ -288,6 +296,7 @@ function corruptCard(taskId: string, error: string | undefined, at = new Date(0)
     live: null,
     error: { message: `its log cannot be read: ${error || 'unknown error'}` },
     stopReason: undefined,
+    unseen: false,
     round: 0,
     maxRounds: 0,
     phase: 'done',
@@ -309,7 +318,8 @@ async function summary(engine: ViewEngine, entry: TaskEntry): Promise<Card> {
   if (entry.corrupt) return corruptCard(taskId, entry.error, entry.at);
   const state = entry.state!;
   const running = engine.isRunning(taskId);
-  const elsewhere = !running && state.status === 'active' && (await engine.svc.runsElsewhere(taskId)) !== null;
+  const pid = !running && state.status === 'active' ? await engine.svc.runsElsewhere(taskId) : null;
+  const elsewhere = pid === null ? undefined : pid === engine.backgroundPid ? 'background' : 'window';
   const error = engine.lastError(taskId);
   const { steps, cost, lastStop } = await derive(engine, taskId, state, running);
   const agentSteps = steps.filter((s) => s.kind !== 'human' || s.status !== 'pending');
@@ -327,6 +337,7 @@ async function summary(engine: ViewEngine, entry: TaskEntry): Promise<Card> {
     live: engine.live(taskId),
     error,
     stopReason: state.status === 'stopped' && lastStop && lastStop.type === 'stopped' ? lastStop.reason : undefined,
+    unseen: state.status === 'done' && engine.seen.isNew(taskId, state.updatedAt),
     round: state.review.round,
     maxRounds: state.review.maxRounds,
     phase: state.phase,
@@ -334,7 +345,7 @@ async function summary(engine: ViewEngine, entry: TaskEntry): Promise<Card> {
     prs: state.prs,
     branch: branchName(state),
     repos: state.repos.map((r) => r.name),
-    cost: cost + [...(engine.liveCost.get(taskId)?.values() ?? [])].reduce((a, b) => a + b, 0),
+    cost: cost + engine.tracker.cost(taskId),
     createdAt: state.createdAt,
     updatedAt: state.updatedAt,
     progress: { done: agentSteps.filter((s) => ['done', 'skipped'].includes(s.status)).length, total: agentSteps.length },
@@ -348,8 +359,23 @@ async function detail(engine: ViewEngine, taskId: string): Promise<TaskDetail> {
   const events = await engine.svc.events(taskId);
   const running = engine.isRunning(taskId);
   const card = await summary(engine, { taskId, state });
+  const permissions = engine.pendingPermissions(taskId);
+  const pid = card.status.key === 'elsewhere' ? await engine.svc.runsElsewhere(taskId) : null;
+  const inBackground = pid !== null && pid === engine.backgroundPid;
+  const why = explain({
+    status: card.status,
+    stopReason: card.stopReason,
+    error: card.error ?? null,
+    elsewhere: pid === null ? null : { pid, background: inBackground },
+    asking: permissions.length,
+    started: state.phase !== 'intake',
+    // What holds it is read only where it can matter: a finished task, or one waiting for your answer, has none.
+    holds: ['running', 'stopped', 'failed', 'interrupted', 'ready'].includes(card.status.key) ? await engine.holds(taskId) : null,
+  });
   return {
     ...card,
+    why,
+    inBackground,
     input: state.input,
     auto: state.auto,
     gitMode: state.gitMode,
@@ -370,10 +396,10 @@ async function detail(engine: ViewEngine, taskId: string): Promise<TaskDetail> {
     }),
     files: await engine.svc.files(taskId),
     taskDir: engine.svc.dir(taskId),
-    permissions: engine.pendingPermissions(taskId),
+    permissions,
     // A message reaches one session: not the members of a parallel group, which work at once.
-    canMessage: engine.sessions.get(taskId)?.length === 1 && engine.inTurn.has(taskId),
-    liveUsage: engine.liveUsage.get(taskId) || null,
+    canMessage: engine.sessions.get(taskId)?.length === 1 && engine.tracker.inTurn(taskId),
+    liveUsage: engine.tracker.usage(taskId),
   };
 }
 

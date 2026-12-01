@@ -35,6 +35,8 @@ interface TaskLine {
   title: string;
   scenario: string;
   status: string;
+  /** Its status's key: `waiting` for a question, `running`, `elsewhere`, `done`, `failed`, `stopped`… */
+  state: string;
   updatedAt: string;
 }
 
@@ -102,7 +104,7 @@ function terminalPrompt({ workspace, config, configFile, tasks }: PromptArgs): s
     ...Object.values(config.agents).map(agentLine),
     ``,
     `## Scenarios`,
-    `A scenario runs as a Claudestrator task, never by hand here: start it with ${tool('start_task')} (text: what to do, a Jira key, an issue or pull request link; scenario: one of the ids below; leave it out and the text picks one). The task runs in Claudestrator, in its sandbox, on its own branch; it stops at its checkpoints (the plan's approval, the push) for the user. Follow it with ${tool('task_status')}, answer a checkpoint with ${tool('answer_checkpoint')} only with the user's answer, and use ${tool('list_tasks')}, ${tool('stop_task')} and ${tool('resume_task')}.`,
+    `A scenario runs as a Claudestrator task, never by hand here: start it with ${tool('start_task')} (text: what to do, a Jira key, an issue or pull request link; scenario: one of the ids below; leave it out and the text picks one). The task runs in Claudestrator, in its sandbox, on its own branch; it stops at its checkpoints (the plan's approval, the push) for the user. Follow it with ${tool('task_status')}, or wait for its next checkpoint or its end with ${tool('wait_task')} rather than asking for the status again and again; answer a checkpoint with ${tool('answer_checkpoint')} only with the user's answer, and use ${tool('list_tasks')}, ${tool('stop_task')} and ${tool('resume_task')}.`,
     ...scenarios,
     ``,
     `## Tasks`,
@@ -120,8 +122,8 @@ function bridgeMcpConfig({ url, token }: { url: string; token: string }): { mcpS
 }
 
 /** What `claude` is started with: the prompt, the subagents, the bridge, and the repos outside the workspace. */
-function terminalArgs({ prompt, agents, mcpConfig, addDirs }: { prompt: string; agents: Record<string, SubagentDef>; mcpConfig: string; addDirs: readonly string[] }): string[] {
-  return ['--append-system-prompt', prompt, '--agents', JSON.stringify(agents), '--mcp-config', mcpConfig, ...(addDirs.length ? ['--add-dir', ...addDirs] : [])];
+function terminalArgs({ prompt, agents, mcpConfig, addDirs, settings }: { prompt: string; agents: Record<string, SubagentDef>; mcpConfig: string; addDirs: readonly string[]; settings: string }): string[] {
+  return ['--append-system-prompt', prompt, '--agents', JSON.stringify(agents), '--mcp-config', mcpConfig, '--settings', settings, ...(addDirs.length ? ['--add-dir', ...addDirs] : [])];
 }
 
 export type { ScenarioLine, SubagentDef, TaskLine };

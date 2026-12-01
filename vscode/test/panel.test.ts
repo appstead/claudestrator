@@ -13,11 +13,23 @@ import type { HealthReport, HostMessage, SettingsData, TranscriptItem } from '..
 /* eslint-disable @typescript-eslint/no-require-imports */
 /** Settings a test sets, as VS Code's configuration answers them. */
 const settingValues = new Map<string, unknown>();
+/** VS Code's event emitter, as far as the terminals use it. */
+class Emitter<T> {
+  private readonly fns = new Set<(e: T) => void>();
+  event = (fn: (e: T) => void) => (this.fns.add(fn), { dispose: () => void this.fns.delete(fn) });
+  fire(e: T): void {
+    for (const fn of this.fns) fn(e);
+  }
+  dispose(): void {
+    this.fns.clear();
+  }
+}
 const vscodeStub = {
-  window: {} as Record<string, unknown>,
+  window: { onDidCloseTerminal: () => ({ dispose() {} }) } as Record<string, unknown>,
   workspace: { onDidChangeConfiguration: () => ({ dispose() {} }), getConfiguration: () => ({ get: (k: string) => settingValues.get(k), update: async (k: string, v: unknown) => void settingValues.set(k, v) }) },
   Uri: { file: (fsPath: string) => ({ fsPath }) },
   ThemeIcon: class {},
+  EventEmitter: Emitter,
   ConfigurationTarget: { Global: 1 },
   ViewColumn: { Beside: -2 },
 };
@@ -27,6 +39,31 @@ loader._load = function (this: unknown, request: string, ...rest: unknown[]) {
   return request === 'vscode' ? vscodeStub : load.call(this, request, ...rest);
 };
 const { DashboardPanel } = require('../src/panel') as typeof import('../src/panel');
+const { TerminalSessions } = require('../src/terminals') as typeof import('../src/terminals');
+const { HookServer, TERMINAL_TOKEN_ENV } = require('../../core/src/hookserver') as typeof import('../../core/src/hookserver');
+
+/**
+ * What a panel's orchestrator gives its terminals: the sessions they report to (on a hook server of their own, closed
+ * with `close`), and the env a Claude Code terminal gets, under the account chosen unless one is named.
+ */
+function terminalsFor(accountChoice: () => { dir: string | null }) {
+  const hooks = new HookServer();
+  const terminals = new TerminalSessions(hooks);
+  return {
+    terminals,
+    terminalEnv: (dir: string | null | undefined = accountChoice().dir) => ({ PATH: process.env.PATH ?? null, CLAUDE_CONFIG_DIR: dir || null }),
+    close: () => (terminals.dispose(), hooks.dispose()),
+  };
+}
+
+/** The `--settings` a Claude Code terminal got: its state hooks, reported to its own token. */
+function stateHooks(args: string[], env: unknown): void {
+  const at = args.indexOf('--settings');
+  assert.ok(at >= 0, 'the session has settings');
+  const settings = JSON.parse(args[at + 1]!) as { hooks: Record<string, unknown> };
+  assert.deepEqual(Object.keys(settings.hooks), ['SessionStart', 'UserPromptSubmit', 'PostToolUse', 'Notification', 'Stop', 'SessionEnd']);
+  assert.match(String((env as Record<string, unknown>)[TERMINAL_TOKEN_ENV]), /^[0-9a-f]{48}$/, 'its token, in its env');
+}
 loader._load = load;
 
 /** A panel without a webview: what it posts, and whether it is in view. */
@@ -109,6 +146,32 @@ test('panel: a report that would load images from the web is opened as text, not
   }
 });
 
+test('panel: a task that needs you or finishes plays the sound the setting asks for, and none when it is off', async () => {
+  let engine: ((e: { name: string; data: unknown }) => void) | undefined;
+  const on = () => ({ dispose() {} });
+  const orch = { onEngine: (fn: typeof engine) => ((engine = fn), { dispose() {} }), onDidChange: on, onDidChangeConfig: on };
+  const { p, posted } = panel();
+  Object.assign(p, { orch, disposables: [], viewing: null });
+  p.listen();
+  const checkpoint = { name: 'checkpoint', data: { taskId: 'T-1', checkpoint: { id: 'approve-plan' }, title: 'x' } };
+  const finished = { name: 'finished', data: { taskId: 'T-1', state: {} } };
+  const sounds = () => posted.filter((m) => m.type === 'sound').map((m) => (m as { kind: string }).kind);
+  try {
+    settingValues.delete('sound');
+    engine!(checkpoint);
+    assert.deepEqual(sounds(), [], 'off unless you turn it on');
+    settingValues.set('sound', 'needsYou');
+    engine!(checkpoint);
+    engine!(finished);
+    assert.deepEqual(sounds(), ['needsYou'], 'a finished task is quiet at needsYou');
+    settingValues.set('sound', 'all');
+    engine!(finished);
+    assert.deepEqual(sounds(), ['needsYou', 'done']);
+  } finally {
+    settingValues.delete('sound');
+  }
+});
+
 test('panel: the page gets the streamed output of the task it shows, and of no other', async () => {
   let engine: ((e: { name: string; data: unknown }) => void) | undefined;
   const on = () => ({ dispose() {} });
@@ -135,22 +198,32 @@ test('panel: Continue in terminal runs Claude itself, so no shell reads a path w
   const detail = viewModule.detail;
   const session = '0b7e1d7c-3f0e-4a8e-9d2b-5c1f6a7e8d90';
   viewModule.detail = async () => ({ steps: [{ key: 'k', agent: 'developer', repo: 'api', sessionId: session, configDir: 'C:\\Users\\me\\.claude-work' }] });
+  const accountChoice = () => ({ dir: null });
+  const t = terminalsFor(accountChoice);
   try {
     for (const claude of ['C:\\Program Files\\Claude\\claude.exe', 'C:\\Users\\me\\AppData\\Roaming\\npm\\claude.cmd']) {
-      const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { engine: {}, root: 'C:\\ws', claudeCommand: () => claude, accountChoice: () => ({ dir: null }) } });
+      const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { engine: {}, root: 'C:\\ws', claudeCommand: () => claude, accountChoice, ...t } });
       await p.$resumeTerminal({ taskId: 'T-1', key: 'k' });
     }
     setShim('C:\\npm global\\claude.cmd', { file: 'C:\\Program Files\\nodejs\\node.exe', args: ['C:\\npm global\\node_modules\\@anthropic-ai\\claude-code\\cli.js'] });
-    const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { engine: {}, root: 'C:\\ws', claudeCommand: () => 'C:\\npm global\\claude.cmd', accountChoice: () => ({ dir: null }) } });
+    const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { engine: {}, root: 'C:\\ws', claudeCommand: () => 'C:\\npm global\\claude.cmd', accountChoice, ...t } });
     await p.$resumeTerminal({ taskId: 'T-1', key: 'k' });
+    assert.deepEqual(
+      t.terminals.list('T-1').map((s) => [s.kind, s.title, s.repo, s.state]),
+      [0, 1, 2].map(() => ['continue', 'Claude · developer@api', 'api', 'starting']),
+      'each is listed with its task, until its terminal closes'
+    );
   } finally {
     viewModule.detail = detail;
+    t.close();
   }
-  assert.deepEqual(opened.map((o) => [o.shellPath, o.shellArgs]), [
+  // The settings are the last two arguments: what comes before is as it was.
+  assert.deepEqual(opened.map((o) => [o.shellPath, (o.shellArgs as string[]).slice(0, -2)]), [
     ['C:\\Program Files\\Claude\\claude.exe', ['--resume', session]],
     ['C:\\Users\\me\\AppData\\Roaming\\npm\\claude.cmd', ['--resume', session]],
     ['C:\\Program Files\\nodejs\\node.exe', ['C:\\npm global\\node_modules\\@anthropic-ai\\claude-code\\cli.js', '--resume', session]],
   ]);
+  for (const o of opened) stateHooks(o.shellArgs as string[], o.env);
   assert.equal((opened[0]!.env as { CLAUDE_CONFIG_DIR?: string }).CLAUDE_CONFIG_DIR, 'C:\\Users\\me\\.claude-work', 'the account the step ran under');
 });
 
@@ -170,9 +243,13 @@ test('panel: Fix in chat opens Claude in the repo of the failure, with it as the
     svc: { state: async () => ({ taskId: 'T-1', source: { kind: 'text', text: 'x' }, gitMode: 'branch', repos: [{ name: 'api' }, { name: 'web' }], checkpoint }) },
     checkpointContext: async (_s: unknown, cp: { id: string }) => (contexts.push(cp.id), { format: 'log', text: lint }),
   };
+  const accountChoice = () => ({ dir: '/home/me/.claude-work' });
+  const t = terminalsFor(accountChoice);
   const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, {
-    orch: { engine, root: ws, claudeCommand: () => '/usr/local/bin/claude', accountChoice: () => ({ dir: '/home/me/.claude-work' }), config: async () => ({ ok: false }) },
+    orch: { engine, root: ws, claudeCommand: () => '/usr/local/bin/claude', accountChoice, config: async () => ({ ok: false }), ...t },
   });
+  /** The arguments after the prompt, the settings in their place: they are checked on their own. */
+  const rest = (args: string[]) => args.slice(1).map((a, i, all) => (all[i - 1] === '--settings' ? '<settings>' : a));
   try {
     await p.$fixInChat({ taskId: 'T-1', model: 'sonnet', effort: 'high' });
     const [o] = opened;
@@ -180,15 +257,17 @@ test('panel: Fix in chat opens Claude in the repo of the failure, with it as the
     const args = o!.shellArgs as string[];
     assert.match(args[0]!, /^Claudestrator task T-1 \("Risk thresholds"\) stopped: a git hook rejected the commit\./, 'the failure is the first message');
     assert.ok(args[0]!.includes(lint) && args[0]!.includes('feat/T-1-risk'));
-    assert.deepEqual(args.slice(1), ['--model', 'sonnet', '--effort', 'high', '--add-dir', path.join(ws, 'web')]);
+    assert.deepEqual(rest(args), ['--model', 'sonnet', '--effort', 'high', '--settings', '<settings>', '--add-dir', path.join(ws, 'web')]);
+    stateHooks(args, o!.env);
     assert.equal(o!.cwd, path.join(ws, 'api'), "in the repo the hook's output names");
     assert.equal((o!.env as { CLAUDE_CONFIG_DIR?: string }).CLAUDE_CONFIG_DIR, '/home/me/.claude-work', "the agents' account");
     assert.equal(o!.name, 'Fix · T-1');
+    assert.deepEqual(t.terminals.list('T-1').map((s) => [s.kind, s.title, s.state]), [['fix', 'Fix · T-1', 'starting']], 'listed with its task');
 
     // The account's defaults add nothing; a repo folder that is gone leaves the chat in the workspace.
     fs.rmSync(path.join(ws, 'api'), { recursive: true });
     await p.$fixInChat({ taskId: 'T-1', model: 'inherit' });
-    assert.deepEqual((opened[1]!.shellArgs as string[]).slice(1), ['--add-dir', path.join(ws, 'web')]);
+    assert.deepEqual(rest(opened[1]!.shellArgs as string[]), ['--settings', '<settings>', '--add-dir', path.join(ws, 'web')]);
     assert.equal(opened[1]!.cwd, ws);
 
     // A failed run's error, once the task waits at no question.
@@ -209,6 +288,7 @@ test('panel: Fix in chat opens Claude in the repo of the failure, with it as the
     assert.equal(opened.length, 3);
   } finally {
     viewModule.detail = detail;
+    t.close();
   }
 });
 
@@ -222,7 +302,7 @@ test('panel: the task screen says where its failure has a Fix in chat', async ()
     svc: { exists: async () => true, state: async () => ({ checkpoint, pipeline: { stages: [], reviewLoop: null } }), readArtifact: async () => '' },
     checkpointContext: async () => ({ format: 'log', text: 'lint: 1 error' }),
   };
-  const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { engine, keepAwake: { of: (id: string) => (id === 'T-1' ? { until: null } : null) } }, pipelineEdit: async () => null });
+  const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { engine, keepAwake: { of: (id: string) => (id === 'T-1' ? { until: null } : null) }, terminals: { list: () => [] }, pendingPermissions: () => [] }, pipelineEdit: async () => null });
   try {
     const screen = await p.$task({ taskId: 'T-1' });
     assert.equal(screen.fix, 'checkpoint');
@@ -235,6 +315,73 @@ test('panel: the task screen says where its failure has a Fix in chat', async ()
   } finally {
     viewModule.detail = detail;
   }
+});
+
+test('panel: a finished task whose screen is in view is no longer new; a hidden panel sees nothing', async () => {
+  const viewModule = require('../../core/src/view') as { detail: unknown };
+  const detail = viewModule.detail;
+  viewModule.detail = async () => ({ status: { key: 'done' }, error: null, unseen: true });
+  const seen: [string, string][] = [];
+  const engine = {
+    svc: { exists: async () => true, state: async () => ({ status: 'done', updatedAt: '2026-11-30T10:00:00.000Z', checkpoint: null, pipeline: { stages: [], reviewLoop: null } }), readArtifact: async () => '' },
+    seen: { see: (taskId: string, at: string) => void seen.push([taskId, at]) },
+  };
+  const view = { visible: false };
+  const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { panel: view, orch: { engine, keepAwake: { of: () => null }, terminals: { list: () => [] }, pendingPermissions: () => [] }, pipelineEdit: async () => null });
+  try {
+    await p.$task({ taskId: 'T-1' });
+    assert.deepEqual(seen, [], 'a hidden panel: nobody looked');
+    view.visible = true;
+    const screen = await p.$task({ taskId: 'T-1' });
+    assert.deepEqual(seen, [['T-1', '2026-11-30T10:00:00.000Z']], 'seen as it is now');
+    assert.equal(screen.unseen, false, 'and the screen says so at once');
+  } finally {
+    viewModule.detail = detail;
+  }
+});
+
+test('panel: an earlier config.yaml is put back only once you confirm, and the one it replaces is kept', async () => {
+  const ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-snap-panel-')));
+  fs.mkdirSync(path.join(ws, '.claudestrator'));
+  const file = path.join(ws, '.claudestrator', 'config.yaml');
+  fs.writeFileSync(file, 'baseBranch: main\n');
+  const cfg = require('../../core/src/config') as typeof import('../../core/src/config');
+  await cfg.editProjectConfig(ws, (doc) => doc.setIn(['baseBranch'], 'develop'));
+  const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { root: ws } });
+  const [snap] = (await p.$configSnapshots()).project;
+  assert.ok(snap);
+  const asked: string[] = [];
+  let answer: string | undefined = undefined; // dismissed, as Esc leaves it
+  vscodeStub.window.showWarningMessage = async (text: string) => (asked.push(text), answer);
+  assert.deepEqual(await p.$restoreConfigSnapshot({ scope: 'project', name: snap.name }), { restored: false });
+  assert.match(asked[0]!, /^Put this project's config\.yaml back as it was on /);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'baseBranch: develop\n', 'not without your yes');
+  answer = 'Restore';
+  assert.deepEqual(await p.$restoreConfigSnapshot({ scope: 'project', name: snap.name }), { restored: true });
+  assert.equal(fs.readFileSync(file, 'utf8'), 'baseBranch: main\n');
+  assert.equal((await p.$configSnapshots()).project.length, 2);
+});
+
+test('panel: the Repos page lists a repo’s services without their variables, and approves only what the engine found waiting', async () => {
+  const ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-svc-panel-')));
+  const service = { name: 'db', run: 'docker compose up', ready: { port: 5434 }, timeout: 120, env: { TEST_DATABASE_URL: 'postgres://u:secret@127.0.0.1:5434/t' }, inputs: [], from: 'project' };
+  const waiting = [{ repo: 'api', name: 'db', run: 'docker compose up', inputs: [], reason: "the project's config names it", hash: 'h' }];
+  const approved: string[] = [];
+  const engine = {
+    repoStatus: async () => [],
+    serviceStatus: () => [{ repo: 'api', name: 'db', state: 'ready', users: ['T-1'], log: '/x' }],
+    serviceWaits: new Map([['checks:api', waiting]]),
+    approveServices: async (taskId: string) => void approved.push(taskId),
+  };
+  const config = { repos: { api: { name: 'api', path: 'api', baseBranch: 'main', gates: [], services: [service] } }, context: [], baseBranch: 'main', repoSets: {} };
+  const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { root: ws, engine, config: async () => ({ ok: true, config }) } });
+  const data = await p.$repos();
+  const repo = data.repos[0]!;
+  assert.deepEqual(repo.services, [{ name: 'db', run: 'docker compose up', from: 'project', state: 'ready' }]);
+  assert.deepEqual(repo.servicesWaiting, waiting);
+  assert.doesNotMatch(JSON.stringify(data), /secret/, 'a variable may hold a password: it stays with the host');
+  await p.$approveServices({ taskId: 'checks:api' });
+  assert.deepEqual(approved, ['checks:api']);
 });
 
 test('panel: the sidebar deletes a task and opens config.yaml without a dashboard', async () => {
@@ -352,14 +499,14 @@ test('panel: the MCP servers you hide are kept on this machine and left out of t
 
 test('panel: a task started to keep the computer awake does so, and the choice can change or stop', async () => {
   const calls: unknown[][] = [];
-  const keepAwake = { want: (...a: unknown[]) => void calls.push(['want', ...a]), drop: (...a: unknown[]) => void calls.push(['drop', ...a]) };
+  const setAwake = (...a: unknown[]) => void calls.push(['setAwake', ...a]);
   const engine = { start: async () => ({ taskId: 'T-1', created: true }), launch: () => {} };
-  const p = integrationsPanel({ engine, keepAwake, health: { claude: { ok: true } } });
+  const p = integrationsPanel({ engine, setAwake, health: { claude: { ok: true } } });
   await p.$start({ text: 'fix it', awake: { minutes: 120 } });
   await p.$start({ text: 'and this' });
   await p.$setAwake({ taskId: 'T-1', awake: { minutes: null } });
   await p.$setAwake({ taskId: 'T-1', awake: null });
-  assert.deepEqual(calls, [['want', 'T-1', 120], ['want', 'T-1', null], ['drop', 'T-1']], 'a task started without it keeps nothing awake');
+  assert.deepEqual(calls, [['setAwake', 'T-1', { minutes: 120 }], ['setAwake', 'T-1', { minutes: null }], ['setAwake', 'T-1', null]], 'a task started without it keeps nothing awake');
 });
 
 test("panel: a skill goes into the account's skills folder or the project's, and leaves it once you confirm", async () => {
@@ -392,7 +539,7 @@ test("panel: the overview counts only the MCP servers you did not hide, and says
     { name: 'jenkins', scope: 'user', state: 'failed' },
   ];
   const awakeTool = { name: 'caffeinate', path: '/usr/bin/caffeinate', install: null, about: 'caffeinate, built into macOS' };
-  const p = integrationsPanel({ root: '', engine: null, mcp: { servers, checking: false, checkedAt: null, error: null }, awakeTool, hasProjectConfig: async () => false, limits: async () => null, defaults: null, pendingPermissions: () => [] });
+  const p = integrationsPanel({ root: '', engine: null, cards: async () => [], mcp: { servers, checking: false, checkedAt: null, error: null }, awakeTool, hasProjectConfig: async () => false, limits: async () => null, defaults: null, pendingPermissions: () => [] });
   Object.assign(p, { context: { globalState: { get: (k: string) => stored.get(k), update: async (k: string, v: unknown) => void stored.set(k, v) } } });
   const o = await p.$overview();
   assert.deepEqual(o.mcp, { total: 2, connected: 1, problems: 1, installed: 0, checking: false }, 'the rail warns of jenkins only');
@@ -483,11 +630,14 @@ test('panel: Sync pulls the configured repos named, with the tasks still running
   }
 });
 
-test('panel: Resolve with Claude opens Claude Code in the repo whose merge stopped, with its conflicts as the first message', async () => {
+test('panel: Resolve with Claude opens Claude Code in the repo whose merge stopped, with its conflicts as the first message', async (ctx) => {
   const opened: Record<string, unknown>[] = [];
   vscodeStub.window.createTerminal = (options: Record<string, unknown>) => (opened.push(options), { show() {} });
+  const accountChoice = () => ({ dir: '/home/me/.claude-work' });
+  const t = terminalsFor(accountChoice);
+  ctx.after(t.close);
   const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, {
-    orch: { claudeCommand: () => '/opt/bin/claude', accountChoice: () => ({ dir: '/home/me/.claude-work' }) },
+    orch: { claudeCommand: () => '/opt/bin/claude', accountChoice, ...t },
     syncRun: {
       runId: 'r1',
       repos: [
@@ -503,7 +653,30 @@ test('panel: Resolve with Claude opens Claude Code in the repo whose merge stopp
   assert.equal(o!.cwd, '/ws/api');
   assert.equal((o!.env as { CLAUDE_CONFIG_DIR?: string }).CLAUDE_CONFIG_DIR, '/home/me/.claude-work');
   assert.match((o!.shellArgs as string[])[0]!, /merging origin\/main into the branch feat\/x stopped on conflicts in:\n- app\.js\n- lib\/b\.js/);
+  stateHooks(o!.shellArgs as string[], o!.env);
   await assert.rejects(() => p.$syncResolve({ runId: 'r1', repo: 'web' }), /web has no merge waiting on conflicts/);
   await assert.rejects(() => p.$syncResolve({ runId: 'r0', repo: 'api' }), /no longer the last one/);
   assert.equal(opened.length, 1);
+});
+
+test("panel: a task of another machine is answered there; an answer that sends something out is asked about first", async () => {
+  const answered: unknown[] = [];
+  const view = { name: 'box', state: 'connected', error: null, retryAt: null, tasks: [{ taskId: 'T-2', title: 'Rate limits', status: 'Confirm push', state: 'waiting', updatedAt: '', checkpoint: { id: 'confirm-push', options: ['push', 'local'], text: 'api: 2 commits' } }] };
+  const machines = { list: () => [view], answer: async (a: unknown) => void answered.push(a), stop: async () => {}, resume: async () => {} };
+  const p = integrationsPanel({ machines });
+  const asked: string[] = [];
+  let answer: string | undefined;
+  vscodeStub.window.showWarningMessage = async (text: string) => (asked.push(text), answer);
+  try {
+    await assert.rejects(p.$machineAnswer({ machine: 'box', taskId: 'T-2', option: 'push' }), /cancelled/);
+    assert.deepEqual([asked, answered], [['push on box: T-2 sends this out.'], []], 'not sent without your yes');
+    answer = 'Send';
+    await p.$machineAnswer({ machine: 'box', taskId: 'T-2', option: 'push' });
+    await p.$machineAnswer({ machine: 'box', taskId: 'T-2', option: 'local' });
+    assert.deepEqual(answered, [{ machine: 'box', taskId: 'T-2', option: 'push' }, { machine: 'box', taskId: 'T-2', option: 'local' }]);
+    assert.equal(asked.length, 2, 'keeping it local asks nothing');
+    await assert.rejects(integrationsPanel({ machines: null }).$machineStop({ machine: 'box', taskId: 'T-2' }), /reaches no other machine/);
+  } finally {
+    delete vscodeStub.window.showWarningMessage;
+  }
 });

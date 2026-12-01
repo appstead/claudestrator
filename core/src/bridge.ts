@@ -23,6 +23,8 @@ interface TaskReport {
   /** The question it waits at: its options, and what the dashboard shows with it. */
   checkpoint: { id: string; options: string[]; text: string } | null;
   error: string | null;
+  /** Why it is where it is: what it waits for, what holds it back, what a resume would run into. */
+  why: string[];
 }
 
 /** What the bridge does, as the host gives it: over its engine of the moment. */
@@ -34,7 +36,40 @@ interface BridgeOps {
   answer(args: { taskId: string; option: string; feedback?: string }): Promise<void>;
   stop(taskId: string): Promise<void>;
   resume(taskId: string): Promise<void>;
+  /** Waits until the task is at one of `until`, or `timeoutMs` passed: `matched` says which, null on a timeout. */
+  wait(args: { taskId: string; until: readonly WaitUntil[]; timeoutMs: number | null }): Promise<{ matched: WaitUntil | null; report: TaskReport }>;
 }
+
+/** Where a wait ends: at a checkpoint, done, failed, or stopped (also cut off, with nothing running it). */
+type WaitUntil = 'checkpoint' | 'done' | 'failed' | 'stopped';
+const WAIT_UNTIL: readonly WaitUntil[] = ['checkpoint', 'done', 'failed', 'stopped'];
+
+/**
+ * Where a task with this status has settled, or null while it may still move by itself: running, here or in another
+ * window, or ready (a task just started is ready until its run takes it, and that must not read as stopped).
+ */
+function settledAt(statusKey: string): WaitUntil | null {
+  switch (statusKey) {
+    case 'waiting':
+      return 'checkpoint';
+    case 'done':
+      return 'done';
+    case 'failed':
+    case 'corrupt':
+      return 'failed';
+    case 'stopped':
+    case 'interrupted':
+      return 'stopped';
+    default:
+      return null;
+  }
+}
+
+/**
+ * How often a wait looks at the task besides its engine's own changes: another process (the background engine,
+ * another window) may run it, and its appends are no event here.
+ */
+const WAIT_LOOK_MS = 1000;
 
 /** How much of a checkpoint's text task_status carries: a plan can be long, and the session can read its file. */
 const CHECKPOINT_TEXT = 20000;
@@ -54,7 +89,7 @@ function engineOps(engineOf: () => Engine | null): BridgeOps {
       const e = engine();
       const cards = await Promise.all((await e.svc.list()).map((entry) => view.summary(e, entry)));
       return cards
-        .map((c) => ({ taskId: c.taskId, title: c.title, scenario: c.scenarioLabel || c.scenario, status: c.status.label, updatedAt: c.updatedAt }))
+        .map((c) => ({ taskId: c.taskId, title: c.title, scenario: c.scenarioLabel || c.scenario, status: c.status.label, state: c.status.key, updatedAt: c.updatedAt }))
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
     },
     async task(taskId) {
@@ -76,6 +111,7 @@ function engineOps(engineOf: () => Engine | null): BridgeOps {
         steps: d.steps.filter((x) => x.agent).map((x) => ({ agent: x.agent!, ...(x.repo && { repo: x.repo }), status: x.status })),
         checkpoint: cp ? { id: cp.id, options: cp.options, text: ((context && context.text) || cp.reason || '').slice(0, CHECKPOINT_TEXT) } : null,
         error: d.error && d.error.message ? d.error.message : null,
+        why: d.why.map((r) => r.text),
       };
     },
     async start({ text, scenario, auto }) {
@@ -97,6 +133,50 @@ function engineOps(engineOf: () => Engine | null): BridgeOps {
     async resume(taskId) {
       await engine().resume(taskId);
     },
+    async wait({ taskId, until, timeoutMs }) {
+      const e = engine();
+      const where = async (): Promise<WaitUntil | null> => {
+        if (!(await e.svc.exists(taskId))) throw new Error(`${taskId} was deleted`);
+        const at = settledAt((await view.summary(e, { taskId, state: await e.svc.state(taskId) })).status.key);
+        return at && until.includes(at) ? at : null;
+      };
+      let matched = await where();
+      if (!matched) {
+        // Woken by the task's own changes: each one is looked at, one at a time, and one that came meanwhile again.
+        matched = await new Promise<WaitUntil | null>((resolve, reject) => {
+          let looking = false;
+          let again = false;
+          const finish = (v: WaitUntil | null, err?: Error): void => {
+            clearTimeout(timer);
+            clearInterval(poll);
+            e.off('changed', onChange);
+            if (err) reject(err);
+            else resolve(v);
+          };
+          const look = async (): Promise<void> => {
+            if (looking) return void (again = true);
+            looking = true;
+            try {
+              do {
+                again = false;
+                const at = await where();
+                if (at) return finish(at);
+              } while (again);
+            } catch (err) {
+              finish(null, err as Error);
+            } finally {
+              looking = false;
+            }
+          };
+          const onChange = (id: string): void => void (id === taskId && look());
+          const timer = timeoutMs === null ? undefined : setTimeout(() => finish(null), timeoutMs);
+          const poll = setInterval(() => void look(), WAIT_LOOK_MS);
+          e.on('changed', onChange);
+          void look();
+        });
+      }
+      return { matched, report: await this.task(taskId) };
+    },
   };
 }
 
@@ -108,11 +188,15 @@ interface ToolDef {
   inputSchema: Record<string, unknown>;
 }
 
+/** A wait answers within this: a tool call that long is still answered, and the session can wait again. */
+const MAX_WAIT_S = 600;
+const DEFAULT_WAIT_S = 300;
+
 const TASK_ID = { taskId: { type: 'string', description: 'The task id, as list_tasks gives it' } };
 const TOOLS: readonly ToolDef[] = [
   { name: 'list_scenarios', description: "The workspace's scenarios: their ids, names and what each does.", inputSchema: { type: 'object', properties: {} } },
   { name: 'list_tasks', description: "Claudestrator's tasks in this workspace, newest first: id, title, scenario, status.", inputSchema: { type: 'object', properties: {} } },
-  { name: 'task_status', description: 'A task: its status, its steps, the checkpoint it waits at (its options and what it shows), its branch, PRs, cost and the folder of its files.', inputSchema: { type: 'object', properties: TASK_ID, required: ['taskId'] } },
+  { name: 'task_status', description: 'A task: its status and why it is there (what it waits for, what holds it back), its steps, the checkpoint it waits at (its options and what it shows), its branch, PRs, cost and the folder of its files.', inputSchema: { type: 'object', properties: TASK_ID, required: ['taskId'] } },
   {
     name: 'start_task',
     description: 'Starts a Claudestrator task that runs a scenario, as the dashboard would: in its sandbox, on its own branch, stopping at its checkpoints for the user. Returns its id.',
@@ -133,6 +217,20 @@ const TOOLS: readonly ToolDef[] = [
   },
   { name: 'stop_task', description: 'Stops a task; resume_task runs it again from where it stopped.', inputSchema: { type: 'object', properties: TASK_ID, required: ['taskId'] } },
   { name: 'resume_task', description: 'Runs a stopped, failed or not yet started task from where it is.', inputSchema: { type: 'object', properties: TASK_ID, required: ['taskId'] } },
+  {
+    name: 'wait_task',
+    description:
+      'Waits until a task is at a checkpoint, done, failed or stopped (by default any of them; `until` picks), or the timeout passed, and returns where it is (task_status). It returns at once when the task is there already. A timeout does not mean nothing happened: read the status, and call wait_task again to keep waiting.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ...TASK_ID,
+        until: { type: 'array', items: { type: 'string', enum: [...WAIT_UNTIL] }, description: 'Where the wait may end; left out, any of them' },
+        timeoutSec: { type: 'integer', minimum: 1, maximum: MAX_WAIT_S, description: `How long to wait at most, in seconds (default ${DEFAULT_WAIT_S})` },
+      },
+      required: ['taskId'],
+    },
+  },
 ];
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -177,6 +275,15 @@ async function callTool(ops: BridgeOps, name: string, args: Record<string, unkno
       const taskId = str(args, 'taskId')!;
       await ops.resume(taskId);
       return `${taskId} runs again.`;
+    }
+    case 'wait_task': {
+      const taskId = str(args, 'taskId')!;
+      const until = args.until === undefined ? WAIT_UNTIL : args.until;
+      if (!Array.isArray(until) || !until.length || !until.every((u): u is WaitUntil => (WAIT_UNTIL as readonly unknown[]).includes(u))) throw new Error(`until must list some of ${WAIT_UNTIL.join(', ')}`);
+      const secs = args.timeoutSec === undefined ? DEFAULT_WAIT_S : args.timeoutSec;
+      if (typeof secs !== 'number' || !Number.isInteger(secs) || secs < 1 || secs > MAX_WAIT_S) throw new Error(`timeoutSec must be a whole number of seconds from 1 to ${MAX_WAIT_S}`);
+      const { matched, report } = await ops.wait({ taskId, until, timeoutMs: secs * 1000 });
+      return json({ matched, timedOut: matched === null, ...(matched === null && { note: `Not there after ${secs} s: it is where report says. Call wait_task again to keep waiting.` }), report });
     }
     default:
       throw new Error(`there is no tool ${name}`);
@@ -298,5 +405,5 @@ class BridgeServer {
   }
 }
 
-export type { BridgeOps, TaskReport };
-export { BridgeServer, engineOps, handleMessage, TOOLS };
+export type { BridgeOps, TaskReport, WaitUntil };
+export { BridgeServer, engineOps, handleMessage, settledAt, TOOLS };

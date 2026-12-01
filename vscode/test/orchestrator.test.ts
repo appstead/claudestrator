@@ -56,6 +56,8 @@ loader._load = function (this: unknown, request: string, ...rest: unknown[]) {
   return request === 'vscode' ? vscodeStub : load.call(this, request, ...rest);
 };
 const { Orchestrator } = require('../src/orchestrator') as typeof import('../src/orchestrator');
+const { TerminalSessions } = require('../src/terminals') as typeof import('../src/terminals');
+const { HookServer, TERMINAL_TOKEN_ENV } = require('../../core/src/hookserver') as typeof import('../../core/src/hookserver');
 loader._load = load;
 
 /** An engine as far as routing reads it: what runs in it and the questions it waits on. */
@@ -75,7 +77,7 @@ test('orchestrator: a question of a replaced engine\'s agent is listed and answe
   const ask = (requestId: string, taskId: string) => ({ requestId, taskId, agent: 'developer', tool: 'Bash', input: {}, at: 0 }) as PermissionRequest;
   const current = engine(['NEW-1'], [ask('r-new', 'NEW-1')]);
   const old = engine(['OLD-1'], [ask('r-old', 'OLD-1')]);
-  const orch = Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, { engine: current.e, retired: [old.e] });
+  const orch = Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, { engine: current.e, retired: [old.e], background: null, remotePermissions: new Map() });
 
   assert.deepEqual(orch.pendingPermissions().map((p) => p.requestId), ['r-new', 'r-old']);
   assert.equal(orch.permissionReply('r-old', true), true);
@@ -85,6 +87,49 @@ test('orchestrator: a question of a replaced engine\'s agent is listed and answe
   assert.equal(orch.engineOf('NEW-1'), current.e);
   await orch.engineOf('OLD-1')!.stop('OLD-1');
   assert.deepEqual(old.stopped, ['OLD-1']);
+});
+
+test("orchestrator: the background engine's agents' questions are listed with this window's, answered there, and gone when it goes", async () => {
+  const ask = (requestId: string, taskId: string) => ({ requestId, taskId, agent: 'developer', tool: 'Write', input: {}, at: 0 }) as PermissionRequest;
+  const here = engine(['T-1'], [ask('r-here', 'T-1')]);
+  const calls: [string, unknown][] = [];
+  const fired: { name: string; data: unknown }[] = [];
+  const background = { call: async (method: string, params: unknown) => void calls.push([method, params]) };
+  const awake: unknown[][] = [];
+  const orch = Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, {
+    engine: here.e,
+    retired: [],
+    background,
+    keepAwake: { want: (...a: unknown[]) => void awake.push(['want', ...a]), drop: (...a: unknown[]) => void awake.push(['drop', ...a]) },
+    remotePermissions: new Map(),
+    _onEngine: { fire: (e: { name: string; data: unknown }) => fired.push(e) },
+    fire: () => {},
+  });
+
+  orch.onBackground(here.e, { type: 'permission', request: ask('r-bg', 'T-2') });
+  assert.deepEqual(orch.pendingPermissions().map((p) => p.requestId), ['r-here', 'r-bg']);
+  assert.deepEqual(fired.map((e) => e.name), ['permission'], 'shown as one of its own');
+  assert.equal(orch.permissionReply('r-here', true), true);
+  assert.deepEqual([here.answered, calls], [['r-here'], []], 'one asked here is answered here');
+  assert.equal(orch.permissionReply('r-bg', false, 'not that file'), true);
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(calls, [['permissionReply', { requestId: 'r-bg', allow: false, message: 'not that file' }]]);
+  assert.deepEqual(orch.pendingPermissions().map((p) => p.requestId), ['r-here']);
+
+  orch.onBackground(here.e, { type: 'permission', request: ask('r-bg2', 'T-2') });
+  orch.onBackground(here.e, { type: 'log', level: 'error', message: 'Run failed: boom', taskId: 'T-2' });
+  assert.deepEqual(fired[fired.length - 1], { name: 'log', data: { level: 'error', message: '[background] Run failed: boom', taskId: 'T-2' } });
+  orch.clearRemotePermissions();
+  assert.deepEqual(orch.pendingPermissions().map((p) => p.requestId), ['r-here'], 'the engine went away');
+  assert.ok(fired.some((e) => e.name === 'permissionDone' && e.data === 'r-bg2'));
+
+  // Staying awake is asked of both: the task may run in either.
+  calls.length = 0;
+  orch.setAwake('T-2', { minutes: 60 });
+  orch.setAwake('T-2', null);
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(awake, [['want', 'T-2', 60], ['drop', 'T-2']]);
+  assert.deepEqual(calls, [['awake', { taskId: 'T-2', minutes: 60 }], ['awake', { taskId: 'T-2', minutes: 0 }]]);
 });
 
 test('orchestrator: rebuilds of the engine run one after another, and a failed one does not stop the next', async () => {
@@ -217,7 +262,9 @@ function fakeAwakeTool() {
 function orchestratorFor(PATH: string) {
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-awake-ws-'));
   vscodeStub.workspace.workspaceFolders = [{ uri: { fsPath: ws } }];
-  const orch = new Orchestrator({ subscriptions: [] } as unknown as import('vscode').ExtensionContext);
+  const state = new Map<string, unknown>();
+  const globalState = { get: (k: string) => state.get(k), update: async (k: string, v: unknown) => void state.set(k, v) };
+  const orch = new Orchestrator({ subscriptions: [], globalState } as unknown as import('vscode').ExtensionContext);
   orch.health = { PATH, claude: { ok: false }, git: {}, gh: {}, glab: {} };
   return orch;
 }
@@ -286,13 +333,14 @@ test('orchestrator: Install… types the command into a terminal for you to run,
   let looked = 0;
   orch.checkAwake = async () => (looked++, orch.awakeTool!);
   terminals.length = 0;
+  const listening = closeListeners.length;
   orch.installAwake();
   assert.deepEqual(terminals.map((t) => [t.name, t.sent, t.shown]), [['Install systemd-inhibit', ['sudo apt-get install -y systemd'], true]], 'typed, not run for you: it asks for your password');
   for (const fn of [...closeListeners]) fn({ name: 'another', options: {}, sent: [], shown: false });
   assert.equal(looked, 0, 'another terminal closing changes nothing');
   for (const fn of [...closeListeners]) fn(terminals[0]!);
   assert.equal(looked, 1);
-  assert.equal(closeListeners.length, 0, 'it stops listening');
+  assert.equal(closeListeners.length, listening, 'it stops listening');
 
   orch.awakeTool = { name: 'caffeinate', path: '/usr/bin/caffeinate', install: null, about: 'caffeinate, built into macOS' };
   assert.throws(() => orch.installAwake(), /nothing to install/);
@@ -323,8 +371,10 @@ test('orchestrator: Claude Code with Claudestrator opens in the workspace, told 
   const storage = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-orch-term-store-'));
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-orch-term-home-'));
   terminals.length = 0;
+  const hooks = new HookServer();
   const orch = Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, {
     root: ws,
+    terminals: new TerminalSessions(hooks),
     engine: { svc: { list: async () => [] } },
     context: { globalStorageUri: { fsPath: storage } },
     mcp: { servers: [{ name: 'Grafana', scope: 'user', state: 'connected' }], checking: false, checkedAt: 'now', error: null },
@@ -344,6 +394,9 @@ test('orchestrator: Claude Code with Claudestrator opens in the workspace, told 
     assert.equal(o.cwd, ws);
     assert.equal(o.env.CLAUDE_CONFIG_DIR, '/home/me/.claude-work', "the agents' account");
     const arg = (flag: string) => o.shellArgs[o.shellArgs.indexOf(flag) + 1]!;
+    assert.deepEqual(Object.keys((JSON.parse(arg('--settings')) as { hooks: object }).hooks), ['SessionStart', 'UserPromptSubmit', 'PostToolUse', 'Notification', 'Stop', 'SessionEnd'], 'the hooks that say what it does');
+    assert.match(String(o.env[TERMINAL_TOKEN_ENV]), /^[0-9a-f]{48}$/);
+    assert.deepEqual(orch.terminals.list().map((s) => [s.kind, s.title, s.state]), [['claude', 'Claude · Claudestrator', 'starting']]);
     assert.match(arg('--append-system-prompt'), /^# Claudestrator/);
     assert.ok(arg('--append-system-prompt').includes(`- api: ${path.join(ws, 'api')}`));
     const agents = JSON.parse(arg('--agents')) as Record<string, { tools?: string[] }>;
@@ -367,5 +420,17 @@ test('orchestrator: Claude Code with Claudestrator opens in the workspace, told 
     assert.equal(terminals.length, 2);
   } finally {
     if (orch.bridge) orch.bridge.dispose();
+    orch.terminals.dispose();
+    hooks.dispose();
   }
+});
+
+test("orchestrator: whose engine this is, by the extension's name; the desktop app's launcher names its directory", () => {
+  const of = (name: string, root: string | null = '/Users/me/Claudestrator') =>
+    Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, { root, context: { extensionPath: '/app/engine', extension: { packageJSON: { name, version: '0.8.0' } } } });
+  assert.deepEqual(['claudestrator', 'claudestrator-jetbrains', 'claudestrator-desktop', 'other'].map((n) => of(n).engineHost()), ['vscode', 'jetbrains', 'desktop', null]);
+  const desktop = of('claudestrator-desktop').cliLauncher()!;
+  assert.deepEqual([desktop.host, desktop.workspace, desktop.script], ['desktop', '/Users/me/Claudestrator', path.join('/app/engine', 'dist', 'vscode', 'daemon', 'cli.js')]);
+  assert.equal(of('claudestrator').cliLauncher()!.workspace, null, 'VS Code: the folder it is run in');
+  assert.equal(of('other').cliLauncher(), null);
 });

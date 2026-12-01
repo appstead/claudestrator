@@ -1,0 +1,87 @@
+// How a window finds the background engine of its workspace: its folder, socket and token, and a record that is
+// believed only while its process lives and its socket answers.
+import test from 'node:test';
+import * as assert from 'node:assert/strict';
+import { spawnSync } from 'child_process';
+import * as fs from 'fs';
+import * as net from 'net';
+import * as os from 'os';
+import * as path from 'path';
+
+import { daemonPaths, newToken, otherEngines, prepareDirs, readInfo, readToken, removeInfo, sameToken, takeLock, workspaceKey, writeInfo } from '../src/daemon/discovery';
+
+const tmp = (prefix: string): string => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+const posix = { skip: process.platform === 'win32' && 'POSIX sockets and file modes' };
+
+test('daemon discovery: one folder per workspace and build; a socket path too long for the platform goes to the temp folder; a pipe on Windows', () => {
+  const p = daemonPaths({ home: '/home/me', workspace: '/w/app', host: 'vscode', version: '1.2.3', platform: 'linux', tmp: '/tmp' });
+  const key = workspaceKey('/w/app');
+  assert.equal(p.dir, `/home/me/.claudestrator/engines/${key}-vscode-1.2.3`);
+  assert.equal(p.socket, `${p.dir}/sock`);
+  assert.equal(p.info, `${p.dir}/engine.json`);
+  assert.notEqual(daemonPaths({ home: '/home/me', workspace: '/w/app', host: 'vscode', version: '1.2.4', platform: 'linux' }).dir, p.dir, 'another build');
+  assert.notEqual(daemonPaths({ home: '/home/me', workspace: '/w/app', host: 'jetbrains', version: '1.2.3', platform: 'linux' }).dir, p.dir, 'another host');
+  assert.equal(path.basename(daemonPaths({ home: '/home/me', workspace: '/w/app', host: 'desktop', version: '0.7.3', platform: 'linux' }).dir), `${key}-desktop-0.7.3`, "the desktop app's");
+  assert.notEqual(workspaceKey('/w/other'), key);
+  const long = daemonPaths({ home: `/home/${'x'.repeat(90)}`, workspace: '/w/app', host: 'vscode', version: '1.2.3', platform: 'darwin', tmp: '/var/T' });
+  assert.match(long.socket, /^\/var\/T\/claudestrator-[^/]+\/[0-9a-f]{16}\.sock$/);
+  const longTmp = daemonPaths({ home: `/home/${'x'.repeat(90)}`, workspace: '/w/app', host: 'vscode', version: `1.2.3-${'pre'.repeat(10)}`, platform: 'darwin', tmp: `/var/folders/${'t'.repeat(80)}/T` });
+  assert.match(longTmp.socket, /^\/tmp\/claudestrator-[^/]+\/[0-9a-f]{16}\.sock$/, 'a temp folder too long as well: /tmp');
+  assert.ok(Buffer.byteLength(longTmp.socket) <= 100);
+  assert.equal(daemonPaths({ home: 'C:\\Users\\me', workspace: 'C:\\w', host: 'jetbrains', version: '1.0.0+x', platform: 'win32' }).socket, `\\\\.\\pipe\\claudestrator-${workspaceKey('C:\\w')}-jetbrains-1.0.0_x`);
+});
+
+test('daemon discovery: the folder and token are yours only; tokens compare whole', posix, async () => {
+  const home = tmp('cs-daemon-home-');
+  const p = daemonPaths({ home, workspace: '/w/app', host: 'vscode', version: '1.0.0' });
+  fs.mkdirSync(p.dir, { recursive: true, mode: 0o755 });
+  await prepareDirs(p);
+  assert.equal(fs.statSync(p.dir).mode & 0o777, 0o700, 'made private, also when it was there');
+  const token = await newToken(p);
+  assert.match(token, /^[0-9a-f]{64}$/);
+  assert.equal(fs.statSync(p.token).mode & 0o777, 0o600);
+  assert.equal(await readToken(p), token);
+  assert.notEqual(await newToken(p), token, 'a new engine, a new token');
+  assert.equal(sameToken('abc', 'abc'), true);
+  assert.equal(sameToken('abc', 'abd'), false);
+  assert.equal(sameToken('abc', 'ab'), false);
+});
+
+test("daemon discovery: a record is believed while its process lives and its socket answers; then it is gone, and so are the other builds' folders", posix, async () => {
+  const home = tmp('cs-daemon-info-');
+  const p = daemonPaths({ home, workspace: '/w/app', host: 'vscode', version: '1.0.0' });
+  await prepareDirs(p);
+  assert.equal(await readInfo(p), null, 'none');
+  fs.writeFileSync(p.info, '{broken');
+  assert.equal(await readInfo(p), null, 'broken');
+
+  const server = net.createServer().listen(p.socket);
+  await new Promise((r) => server.once('listening', r));
+  const info = { pid: process.pid, socket: p.socket, protocol: 1, version: '1.0.0', startedAt: new Date().toISOString() };
+  await writeInfo(p, info);
+  assert.equal(fs.statSync(p.info).mode & 0o777, 0o600);
+  assert.deepEqual(await readInfo(p), info, 'up');
+
+  const dead = spawnSync(process.execPath, ['-e', '0']).pid!;
+  await writeInfo(p, { ...info, pid: dead });
+  assert.equal(await readInfo(p), null, 'its process is gone');
+
+  await writeInfo(p, info);
+  await new Promise((r) => server.close(r));
+  assert.equal(await readInfo(p), null, 'its socket takes no connection');
+
+  assert.equal(await takeLock(p), true, 'the first engine to start holds the folder');
+  const other = spawnSync(process.execPath, ['-e', '0']).pid!;
+  assert.equal(await takeLock(p, other), false, 'the second does not');
+  fs.writeFileSync(p.lock, String(dead));
+  assert.equal(await takeLock(p), true, 'one left by a process that is gone is taken over');
+
+  await newToken(p);
+  await removeInfo(p);
+  assert.equal(fs.existsSync(p.info) || fs.existsSync(p.token) || fs.existsSync(p.lock), false);
+
+  await prepareDirs(daemonPaths({ home, workspace: '/w/app', host: 'vscode', version: '0.9.0' }));
+  await prepareDirs(daemonPaths({ home, workspace: '/w/app', host: 'jetbrains', version: '0.5.0' }));
+  await prepareDirs(daemonPaths({ home, workspace: '/w/other', host: 'vscode', version: '0.9.0' }));
+  assert.deepEqual((await otherEngines({ home, workspace: '/w/app', host: 'vscode', version: '1.0.0' })).map((d) => path.basename(d)), [`${workspaceKey('/w/app')}-vscode-0.9.0`], "not the JetBrains IDE's");
+});

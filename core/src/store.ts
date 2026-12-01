@@ -1,5 +1,6 @@
 // Task storage: `<workspace>/.orch/tasks/<id>/events.ndjson` is the source of truth and the state is
 // rebuilt from it. Same layout as the claudestrator CLI and plugin, so either can pick a task up.
+import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { INFO_EVENTS, STATE_EVENTS } from './protocol';
@@ -7,21 +8,25 @@ import { replay, transition, nextAction, TASK_FILES } from './machine';
 import { deriveTaskId } from './intake';
 import type { TaskEntry } from './view';
 import type { NextAction } from './machine';
-import type { Config, Effort, EventBody, IntakeSettings, EventOf, OrchEvent, NewEvent, Pipeline, Source, TaskGroup, TaskInstruction, TaskState } from './types';
+import type { Config, Effort, EventBody, IntakeSettings, EventOf, OrchEvent, NewEvent, Pipeline, Source, TaskGroup, TaskInstruction, TaskState, TransitionErrorCode } from './types';
 import type { TranscriptItem } from './wire';
 
 const ORCH_DIR = '.orch';
+/** How many tasks' events the cache holds: the running ones and the ones on screen are always among them. */
+const EVENT_TASKS = 40;
 const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 
-/** Whether the process that wrote a lock file is gone (it crashed holding the lock). */
-async function holderGone(file: string): Promise<boolean> {
-  let pid: number;
-  try {
-    pid = Number((await fs.promises.readFile(file, 'utf8')).trim());
-  } catch {
-    return false;
-  }
+/**
+ * What a lock or lease file holds: the pid of the process that took it, then a token of that take. The pid says which
+ * process holds it (`run.lease` names the window); the token tells one take from the next, also within one process.
+ */
+const holderLine = (): string => `${process.pid} ${crypto.randomBytes(8).toString('hex')}\n`;
+const pidOf = (text: string): number => Number(text.trim().split(/\s+/)[0]);
+
+/** Whether the process a lock file names is gone (it crashed holding the lock). */
+function holderGone(text: string): boolean {
+  const pid = pidOf(text);
   if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false;
   try {
     process.kill(pid, 0);
@@ -29,6 +34,26 @@ async function holderGone(file: string): Promise<boolean> {
   } catch (e) {
     return (e as NodeJS.ErrnoException).code === 'ESRCH';
   }
+}
+
+/** A lock or lease file's text and age, or null when it is gone. */
+async function readHolder(file: string): Promise<{ text: string; ageMs: number } | null> {
+  try {
+    const [text, st] = await Promise.all([fs.promises.readFile(file, 'utf8'), fs.promises.stat(file)]);
+    return { text, ageMs: Date.now() - st.mtimeMs };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Removes a lock or lease file only while it still holds `text`: what this process took, or the stale take it judged.
+ * Another process that took it meanwhile keeps its own. What is left open is the moment between this read and the
+ * removal, not the whole length of a run as before.
+ */
+async function removeIfHeld(file: string, text: string): Promise<void> {
+  const now = await fs.promises.readFile(file, 'utf8').catch(() => null);
+  if (now === text) await fs.promises.rm(file, { force: true });
 }
 
 /** How often a running task's lease is renewed, and how long one goes unrenewed before it counts as abandoned. */
@@ -56,14 +81,15 @@ const leasesHere = new Map<string, object>();
 async function otherHolder(file: string, me?: object): Promise<number | null> {
   const here = leasesHere.get(file);
   if (here !== undefined) return here === me ? null : process.pid;
-  try {
-    const [text, st] = await Promise.all([fs.promises.readFile(file, 'utf8'), fs.promises.stat(file)]);
-    const pid = Number(text.trim());
-    if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return null;
-    return Date.now() - st.mtimeMs < LEASE_STALE_MS && alive(pid) ? pid : null;
-  } catch {
-    return null;
-  }
+  const held = await readHolder(file);
+  return held ? liveHolder(held) : null;
+}
+
+/** The pid of the live process that renews this lease, or null when it is stale, ours or names no process. */
+function liveHolder({ text, ageMs }: { text: string; ageMs: number }): number | null {
+  const pid = pidOf(text);
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return null;
+  return ageMs < LEASE_STALE_MS && alive(pid) ? pid : null;
 }
 
 /**
@@ -74,22 +100,18 @@ async function otherHolder(file: string, me?: object): Promise<number | null> {
  */
 async function withLock<T>(file: string, fn: () => Promise<T>, { timeoutMs = 10000, staleMs = 10000 }: { timeoutMs?: number; staleMs?: number } = {}): Promise<T> {
   const started = Date.now();
+  const mine = holderLine();
   for (;;) {
     try {
-      const handle = await fs.promises.open(file, 'wx');
-      await handle.writeFile(`${process.pid}\n`);
-      await handle.close();
+      await fs.promises.writeFile(file, mine, { flag: 'wx' });
       break;
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code === 'ENOENT') throw new Error(`${path.dirname(file)} is gone (the task was deleted)`);
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
-      const age = await fs.promises.stat(file).then(
-        (st) => Date.now() - st.mtimeMs,
-        () => null
-      );
-      if (age === null) continue; // released between our open and stat
-      if (age > staleMs || (await holderGone(file))) {
-        await fs.promises.rm(file, { force: true });
+      const held = await readHolder(file);
+      if (held === null) continue; // released between our open and the read
+      if (held.ageMs > staleMs || holderGone(held.text)) {
+        await removeIfHeld(file, held.text);
         continue;
       }
       if (Date.now() - started > timeoutMs) throw new Error(`timed out after ${timeoutMs}ms waiting for ${file}`);
@@ -99,7 +121,8 @@ async function withLock<T>(file: string, fn: () => Promise<T>, { timeoutMs = 100
   try {
     return await fn();
   } finally {
-    await fs.promises.rm(file, { force: true });
+    // Ours only: one held past `staleMs` may have been taken over, and the new holder's stays.
+    await removeIfHeld(file, mine);
   }
 }
 
@@ -192,9 +215,12 @@ interface StartRequest {
   intake?: IntakeSettings | undefined;
 }
 
+/** Why a dispatch was refused: the state machine's reason, or an event that is not one to dispatch. */
+type DispatchErrorCode = TransitionErrorCode | 'invalid_event' | 'use_start';
+
 type DispatchResult =
   | { ok: true; event: OrchEvent; state: TaskState; next: NextAction }
-  | { ok: false; error: { code: string; message: string }; state: TaskState | null };
+  | { ok: false; error: { code: DispatchErrorCode; message: string }; state: TaskState | null };
 
 class TaskService {
   workspace: string;
@@ -202,15 +228,21 @@ class TaskService {
   currentFile: string;
   now: () => Date;
   onAppend: ((taskId: string, event: OrchEvent) => void) | undefined;
-  /** Each task's state and events, with the signature of the log they were read from. */
-  cache: Map<string, { sig: string; state: TaskState; events: OrchEvent[] }>;
+  /**
+   * Each task's state, with the signature of the log it was read from, and its events while the task is among the
+   * EVENT_TASKS asked for last: the list reads every task's state, and a long history's events stay on disk.
+   */
+  cache: Map<string, { sig: string; state: TaskState; events?: OrchEvent[] | undefined }>;
+  /** The tasks whose events the cache holds, the one asked for longest ago first. */
+  readonly #withEvents = new Set<string>();
   /** The events file's signature right after this process's last append to it, per task. */
   written = new Map<string, string>();
-  /** Transcript lines not written yet, per file, and the write in flight per file: one file's lines stay in order. */
+  /**
+   * Transcript lines not written yet, per file, and each file's chain of writes and reads: one file's lines stay in
+   * order, and a read sees the file between two writes, never during one.
+   */
   queued = new Map<string, string[]>();
   writes = new Map<string, Promise<void>>();
-  /** How many writes each transcript file has had queued: a read that saw the count change reads again. */
-  started = new Map<string, number>();
 
   constructor({ workspace, now, onAppend }: { workspace: string; now?: (() => Date) | undefined; onAppend?: ((taskId: string, event: OrchEvent) => void) | undefined }) {
     this.workspace = workspace;
@@ -274,8 +306,22 @@ class TaskService {
     if (hit && hit.sig === sig) return hit.state;
     const events = await this.store(taskId).read();
     const state = replay(events);
-    this.cache.set(taskId, { sig, state, events });
+    this.#remember(taskId, { sig, state, events });
     return state;
+  }
+
+  /** Caches a task's state, and its events among the last EVENT_TASKS: the oldest other task's events go. */
+  #remember(taskId: string, entry: { sig: string; state: TaskState; events?: OrchEvent[] | undefined }): void {
+    this.cache.set(taskId, entry);
+    this.#withEvents.delete(taskId);
+    if (!entry.events) return;
+    this.#withEvents.add(taskId);
+    for (const id of this.#withEvents) {
+      if (this.#withEvents.size <= EVENT_TASKS) break;
+      this.#withEvents.delete(id);
+      const old = this.cache.get(id);
+      if (old) this.cache.set(id, { sig: old.sig, state: old.state });
+    }
   }
 
   store(taskId: string): EventStore {
@@ -289,13 +335,13 @@ class TaskService {
   async append(taskId: string, event: NewEvent, next?: TaskState): Promise<OrchEvent> {
     const store = this.store(taskId);
     const hit = this.cache.get(taskId);
-    const current = hit && hit.sig === (await signatureAsync(store.file)) ? hit : undefined;
-    const stored = await store.append(event, current ? current.events.length + 1 : undefined);
+    const events = hit && hit.events && hit.sig === (await signatureAsync(store.file)) ? hit.events : undefined;
+    const stored = await store.append(event, events ? events.length + 1 : undefined);
     const sig = await signatureAsync(store.file);
     this.written.set(taskId, sig);
     // A new object for a new log, also when nothing changed: what is derived from a state is cached by it.
-    if (current && stored.seq === current.events.length + 1) this.cache.set(taskId, { sig, state: next ?? { ...current.state }, events: [...current.events, stored] });
-    else this.cache.delete(taskId);
+    if (hit && events && stored.seq === events.length + 1) this.#remember(taskId, { sig, state: next ?? { ...hit.state }, events: [...events, stored] });
+    else this.#forget(taskId);
     if (this.onAppend) this.onAppend(taskId, stored);
     return stored;
   }
@@ -375,8 +421,25 @@ class TaskService {
 
   /** The task's events, read once per change of its log; callers do not change the array. */
   async events(taskId: string): Promise<OrchEvent[]> {
-    await this.state(taskId);
-    return this.cache.get(taskId)!.events;
+    const state = await this.state(taskId);
+    const hit = this.cache.get(taskId);
+    if (hit && hit.state === state && hit.events) {
+      // Asked for again: the last to lose its events.
+      this.#withEvents.delete(taskId);
+      this.#withEvents.add(taskId);
+      return hit.events;
+    }
+    // Its events had gone from the cache: read again, with the state they replay to.
+    const file = path.join(this.dir(taskId), TASK_FILES.events);
+    const sig = await signatureAsync(file);
+    const events = await this.store(taskId).read();
+    this.#remember(taskId, { sig, state: hit && hit.sig === sig ? hit.state : replay(events), events });
+    return events;
+  }
+
+  #forget(taskId: string): void {
+    this.cache.delete(taskId);
+    this.#withEvents.delete(taskId);
   }
 
   async finished(taskId: string): Promise<boolean> {
@@ -414,7 +477,7 @@ class TaskService {
     return { ok: true, event: stored, state: r.state, next: nextAction(r.state) };
   }
 
-  async reject(taskId: string, state: TaskState | null, body: unknown, error: { code: string; message: string }): Promise<DispatchResult> {
+  async reject(taskId: string, state: TaskState | null, body: unknown, error: { code: DispatchErrorCode; message: string }): Promise<DispatchResult> {
     if (state) await this.append(taskId, { type: 'transition_rejected', event: body, code: error.code, error: error.message, at: this.now().toISOString() });
     return { ok: false, error, state };
   }
@@ -450,17 +513,26 @@ class TaskService {
    */
   async takeLease(taskId: string): Promise<{ ok: true; release: () => Promise<void> } | { ok: false; pid: number }> {
     const file = path.join(this.dir(taskId), LEASE_FILE);
+    const mine = holderLine();
     for (;;) {
       try {
-        const handle = await fs.promises.open(file, 'wx');
-        await handle.writeFile(`${process.pid}\n`);
-        await handle.close();
+        await fs.promises.writeFile(file, mine, { flag: 'wx' });
         break;
       } catch (e) {
         if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
-        const pid = await otherHolder(file, this);
+        const here = leasesHere.get(file);
+        if (here !== undefined) {
+          if (here !== this) return { ok: false, pid: process.pid };
+          // This service's own lease, left by a run of it: taken again.
+          await fs.promises.rm(file, { force: true });
+          continue;
+        }
+        const held = await readHolder(file);
+        if (held === null) continue;
+        const pid = liveHolder(held);
         if (pid !== null) return { ok: false, pid };
-        await fs.promises.rm(file, { force: true });
+        // Stale or abandoned: taken over, unless another process took it over first.
+        await removeIfHeld(file, held.text);
       }
     }
     leasesHere.set(file, this);
@@ -474,8 +546,7 @@ class TaskService {
       release: async () => {
         clearInterval(renew);
         if (leasesHere.get(file) === this) leasesHere.delete(file);
-        const text = await fs.promises.readFile(file, 'utf8').catch(() => '');
-        if (Number(text.trim()) === process.pid) await fs.promises.rm(file, { force: true });
+        await removeIfHeld(file, mine).catch(() => undefined);
       },
     };
   }
@@ -494,7 +565,7 @@ class TaskService {
 
   async remove(taskId: string): Promise<void> {
     await fs.promises.rm(this.dir(taskId), { recursive: true, force: true });
-    this.cache.delete(taskId);
+    this.#forget(taskId);
     if ((await this.currentTask()) === null) await this.clearCurrent();
   }
 
@@ -559,12 +630,21 @@ class TaskService {
       return;
     }
     this.queued.set(file, [`${JSON.stringify(item)}\n`]);
-    this.started.set(file, (this.started.get(file) ?? 0) + 1);
-    const write = (this.writes.get(file) ?? Promise.resolve()).then(() => this.writeQueued(file));
-    this.writes.set(file, write);
-    void write.then(() => {
-      if (this.writes.get(file) === write) this.writes.delete(file);
+    void this.#inTurn(file, () => this.writeQueued(file));
+  }
+
+  /** Runs `job` on a transcript file after what is in flight on it, before what comes later. */
+  #inTurn<T>(file: string, job: () => Promise<T>): Promise<T> {
+    const run = (this.writes.get(file) ?? Promise.resolve()).then(job);
+    const done = run.then(
+      () => undefined,
+      () => undefined
+    );
+    this.writes.set(file, done);
+    void done.then(() => {
+      if (this.writes.get(file) === done) this.writes.delete(file);
     });
+    return run;
   }
 
   private async writeQueued(file: string): Promise<void> {
@@ -587,21 +667,12 @@ class TaskService {
   }
 
   /**
-   * The transcript: what is on disk and what is queued for it. A write that starts while the file is read would move
-   * lines from the queue into the file behind the read, so the read is done again until none did.
+   * The transcript: what is on disk and what is queued for it. The read takes its turn among the file's writes, so no
+   * write moves lines from the queue into the file while it reads: a streaming agent never keeps it reading again.
    */
   async readTranscript(taskId: string, key: string, limit = 1500): Promise<TranscriptItem[]> {
     const file = this.transcriptFile(taskId, key);
-    let text = '';
-    for (;;) {
-      const writes = this.started.get(file) ?? 0;
-      const pending = this.writes.get(file);
-      if (pending) await pending;
-      const read = await readTail(file, limit + 1);
-      if ((this.started.get(file) ?? 0) !== writes || this.writes.get(file) !== undefined) continue;
-      text = read + (this.queued.get(file) || []).join('');
-      break;
-    }
+    const text = await this.#inTurn(file, async () => (await readTail(file, limit + 1)) + (this.queued.get(file) || []).join(''));
     const items: TranscriptItem[] = [];
     for (const line of text.split('\n')) {
       if (!line) continue;

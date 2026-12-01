@@ -39,6 +39,11 @@ interface HomeView extends View {
 interface ScenariosView extends View {
   /** The libraries this project uses, for the page's own section. */
   libs: LibraryView[];
+  /** The earlier versions of config.yaml, while their section is open. */
+  versions: { project: Snapshot[]; user: Snapshot[] } | null;
+  /** What restoring each would change, by `scope/name`, once you asked. */
+  diffs: Record<string, DiffLine[]>;
+  versionsHtml(): string;
   load(): Promise<void>;
   render(): void;
   draftHtml(): string;
@@ -163,6 +168,7 @@ interface Views {
     'sidebar-left': 'M4 4h16v16H4zM9 4v16',
     'sidebar-right': 'M4 4h16v16H4zM15 4v16',
     activity: 'M22 12h-4l-3 9L9 3l-3 9H2',
+    server: 'M3 4h18v6H3zM3 14h18v6H3zM7 7h.01M7 17h.01',
     gauge: 'M12 14l4-4M3.34 19a10 10 0 1 1 17.32 0',
     plug: 'M9 2v6M15 2v6M6 8h12v4a6 6 0 0 1-12 0zM12 18v4',
     key: 'M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.78 7.78 5.5 5.5 0 0 1 7.78-7.78zM15.5 7.5l3 3L22 7l-3-3',
@@ -642,7 +648,7 @@ interface Views {
     const on = S.route.name === 'task' && S.route.taskId === t.taskId;
     const since = t.status.key === 'running' && t.live && t.live.since;
     const hint = since ? `<span data-since="${since}"></span>` : t.status.group === 'done' ? esc(ago(t.updatedAt)) : t.status.group === 'attention' ? esc((t.checkpoint && CHECKPOINT_WORD[t.checkpoint.id]) || t.status.label) : '';
-    return `<button class="tree-task tone-${t.status.tone} ${on ? 'active' : ''}" data-action="open-task" data-id="${esc(t.taskId)}" data-vscode-context="${taskMenu(t)}" title="${esc(`${t.title} · ${t.taskId} · ${t.status.label}\n${MOD}-click: open in a tab`)}"${on ? ' aria-current="page"' : ''}>${icon(statusIcon(t))}<span class="tt-title">${esc(t.title)}</span>${hint ? `<span class="tt-hint">${hint}</span>` : ''}</button>`;
+    return `<button class="tree-task tone-${t.status.tone} ${on ? 'active' : ''}" data-action="open-task" data-id="${esc(t.taskId)}" data-vscode-context="${taskMenu(t)}" title="${esc(`${t.title} · ${t.taskId} · ${t.status.label}\n${MOD}-click: open in a tab`)}"${on ? ' aria-current="page"' : ''}>${icon(statusIcon(t))}<span class="tt-title">${esc(t.title)}</span>${newDot(t)}${hint ? `<span class="tt-hint">${hint}</span>` : ''}</button>`;
   }
 
   /**
@@ -1098,6 +1104,60 @@ interface Views {
   });
 
 
+  /**
+   * Services that wait for your yes to run outside the sandbox: what each runs on your machine, why it waits (the
+   * project's config names it, or the agents changed its files, with what they changed), and the button that lets them,
+   * whose `data-action` is `action` (it carries `data-repo` when one repo's are shown).
+   */
+  function servicesWaitHtml(list: PendingService[], action: string, repo?: string) {
+    const many = list.length > 1;
+    const one = (w: PendingService) => `<li><b>${esc(w.repo)} · ${esc(w.name)}</b> runs <code>${esc(w.run)}</code>${w.stop ? `, stopped with <code>${esc(w.stop)}</code>` : ''}<div class="small">It waits because ${esc(w.reason)}.</div>${w.diff ? `<pre class="log small">${esc(w.diff)}</pre>` : ''}</li>`;
+    return `<div class="banner warn svc-approve">${icon('shield')}<div class="grow"><b>The checks need ${many ? 'services that run' : 'a service that runs'} outside the sandbox</b><ul>${list.map(one).join('')}</ul><div class="small muted">${many ? 'They run' : 'It runs'} on your machine as you, with your files and network. Let ${many ? 'them' : 'it'} run once you have read what you let run; the same command with the same files is not asked about again.</div></div><div class="banner-actions"><button class="btn sm primary" data-action="${esc(action)}"${repo ? ` data-repo="${esc(repo)}"` : ''}>${icon('play')}Let ${many ? 'them' : 'it'} run and check again</button></div></div>`;
+  }
+
+  /** A finished task whose result you have not opened since: a dot, as an unread message has. */
+  function newDot(t: Pick<Card, 'unseen'>) {
+    return t.unseen ? '<span class="new-dot" role="img" aria-label="New result" title="Finished since you last opened it"></span>' : '';
+  }
+
+  /** What a task of another machine can be asked: its question answered, a stop, a resume. */
+  const MACHINE_TONE: Record<string, string> = { waiting: 'warn', running: 'accent', elsewhere: 'accent', done: 'ok', failed: 'error', corrupt: 'error', stopped: 'muted', interrupted: 'warn', ready: 'muted' };
+  const RESUMABLE_STATES = ['stopped', 'failed', 'interrupted', 'ready'];
+
+  /** Your other machines (the desktop app's machines.yaml): each one's state, and its tasks, newest first. */
+  function machinesHtml(machines: MachineView[] | null) {
+    if (!machines || !machines.length) return '';
+    const machine = (m: MachineView) => {
+      const state =
+        m.state === 'connected'
+          ? `<span class="badge tone-ok">connected</span>`
+          : m.state === 'connecting'
+            ? `<span class="badge tone-muted">connecting…</span>`
+            : `<span class="badge tone-error">unreachable</span>`;
+      const why = m.state === 'unreachable' && m.error ? `<div class="small muted">${esc(m.error)}${m.retryAt ? ` · tries again at ${esc(clock(m.retryAt))}` : ''}</div>` : '';
+      const task = (t: MachineTask) => {
+        const attrs = `data-machine="${esc(m.name)}" data-task="${esc(t.taskId)}"`;
+        const cp = t.checkpoint;
+        const answer = cp
+          ? `<details class="machine-question"><summary>${esc(cp.id)}: what it asks</summary><pre class="log small">${esc(cp.text)}</pre></details>
+             <div class="row">${cp.options.map((o) => `<button class="btn sm" data-action="machine-answer" ${attrs} data-option="${esc(o)}">${esc(o)}</button>`).join('')}</div>`
+          : '';
+        const stop = ['running', 'elsewhere', 'waiting'].includes(t.state) ? `<button class="btn ghost sm" data-action="machine-stop" ${attrs}>${icon('pause')}Stop</button>` : '';
+        const resume = RESUMABLE_STATES.includes(t.state) ? `<button class="btn ghost sm" data-action="machine-resume" ${attrs}>${icon('play')}Resume</button>` : '';
+        return `<div class="machine-task card">
+          <div class="row"><b class="grow">${esc(t.taskId)} · ${esc(t.title)}</b><span class="badge tone-${MACHINE_TONE[t.state] || 'muted'}">${esc(t.status)}</span><span class="muted small">${esc(ago(t.updatedAt))}</span>${stop}${resume}</div>
+          ${answer}
+        </div>`;
+      };
+      const list = m.tasks.length ? m.tasks.map(task).join('') : m.state === 'connected' ? '<p class="muted small">No tasks there yet.</p>' : '';
+      return `<section class="group machine">
+        <div class="group-head">${icon('server')}<span>${esc(m.name)}</span>${state}</div>
+        ${why}${list}
+      </section>`;
+    };
+    return `<h2 class="machines-title">Other machines</h2>${machines.map(machine).join('')}`;
+  }
+
   function statusBadge(st: Pick<Status, 'key' | 'tone' | 'label'>, live: Live | null | undefined) {
     const spin = st.key === 'running' ? '<span class="pulse"></span>' : '';
     return `<span class="badge tone-${st.tone}">${spin}${esc(live && live.text && st.key === 'running' ? live.text : st.label)}</span>`;
@@ -1239,6 +1299,7 @@ interface Views {
           <section class="composer card" data-region-static="composer"></section>
           <div data-region="health"></div>
           <div data-region="tasks"></div>
+          <div data-region="machines"></div>
         </div>`;
       await loadOverview();
       if (current !== views.home) return; // you went on to another screen meanwhile
@@ -1287,6 +1348,7 @@ interface Views {
       patch('inbox-summary', esc(inboxSummary(o!.tasks)));
       patch('health', homeHealth(o!.health));
       patch('tasks', this.tasksHtml(o!.tasks));
+      patch('machines', machinesHtml(o!.machines));
     },
     tasksHtml(tasks) {
       if (!tasks.length) {
@@ -1632,7 +1694,7 @@ interface Views {
     return `<article class="task-card tone-${t.status.tone}" data-action="open-task" data-id="${t.taskId}" tabindex="0">
       <span class="tc-marker" aria-hidden="true">${icon(statusIcon(t))}</span>
       <div class="tc-main">
-        <div class="tc-title">${esc(t.title)}</div>
+        <div class="tc-title">${esc(t.title)}${newDot(t)}</div>
         <div class="tc-meta">
           <span class="chip mono">${esc(t.taskId)}</span>
           ${scenarioChip(t.scenario, t.scenarioLabel)}
@@ -1658,14 +1720,38 @@ interface Views {
 
   views.scenarios = {
     libs: [],
+    versions: null,
+    diffs: {},
     async enter() {
       $('#view')!.innerHTML = '<div class="page scenarios-page" data-region="scenarios-page"></div>';
       await this.load();
     },
     async load() {
-      const [, data] = await Promise.all([loadOverview(), call('config')]);
+      const [, data, versions] = await Promise.all([loadOverview(), call('config'), S.ui.scVersions ? call('configSnapshots') : null]);
       this.libs = data.libraries;
+      this.versions = versions;
+      this.diffs = {};
       this.render();
+    },
+    versionsHtml() {
+      if (!S.ui.scVersions || !this.versions) return '';
+      const v = this.versions;
+      const line = (l: DiffLine) => (l.kind === 'gap' ? `<div class="dl muted">… ${esc(l.text)}</div>` : `<div class="dl ${l.kind === 'same' ? '' : l.kind}">${l.kind === 'del' ? '-' : l.kind === 'add' ? '+' : ' '} ${esc(l.text)}</div>`);
+      const row = (scope: 'project' | 'user', s: Snapshot) => {
+        const diff = this.diffs[`${scope}/${s.name}`];
+        return `<div class="snap-row"><span class="snap-when" title="${esc(s.name)}">${esc(new Date(s.at).toLocaleString())}</span><span class="muted small">${esc(ago(s.at))}</span>
+          <span class="grow"></span>
+          <button class="btn sm ghost" data-action="snap-diff" data-scope="${scope}" data-name="${esc(s.name)}" aria-expanded="${diff ? 'true' : 'false'}">${icon('eye')}Changes</button>
+          <button class="btn sm" data-action="snap-restore" data-scope="${scope}" data-name="${esc(s.name)}">${icon('refresh')}Restore</button></div>
+          ${diff ? (diff.length ? `<div class="diff snap-diff">${diff.map(line).join('')}</div>` : '<p class="muted small">The same as the config is now.</p>') : ''}`;
+      };
+      const part = (scope: 'project' | 'user', label: string, list: Snapshot[]) => (list.length ? `<h4 class="sc-list-head">${label}</h4>${list.map((s) => row(scope, s)).join('')}` : '');
+      const none = !v.project.length && !v.user.length;
+      return `<section class="card sc-versions">
+          <div class="row"><h3 class="grow">${icon('clock')}Earlier versions of config.yaml</h3><button class="icon-btn" data-action="sc-versions" aria-label="Close">${icon('x')}</button></div>
+          <p class="muted small">Kept as the dashboard changes the config: the version before a change, at most one every 15 minutes, the last 48. <b>Changes</b> shows what restoring one would change in the config as it is now; <b>Restore</b> puts the whole file back, keeping the one it replaces as a version too. This project's are in <code>.orch/config-snapshots</code>, yours in <code>~/.claudestrator/config-snapshots</code>.</p>
+          ${none ? '<p class="muted">None yet: the first is kept with the next change made here.</p>' : `${part('project', "This project's", v.project)}${part('user', 'Yours (all your projects)', v.user)}`}
+        </section>`;
     },
     refresh() {
       return this.load();
@@ -1725,12 +1811,13 @@ interface Views {
         `<div class="page-head">
           <div><h1>${icon('wand')}Scenarios</h1>
           <p class="lead">What a task is for, and which agents do it in what order. Pick one in the task composer, or let your words pick it. ⋮ on a scenario shows it as a diagram and edits it.</p></div>
-          <div class="row"><button class="btn ghost" data-action="open-config">${icon('edit')}config.yaml</button><button class="btn" data-action="backup-save" title="Save this project's agents, pipeline and scenarios to a file">${icon('download')}Save backup</button><button class="btn" data-action="backup-restore" title="Bring agents, pipeline and scenarios back from a backup file; ones with the same name are replaced">${icon('upload')}Restore</button><span class="menu-wrap split-btn"><button class="btn primary" data-action="sc-new">${icon('plus')}New scenario</button><button class="btn primary split-caret" data-action="eff-menu" aria-haspopup="menu" aria-label="New scenario as a list or a diagram">▾</button>
+          <div class="row"><button class="btn ghost" data-action="open-config">${icon('edit')}config.yaml</button><button class="btn ghost" data-action="sc-versions" aria-expanded="${S.ui.scVersions ? 'true' : 'false'}" title="config.yaml as it was before the dashboard's last changes: see what changed, put one back">${icon('clock')}Earlier versions</button><button class="btn" data-action="backup-save" title="Save this project's agents, pipeline and scenarios to a file">${icon('download')}Save backup</button><button class="btn" data-action="backup-restore" title="Bring agents, pipeline and scenarios back from a backup file; ones with the same name are replaced">${icon('upload')}Restore</button><span class="menu-wrap split-btn"><button class="btn primary" data-action="sc-new">${icon('plus')}New scenario</button><button class="btn primary split-caret" data-action="eff-menu" aria-haspopup="menu" aria-label="New scenario as a list or a diagram">▾</button>
             <div class="menu sc-new-menu" role="menu">
               <button role="menuitem" data-action="sc-new">${icon('list')}<span class="sc-text"><b>List</b><span class="muted small">Agents in order, as chips. Approvals and the review loop are added from their outputs.</span></span></button>
               <button role="menuitem" data-action="nav-diagram">${icon('branch')}<span class="sc-text"><b>Diagram <span class="chip small">new</span></b><span class="muted small">Steps on a canvas: instructions per step, Parallel, Branch, Loop and You approve.</span></span></button>
             </div></span></div>
         </div>
+        ${this.versionsHtml()}
         ${panel ? `<section class="card sc-detail sc-panel ${S.ui.scDraft ? 'sc-draft' : ''}">${panel}</section>` : ''}
         <div class="sc-tiles">${ids.map(tile).join('')}</div>
         ${removed.length ? `<div class="sc-removed"><h4 class="sc-list-head">Removed</h4>${removed.map((r) => { const label = SCENARIO_INFO[r.id]?.label ?? r.label; return `<button class="btn ghost sm" data-action="sc-restore" data-id="${esc(r.id)}" data-label="${esc(label)}" title="${esc(SCENARIO_INFO[r.id]?.hint ?? r.description ?? '')}">${icon('refresh')}Bring back ${esc(label)}</button>`; }).join('')}</div>` : ''}
@@ -2274,6 +2361,29 @@ interface Views {
       const left = r.skipped.length ? `; left out: ${r.skipped.map((x) => x.id).join(', ')}` : '';
       toast(`Restored ${parts.join(', ')}${left}`, r.skipped.length ? 'warn' : 'ok');
     },
+    'sc-versions': async () => {
+      S.ui.scVersions = !S.ui.scVersions;
+      persist();
+      await views.scenarios.load();
+    },
+    'snap-diff': async (el) => {
+      const v = views.scenarios;
+      const scope = el.dataset.scope === 'user' ? 'user' : 'project';
+      const key = `${scope}/${el.dataset.name}`;
+      if (v.diffs[key]) delete v.diffs[key];
+      else {
+        const diff = await attempt('configSnapshotDiff', { scope, name: el.dataset.name || '' });
+        if (diff === undefined) return;
+        v.diffs[key] = diff;
+      }
+      v.render();
+    },
+    'snap-restore': async (el) => {
+      const r = await attempt('restoreConfigSnapshot', { scope: el.dataset.scope === 'user' ? 'user' : 'project', name: el.dataset.name || '' });
+      if (!r || !r.restored) return;
+      await views.scenarios.load();
+      toast('config.yaml is back as it was; the version it replaced is kept too', 'ok');
+    },
     'toggle-group': (el) => {
       const id = el.dataset.id;
       const sec = el.closest('.group')!;
@@ -2305,6 +2415,15 @@ interface Views {
       S.ui.showFinished = !S.ui.showFinished;
       persist();
       if (S.route.name === 'home') views.home.render();
+    },
+    'machine-answer': async (el) => {
+      if (await attempt('machineAnswer', { machine: el.dataset.machine!, taskId: el.dataset.task!, option: el.dataset.option! }, `${el.dataset.task}: ${el.dataset.option}`)) refreshSoon();
+    },
+    'machine-stop': async (el) => {
+      if (await attempt('machineStop', { machine: el.dataset.machine!, taskId: el.dataset.task! }, `${el.dataset.task} stopped`)) refreshSoon();
+    },
+    'machine-resume': async (el) => {
+      if (await attempt('machineResume', { machine: el.dataset.machine!, taskId: el.dataset.task! }, `${el.dataset.task} goes on`)) refreshSoon();
     },
     'show-all-done': () => {
       S.ui.showAllDone = true;
@@ -2571,6 +2690,36 @@ interface Views {
     }, 150);
   }
 
+  /**
+   * The page's sounds, made here rather than loaded: two short soft tones for a question waiting for you, a rising pair
+   * for a finished task. A browser lets a page play only after you have clicked or typed in it once, so the audio starts
+   * with your first click or key; a sound before that is skipped, never queued.
+   */
+  let audio: AudioContext | null = null;
+  const startAudio = () => {
+    if (!audio && typeof AudioContext !== 'undefined') audio = new AudioContext();
+    if (audio && audio.state === 'suspended') void audio.resume();
+  };
+  window.addEventListener('pointerdown', startAudio, { capture: true });
+  window.addEventListener('keydown', startAudio, { capture: true });
+  const TONES: Record<SoundKind, [number, number][]> = { needsYou: [[880, 0], [880, 0.18]], done: [[660, 0], [990, 0.14]] };
+  function playSound(kind: SoundKind) {
+    if (!audio || audio.state !== 'running') return;
+    const t0 = audio.currentTime + 0.02;
+    for (const [freq, at] of TONES[kind]) {
+      const osc = audio.createOscillator();
+      const gain = audio.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0, t0 + at);
+      gain.gain.linearRampToValueAtTime(0.08, t0 + at + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + at + 0.14);
+      osc.connect(gain).connect(audio.destination);
+      osc.start(t0 + at);
+      osc.stop(t0 + at + 0.15);
+    }
+  }
+
   /** Whether the page asked the host where to start and went there; a screen sent before that waits in `early`. */
   let booted = false;
   let early: Route | null = null;
@@ -2607,6 +2756,9 @@ interface Views {
       case 'permissionDone':
         loadOverview().then(() => current && current.onPermission && current.onPermission());
         return;
+      case 'sound':
+        playSound(msg.kind);
+        return;
       case 'output':
       case 'live':
         if (current && current.onPush) current.onPush(msg);
@@ -2622,7 +2774,7 @@ interface Views {
   // Live durations ("2m 13s") tick without re-rendering anything else.
   setInterval(() => tick(), 1000);
 
-  window.CS = { vscode, LOGO, accountKey, call, attempt, toast, icon, esc, md, $, $$, ago, clock, dur, money, fmtTokens, resetIn, meter, level, EFFORT_LABEL, effortTag, size, plural, warnTip, stepName, OUTPUT_INFO, SCENARIO_INFO, scInfo, modelChoices, scenarioChip, groupChip, sevCounts, agentColor, S, views, pipeRowHtml, libraryBlock, libraryMove, pipeEditors, pipeDragging: () => Boolean(pipeDrag), go, patch, debounce, persist, statusBadge, miniSteps, sourceChip, outlineHtml, permissionCard, loadOverview, autosize, shake, refreshSoon, awakeMenu, awakePick, awakeHours, closeMenus, actions, changes, inputs,
+  window.CS = { vscode, LOGO, accountKey, call, attempt, toast, icon, esc, md, $, $$, ago, clock, dur, money, fmtTokens, resetIn, meter, level, EFFORT_LABEL, effortTag, size, plural, warnTip, stepName, OUTPUT_INFO, SCENARIO_INFO, scInfo, modelChoices, scenarioChip, groupChip, sevCounts, agentColor, S, views, pipeRowHtml, libraryBlock, libraryMove, pipeEditors, pipeDragging: () => Boolean(pipeDrag), go, patch, debounce, persist, statusBadge, miniSteps, sourceChip, outlineHtml, permissionCard, servicesWaitHtml, loadOverview, autosize, shake, refreshSoon, awakeMenu, awakePick, awakeHours, closeMenus, actions, changes, inputs,
     // Called by the last script to load (config.js) once every view is registered.
     boot: async () => {
       renderShell();

@@ -1,3 +1,9 @@
+## [0.18.3](https://github.com/yurii-bondar/claudestrator/compare/jetbrains-claudestrator-v0.18.2...jetbrains-claudestrator-v0.18.3) (2026-11-27)
+
+### Bug Fixes
+
+* **core:** agent cards in a row share one height, their footer at the bottom ([8f9e926](https://github.com/yurii-bondar/claudestrator/commit/8f9e92640f0926b7429b166bdc6849c78c6b4bc0))
+
 ## [0.18.2](https://github.com/yurii-bondar/claudestrator/compare/jetbrains-claudestrator-v0.18.1...jetbrains-claudestrator-v0.18.2) (2026-11-26)
 
 ### Bug Fixes

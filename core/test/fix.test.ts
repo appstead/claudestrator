@@ -75,9 +75,10 @@ test('fix: the prompt names the failure, where it is and what not to do; long ou
 });
 
 test('fix: the prompt goes first (--add-dir takes every word after it), the default model and effort add nothing', () => {
-  assert.deepEqual(fixArgs({ prompt: 'p', model: 'opus', effort: 'high', addDirs: ['/a', '/b'] }), ['p', '--model', 'opus', '--effort', 'high', '--add-dir', '/a', '/b']);
-  assert.deepEqual(fixArgs({ prompt: 'p', model: 'inherit', addDirs: [] }), ['p']);
-  assert.deepEqual(fixArgs({ prompt: 'p', addDirs: [] }), ['p']);
+  const settings = '{"hooks":{}}';
+  assert.deepEqual(fixArgs({ prompt: 'p', model: 'opus', effort: 'high', addDirs: ['/a', '/b'], settings }), ['p', '--model', 'opus', '--effort', 'high', '--settings', settings, '--add-dir', '/a', '/b']);
+  assert.deepEqual(fixArgs({ prompt: 'p', model: 'inherit', addDirs: [], settings }), ['p', '--settings', settings]);
+  assert.deepEqual(fixArgs({ prompt: 'p', addDirs: [], settings }), ['p', '--settings', settings]);
 
   for (const m of ['opus', 'opus[1m]', 'claude-opus-5-5', 'inherit']) assert.ok(MODEL_ID.test(m), m);
   for (const m of ['--dangerously-skip-permissions', '', 'a b', '-x']) assert.equal(MODEL_ID.test(m), false, m);

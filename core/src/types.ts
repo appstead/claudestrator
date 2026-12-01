@@ -227,12 +227,31 @@ export interface Gate {
   timeout?: number;
 }
 
+/** A process a repo's checks need beside them: started outside the sandbox before them, stopped once no task needs it. */
+export interface ServiceConfig {
+  name: string;
+  run: string;
+  /** Ready once this port on 127.0.0.1 takes a connection, or a line of its output matches. */
+  ready: { port: number } | { log: string };
+  /** Seconds it gets to be ready. */
+  timeout: number;
+  /** What stops it, before its process group is ended (`docker compose down`). */
+  stop?: string;
+  /** Variables the repo's checks get while it runs (its URL): never the agents. */
+  env: Record<string, string>;
+  /** The repo's files it reads (a compose file), from the repo's root. */
+  inputs: string[];
+  /** Whose config names it: yours, or the project's, which a commit can change. */
+  from: 'user' | 'project';
+}
+
 export interface RepoConfig {
   name: string;
   role?: string;
   path: string;
   baseBranch: string;
   gates: Gate[];
+  services: ServiceConfig[];
   /** Where its PRs go when origin's host does not say (a self-managed GitLab on `git.acme.com`). */
   forge?: ForgeOverride;
 }
@@ -751,4 +770,6 @@ export type EventBody = DistributiveOmit<OrchEvent, 'at' | 'seq'>;
 /** An event on its way to the log: timed, not yet numbered. */
 export type NewEvent = DistributiveOmit<OrchEvent, 'seq'>;
 
-export type Transition = { ok: true; state: TaskState } | { ok: false; error: { code: string; message: string } };
+/** Why the state machine refuses an event. */
+export type TransitionErrorCode = 'already_created' | 'already_running' | 'already_stopped' | 'audit_required' | 'awaiting_checkpoint' | 'intake_done' | 'invalid_option' | 'no_checkpoint' | 'no_task' | 'not_committing' | 'not_in_stages' | 'not_running' | 'not_stopped' | 'nothing_next' | 'pipeline_duplicate' | 'pipeline_locked' | 'plan_meta_required' | 'post_not_confirmed' | 'push_not_confirmed' | 'readiness_required' | 'repos_required' | 'task_done' | 'task_stopped' | 'unknown_event' | 'unknown_output' | 'unknown_repo' | 'verdict_required' | 'wrong_checkpoint' | 'wrong_stage';
+export type Transition = { ok: true; state: TaskState } | { ok: false; error: { code: TransitionErrorCode; message: string } };

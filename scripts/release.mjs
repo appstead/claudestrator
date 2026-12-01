@@ -295,6 +295,50 @@ function notesHtml(markdown) {
 
 /** Names in a zip (a .vsix, a plugin .zip). */
 const zipEntries = (file) => out('unzip', ['-Z1', file]).split('\n').filter(Boolean);
+/** The size of each file in a zip, by its name (`unzip -l`: length, date, time, name). */
+const zipSizes = (file) =>
+  new Map(
+    out('unzip', ['-l', file])
+      .split('\n')
+      .map((line) => /^\s*(\d+)\s+\S+\s+\S+\s+(.+)$/.exec(line))
+      .filter(Boolean)
+      .map((m) => [m[2], Number(m[1])])
+  );
+/**
+ * The size of each file in a tar archive, by its name (`tar -tvf`: mode, links, owner, group, size, date, name). An
+ * owner's name may have spaces: the size is the number before the date (`Nov 30 16:13`, or a year for an old file).
+ */
+const tarSizes = (file) =>
+  new Map(
+    out('tar', ['-tvf', file])
+      .split('\n')
+      .map((line) => /\s(\d+)\s+[A-Z][a-z]{2}\s+\d{1,2}\s+(?:\d{1,2}:\d{2}|\d{4})\s(.+)$/.exec(line))
+      .filter(Boolean)
+      .map((m) => [m[2], Number(m[1])])
+  );
+
+/**
+ * The background engine (`main.js`) and the `claudestrator` command line (`cli.js`) each build ships, where the host
+ * code starts them (<extension dir>/dist/vscode/daemon/), and the room they may take: VS Code's are tsc's files beside
+ * the rest of its build, the plugin's and the app's are bundles. Past the budget, a bundle took in what it should not
+ * (the page, a second copy of the engine). The desktop app is its own engine: it ships only the command line.
+ */
+const DAEMON = {
+  vscode: { dir: 'extension/dist/vscode/daemon/', need: ['main.js', 'cli.js'], budget: 512 * 1024 },
+  jetbrains: { dir: 'claudestrator/engine/dist/vscode/daemon/', need: ['main.js', 'cli.js'], budget: 3 * 1024 * 1024 },
+  desktop: { dir: 'app/engine/dist/vscode/daemon/', need: ['cli.js'], budget: 512 * 1024 },
+};
+
+/** What a build's background engine and command line lack, or how far past their budget they are; and their size. */
+function checkDaemon(kind, sizes, problems) {
+  const { dir, need, budget } = DAEMON[kind];
+  // An archive's names may sit under a folder of the platform's (a macOS bundle's Contents/Resources): by where they end.
+  const at = (name) => name.startsWith(dir) || name.includes(`/${dir}`);
+  for (const file of need) if (![...sizes.keys()].some((name) => at(name) && name.endsWith(`/${file}`))) problems.push(`${dir}${file} is missing`);
+  const total = [...sizes].filter(([name]) => at(name)).reduce((n, [, size]) => n + size, 0);
+  if (total > budget) problems.push(`its background engine and command line take ${(total / 1024).toFixed(0)} KB, past ${(budget / 1024).toFixed(0)} KB`);
+  return total;
+}
 const zipFile = (file, entry) => out('unzip', ['-p', file, entry]);
 
 function buildExtension(target, version) {
@@ -322,8 +366,9 @@ function verifyExtension(target, vsix, version) {
   if (stray.length) problems.push(`it ships what it should not: ${stray.slice(0, 5).join(', ')}${stray.length > 5 ? '…' : ''}`);
   const size = fs.statSync(vsix).size;
   if (size > 20 * 1024 * 1024) problems.push(`it is ${(size / 1024 / 1024).toFixed(1)} MB`);
+  const daemon = checkDaemon('vscode', zipSizes(vsix), problems);
   if (problems.length) throw new Error(`${path.relative(ROOT, vsix)}: ${problems.join('; ')}`);
-  console.log(`✔ Verified ${path.relative(ROOT, vsix)}: version ${version}, ${entries.length} files, ${(size / 1024 / 1024).toFixed(2)} MB`);
+  console.log(`✔ Verified ${path.relative(ROOT, vsix)}: version ${version}, ${entries.length} files, ${(size / 1024 / 1024).toFixed(2)} MB (background engine and command line ${(daemon / 1024).toFixed(0)} KB)`);
 }
 
 function buildPlugin(version, notes) {
@@ -361,6 +406,7 @@ function verifyPlugin(zip, version) {
   const scripts = pageScripts();
   if (scripts.jetbrains.join() !== scripts.vscode.join()) problems.push(`its dashboard loads ${scripts.jetbrains.join(', ')}, where VS Code loads ${scripts.vscode.join(', ')} (PageHtml.kt SCRIPTS, panel.ts PAGE_SCRIPTS)`);
   for (const name of scripts.jetbrains) if (!entries.includes(`claudestrator/engine/dist/page/${name}`)) problems.push(`the engine has no dist/page/${name}`);
+  const daemon = checkDaemon('jetbrains', zipSizes(zip), problems);
   if (!problems.length) {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-release-jar-'));
     try {
@@ -374,7 +420,7 @@ function verifyPlugin(zip, version) {
     }
   }
   if (problems.length) throw new Error(`${path.relative(ROOT, zip)}: ${problems.join('; ')}`);
-  console.log(`✔ Verified ${path.relative(ROOT, zip)}: version ${version}, ${entries.length} files, ${(fs.statSync(zip).size / 1024 / 1024).toFixed(2)} MB`);
+  console.log(`✔ Verified ${path.relative(ROOT, zip)}: version ${version}, ${entries.length} files, ${(fs.statSync(zip).size / 1024 / 1024).toFixed(2)} MB (background engine and command line ${(daemon / 1024).toFixed(0)} KB)`);
 }
 
 /** The app bundle (desktop/build/stable-<os>-<arch>/<name>.app on macOS) and what the release ships: desktop/artifacts. */
@@ -408,9 +454,10 @@ function verifyDesktop(artifacts, version) {
   // Ours are bundled: a TypeScript source outside the shipped packages means one went in unbuilt.
   const stray = entries.filter((e) => /\.ts$/.test(e) && !/\.d\.ts$/.test(e) && !e.includes('/node_modules/'));
   if (stray.length) problems.push(`it ships sources: ${stray.slice(0, 3).join(', ')}`);
+  const cli = checkDaemon('desktop', tarSizes(file), problems);
   if (problems.length) throw new Error(`the desktop app: ${problems.join('; ')}`);
   const size = shipped.reduce((n, f) => n + fs.statSync(path.join(artifacts, f)).size, 0);
-  console.log(`✔ Verified the desktop app ${version}: ${shipped.join(', ')} (${entries.length} files in the app, ${(size / 1024 / 1024).toFixed(1)} MB in all)`);
+  console.log(`✔ Verified the desktop app ${version}: ${shipped.join(', ')} (${entries.length} files in the app, ${(size / 1024 / 1024).toFixed(1)} MB in all; command line ${(cli / 1024).toFixed(0)} KB)`);
 }
 
 // ---------- tests ----------

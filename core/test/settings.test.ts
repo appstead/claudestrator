@@ -28,6 +28,12 @@ test('settings: secrets are never read and pushes never run, also when the guard
   assert.ok(!deny.some((r) => /\.env\.example/.test(r)), 'an example env file stays readable');
 });
 
+test("settings: the background engine's folder (its token, record and socket) is read by no agent and no command", () => {
+  const s = sessionSettings({ hooks: { PreToolUse: [] }, guard: '127.0.0.1:4100', writeRoots: ['/ws/api'], protect: [], secrets: [], envVars: [], cwd: '/ws/api', sandbox: true, network: [], writable: [], localPorts: false });
+  assert.ok(denyOf(s).includes('Read(~/.claudestrator/engines/**)'));
+  assert.ok(sandboxOf(s).filesystem.denyRead.includes('~/.claudestrator/engines'));
+});
+
 test('settings: the sandbox lets a stage write only its repos, never their git metadata, and reach only the registries', async () => {
   const code = sandboxOf(sessionSettings({ hooks: {}, guard: '127.0.0.1:4100', writeRoots: ['/ws/api', '/elsewhere/web'], protect: [], secrets: [], envVars: [], cwd: '/ws/api', sandbox: true, network: ['npm.acme.corp'], writable: [], localPorts: false }));
   assert.equal(code.enabled, true);
@@ -101,6 +107,7 @@ test('settings: each session gets its own, and a stage writes only in the repos 
     const denied = sandboxOf(of(tester)).credentials.envVars.map((v) => v.name);
     assert.ok(denied.includes('ACME_DEPLOY_TOKEN') && denied.includes('CLAUDESTRATOR_HOOK_SESSION'), 'shell commands see no credential of yours, nor the guard token');
     assert.ok(calls.every((c: { ghToken: boolean; scrub?: string }) => !c.ghToken && c.scrub === undefined), 'no GitHub token reaches an agent; with the sandbox on, Claude Code needs no scrub');
+    assert.ok(calls.every((c: { agent?: string }) => c.agent === '1'), 'each session is marked as an agent: the command line refuses it');
   } finally {
     h.hooks.dispose();
   }

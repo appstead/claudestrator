@@ -2,7 +2,7 @@
   "name": "claudestrator",
   "displayName": "Claudestrator",
   "description": "Multi-agent Claude Code pipeline: a ticket in, reviewed draft PRs out, across several repos. Plan → your approval → code and tests per repo → parallel review with fix rounds → confirmed push. Plus readiness checks, audits, bug investigation, test coverage and refactoring.",
-  "version": "0.25.2",
+  "version": "0.25.3",
   "publisher": "bondevn",
   "license": "MIT",
   "author": "Yurii Bondar",
@@ -264,6 +264,16 @@
         "icon": "$(output)"
       },
       {
+        "command": "claudestrator.installCli",
+        "title": "Install the Command-Line Tool",
+        "category": "Claudestrator"
+      },
+      {
+        "command": "claudestrator.stopBackgroundEngine",
+        "title": "Stop the Background Engine",
+        "category": "Claudestrator"
+      },
+      {
         "command": "claudestrator.refresh",
         "title": "Refresh",
         "category": "Claudestrator",
@@ -496,6 +506,26 @@
           ],
           "default": "all",
           "description": "When Claudestrator shows a notification."
+        },
+        "claudestrator.sound": {
+          "type": "string",
+          "enum": [
+            "off",
+            "needsYou",
+            "all"
+          ],
+          "enumDescriptions": [
+            "Never",
+            "When a task needs you: a question, a permission, a failure",
+            "When a task needs you, and when one finishes"
+          ],
+          "default": "off",
+          "description": "When the dashboard plays a sound. It plays while the dashboard is open, also in the background."
+        },
+        "claudestrator.background": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Run tasks in a background engine of this workspace folder, so they keep going after the window closes: its agents, checks, services and guard. A question for you then reaches any window open on the folder, or, with none, a notification of the operating system (an agent's question with no answer is denied after 14 minutes). Its log: `~/.claudestrator/engines/*/engine.log`. **Claudestrator: Stop the Background Engine** stops it; its tasks resume from the same step."
         },
         "claudestrator.workspaceFolder": {
           "type": "string",

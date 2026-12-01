@@ -95,12 +95,15 @@ test('the extension context keeps global state in a file, and secrets with the h
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shim-'));
   try {
     const h = fakeHost((method) => (method === 'secret' ? 'token-1' : null));
-    const ctx = shim.createContext({ storageDir: dir, extensionDir: '/app', version: '1.2.3' });
+    const ctx = shim.createContext({ storageDir: dir, extensionDir: '/app', version: '1.2.3', host: 'jetbrains' });
     await ctx.globalState.update('limits', { pct: 31 });
-    assert.deepEqual(shim.createContext({ storageDir: dir, extensionDir: '/app', version: '1.2.3' }).globalState.get('limits'), { pct: 31 });
+    assert.deepEqual(shim.createContext({ storageDir: dir, extensionDir: '/app', version: '1.2.3', host: 'jetbrains' }).globalState.get('limits'), { pct: 31 });
     assert.equal(await ctx.secrets.get('claudestrator.atlassian.token'), 'token-1');
     assert.deepEqual(h.calls, [{ method: 'secret', params: { op: 'get', key: 'claudestrator.atlassian.token' } }]);
     assert.equal(ctx.extension.packageJSON.version, '1.2.3');
+    assert.equal(ctx.extension.packageJSON.name, 'claudestrator-jetbrains');
+    shim.setSettings({ 'claudestrator.askPermissions': true, 'claudestrator.background': true }, []);
+    assert.deepEqual(Object.keys(ctx.extension.packageJSON.contributes.configuration.properties), ['claudestrator.askPermissions', 'claudestrator.background'], 'the settings it has now stand for those VS Code declares');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

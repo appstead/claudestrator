@@ -187,7 +187,7 @@ const broadcast = (msg: unknown) => {
   for (const res of clients) res.write(line);
 };
 
-(async () => {
+void (async () => {
   const orch = new Orchestrator(context);
   await orch.init();
   await orch.ensureReady();

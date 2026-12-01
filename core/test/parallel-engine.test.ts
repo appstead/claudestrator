@@ -74,7 +74,7 @@ test('engine: a member of a group that hangs is stopped while the other one work
       mate({ type: 'text_delta', text: '.' });
       elsewhere({ type: 'text_delta', text: '.' });
     }, 50);
-    engine.permissions.set('r-mate', { request: { requestId: 'r-mate', taskId: 'T-1', agent: 'reviewer', tool: 'Bash', input: {}, at: 0 }, resolve: () => {} });
+    engine.permissions.set('r-mate', { request: { requestId: 'r-mate', taskId: 'T-1', agent: 'reviewer', tool: 'Bash', input: {}, at: 0 }, resolve: () => {}, timer: setTimeout(() => {}, 0) });
     let interrupted = false;
     let end: (r: { ok: boolean; report: string }) => void = () => {};
     const turn = new Promise<{ ok: boolean; report: string }>((resolve) => (end = resolve));
@@ -86,12 +86,12 @@ test('engine: a member of a group that hangs is stopped while the other one work
     assert.equal(r.ok, false);
     assert.match(r.error ?? '', /no sign of work/);
 
-    engine.setMemberLive('T-1', 'reviewer', { phase: 'agent', text: 'reviewer is working', key: 'k1' });
-    engine.setMemberLive('T-1', 'security', { phase: 'agent', text: 'security is working', key: 'k2' });
+    engine.tracker.setMember('T-1', 'reviewer', { phase: 'agent', text: 'reviewer is working', key: 'k1' });
+    engine.tracker.setMember('T-1', 'security', { phase: 'agent', text: 'security is working', key: 'k2' });
     assert.equal(engine.live('T-1')!.text, 'reviewer is working · security is working');
-    engine.setMemberLive('T-1', 'reviewer', null);
+    engine.tracker.setMember('T-1', 'reviewer', null);
     assert.equal(engine.live('T-1')!.text, 'security is working');
-    engine.setMemberLive('T-1', 'security', null);
+    engine.tracker.setMember('T-1', 'security', null);
     assert.equal(engine.live('T-1'), null);
   } finally {
     h.hooks.dispose();
@@ -123,25 +123,25 @@ test('engine: a session of a parallel group that ends leaves the others their tu
     const session = () => ({ turn: () => new Promise<{ ok: boolean; report: string }>((resolve) => ends.push(resolve)), interrupt: async () => {} });
     const first = engine.turnOf('T-1', session(), { key: '0006-reviewer', step: { agent: 'reviewer' } });
     const second = engine.turnOf('T-1', session(), { key: '0007-security', step: { agent: 'security' } });
-    assert.equal(engine.inTurn.get('T-1'), 2);
+    assert.ok(engine.tracker.inTurn('T-1'));
     ends[0]!({ ok: true, report: '' });
     await first;
-    assert.ok(engine.inTurn.has('T-1'), 'security still works on its turn');
+    assert.ok(engine.tracker.inTurn('T-1'), 'security still works on its turn');
     ends[1]!({ ok: true, report: '' });
     await second;
-    assert.equal(engine.inTurn.has('T-1'), false);
+    assert.equal(engine.tracker.inTurn('T-1'), false);
 
-    engine.liveCost.set('T-1', new Map([['0006-reviewer', 0.5], ['0007-security', 0.25]]));
-    engine.liveUsage.set('T-1', { type: 'usage', key: '0007-security', t: 0 } as never);
-    engine.activity.set('T-1/0007-security', 1);
-    engine.sessionEnded('T-1', '0006-reviewer');
-    assert.deepEqual([...engine.liveCost.get('T-1')!], [['0007-security', 0.25]], 'its cost goes; the other one\'s stays');
-    assert.equal(engine.liveUsage.get('T-1')!.key, '0007-security');
-    assert.ok(engine.activity.has('T-1/0007-security'));
-    engine.sessionEnded('T-1', '0007-security');
-    assert.equal(engine.liveCost.has('T-1'), false);
-    assert.equal(engine.liveUsage.has('T-1'), false);
-    assert.equal(engine.activity.size, 0);
+    engine.tracker.output('T-1', '0006-reviewer', { type: 'turn_end', ok: true, costUsd: 0.5, turns: 1 }, 1);
+    engine.tracker.output('T-1', '0007-security', { type: 'turn_end', ok: true, costUsd: 0.25, turns: 1 }, 1);
+    engine.tracker.output('T-1', '0007-security', { type: 'usage', model: undefined, effort: undefined, ctxTokens: 1, tokens: 1, costUsd: 0.25 }, 1);
+    engine.tracker.sessionEnded('T-1', '0006-reviewer');
+    assert.equal(engine.tracker.cost('T-1'), 0.25, 'its cost goes; the other one\'s stays');
+    assert.equal(engine.tracker.usage('T-1')!.key, '0007-security');
+    assert.equal(engine.tracker.lastActivity('T-1', '0007-security'), 1);
+    engine.tracker.sessionEnded('T-1', '0007-security');
+    assert.equal(engine.tracker.cost('T-1'), 0);
+    assert.equal(engine.tracker.usage('T-1'), null);
+    assert.equal(engine.tracker.holds('T-1'), false);
   } finally {
     h.hooks.dispose();
   }

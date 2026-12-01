@@ -5,7 +5,8 @@ import * as fs from 'fs';
 import * as net from 'net';
 import * as path from 'path';
 
-import { HookServer, TOKEN_ENV } from '../src/hookserver';
+import { HookServer, TERMINAL_TOKEN_ENV, TOKEN_ENV } from '../src/hookserver';
+import type { TermEvent } from '../src/terminals';
 import { workspace, harness, runTask } from './helpers/e2e';
 import type { ToolCall } from '../src/hookserver';
 
@@ -63,11 +64,53 @@ test('hooks: the settings send every tool call to the server with the token from
   }
 });
 
+test('hooks: a terminal session reports its state on its own path, with its own token, and decides nothing', async () => {
+  const server = new HookServer();
+  await server.listen();
+  try {
+    const events: TermEvent[] = [];
+    const t = server.watch((e) => events.push(e));
+    assert.deepEqual(Object.keys(t.env), [TERMINAL_TOKEN_ENV]);
+    const settings = server.terminalSettings();
+    assert.deepEqual(Object.keys(settings.hooks), ['SessionStart', 'UserPromptSubmit', 'PostToolUse', 'Notification', 'Stop', 'SessionEnd']);
+    const hook = settings.hooks.Notification![0]!.hooks[0]!;
+    const url = (event: string): string => (hook.url as string).replace(/Notification$/, event);
+    assert.deepEqual(hook, { type: 'http', url: url('Notification'), headers: { Authorization: `Bearer $${TERMINAL_TOKEN_ENV}` }, allowedEnvVars: [TERMINAL_TOKEN_ENV], timeout: 5 }, 'it never blocks a session');
+    assert.deepEqual(settings.sandbox, { network: { allowedDomains: [server.host()] } });
+    const send = async (event: string, body: string, token?: string): Promise<{ status: number; text: string }> => {
+      const res = await fetch(url(event), { method: 'POST', headers: { 'Content-Type': 'application/json', ...(token !== undefined && { Authorization: `Bearer ${token}` }) }, body });
+      return { status: res.status, text: await res.text() };
+    };
+
+    assert.deepEqual(await send('PostToolUse', JSON.stringify({ tool_name: 'Write', tool_input: { content: 'x'.repeat(100000) } }), t.token), { status: 200, text: '{}' }, 'a tool call, its body unread');
+    assert.deepEqual(await send('Notification', JSON.stringify({ message: 'Claude needs your permission to use Bash', notification_type: 'permission_prompt' }), t.token), { status: 200, text: '{}' });
+    assert.deepEqual(events, [{ event: 'PostToolUse' }, { event: 'Notification', kind: 'ask', message: 'Claude needs your permission to use Bash' }]);
+
+    events.length = 0;
+    const guard = server.register(() => ({ allow: true }));
+    await send('Stop', '{}', guard.token);
+    await send('Stop', '{}', 'f'.repeat(48));
+    await send('Stop', '{}');
+    await send('PreToolUse', '{}', t.token);
+    await send('Notification', 'not json', t.token);
+    await send('Notification', JSON.stringify({ message: 'x'.repeat(20000) }), t.token);
+    assert.deepEqual(events, [], "the guard's token, none, an unknown event, a malformed or oversized notification: nothing");
+    const asGuard = await fetch(server.url!, { method: 'POST', headers: { Authorization: `Bearer ${t.token}` }, body: JSON.stringify({ tool_name: 'Read', tool_input: {} }) });
+    assert.match(await asGuard.text(), /"permissionDecision":"deny"/, "a terminal's token decides no tool call");
+
+    server.unwatch(t.token);
+    await send('Stop', '{}', t.token);
+    assert.deepEqual(events, [], 'a closed session no longer reports');
+  } finally {
+    server.dispose();
+  }
+});
+
 test('hooks: the token travels in a variable whose name does not read as a credential', () => {
   // Claude Code, with CLAUDE_CODE_SUBPROCESS_ENV_SCRUB set (an agent outside the sandbox), interpolates no credential
   // into an HTTP hook header: CLAUDESTRATOR_HOOK_TOKEN arrived as a bare "Bearer" and every tool call was denied.
   // Claudestrator's own credentialVars is stricter (it counts SESSION) and keeps the variable from shell commands.
-  assert.doesNotMatch(TOKEN_ENV, /TOKEN|SECRET|KEY|PASSWORD|CREDENTIAL|AUTH/);
+  for (const name of [TOKEN_ENV, TERMINAL_TOKEN_ENV]) assert.doesNotMatch(name, /TOKEN|SECRET|KEY|PASSWORD|CREDENTIAL|AUTH/);
 });
 
 test('hooks: a guard that cannot answer blocks the tool call', async () => {

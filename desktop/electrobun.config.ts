@@ -24,6 +24,8 @@ export default {
 			"src/view/theme.css": "views/dashboard/theme.css",
 			".gen/page": "views/dashboard/page",
 			".gen/engine": "engine",
+			// The tray's icon, while the window is closed and tasks run (Linux and Windows).
+			"assets/icon.iconset/icon_32x32.png": "views/tray.png",
 		},
 		watch: ["../core/src", "../core/page", "../vscode/src"],
 		// The system's webview (WKWebView, WebView2, WebKitGTK): no Chromium in the bundle.

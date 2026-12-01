@@ -277,10 +277,13 @@ function sourceRef(source: Source): string | undefined {
 /** The task's source in a sentence: `CP-12`, `owner/name#12`, `the Confluence page`, `the description`. */
 const sourceName = (source: Source): string => sourceRef(source) ?? (source.kind === 'confluence' ? 'the Confluence page' : 'the description');
 
-class IntakeError extends Error {
-  code: string;
+/** Why a ticket could not be read; a forge's own (gh, glab) pass through. */
+type IntakeErrorCode = 'atlassian_auth' | 'atlassian_not_configured' | 'fetch_failed' | 'linear_mcp' | 'other_site' | 'project_not_allowed' | ForgeError['code'];
 
-  constructor(code: string, message: string) {
+class IntakeError extends Error {
+  code: IntakeErrorCode;
+
+  constructor(code: IntakeErrorCode, message: string) {
     super(message);
     this.code = code;
   }
@@ -1082,7 +1085,7 @@ function withoutKey(title: string, key: string): string {
   return t.slice(at).replace(/^[\s:–—-]+/, '');
 }
 
-export type { Classified, Invocation };
+export type { Classified, IntakeErrorCode, Invocation };
 export {
   childIssues,
   capSpec,

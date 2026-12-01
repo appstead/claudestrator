@@ -168,3 +168,60 @@ test('store: a lease another engine of this process holds counts as elsewhere, s
   assert.equal(again.ok, true);
   if (again.ok) await again.release();
 });
+
+test('store: a lock held past its staleness and taken over is not removed by its first holder', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-lock-'));
+  const lock = path.join(dir, '.lock');
+  let release: () => void = () => {};
+  const slow = withLock(lock, () => new Promise<string>((resolve) => (release = () => resolve('slow'))), { timeoutMs: 2000, staleMs: 60000 });
+  await new Promise((r) => setTimeout(r, 30));
+  // A holder that stays longer than another waiter's staleness is taken over.
+  let second: () => void = () => {};
+  const taken = new Promise<void>((resolve) => (second = resolve));
+  let hold: () => void = () => {};
+  const fast = withLock(lock, () => (second(), new Promise<string>((resolve) => (hold = () => resolve('fast')))), { timeoutMs: 2000, staleMs: 1 });
+  await taken;
+  const theirs = fs.readFileSync(lock, 'utf8');
+  release();
+  assert.equal(await slow, 'slow');
+  assert.equal(fs.readFileSync(lock, 'utf8'), theirs, "the first holder's end leaves the lock that took it over");
+  hold();
+  assert.equal(await fast, 'fast');
+  assert.ok(!fs.existsSync(lock), 'and that one goes with its own end');
+});
+
+test('store: a task whose events left the cache reads them again, as they are', async () => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-cache-'));
+  const svc = new TaskService({ workspace: ws });
+  const ids: string[] = [];
+  for (let i = 0; i < 45; i++) {
+    const { taskId } = await svc.start({ taskId: `T-${i}`, input: 'x', source: { kind: 'text', text: 'x' }, auto: false, pipeline: { mode: 'auto', stages: [], reviewLoop: null }, config: { limits: { reviewRounds: 1, gateAttempts: 1 }, repos: {}, context: [], git: { mode: 'branch' } } });
+    await svc.record(taskId, { type: 'note', message: `note of ${taskId}` });
+    await svc.events(taskId);
+    ids.push(taskId);
+  }
+  const held = [...svc.cache.values()].filter((e) => e.events).length;
+  assert.ok(held <= 40, `events of at most 40 tasks stay in memory (${held})`);
+  assert.equal(svc.cache.size, 45, 'every state stays');
+  const first = await svc.events('T-0');
+  assert.deepEqual(first.map((e) => e.type), ['task_created', 'note']);
+  await svc.record('T-0', { type: 'note', message: 'again' });
+  assert.deepEqual((await svc.events('T-0')).map((e) => e.seq), [1, 2, 3], 'an append after a read again numbers on');
+});
+
+test('store: a transcript read while an agent streams ends, with every line once and in order', async () => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-tr-'));
+  const svc = new TaskService({ workspace: ws });
+  fs.mkdirSync(svc.dir('T-1'), { recursive: true });
+  let n = 0;
+  const stream = setInterval(() => {
+    for (let i = 0; i < 20; i++) svc.appendTranscript('T-1', '0001-dev', { type: 'text', text: `line ${n++}` });
+  }, 1);
+  await new Promise((r) => setTimeout(r, 30));
+  const items = await svc.readTranscript('T-1', '0001-dev', 100000);
+  clearInterval(stream);
+  const texts = items.map((i) => (i as { text: string }).text);
+  assert.ok(texts.length > 0);
+  assert.deepEqual(texts, Array.from({ length: texts.length }, (_, i) => `line ${i}`), 'no line lost, doubled or out of order');
+  await svc.flushTranscripts();
+});

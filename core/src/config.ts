@@ -8,9 +8,12 @@ import { AsyncLocalStorage } from 'async_hooks';
 import { isDeepStrictEqual } from 'util';
 import { validateConfigLayer, validateAgentPatch, validateLibraryLayer, INTAKE, SCENARIO_OUTPUT, JIRA_KEY, BRANCH_PATTERN } from './protocol';
 import { ORCH_DIR } from './store';
+import { commonLines, lineDiff, type DiffLine } from './lines';
+import { listSnapshots, readSnapshot, snapshotBefore } from './snapshots';
+import type { ConfigSnapshot } from './wire';
 import { ENV_FILE, SECRET_PATHS, GITHUB_TOKENS } from './settings';
 import { signature, writeAtomic } from './files';
-import type { Agent, Config, CustomScenario, Diagnostic, Effort, ForgeOverride, Gate, GitMode, GroupType, Output, Policy, RepoConfig, Runs, ScenarioStep, TaskGroup, TaskInstruction } from './types';
+import type { Agent, Config, CustomScenario, Diagnostic, Effort, ForgeOverride, Gate, GitMode, GroupType, Output, Policy, RepoConfig, Runs, ScenarioStep, ServiceConfig, TaskGroup, TaskInstruction } from './types';
 import { flattenSteps, nestSteps } from './steps';
 import { checksOf, conditionOutput, describeCondition, sameBranch } from './conditions';
 import type { AgentStepLayer, FlatStep, ScenarioStepLayer } from './steps';
@@ -56,11 +59,22 @@ interface IntakeLayer {
 type GroupLayer = Omit<TaskGroup, 'id'>;
 type InstructionLayer = Omit<TaskInstruction, 'id'>;
 
+interface ServiceLayer {
+  run: string;
+  ready: { port?: number; log?: string };
+  timeout?: number;
+  stop?: string;
+  env?: Record<string, string>;
+  inputs?: string[];
+}
+
 interface RepoLayer {
   role?: string;
   path?: string;
   baseBranch?: string;
   gates?: Gate[];
+  /** Each one whole from the last layer that names it. */
+  services?: Record<string, ServiceLayer>;
   /** `github` or `gitlab`, when origin's host does not say which. */
   forge?: ForgeOverride;
 }
@@ -127,6 +141,8 @@ interface Merged {
   agents: Map<string, Draft>;
   limits: NonNullable<ConfigLayer['limits']>;
   repos: Map<string, RepoLayer>;
+  /** The layer each repo's service came from, by `repo/service`. */
+  serviceFrom: Record<string, string>;
   jira: NonNullable<ConfigLayer['jira']>;
   policy: Partial<Policy>;
   scenarios: Record<string, ScenarioEntry>;
@@ -619,7 +635,7 @@ function toOp(layer: Layer, input: InstructionsInput | undefined): InstructionOp
 }
 
 function mergeLayers(layers: Layer[]): Merged {
-  const merged: Merged = { agents: new Map(), limits: {}, repos: new Map(), jira: {}, policy: {}, scenarios: {}, groups: {}, instructions: {}, repoSets: {}, origins: {}, intake: {} };
+  const merged: Merged = { agents: new Map(), limits: {}, repos: new Map(), serviceFrom: {}, jira: {}, policy: {}, scenarios: {}, groups: {}, instructions: {}, repoSets: {}, origins: {}, intake: {} };
   for (const layer of layers) {
     const c = layer.config;
     for (const [name, agent] of Object.entries(c.agents ?? {})) {
@@ -631,7 +647,13 @@ function mergeLayers(layers: Layer[]): Merged {
       const folders = writable && writable.map((dir) => (/^~(?=$|[\\/])/.test(dir) ? dir : path.resolve(layer.baseDir, dir)));
       merged.agents.set(name, { ...prev, ...defined(fields), ...(folders && { writable: folders }), ops: op ? [...prev.ops, op] : prev.ops, layers: [...prev.layers, layer.name] });
     }
-    for (const [name, repo] of Object.entries(c.repos ?? {})) merged.repos.set(name, { ...merged.repos.get(name), ...defined(repo) });
+    for (const [name, repo] of Object.entries(c.repos ?? {})) {
+      const prev = merged.repos.get(name);
+      // A service is replaced whole by a later layer that names it; the others stay.
+      const services = repo.services ? { ...prev?.services, ...repo.services } : prev?.services;
+      for (const svc of Object.keys(repo.services ?? {})) merged.serviceFrom[`${name}/${svc}`] = layer.name;
+      merged.repos.set(name, { ...prev, ...defined(repo), ...(services && { services }) });
+    }
     if (c.pipeline) merged.pipeline = { names: [...c.pipeline], source: layer.name };
     // A later layer replaces a whole scenario: its list, `false` (removed) or a custom scenario.
     for (const [name, value] of Object.entries(c.scenarios ?? {})) merged.scenarios[name] = { value: clone(value), source: layer.name, dir: layer.baseDir };
@@ -761,8 +783,19 @@ function resolveConfig(layers: Layer[], opts: { flags?: Flags | undefined; readF
   const baseBranch = merged.baseBranch ?? 'main';
   const repos: Record<string, RepoConfig> = {};
   for (const [name, repo] of merged.repos) {
-    repos[name] = { name, ...(repo.role && { role: repo.role }), path: repo.path ?? name, baseBranch: repo.baseBranch ?? baseBranch, gates: repo.gates ?? [], ...(repo.forge && { forge: repo.forge }) };
+    const services = Object.entries(repo.services ?? {}).map(([svc, s]): ServiceConfig => ({
+      name: svc,
+      run: s.run,
+      ready: s.ready.port !== undefined ? { port: s.ready.port } : { log: s.ready.log ?? '' },
+      timeout: s.timeout ?? DEFAULT_SERVICE_TIMEOUT_S,
+      ...(s.stop && { stop: s.stop }),
+      env: s.env ?? {},
+      inputs: s.inputs ?? [],
+      from: merged.serviceFrom[`${name}/${svc}`] === 'user' ? 'user' : 'project',
+    }));
+    repos[name] = { name, ...(repo.role && { role: repo.role }), path: repo.path ?? name, baseBranch: repo.baseBranch ?? baseBranch, gates: repo.gates ?? [], services, ...(repo.forge && { forge: repo.forge }) };
   }
+  diags.push(...serviceWarnings({ repos: Object.values(repos), localPorts: merged.policy.localPorts ?? false, platform: process.platform }));
 
   // A group ticks only instructions that exist; one it names that is gone is left out, not an error.
   const groups: Record<string, TaskGroup> = {};
@@ -1125,6 +1158,19 @@ function tooWide(writable: string[], home: string): string[] {
   });
 }
 
+/** How long a service gets to be ready when its config does not say: a database image pulled for the first time is slow. */
+const DEFAULT_SERVICE_TIMEOUT_S = 120;
+
+/**
+ * What a repo's services need beside them: on macOS the sandbox the checks run in reaches no local port without
+ * policy.localPorts, so a check would not reach its database.
+ */
+function serviceWarnings({ repos, localPorts, platform }: { repos: readonly RepoConfig[]; localPorts: boolean; platform: string }): Diagnostic[] {
+  const named = repos.flatMap((r) => r.services.map((s) => `${r.name}.${s.name}`));
+  if (!named.length || localPorts || platform !== 'darwin') return [];
+  return [{ level: 'warning', code: 'service_needs_local_ports', message: `services ${named.join(', ')} listen on 127.0.0.1, which the checks reach only with policy.localPorts (Settings → Safety: let commands open local ports)` }];
+}
+
 /** Reads the layers, then every instruction and context file they name, then resolves them (`resolveConfig`). */
 async function readConfig({ workspace, home, flags }: { workspace: string; home?: string | undefined; flags?: Flags | undefined }): Promise<ResolveResult> {
   const { layers, diagnostics, files } = await loadLayers({ workspace, ...(home && { home }) });
@@ -1176,7 +1222,7 @@ function loosened(layers: Layer[]): Diagnostic[] {
   const was = { sandbox: true, localPorts: false, allowNoVerify: false, draftPrsOnly: true, forbidAiAttribution: false, protectedBranches: ['main', 'master'], protectedChanges: 'ask', ...under.policy };
   const p = project.config.policy ?? {};
   const out: string[] = [];
-  if (p.sandbox === false && was.sandbox) out.push("turns the sandbox off: agents' commands, checks and git hooks run without it");
+  if (p.sandbox === false && was.sandbox) out.push("turns the sandbox off: agents' commands, checks and git hooks run without it, and the guard alone does not stop a command that hides what it does (node -e, python -c, an npm script)");
   if (p.network && p.network.includes('*')) out.push('lets sandboxed commands reach any host (network: "*")');
   if (p.localPorts === true && !was.localPorts) out.push('lets sandboxed commands open local ports and reach every service listening on this machine (localPorts)');
   if (p.allowNoVerify === true && !was.allowNoVerify) out.push('lets git hooks be skipped (allowNoVerify)');
@@ -1216,7 +1262,7 @@ function loosened(layers: Layer[]): Diagnostic[] {
       const reach = (agent.tools ?? []).filter((t) => (t === 'WebFetch' || t === 'WebSearch' || t.startsWith('WebFetch(') || t.startsWith('mcp__')) && !before.includes(t));
       if (reach.length) agents.push(diag(layer, `gives the ${name} agent ${reach.join(', ')}, which reach${reach.length === 1 ? 'es' : ''} outside the sandbox`));
       if (agent.mcp === true && was && was.mcp === false) agents.push(diag(layer, `turns MCP servers on for the ${name} agent, which reads through them outside the sandbox`));
-      if (agent.sandbox === false && !(was && was.sandbox === false)) agents.push(diag(layer, `runs the ${name} agent's commands outside the sandbox: with your credentials and any host`));
+      if (agent.sandbox === false && !(was && was.sandbox === false)) agents.push(diag(layer, `runs the ${name} agent's commands outside the sandbox: on any host and any file you can write, which the guard alone does not hold back from a command that hides what it does (node -e, python -c)`));
       const folders = (agent.writable ?? []).map((w) => (/^~(?=$|[\\/])/.test(w) ? w : path.resolve(layer.baseDir, w))).filter((w) => !((was && was.writable) ?? []).includes(w));
       if (folders.length) agents.push(diag(layer, `lets the ${name} agent write ${folders.join(', ')} besides its repos`));
       const servers = was && was.mcpServers && agent.mcpServers ? agent.mcpServers.filter((x) => !was.mcpServers!.includes(x)) : [];
@@ -1234,7 +1280,7 @@ function loosened(layers: Layer[]): Diagnostic[] {
 function configPaths(workspace: string, config: Pick<Config, 'sources'>): string[] {
   const orch = (p: string): string => path.join(workspace, ORCH_DIR, p);
   // All of .orch but the worktrees, where agents work: what Claudestrator itself writes there (the checks' logs too).
-  return [...new Set([path.join(workspace, CONFIG_DIR), orch('tasks'), orch('current'), orch('gates'), orch('.gitignore'), ...config.sources.map((f) => path.resolve(f))])];
+  return [...new Set([path.join(workspace, CONFIG_DIR), orch('tasks'), orch('current'), orch('gates'), orch('services'), orch('config-snapshots'), orch('.gitignore'), ...config.sources.map((f) => path.resolve(f))])];
 }
 
 // ---------- editing the project layer ----------
@@ -1291,14 +1337,20 @@ async function readProjectLayer(workspace: string): Promise<ConfigLayer> {
  * that no longer validates. Returns the file path.
  */
 function editProjectConfig(workspace: string, mutate: (doc: YAML.Document) => unknown): Promise<string> {
-  return editYamlFile(projectConfigFile(workspace), mutate, { validate: validateConfigLayer, what: `${CONFIG_DIR}/${CONFIG_FILE}` });
+  return editYamlFile(projectConfigFile(workspace), mutate, { validate: validateConfigLayer, what: `${CONFIG_DIR}/${CONFIG_FILE}`, snapshots: projectSnapshotsDir(workspace) });
 }
+
+/** Where earlier versions of the project's config.yaml are kept: with the task state, never in a commit. */
+const projectSnapshotsDir = (workspace: string): string => path.join(workspace, ORCH_DIR, 'config-snapshots');
+/** And of your own config.yaml, next to it. */
+const userSnapshotsDir = (home: string = os.homedir()): string => path.join(home, CONFIG_DIR, 'config-snapshots');
 
 /**
  * Edits a YAML file in place, keeping comments and formatting, and refuses a result `validate` finds problems in.
- * The project config, the user config and library files are all edited this way. Returns the file.
+ * The project config, the user config and library files are all edited this way. Returns the file. With `snapshots`,
+ * the file as it was is kept there first (snapshots.ts); a snapshot that cannot be written does not stop the edit.
  */
-function editYamlFile(file: string, mutate: (doc: YAML.Document) => unknown, { validate, what }: { validate: (raw: unknown) => string[]; what: string }): Promise<string> {
+function editYamlFile(file: string, mutate: (doc: YAML.Document) => unknown, { validate, what, snapshots }: { validate: (raw: unknown) => string[]; what: string; snapshots?: string | undefined }): Promise<string> {
   return serialized(async () => {
     const wrote = changeWrites.getStore();
     if (wrote && !wrote.has(path.resolve(file))) wrote.set(path.resolve(file), undefined);
@@ -1316,7 +1368,49 @@ function editYamlFile(file: string, mutate: (doc: YAML.Document) => unknown, { v
     if (out === text) return file;
     // Edits of this window take turns (serialized); another window or the CLI may have written it meanwhile.
     if ((await signature(file)) !== read) throw new Error(`${file} changed while it was being edited (in another window?); nothing was written, try again`);
+    if (snapshots) await snapshotBefore({ file, dir: snapshots, now: new Date() }).catch(() => null);
     await writeMaking(file, out);
+    return file;
+  });
+}
+
+interface SnapshotOf {
+  workspace: string;
+  home?: string | undefined;
+  scope: 'project' | 'user';
+}
+
+/** A config.yaml and the folder of its snapshots. */
+const snapshotPlace = ({ workspace, home, scope }: SnapshotOf): { file: string; dir: string } =>
+  scope === 'project' ? { file: projectConfigFile(workspace), dir: projectSnapshotsDir(workspace) } : { file: userConfigFile(home), dir: userSnapshotsDir(home) };
+
+/** The earlier versions of the project's config and of yours, newest first. */
+async function configSnapshots({ workspace, home }: Omit<SnapshotOf, 'scope'>): Promise<{ project: ConfigSnapshot[]; user: ConfigSnapshot[] }> {
+  const [project, user] = await Promise.all([listSnapshots(projectSnapshotsDir(workspace)), listSnapshots(userSnapshotsDir(home))]);
+  return { project, user };
+}
+
+/** What restoring a snapshot would change in the config as it is now: its lines out, the snapshot's in. */
+async function configSnapshotDiff({ name, ...of }: SnapshotOf & { name: string }): Promise<DiffLine[]> {
+  const { file, dir } = snapshotPlace(of);
+  return lineDiff((await readIfThere(file)) ?? '', await readSnapshot(dir, name));
+}
+
+/**
+ * Puts an earlier version of a config.yaml back, whole, once it validates: the config as it is now is kept as a
+ * snapshot first, so the restore can be undone the same way.
+ */
+function restoreConfigSnapshot({ name, ...of }: SnapshotOf & { name: string }): Promise<string> {
+  const { file, dir } = snapshotPlace(of);
+  return serialized(async () => {
+    const text = await readSnapshot(dir, name);
+    const doc = YAML.parseDocument(text);
+    if (doc.errors.length) throw new Error(`${name}: ${doc.errors[0]!.message}`);
+    const issues = validateConfigLayer(doc.toJS() ?? {});
+    if (issues.length) throw new Error(`${name} is not a valid config any more: ${issues.join('; ')}`);
+    if ((await readIfThere(file)) === text) return file;
+    await snapshotBefore({ file, dir, now: new Date(), everyMs: 0 });
+    await writeMaking(file, text);
     return file;
   });
 }
@@ -1392,35 +1486,6 @@ function keepUnchangedLines(original: string, before: string, after: string): st
   }
   out.push(...b.slice(next));
   return out.join(eol);
-}
-
-/** The most pairs of lines `commonLines` compares (a table of this many cells): files of a few thousand lines. */
-const MAX_LINE_PAIRS = 1_000_000;
-
-/** Equal lines of `a` and `b` as index pairs, in order (their longest common subsequence); null for files too long. */
-function commonLines(a: readonly string[], b: readonly string[]): [number, number][] | null {
-  let head = 0;
-  while (head < a.length && head < b.length && a[head] === b[head]) head++;
-  let tail = 0;
-  while (tail < a.length - head && tail < b.length - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
-  const n = a.length - head - tail;
-  const m = b.length - head - tail;
-  if (n * m > MAX_LINE_PAIRS) return null;
-  // lcs[i * w + j]: how many lines the middles of a and b have in common from a[head + i] and b[head + j] on.
-  const w = m + 1;
-  const lcs = new Uint16Array((n + 1) * w);
-  for (let i = n - 1; i >= 0; i--) {
-    for (let j = m - 1; j >= 0; j--) lcs[i * w + j] = a[head + i] === b[head + j] ? lcs[(i + 1) * w + j + 1]! + 1 : Math.max(lcs[(i + 1) * w + j]!, lcs[i * w + j + 1]!);
-  }
-  const pairs: [number, number][] = [];
-  for (let k = 0; k < head; k++) pairs.push([k, k]);
-  for (let i = 0, j = 0; i < n && j < m; ) {
-    if (a[head + i] === b[head + j]) pairs.push([head + i++, head + j++]);
-    else if (lcs[(i + 1) * w + j]! >= lcs[i * w + j + 1]!) i++;
-    else j++;
-  }
-  for (let k = 0; k < tail; k++) pairs.push([a.length - tail + k, b.length - tail + k]);
-  return pairs;
 }
 
 /** A YAML collection node as far as the pruning looks at it. */
@@ -1639,8 +1704,11 @@ async function setProjectValue(workspace: string, keyPath: string[], value: unkn
 async function setRepo(workspace: string, name: string, layer: RepoLayer | undefined, oldName?: string): Promise<string> {
   return editProjectConfig(workspace, (doc) => {
     const forge = doc.getIn(['repos', oldName || name, 'forge']);
+    // What the Repos page does not edit stays as the file has it: the forge, and the services.
+    const servicesNode = doc.getIn(['repos', oldName || name, 'services'], true);
+    const services = YAML.isNode(servicesNode) ? (servicesNode.toJSON() as RepoLayer['services']) : undefined;
     if (oldName && oldName !== name) renameIn(doc, ['repos'], oldName, name);
-    const kept = layer && !layer.forge && (forge === 'github' || forge === 'gitlab') ? { ...layer, forge } : layer;
+    const kept = layer && { ...layer, ...(!layer.forge && (forge === 'github' || forge === 'gitlab') && { forge }), ...(!layer.services && services && { services }) };
     writeIn(doc, ['repos', name], kept);
   });
 }
@@ -1944,13 +2012,19 @@ export {
   builtinScenarioIds,
   builtinScenarioInfo,
   projectConfigFile,
+  projectSnapshotsDir,
+  configSnapshotDiff,
+  configSnapshots,
+  restoreConfigSnapshot,
   userConfigFile,
+  userSnapshotsDir,
   loadLayerFile,
   loadLayers,
   mergeLayers,
   resolveConfig,
   loadConfig,
   configPaths,
+  serviceWarnings,
   readProjectLayer,
   updateAgentConfig,
   resetAgentConfig,

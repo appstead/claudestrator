@@ -84,6 +84,22 @@ class CheckHealthAction : ClaudestratorAction() {
     }
 }
 
+/** VS Code's "Install the Command-Line Tool": a `claudestrator` launcher on the PATH, with this plugin's Node. */
+class InstallCliAction : ClaudestratorAction() {
+    override fun actionPerformed(e: AnActionEvent) {
+        val project = e.project ?: return
+        EngineService.getInstance(project).call("installCli").thenAccept { result ->
+            val r = result as? JsonObject ?: return@thenAccept
+            val file = r.str("file") ?: return@thenAccept
+            val tip = if (r.bool("onPath") == true) "Try `claudestrator tasks` in a terminal of a Claudestrator workspace." else "Its folder is not on your PATH yet: add ${java.io.File(file).parent} to it in your shell's profile."
+            ApplicationManager.getApplication().invokeLater { Messages.showInfoMessage(project, "Installed $file. $tip", "Claudestrator") }
+        }.exceptionally { error ->
+            ApplicationManager.getApplication().invokeLater { Messages.showErrorDialog(project, "The command-line tool was not installed: ${error.cause?.message ?: error.message ?: "failed"}", "Claudestrator") }
+            null
+        }
+    }
+}
+
 class RefreshAction : ClaudestratorAction() {
     override fun actionPerformed(e: AnActionEvent) {
         val project = e.project ?: return

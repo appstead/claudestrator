@@ -423,6 +423,50 @@ Outside it: the config (\`.claudestrator/config.yaml\`), an agent's instructions
 4. What you could not tell, and what would tell it.
 `;
 
+/** How a Claude Code session drives Claudestrator from its shell, with the `claudestrator` command line. */
+const CLI_SKILL = `---
+name: claudestrator-cli
+description: Starts, follows, answers, stops and resumes Claudestrator tasks from the shell with the claudestrator command line, and waits for them without polling. Use when asked to run something through Claudestrator (a task, a readiness check, an audit), to see how a Claudestrator task is doing, or to answer its question, in a folder with .claudestrator/config.yaml.
+---
+
+# Driving Claudestrator from the shell
+
+\`claudestrator\` talks to the background engine of the workspace folder (it starts one if none runs): the same tasks the dashboard shows, which the user sees and can answer there too. It works in a folder with \`.claudestrator/config.yaml\` or below one; \`--workspace <dir>\` names another. If \`claudestrator\` is not found, the user installs it: *Claudestrator: Install the Command-Line Tool* in VS Code.
+
+## Commands
+
+~~~sh
+claudestrator tasks                       # every task: id, status, title
+claudestrator scenarios                   # what a task can run: deliver, readiness, audit, the project's own
+claudestrator start "PROJ-123 add rate limiting" --wait --until checkpoint
+claudestrator start "Fix the login redirect" --scenario hotfix --repos web
+claudestrator status PROJ-123             # where it is, its question and its options, its files
+claudestrator explain PROJ-123            # why it is where it is
+claudestrator wait PROJ-123 --until checkpoint --until done --timeout 1800
+claudestrator answer PROJ-123 approve
+claudestrator answer PROJ-123 change --feedback "Keep the old endpoint until v3"
+claudestrator log PROJ-123 --follow       # what its agent does now
+claudestrator stop PROJ-123
+claudestrator resume PROJ-123
+~~~
+
+Add \`--json\` for output to read with a program. Exit codes: 0 done, 1 failed or timed out (why on stderr), 2 a mistake in the arguments.
+
+## How to work with it
+
+1. Start the task with the user's words, as they said them: Claudestrator reads a Jira key, an issue link or a scenario name in them. Do not add \`--scenario\` or \`--repos\` the user did not ask for.
+2. Wait with \`--wait\` or \`wait\`, never with a loop of \`status\` and \`sleep\`. A wait without \`--until\` ends wherever the task settles: at a question, done, failed or stopped.
+3. At a question, read \`status\`: it shows what the agents wrote (the plan, the red checks, the findings, the diff before a push) and the options. Tell the user what it asks and what you would answer, unless they told you how to answer this one.
+4. A timeout does not prove that nothing happened meanwhile: run \`status\` before you start again or answer.
+5. When it failed, \`explain\` and \`status\` say why; the claudestrator-task skill reads its files for more.
+
+## What is the user's alone
+
+- **Publishing.** \`push\` and \`push-comment\` at confirm-push, \`post\` at post-review and \`approve-post\` at approve-plan send something out: a push and its pull requests, a review on a PR, a comment on a Jira issue. Claudestrator refuses them without \`--yes\`, and prints what would go out. Give \`--yes\` only when the user asked for that answer to that question in this conversation; show them what goes out first.
+- **Approving a plan** for the user is answering for them: do it only when they said so.
+- An agent of a Claudestrator task gets nothing from \`claudestrator\`: its tasks are for the person it works for.
+`;
+
 const SKILLS: readonly BundledSkill[] = [
   {
     name: 'claudestrator-library',
@@ -447,6 +491,12 @@ const SKILLS: readonly BundledSkill[] = [
     label: 'Looking into a task',
     about: 'Claude Code reads a task\'s event log, transcripts, reports and check logs, and says why it failed, got blocked or cost so much, with the evidence, and what to change before you retry. Ask it, e.g., "why is task PROJ-123 blocked?".',
     files: { 'SKILL.md': TASK_SKILL },
+  },
+  {
+    name: 'claudestrator-cli',
+    label: 'Running tasks from the shell',
+    about: 'Claude Code starts, follows and answers Claudestrator tasks with the claudestrator command line (Install the Command-Line Tool first), and waits for them without polling. Pushes and Jira comments stay yours: it asks you first. Ask it, e.g., "run PROJ-123 through Claudestrator and tell me when the plan is ready".',
+    files: { 'SKILL.md': CLI_SKILL },
   },
 ];
 

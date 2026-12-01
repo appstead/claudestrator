@@ -6,7 +6,9 @@ import * as os from 'os';
 import * as path from 'path';
 import { execFileSync } from 'child_process';
 
-import { Engine, cloudIdsFor, commentMismatch, summarizeInput } from '../src/engine';
+import { Engine } from '../src/engine';
+import { cloudIdsFor, commentMismatch } from '../src/jira-comment';
+import { summarizeInput } from '../src/tool-policy';
 import { ClaudeRunner, buildArgs } from '../src/runner';
 import { CLI_FLAGS, FAKE } from './helpers/e2e';
 import { mcpServerAllowed, mcpToolAllowed, mcpToolPrefix } from '../src/mcp';

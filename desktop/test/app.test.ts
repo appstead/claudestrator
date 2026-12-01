@@ -3,6 +3,7 @@
 import { describe, expect, test } from 'bun:test';
 import { frameFrom, placeFrame } from '../src/bun/frame';
 import { appMenu, clickedAction } from '../src/bun/menu';
+import { onWindowClosed, quitChoice, quitQuestion, trayAction, trayMenu } from '../src/bun/background';
 
 describe('where the window opens', () => {
   const laptop = { x: 0, y: 33, width: 1728, height: 1028 };
@@ -38,6 +39,7 @@ describe('the menu', () => {
     expect(click({ kind: 'go', screen: 'repos' })).toEqual({ kind: 'go', screen: 'repos' });
     expect(click({ kind: 'go', screen: 'start' })).toEqual({ kind: 'go', screen: 'start' });
     expect(click({ kind: 'command', command: 'pickRoot' })).toEqual({ kind: 'command', command: 'pickRoot' });
+    expect(click({ kind: 'command', command: 'installCli' })).toEqual({ kind: 'command', command: 'installCli' });
     expect(click({ kind: 'newTask' })).toEqual({ kind: 'newTask' });
   });
 
@@ -55,5 +57,29 @@ describe('the menu', () => {
     for (const data of dev) expect(click(data)).not.toBeNull();
     expect(dev).toContainEqual({ kind: 'devTools' });
     expect(items(appMenu({ devTools: false }))).not.toContainEqual({ kind: 'devTools' });
+  });
+});
+
+describe('tasks that run while the window closes or you quit', () => {
+  test('a closed window keeps running tasks going: in the tray on Linux and Windows, in the Dock on macOS', () => {
+    expect(onWindowClosed({ platform: 'linux', running: 2 })).toBe('tray');
+    expect(onWindowClosed({ platform: 'win32', running: 1 })).toBe('tray');
+    expect(onWindowClosed({ platform: 'linux', running: 0 })).toBe('quit');
+    expect(onWindowClosed({ platform: 'darwin', running: 0 })).toBe('stay');
+    expect(onWindowClosed({ platform: 'darwin', running: 3 })).toBe('stay');
+  });
+
+  test('a quit asks whether to stop them; Escape keeps everything as it is', () => {
+    expect(quitQuestion(1).message).toBe('A task is running.');
+    expect(quitQuestion(3).message).toBe('3 tasks are running.');
+    expect([0, 1, 2, -1].map(quitChoice)).toEqual(['stop', 'hide', 'cancel', 'cancel']);
+  });
+
+  test("the tray's menu says how many run, and its clicks come back as what they do", () => {
+    expect(trayMenu(2)[0]).toEqual({ type: 'normal', label: '2 tasks running', enabled: false });
+    expect(trayAction({ data: { id: 3, action: 'show' } })).toBe('show');
+    expect(trayAction({ data: { id: 3, action: 'quit' } })).toBe('quit');
+    expect(trayAction({ data: { id: 3, action: 'rm -rf' } })).toBeNull();
+    expect(trayAction(null)).toBeNull();
   });
 });

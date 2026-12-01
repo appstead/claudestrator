@@ -7,7 +7,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'child_process';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import { getChildEnv, launch } from './git';
-import { GITHUB_TOKENS } from './settings';
+import { AGENT_ENV, GITHUB_TOKENS } from './settings';
 import type { TranscriptItem } from './store';
 import { mcpServerAllowed, mcpToolPrefix } from './mcp';
 import type { Agent } from './types';
@@ -321,6 +321,7 @@ class ClaudeSession {
     delete env.ELECTRON_RUN_AS_NODE;
     delete env.CLAUDECODE;
     for (const name of GITHUB_TOKENS) delete env[name];
+    env[AGENT_ENV] = '1';
     this.configDir = env.CLAUDE_CONFIG_DIR || undefined;
     const [file, argv] = launch(opts.command(), this.args);
     // A process group of its own: stopping the agent stops what it started too (a dev server, a watcher, MCP servers).
@@ -393,10 +394,14 @@ class ClaudeSession {
     this.proc.stdin.write(`${JSON.stringify({ type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null, session_id: this.sessionId || '', uuid })}\n`);
   }
 
-  /** Resolves when the agent has answered every message sent so far. */
+  /**
+   * Resolves when the agent has answered every message sent so far. One caller waits at a time: a second would take
+   * the first one's answer from it, so it is refused.
+   */
   turn(): Promise<TurnResult> {
     if (this.results.length) return Promise.resolve(this.results.shift()!);
     if (this.ended) return Promise.resolve({ ok: false, report: '', error: this.endReason || 'the agent session ended' });
+    if (this.waiter) return Promise.reject(new Error('a turn of this session is awaited already'));
     return new Promise((resolve) => (this.waiter = resolve));
   }
 

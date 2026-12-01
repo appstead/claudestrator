@@ -34,6 +34,12 @@ When the extension's engine or page changes, nothing here changes unless the wir
 | Integrated terminal | Sign-ins run in the Run tool window; "continue in terminal" opens the Terminal tool window with the command on the clipboard |
 | Editor context menu "Start a Task from Selection" | Editor context menu, same name |
 
+### Tasks in the background
+
+*Settings | Tools | Claudestrator → Keep tasks running after the IDE closes* (`claudestrator.background`) runs the tasks you start, resume or answer in a background engine of the project folder, with the same Node as the sidecar: `engine/dist/vscode/daemon/main.js`, the extension's background engine bundled like the sidecar. Close the IDE and the agents, checks and services go on; the IDE opened again finds the engine and shows its tasks as *Running in the background*. Its questions, files and lifetime are those of the extension's ([vscode/README.md, Tasks in the background](../vscode/README.md#tasks-in-the-background)); its folder is `~/.claudestrator/engines/<folder>-jetbrains-<version>/`. VS Code on the same folder has an engine of its own: a task runs in one of them at a time, and the other shows it as *Running in another window*.
+
+*Tools | Claudestrator → Install the Command-Line Tool* puts `claudestrator` on the PATH, running this plugin's command line (`engine/dist/vscode/daemon/cli.js`) with the Node of the settings; it talks to this IDE's background engine. Its commands are the extension's ([vscode/README.md, The command line](../vscode/README.md#the-command-line)). Installed from VS Code, it is VS Code's: each keeps its own launcher up to date and leaves the other's alone.
+
 ## Requirements
 
 - An IDE based on IntelliJ Platform **2026.2 or newer** (`since-build` 262) with JCEF. From 2026.2 the embedded browser is a plugin of its own (`com.intellij.modules.jcef`), bundled with every standard IDE; older IDEs keep it in the core under no plugin id, so one build cannot serve both.

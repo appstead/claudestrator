@@ -5,6 +5,7 @@
 import type { Audit, AuditFinding, CheckpointId, Effort, Finding, GroupType, IntakeSettings, JsonObject, OrchEvent, Output, ParseResult, PlanMeta, Readiness, ReadinessValue, ReadinessVerdict, ReportSeverity, Runs, Scenario, Severity, CriterionStatus, WorkReport } from './types';
 
 import { PROTECTED_MODES } from './protected';
+import { SOUND_LEVELS } from './sounds';
 const OUTPUTS: Output[] = ['plan', 'code', 'tests', 'verdict', 'readiness', 'audit'];
 /**
  * What a task is for. `deliver` runs the pipeline to draft PRs; the others run read-only agents and end with a report:
@@ -56,6 +57,16 @@ const CHECKPOINT_OPTIONS: Record<CheckpointId, string[]> = {
   split: ['close', 'continue'],
 };
 const JIRA_ONLY_OPTIONS = ['approve-post', 'push-comment'];
+/**
+ * The answers that send something out: a push and its PRs, a review posted on a PR, a comment on a Jira issue. Only
+ * a person gives them; the command line asks for --yes, its skill says to ask the user first.
+ */
+const PUBLISHING_ANSWERS: Readonly<Partial<Record<CheckpointId, readonly string[]>>> = {
+  'confirm-push': ['push', 'push-comment'],
+  'post-review': ['post'],
+  'approve-plan': ['approve-post'],
+};
+const publishes = (checkpointId: string, option: string): boolean => (PUBLISHING_ANSWERS[checkpointId as CheckpointId] ?? []).includes(option);
 
 /** Informational events: recorded for the UI and the audit trail, they never change state. */
 const INFO_EVENT_TYPES = ['agent_stopped', 'agent_progress', 'pr_opened', 'note', 'gates_ran', 'transition_rejected', 'jira_comment'] as const;
@@ -266,6 +277,7 @@ const SETTINGS: Record<string, Check> = {
   settingSources: T.arr(T.oneOf(['user', 'project', 'local'])),
   askPermissions: T.bool(),
   notifications: T.oneOf(['all', 'needsYou', 'off']),
+  sound: T.oneOf(SOUND_LEVELS),
 };
 
 /** Problems with a setting the page wants to write: an unknown key, or a value of the wrong shape. */
@@ -277,6 +289,35 @@ function validateSetting(key: string, value: unknown): string[] {
 /** Ids of groups and instructions in config.yaml, made from their names. */
 const entryId = T.re(SCENARIO_ID, 'ids are lowercase kebab-case and start with a letter');
 const INSTRUCTION = T.obj({ label: T.str(1, 80), text: T.str(1) });
+
+/** When a service is ready: a port on 127.0.0.1 that takes a connection, or a line of its output (a regular expression). */
+const READY: Check = (v, p) => {
+  const issues = T.obj({ 'port?': T.int(1, 65535), 'log?': T.str(1, 500) })(v, p);
+  if (issues.length) return issues;
+  const r = asRecord(v);
+  if ((r.port === undefined) === (r.log === undefined)) return [`${at(p)}: name one of port (a port on 127.0.0.1) or log (a line its output prints)`];
+  if (typeof r.log === 'string') {
+    try {
+      new RegExp(r.log);
+    } catch (e) {
+      return [`${at(p)}.log: not a regular expression: ${(e as Error).message}`];
+    }
+  }
+  return [];
+};
+/**
+ * A process a repo's checks need beside them (a database, Redis): it starts outside the sandbox before the checks,
+ * and stops once no task needs it. `inputs` are the repo's files it reads (a compose file), from the repo's root.
+ */
+const SERVICE = T.obj({
+  run: T.str(1),
+  ready: READY,
+  'timeout?': T.int(1, 3600),
+  'stop?': T.str(1),
+  'env?': T.rec(T.re(/^[A-Za-z_][A-Za-z0-9_]*$/, 'a variable name, e.g. TEST_DATABASE_URL'), T.str()),
+  'inputs?': T.arr(T.re(/^(?![\\/~]|[A-Za-z]:)(?!(?:.*[\\/])?\.\.(?:[\\/]|$)).+$/, 'a file of the repo, from its root (docker-compose.test.yml), never an absolute path, ~ or ..'), 0, 20),
+});
+const SERVICE_NAME = T.re(/^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/, 'a service name is letters, digits, ".", "_" and "-", e.g. db');
 
 const GATE = T.obj({ name: T.str(1), cmd: T.str(1), 'dir?': T.re(/^(?![\\/~]|[A-Za-z]:)(?!(?:.*[\\/])?\.\.(?:[\\/]|$)).+$/, 'dir is a folder of the repo, from its root (packages/web), never an absolute path, ~ or ..'), 'when?': T.re(/^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[^*?[\]{}]+$/, 'when is a folder or file of the repo, from its root (src/ or package.json), without patterns'), 'timeout?': T.int(1, 24 * 60 * 60) });
 /**
@@ -313,7 +354,7 @@ const CONFIG_LAYER = T.obj({
   'language?': T.str(1),
   'baseBranch?': BRANCH,
   'intake?': INTAKE_LAYER,
-  'repos?': T.rec(T.re(REPO_NAME, 'a repo name is letters, digits, ".", "_" and "-", e.g. api or web-app'), T.obj({ 'role?': T.str(1), 'path?': T.str(1), 'baseBranch?': BRANCH, 'gates?': GATES, 'forge?': T.oneOf(['github', 'gitlab']) })),
+  'repos?': T.rec(T.re(REPO_NAME, 'a repo name is letters, digits, ".", "_" and "-", e.g. api or web-app'), T.obj({ 'role?': T.str(1), 'path?': T.str(1), 'baseBranch?': BRANCH, 'gates?': GATES, 'forge?': T.oneOf(['github', 'gitlab']), 'services?': T.rec(SERVICE_NAME, SERVICE) })),
   'jira?': T.obj({ 'allowedProjects?': T.arr(T.str(1)) }),
   // The sandbox's lists go to sandbox-runtime as its settings: a few entries each, never an unbounded list to validate.
   'policy?': T.obj({ 'protectedBranches?': T.arr(T.str(1), 0, SANDBOX_LIST), 'draftPrsOnly?': T.bool(), 'forbidAiAttribution?': T.bool(), 'allowNoVerify?': T.bool(), 'sandbox?': T.bool(), 'localPorts?': T.bool(), 'network?': T.arr(T.re(/^[A-Za-z0-9*.:[\]-]+$/, 'a host name, e.g. npm.acme.corp or *.acme.corp'), 0, SANDBOX_LIST), 'writable?': T.arr(T.re(/^(~[\\/]|\/|[A-Za-z]:[\\/])(?=.*[^\\/~.\s])/, 'a folder below ~ or the filesystem root, e.g. ~/.cache/go-build'), 0, SANDBOX_LIST), 'checkEnv?': T.arr(T.re(/^[A-Za-z_][A-Za-z0-9_]*$/, 'a variable name, e.g. DATABASE_URL'), 0, SANDBOX_LIST), 'protectedChanges?': T.oneOf(PROTECTED_MODES) }),
@@ -498,6 +539,8 @@ function parseAudit(raw: unknown): ParseResult<Audit> {
 
 export type { Check };
 export {
+  PUBLISHING_ANSWERS,
+  publishes,
   T,
   INTAKE,
   OUTPUTS,

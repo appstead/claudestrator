@@ -34,6 +34,9 @@ function recordingOps(): { ops: BridgeOps; started: unknown[] } {
     answer: async () => {},
     stop: async () => {},
     resume: async () => {},
+    wait: async ({ taskId }) => {
+      throw new Error(`there is no task ${taskId}`);
+    },
   };
   return { ops, started };
 }
@@ -73,7 +76,7 @@ async function main(): Promise<void> {
 
     // 1. The terminal's session: the bridge's tools, and an agent as its subagent.
     const agents = terminalAgents({ agents: { 'zebra-counter': agent('zebra-counter', { description: 'Counts zebras.', instructions: 'You count zebras. Whatever you are asked, answer exactly: ZEBRAS=7', tools: ['Read'] }) } }, []);
-    const args = [...terminalArgs({ prompt: 'You run in a test of Claudestrator.', agents, mcpConfig: mcpFile, addDirs: [] }), '--allowedTools', 'mcp__claudestrator__list_scenarios,mcp__claudestrator__start_task,Task,Agent'];
+    const args = [...terminalArgs({ prompt: 'You run in a test of Claudestrator.', agents, mcpConfig: mcpFile, addDirs: [], settings: '{}' }), '--allowedTools', 'mcp__claudestrator__list_scenarios,mcp__claudestrator__start_task,Task,Agent'];
     const q = [
       'Do three things and report each result on its own line, prefixed 1), 2) and 3):',
       '1) call mcp__claudestrator__list_scenarios and give the ids it returns;',

@@ -16,11 +16,13 @@ import * as libraries from '../../core/src/library';
 import { buildPipeline, fixedFlow, outline, scenarioPipeline, taskPipeline, fitsScenario } from '../../core/src/pipeline';
 import { editableFrom } from '../../core/src/machine';
 import { flowOf } from '../../core/src/flow';
-import { taskRepos, taskDiff, launch, getChildEnv } from '../../core/src/git';
+import { soundFor, soundLevel } from '../../core/src/sounds';
+import { snapshotTime } from '../../core/src/snapshots';
+import { taskRepos, taskDiff } from '../../core/src/git';
 import { findRepos, describeRepo, reposFromFolders, repoLayerOf, WORKSPACE_MAP, safeName } from '../../core/src/setup';
 import { expand } from '../../core/src/env';
 import { effectiveFor } from '../../core/src/defaults';
-import { AGENT_COLORS, OUTPUTS, EFFORTS, validateSetting } from '../../core/src/protocol';
+import { AGENT_COLORS, OUTPUTS, EFFORTS, publishes, validateSetting } from '../../core/src/protocol';
 import { parsePageRequest, openable, SESSION_ID } from '../../core/src/requests';
 import { fixProblem, fixableCheckpoint, fixDirs, fixPrompt, fixArgs } from '../../core/src/fix';
 import { conflictPrompt, deleteMerged, syncRepo } from '../../core/src/sync';
@@ -126,6 +128,8 @@ class DashboardPanel implements RpcHandlers {
   listen(): void {
     const orch = this.orch;
     orch.onEngine((e) => {
+      const sound = soundFor(e, soundLevel(settings().get('sound')));
+      if (sound) void this.post({ type: 'sound', kind: sound });
       switch (e.name) {
         case 'output':
           // Only the task on screen streams; a Write's whole file of another task need not cross to the page.
@@ -303,8 +307,7 @@ class DashboardPanel implements RpcHandlers {
   }
 
   async $overview() {
-    const engine = this.orch.engine;
-    const tasks = engine ? await Promise.all((await this.orch.list()).map((entry) => view.summary(engine, entry))) : [];
+    const tasks = await this.orch.cards();
     return {
       root: this.root,
       rootName: this.root ? path.basename(this.root) : null,
@@ -323,6 +326,7 @@ class DashboardPanel implements RpcHandlers {
       awake: this.orch.awakeTool,
       defaults: this.orch.defaults ? { models: this.orch.defaults.models, byModel: this.orch.defaults.byModel } : null,
       permissions: this.orch.pendingPermissions(),
+      machines: this.orch.machines ? this.orch.machines.list() : null,
     };
   }
 
@@ -348,7 +352,7 @@ class DashboardPanel implements RpcHandlers {
     }
     const r = await this.engine.start(p);
     this.engine.launch(r.taskId);
-    if (awake) this.orch.keepAwake.want(r.taskId, awake.minutes);
+    if (awake) this.orch.setAwake(r.taskId, awake);
     return r;
   }
 
@@ -356,9 +360,34 @@ class DashboardPanel implements RpcHandlers {
     return this.engine.startBranches();
   }
 
+  // ---------- other machines (the desktop app's) ----------
+
+  machines() {
+    if (!this.orch.machines) throw new Error('This app reaches no other machine');
+    return this.orch.machines;
+  }
+
+  async $machineAnswer({ machine, taskId, option }: Rpc['machineAnswer']['params']) {
+    const m = this.machines();
+    const task = m.list().find((x) => x.name === machine)?.tasks.find((t) => t.taskId === taskId);
+    // A push, its PRs, a review on a PR or a Jira comment goes out from that machine: said first, as the command line does.
+    if (task && task.checkpoint && publishes(task.checkpoint.id, option)) {
+      const go = await vscode.window.showWarningMessage(`${option} on ${machine}: ${taskId} sends this out.`, { modal: true, detail: task.checkpoint.text.slice(0, 2000) }, 'Send');
+      if (go !== 'Send') throw Object.assign(new Error('cancelled'), { code: 'cancelled' });
+    }
+    await m.answer({ machine, taskId, option });
+  }
+
+  async $machineStop({ machine, taskId }: Rpc['machineStop']['params']) {
+    await this.machines().stop(machine, taskId);
+  }
+
+  async $machineResume({ machine, taskId }: Rpc['machineResume']['params']) {
+    await this.machines().resume(machine, taskId);
+  }
+
   async $setAwake({ taskId, awake }: Rpc['setAwake']['params']) {
-    if (awake) this.orch.keepAwake.want(taskId, awake.minutes);
-    else this.orch.keepAwake.drop(taskId);
+    this.orch.setAwake(taskId, awake ?? null);
   }
 
   // ---------- skills ----------
@@ -414,14 +443,20 @@ class DashboardPanel implements RpcHandlers {
     const detail = await view.detail(engine, taskId);
     const context = state.checkpoint ? await engine.checkpointContext(state, state.checkpoint) : null;
     const problem = fixProblem({ status: detail.status.key, error: detail.error, checkpoint: state.checkpoint, checkpointText: context ? context.text : '' });
+    // Its screen in view: a finished task's result is no longer new (the page reads this again as the task changes).
+    if (state.status === 'done' && this.panel.visible) engine.seen.see(taskId, state.updatedAt);
     return {
       ...detail,
+      unseen: false,
       ...(state.checkpoint && context && { checkpointContext: context, checkpointFull: state.checkpoint }),
       fix: problem ? problem.source : null,
       ticket: await engine.svc.readArtifact(taskId, 'ticket.md'),
       pipelineEdit: await this.pipelineEdit(state),
       flow: flowOf(state),
       awake: this.orch.keepAwake.of(taskId),
+      terminals: this.orch.terminals.list(taskId),
+      // Also those of the background engine's agents.
+      permissions: this.orch.pendingPermissions().filter((p) => p.taskId === taskId),
     };
   }
 
@@ -474,7 +509,7 @@ class DashboardPanel implements RpcHandlers {
   }
 
   async $message({ taskId, text }: { taskId: string; text: string }) {
-    (this.orch.engineOf(taskId) ?? this.engine).sendMessage(taskId, text);
+    await this.orch.sendMessage(taskId, text);
   }
 
   async $permission({ requestId, allow, message }: Rpc['permission']['params']) {
@@ -556,16 +591,18 @@ class DashboardPanel implements RpcHandlers {
     // Claude itself runs in the terminal, as for the sign-in, not a command line typed into a shell: each shell quotes
     // differently (PowerShell reads `"C:\Program Files\…\claude.cmd" --resume` as a string and an error). An npm shim
     // runs its target, as the agents do.
-    const [shellPath, shellArgs] = launch(this.orch.claudeCommand(), ['--resume', step.sessionId]);
-    const terminal = vscode.window.createTerminal({
-      name: `Claude · ${step.agent}${step.repo ? `@${step.repo}` : ''}`,
-      shellPath,
-      shellArgs,
+    const sessionId = step.sessionId;
+    await this.orch.terminals.open({
+      kind: 'continue',
+      title: `Claude · ${step.agent}${step.repo ? `@${step.repo}` : ''}`,
+      taskId,
+      repo: step.repo,
+      command: this.orch.claudeCommand(),
+      args: (settings) => ['--resume', sessionId, '--settings', settings],
       cwd: step.cwd && (await exists(step.cwd)) ? step.cwd : this.root,
-      env: { PATH: getChildEnv().PATH, CLAUDE_CONFIG_DIR: dir || null },
-      iconPath: new vscode.ThemeIcon('sparkle'),
+      env: this.orch.terminalEnv(dir),
+      icon: 'sparkle',
     });
-    terminal.show();
   }
 
   /**
@@ -583,16 +620,26 @@ class DashboardPanel implements RpcHandlers {
     const { cwd, addDirs } = fixDirs({ root: this.root, repos, problem });
     const prompt = fixPrompt({ taskId, title: detail.title, branch: detail.branch, repos, taskDir: detail.taskDir, problem });
     // Claude runs in the terminal itself, as for Continue in terminal: the prompt is an argument, never shell text.
-    const [shellPath, shellArgs] = launch(this.orch.claudeCommand(), fixArgs({ prompt, model, effort, addDirs }));
-    const terminal = vscode.window.createTerminal({
-      name: `Fix · ${taskId}`,
-      shellPath,
-      shellArgs,
+    await this.orch.terminals.open({
+      kind: 'fix',
+      title: `Fix · ${taskId}`,
+      taskId,
+      repo: problem.step?.repo,
+      command: this.orch.claudeCommand(),
+      args: (settings) => fixArgs({ prompt, model, effort, addDirs, settings }),
       cwd: (await exists(cwd)) ? cwd : this.root,
-      env: { PATH: getChildEnv().PATH, CLAUDE_CONFIG_DIR: this.orch.accountChoice().dir || null },
-      iconPath: new vscode.ThemeIcon('sparkle'),
+      env: this.orch.terminalEnv(),
+      icon: 'sparkle',
     });
-    terminal.show();
+  }
+
+  async $showTerminal({ id }: { id: string }) {
+    this.orch.terminals.show(id);
+  }
+
+  /** You read what the services would run, and let them: the next run of the checks starts them. */
+  async $approveServices({ taskId }: { taskId: string }) {
+    await this.engine.approveServices(taskId);
   }
 
   async $claudeTerminal() {
@@ -824,6 +871,25 @@ class DashboardPanel implements RpcHandlers {
     return { cancelled: false, agents: [...done.agents.add, ...done.agents.replace], pipeline: done.pipeline, scenarios: [...done.scenarios.add, ...done.scenarios.replace], skipped: done.skipped };
   }
 
+  async $configSnapshots() {
+    return cfg.configSnapshots({ workspace: this.root });
+  }
+
+  async $configSnapshotDiff({ scope, name }: { scope: 'project' | 'user'; name: string }) {
+    return cfg.configSnapshotDiff({ workspace: this.root, scope, name });
+  }
+
+  /** Puts an earlier version of a config.yaml back, after you confirm. */
+  async $restoreConfigSnapshot({ scope, name }: { scope: 'project' | 'user'; name: string }) {
+    const at = snapshotTime(name);
+    const when = at ? new Date(at).toLocaleString() : name;
+    const which = scope === 'project' ? "this project's config.yaml" : 'your own config.yaml';
+    const ok = await vscode.window.showWarningMessage(`Put ${which} back as it was on ${when}?`, { modal: true, detail: 'The whole file is replaced: what changed in it since is undone. It is kept as a snapshot first, so you can put it back the same way. Running tasks keep their settings.' }, 'Restore');
+    if (!ok) return { restored: false };
+    await cfg.restoreConfigSnapshot({ workspace: this.root, scope, name });
+    return { restored: true };
+  }
+
   // ---------- libraries ----------
 
   /** Picks a folder, offers to start a library in it when it has no library.yaml, and asks who uses it. */
@@ -901,13 +967,22 @@ class DashboardPanel implements RpcHandlers {
     const r = await this.orch.config();
     const configured = r.ok ? r.config.repos : {};
     const status = r.ok ? await this.engine.repoStatus() : [];
+    const running = this.engine.serviceStatus();
     const known = new Set(Object.values(configured).map((x) => path.resolve(this.root, x.path)));
     const detected = this.root ? (await findRepos(this.root)).filter((d) => !known.has(d.dir)) : [];
     const ctxDir = path.join(this.root, cfg.CONFIG_DIR);
     return {
       ok: r.ok,
       errors: r.ok ? [] : r.errors.map((e) => e.message),
-      repos: await Promise.all(Object.values(configured).map(async (x) => ({ ...x, status: status.find((s) => s.name === x.name), suggested: (await describeRepo(path.resolve(this.root, x.path))).gates }))),
+      repos: await Promise.all(
+        Object.values(configured).map(async ({ services, ...x }) => ({
+          ...x,
+          status: status.find((s) => s.name === x.name),
+          suggested: (await describeRepo(path.resolve(this.root, x.path))).gates,
+          services: services.map((s) => ({ name: s.name, run: s.run, from: s.from, state: running.find((y) => y.repo === x.name && y.name === s.name)?.state ?? null })),
+          servicesWaiting: this.engine.serviceWaits.get(`checks:${x.name}`) ?? [],
+        }))
+      ),
       detected,
       context: r.ok ? await Promise.all(r.config.context.map(async (f) => ({ file: f, rel: path.relative(this.root, f), exists: await exists(f), ref: path.relative(ctxDir, f) }))) : [],
       baseBranch: r.ok ? r.config.baseBranch : 'main',
@@ -960,10 +1035,16 @@ class DashboardPanel implements RpcHandlers {
     if (!x || x.pull.kind !== 'conflict') throw new Error(`${repo} has no merge waiting on conflicts`);
     const prompt = conflictPrompt({ repo, dir: x.dir, branch: x.pull.branch, base: x.pull.base, files: x.pull.files });
     // Claude runs in the terminal itself, as for Fix in chat: the prompt is an argument, never shell text.
-    const [shellPath, shellArgs] = launch(this.orch.claudeCommand(), [prompt]);
-    vscode.window
-      .createTerminal({ name: `Merge · ${repo}`, shellPath, shellArgs, cwd: x.dir, env: { PATH: getChildEnv().PATH, CLAUDE_CONFIG_DIR: this.orch.accountChoice().dir || null }, iconPath: new vscode.ThemeIcon('git-merge') })
-      .show();
+    await this.orch.terminals.open({
+      kind: 'merge',
+      title: `Merge · ${repo}`,
+      repo,
+      command: this.orch.claudeCommand(),
+      args: (settings) => [prompt, '--settings', settings],
+      cwd: x.dir,
+      env: this.orch.terminalEnv(),
+      icon: 'git-merge',
+    });
   }
 
   async $saveRepo({ name, oldName, layer }: { name?: string; oldName?: string; layer: RepoLayer }) {
@@ -1081,6 +1162,7 @@ class DashboardPanel implements RpcHandlers {
       settingSources: s.get<string[]>('settingSources'),
       askPermissions: s.get<boolean>('askPermissions'),
       notifications: s.get<string>('notifications'),
+      sound: soundLevel(s.get('sound')),
       workspaceFolder: s.get<string>('workspaceFolder'),
       root: this.root,
       accounts: await this.orch.accounts(),
@@ -1096,7 +1178,7 @@ class DashboardPanel implements RpcHandlers {
     if (issues.length) throw new Error(`invalid setting: ${issues.join('; ')}`);
     await settings().update(key, value, vscode.ConfigurationTarget.Global);
     if (key === 'claudePath') await this.orch.refreshHealth();
-    else if (key === 'settingSources') this.orch.refreshDefaults(true);
+    else if (key === 'settingSources') this.orch.runAside(this.orch.refreshDefaults(true), 'Reading the models and defaults');
   }
 
   async $pickClaude() {

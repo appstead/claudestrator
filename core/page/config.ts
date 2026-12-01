@@ -88,7 +88,7 @@ interface Views {
 }
 
 (function () {
-  const { call, attempt, toast, icon, esc, $, $$, plural, warnTip, OUTPUT_INFO, SCENARIO_INFO, agentColor, views, patch, outlineHtml, dur, ago, EFFORT_LABEL, modelChoices, libraryMove, S, persist } = window.CS;
+  const { call, attempt, toast, icon, esc, $, $$, plural, warnTip, OUTPUT_INFO, SCENARIO_INFO, agentColor, views, patch, outlineHtml, dur, ago, EFFORT_LABEL, modelChoices, libraryMove, S, persist, servicesWaitHtml } = window.CS;
   const REPORT_SCENARIOS = ['readiness', 'audit'];
   const EFFORT_HINT: Record<string, string> = { '': 'the model\'s default', low: 'fastest, cheapest', medium: 'balanced', high: 'thorough', xhigh: 'very thorough', max: 'deepest, slowest' };
   const ALL_EFFORTS: Effort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
@@ -409,6 +409,8 @@ interface Views {
         <label class="mini-field effort-field eff-${act.effort || 'none'} ${a.effort ? '' : 'is-default'}" title="${esc(`Reasoning effort (claude --effort). Runs at ${act.effort || 'the model default'}${a.effort ? '' : ', the default for this model and account'}.`)}">${icon('gauge')}<select class="input sm" data-change="agent-effort" data-name="${esc(a.name)}" aria-label="Effort">${effortOptions(a.effort, act, supported)}</select></label>
         ${a.output === 'code' || a.output === 'tests' ? runsField(a) : ''}
         <button class="btn sm" data-action="agent-instructions" data-name="${esc(a.name)}">${icon('edit')}Instructions</button>
+      </div>
+      <div class="ac-foot">
         <button class="btn ghost sm" data-action="agent-toggle-open" data-name="${esc(a.name)}">${icon('gear')}${open ? 'Less' : 'More'}</button>
         <span class="grow"></span>
         ${inPipeline ? `<button class="icon-btn" data-action="agent-up" data-name="${esc(a.name)}" ${index === 0 ? 'disabled' : ''} title="Move up">${icon('up')}</button><button class="icon-btn" data-action="agent-down" data-name="${esc(a.name)}" ${index === total - 1 ? 'disabled' : ''} title="Move down">${icon('down')}</button>` : scenario ? '' : reportAgent ? `<button class="btn sm" data-action="agent-add-scenario" data-scenario="${a.output}" data-name="${esc(a.name)}">${icon('plus')}Add to ${esc(SCENARIO_INFO[a.output]!.label)}</button>` : `<button class="btn sm" data-action="agent-add" data-name="${esc(a.name)}">${icon('plus')}Add to pipeline</button>`}
@@ -582,6 +584,11 @@ interface Views {
             ${suggested.map((g) => `<button class="gate-chip" data-action="gate-suggest" data-repo="${esc(x.name)}" data-name="${esc(g.name)}" data-cmd="${esc(g.cmd)}" title="Add: ${esc(g.cmd)}">${icon('plus')}${esc(g.name)}<code>${esc(g.cmd)}</code></button>`).join('')}
           </div>
         </div>
+        ${x.services.length ? `<div class="gates svc-list">
+          <div class="gates-head"><b>Services</b><span class="muted small">start outside the sandbox before the checks and stop after them · named in config.yaml (repos.${esc(x.name)}.services)</span></div>
+          ${x.services.map((sv) => `<div class="svc-row"><code>${esc(sv.name)}</code><span class="mono small grow">${esc(sv.run)}</span><span class="chip small" title="${sv.from === 'user' ? 'Your own config: it runs as it is, unless the agents changed its files' : 'The project\'s config, which a commit can change: it runs once you let it'}">${sv.from === 'user' ? 'your config' : 'project config'}</span>${sv.state ? `<span class="badge tone-${sv.state === 'ready' ? 'ok' : sv.state === 'failed' ? 'error' : 'accent'}">${sv.state === 'ready' ? 'running' : sv.state}</span>` : ''}</div>`).join('')}
+          ${x.servicesWaiting.length ? servicesWaitHtml(x.servicesWaiting, 'repo-approve-services', x.name) : ''}
+        </div>` : ''}
         ${res ? gateResults(res) : ''}
         <div class="rc-actions">
           ${dirty ? `<button class="btn primary sm" data-action="repo-save" data-repo="${esc(x.name)}">${icon('check')}Save</button><button class="btn ghost sm" data-action="repo-cancel" data-repo="${esc(x.name)}">Cancel</button>` : `<button class="btn sm" data-action="repo-run" data-repo="${esc(x.name)}" ${x.gates.length ? '' : 'disabled'}>${icon('beaker')}Run checks now</button>`}
@@ -640,7 +647,17 @@ interface Views {
         el.disabled = false;
         el.innerHTML = label;
         if (r) views.repos.results[name] = r;
-        views.repos.render();
+        // Services that wait for your yes are read again with the repos, to show what they would run.
+        if (r && r.results.some((g) => g.gate === '(services)')) await views.repos.load();
+        else views.repos.render();
+      },
+      'repo-approve-services': async (el) => {
+        const name = el.dataset.repo || '';
+        if ((await attempt('approveServices', { taskId: `checks:${name}` })) === undefined) return;
+        toast('Approved: the checks run again with the services', 'ok');
+        const run = document.querySelector<HTMLButtonElement>(`[data-action="repo-run"][data-repo="${CSS.escape(name)}"]`);
+        if (run) run.click();
+        else await views.repos.load();
       },
       'repo-pick': async () => {
         const v = views.repos;
@@ -960,6 +977,12 @@ interface Views {
           <select class="input" data-change="set-setting" data-key="notifications">
             ${[['all', 'When a task needs you, finishes or fails'], ['needsYou', 'Only when a task needs you'], ['off', 'Never']].map(([v, l]) => `<option value="${v}" ${s.notifications === v ? 'selected' : ''}>${l}</option>`).join('')}
           </select>
+          <label class="field"><span>Sound</span>
+            <select class="input" data-change="set-setting" data-key="sound">
+              ${[['off', 'No sound'], ['needsYou', 'When a task needs you'], ['all', 'When a task needs you or finishes']].map(([v, l]) => `<option value="${v}" ${s.sound === v ? 'selected' : ''}>${l}</option>`).join('')}
+            </select>
+          </label>
+          <p class="muted small">The dashboard plays it while it is open, also behind other windows, once you have clicked in it.</p>
         </section>
 
         <section class="card settings-card" id="sec-config"><h3>${icon('file')}Config files</h3>

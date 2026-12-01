@@ -128,7 +128,11 @@ repos:
     s = await waitFor(async () => (h.engine.isRunning(taskId) ? null : await h.engine.svc.state(taskId)));
     assert.equal(s.status, 'done');
     assert.equal(s.outcome, 'local');
-    assert.equal((await view.summary(h.engine, { taskId, state: s })).status.label, 'Kept local');
+    const card = await view.summary(h.engine, { taskId, state: s });
+    assert.equal(card.status.label, 'Kept local');
+    assert.equal(card.unseen, true, 'finished since you last opened it');
+    h.engine.seen.see(taskId, s.updatedAt);
+    assert.equal((await view.summary(h.engine, { taskId, state: s })).unseen, false, 'opened: no longer new');
   } finally {
     h.hooks.dispose();
   }
@@ -528,7 +532,7 @@ function remoteSetup(ws: string, hook: string, { repos = ['api'], edit = 'exit 0
 }
 
 test('engine: checks and git hooks get no credential of yours, and the pre-push hook runs once, before git pushes', async () => {
-  const ws = workspace(['api'], `pipeline: [planner, developer]\nrepos:\n  api:\n    gates:\n      - { name: env, cmd: 'test -z "$ACME_DEPLOY_TOKEN" && test "$DATABASE_URL" = postgres://u:p@db/x' }\npolicy: { checkEnv: [DATABASE_URL] }\n`);
+  const ws = workspace(['api'], `pipeline: [planner, developer]\nrepos:\n  api:\n    gates:\n      - { name: env, cmd: 'test -z "$ACME_DEPLOY_TOKEN" && test "$DATABASE_URL" = postgres://u:p@db/x && test "$CLAUDESTRATOR_AGENT" = 1' }\npolicy: { checkEnv: [DATABASE_URL] }\n`);
   const { remote, path: PATH } = remoteSetup(ws, '#!/bin/sh\necho "$1 $2 $(cat) token=${ACME_DEPLOY_TOKEN:-none}" >> "$FAKE_STATE/pre-push.log"\n');
   const h = await harness(ws, { FAKE_REPOS: 'api', ACME_DEPLOY_TOKEN: 's3cret', DATABASE_URL: 'postgres://u:p@db/x', PATH });
   try {
@@ -1234,6 +1238,44 @@ test('engine: Git LFS files are not uploaded where a .lfsconfig the agents chang
     assert.equal(fs.existsSync(path.join(h.state, 'lfs.log')), false, 'nothing uploaded');
     assert.equal(execFileSync('git', ['-C', remote, 'branch', '--list', 'feat/add-feature'], { encoding: 'utf8' }).trim(), '', 'nor pushed');
   } finally {
+    h.hooks.dispose();
+  }
+});
+
+test("engine: an answer and a resume go on where the engine's launcher says; the default runs here", async () => {
+  const ws = workspace(['api'], 'pipeline: [planner, developer]\nrepos:\n  api: {}\n');
+  const h = await harness(ws, { FAKE_REPOS: 'api' });
+  try {
+    const { taskId } = await h.engine.start({ text: 'Plan the feature' });
+    const s = await runTask(h.engine, taskId);
+    assert.equal(s.checkpoint && s.checkpoint.id, 'approve-plan');
+    const launched: string[] = [];
+    h.engine.launcher = { launch: (id) => launched.push(id) };
+    await h.engine.answer(taskId, 'approve-plan', 'approve');
+    await h.engine.stop(taskId);
+    await h.engine.resume(taskId);
+    assert.deepEqual(launched, [taskId, taskId], 'handed over, twice');
+    assert.equal(h.engine.isRunning(taskId), false, 'and nothing ran here');
+  } finally {
+    h.hooks.dispose();
+  }
+});
+
+test('engine: a task whose lease the background engine holds shows as running there, not in another window', async () => {
+  const ws = workspace(['api'], 'pipeline: [planner, developer]\nrepos:\n  api: {}\n');
+  const h = await harness(ws, { FAKE_REPOS: 'api' });
+  const other = (await import('child_process')).spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' });
+  try {
+    const { taskId } = await h.engine.start({ text: 'Plan the feature' });
+    fs.writeFileSync(path.join(h.engine.svc.dir(taskId), 'run.lease'), String(other.pid));
+    const window = await view.detail(h.engine, taskId);
+    assert.deepEqual([window.status.label, window.inBackground], ['Running in another window', false]);
+    h.engine.backgroundPid = other.pid!;
+    const background = await view.detail(h.engine, taskId);
+    assert.deepEqual([background.status.key, background.status.label, background.inBackground], ['elsewhere', 'Running in the background', true]);
+    assert.match(background.why[0]!.text, /^The background engine runs it/);
+  } finally {
+    other.kill();
     h.hooks.dispose();
   }
 });

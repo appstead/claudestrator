@@ -6,6 +6,8 @@
 
 type Route = import('../src/wire').Route;
 type Overview = import('../src/wire').Overview;
+type MachineView = import('../src/wire').MachineView;
+type MachineTask = import('../src/wire').MachineTask;
 type DefaultsView = import('../src/wire').DefaultsView;
 type Chip = import('../src/pipeline').Chip;
 type FlowItem = import('../src/flow').FlowItem;
@@ -27,6 +29,7 @@ type Account = import('../src/wire').Account;
 type AccountEntry = import('../src/wire').AccountEntry;
 type Preview = import('../src/wire').Preview;
 type HostMessage = import('../src/wire').HostMessage;
+type SoundKind = import('../src/sounds').SoundKind;
 type ScenarioStep = import('../src/types').ScenarioStep;
 type StepWhen = import('../src/types').StepWhen;
 type Condition = import('../src/types').Condition;
@@ -39,6 +42,9 @@ type SuggestedGate = import('../src/wire').SuggestedGate;
 type AddedRepo = import('../src/wire').AddedRepo;
 type ConfigData = import('../src/wire').ConfigData;
 type LibraryView = import('../src/wire').LibraryView;
+type Snapshot = import('../src/wire').ConfigSnapshot;
+type PendingService = import('../src/wire').PendingService;
+type DiffLine = import('../src/lines').DiffLine;
 type AgentView = import('../src/wire').AgentView;
 type Effective = import('../src/wire').Effective;
 type ReposData = import('../src/wire').ReposData;
@@ -134,6 +140,8 @@ interface UiState {
   scEdit?: string | null;
   /** A new scenario not saved yet: it reaches config.yaml with its first agent. */
   scDraft?: { label: string; description: string } | null;
+  /** The Scenarios page lists the earlier versions of config.yaml. */
+  scVersions?: boolean;
   extraEdit?: ExtraEdit | null;
   showAllDone?: boolean;
   /** The Tasks page lists the finished tasks too (they are always in the rail's tree). */
@@ -164,6 +172,8 @@ interface UiState {
   tabsClosed?: string[];
   taskTab?: string;
   pipeEdit?: boolean;
+  /** The task screen says why the task is where it is (the header's Why?). */
+  whyOpen?: boolean;
   /** A narrow task screen: the pipeline's steps listed, not only as segments. */
   stepsOpen?: boolean;
   /** What "Fix in chat" runs Claude Code with: a model alias or id (`inherit`: the account's default), an effort or ''. */
@@ -315,6 +325,8 @@ interface CSApi {
   sourceChip(src: TaskSource | null | undefined): string;
   outlineHtml(items: Chip[] | null | undefined, colors?: Record<string, string | undefined>): string;
   permissionCard(p: PermissionRequest): string;
+  /** Services that wait for your yes to run outside the sandbox, with the button (`action`) that lets them. */
+  servicesWaitHtml(list: PendingService[], action: string, repo?: string): string;
   loadOverview(): Promise<Overview>;
   autosize(ta: HTMLElement | null): void;
   shake(el: HTMLElement | null): void;

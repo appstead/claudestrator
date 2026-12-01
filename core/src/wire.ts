@@ -34,6 +34,10 @@ import type {
 } from './types';
 import type { Chip } from './pipeline';
 import type { FlowItem } from './flow';
+import type { TermSession } from './terminals';
+import type { Reason } from './explain';
+import type { SoundKind, SoundLevel } from './sounds';
+import type { DiffLine } from './lines';
 
 // ---------- where the dashboard is ----------
 
@@ -270,6 +274,8 @@ export interface Card {
   live: Live | null;
   error: TaskError | null | undefined;
   stopReason: string | undefined;
+  /** It finished since you last opened it: its result is new to you. */
+  unseen: boolean;
   round: number;
   maxRounds: number;
   phase: string;
@@ -396,6 +402,10 @@ export interface FeedEvent {
 
 /** Everything the task screen shows, before the checkpoint and ticket the panel adds. */
 export type TaskDetail = Omit<Card, 'result'> & {
+  /** Why it is where it is: what it waits for, what holds it back, what a Resume would run into. Main reason first. */
+  why: Reason[];
+  /** The background engine runs it (its status is `elsewhere`). */
+  inBackground: boolean;
   input: string;
   auto: boolean;
   gitMode: GitMode;
@@ -430,9 +440,26 @@ export interface ReviewItemView {
   inline: boolean;
 }
 
+/** A service a task's checks wait for your approval of, to run outside the sandbox as it is now. */
+export interface PendingService {
+  repo: string;
+  name: string;
+  run: string;
+  stop?: string;
+  /** Its files the agents changed (none: it waits because the project's config names it). */
+  inputs: string[];
+  /** What they changed, as `git diff` from the task's base shows it, cut to a few KB. */
+  diff?: string;
+  reason: string;
+  /** What the approval is for: this command, with these files as they are. */
+  hash: string;
+}
+
 export interface CheckpointContext {
   format: 'markdown' | 'log';
   text: string;
+  /** Red checks that wait for your approval of the services they need. */
+  services?: PendingService[];
   /** After a split: the tasks the ticket's sub-tasks became. */
   children?: string[];
   file?: string | undefined;
@@ -479,6 +506,8 @@ export type TaskScreen = TaskDetail & {
   flow: FlowItem[];
   /** Whether it keeps the computer awake while it runs: until when (ms), or null for as long as it runs. */
   awake: { until: number | null } | null;
+  /** Claude Code sessions in terminals opened for it (Fix in chat, Continue in terminal) and still open, oldest first. */
+  terminals: TermSession[];
 };
 
 // ---------- skills ----------
@@ -699,6 +728,28 @@ export interface TaskSection {
   taskIds: string[];
 }
 
+/** A task of another machine as the dashboard lists it; the question it waits at, when it does. */
+export interface MachineTask {
+  taskId: string;
+  title: string;
+  status: string;
+  /** Its status's key: `waiting`, `running`, `done`, `stopped`… */
+  state: string;
+  updatedAt: string;
+  checkpoint: { id: string; options: string[]; text: string } | null;
+}
+
+/** Another machine (`~/.claudestrator/machines.yaml`, the desktop app's), reached over ssh. */
+export interface MachineView {
+  name: string;
+  state: 'connecting' | 'connected' | 'unreachable';
+  /** Why it is unreachable, as ssh or its engine said. */
+  error: string | null;
+  /** When it tries again (ms since the epoch), while unreachable. */
+  retryAt: number | null;
+  tasks: MachineTask[];
+}
+
 export interface Overview {
   root: string | null;
   rootName: string | null;
@@ -722,6 +773,8 @@ export interface Overview {
   permissions: PermissionRequest[];
   /** Languages offered for plans, reports and PR texts. */
   languages: string[];
+  /** Your other machines and their tasks, where the host reaches them (the desktop app); null elsewhere. */
+  machines: MachineView[] | null;
 }
 
 /** An agent in the agents page, without its (long) instructions. */
@@ -840,6 +893,10 @@ export interface RepoView {
   gates: GateConfig[];
   status: RepoStatus | undefined;
   suggested: SuggestedGate[];
+  /** Its services as the config names them (without their variables, which may hold a password), and how each runs now. */
+  services: { name: string; run: string; from: 'user' | 'project'; state: 'starting' | 'ready' | 'failed' | null }[];
+  /** Those that Run checks now found waiting for your approval. */
+  servicesWaiting: PendingService[];
 }
 
 export interface ContextFile {
@@ -949,6 +1006,8 @@ export interface SettingsData {
   settingSources: string[] | undefined;
   askPermissions: boolean | undefined;
   notifications: string | undefined;
+  /** `claudestrator.sound`: off, needsYou or all. */
+  sound: SoundLevel;
   workspaceFolder: string | undefined;
   root: string | null;
   accounts: AccountEntry[];
@@ -976,6 +1035,12 @@ export interface NewAgentParams {
   effort?: Effort | undefined;
   /** Only the agent: a scenario's diagram puts it where it goes, not the pipeline. */
   standalone?: boolean | undefined;
+}
+
+/** An earlier version of a config.yaml (snapshots.ts): its file's name, its id, and when it was taken. */
+export interface ConfigSnapshot {
+  name: string;
+  at: string;
 }
 
 /** Every request the page can make: its parameters and what comes back. */
@@ -1056,6 +1121,13 @@ export interface Rpc {
   cleanup: { params: { taskId: string }; result: WorktreeResult[] };
   resumeTerminal: { params: { taskId: string; key: string }; result: Void };
   fixInChat: { params: { taskId: string; model?: string | undefined; effort?: Effort | undefined }; result: Void };
+  /** Brings a Claude Code session's terminal to the front; a finished turn there is no longer new. */
+  showTerminal: { params: { id: string }; result: Void };
+  /**
+   * Lets the services a task's red checks (or the repo's Run checks now, as `checks:<repo>`) wait for run outside the
+   * sandbox, as they are: with these commands and these files.
+   */
+  approveServices: { params: { taskId: string }; result: Void };
   openExternal: { params: { url: string }; result: Void };
   copy: { params: { text: string }; result: Void };
   /** Pulls origin's default branch into each repo and finds its merged branches. */
@@ -1072,6 +1144,10 @@ export interface Rpc {
   /** The branches origin has in the configured repos, as last fetched: what the composer offers to start a task from. */
   startBranches: { params: void; result: string[] };
   /** Keeps the computer awake while the task runs, or stops (null). */
+  /** Answers, stops or resumes a task of another machine. */
+  machineAnswer: { params: { machine: string; taskId: string; option: string }; result: Void };
+  machineStop: { params: { machine: string; taskId: string }; result: Void };
+  machineResume: { params: { machine: string; taskId: string }; result: Void };
   setAwake: { params: { taskId: string; awake: AwakeChoice | null }; result: Void };
   skills: { params: void; result: SkillView[] };
   /** Writes the skill into the scope's skills folder, over an older version. */
@@ -1093,6 +1169,12 @@ export interface Rpc {
   deleteInstruction: { params: { id: string }; result: { deleted: boolean } };
   backupConfig: { params: void; result: { saved: boolean; file?: string; agents?: number; scenarios?: number; pipeline?: boolean } };
   restoreConfigBackup: { params: void; result: BackupRestoreResult };
+  /** Earlier versions of this project's config.yaml and of yours, newest first. */
+  configSnapshots: { params: void; result: { project: ConfigSnapshot[]; user: ConfigSnapshot[] } };
+  /** What restoring a snapshot would change in the config as it is now. */
+  configSnapshotDiff: { params: { scope: 'project' | 'user'; name: string }; result: DiffLine[] };
+  /** Puts a snapshot back, once you confirm; the config as it is now is kept as a snapshot first. */
+  restoreConfigSnapshot: { params: { scope: 'project' | 'user'; name: string }; result: { restored: boolean } };
   addLibrary: { params: void; result: { added: string | null } };
   removeLibrary: { params: { file: string; scope: 'user' | 'project' }; result: { removed: boolean } };
   moveToLibrary: { params: { library: string; agents?: string[]; scenarios?: string[] }; result: { moved: boolean; agents: string[]; scenarios: string[] } };
@@ -1112,4 +1194,6 @@ export type HostMessage =
   | { type: 'toast'; kind: string; text: string; taskId?: string | undefined }
   | { type: 'permission'; request: PermissionRequest }
   | { type: 'permissionDone'; requestId: string }
+  /** A task needs you or finished, and the sound setting asks for it: the page plays it. */
+  | { type: 'sound'; kind: SoundKind }
   | TaskPush;

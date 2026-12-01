@@ -15,6 +15,9 @@ import { createShimHost, keychain } from './host';
 import { noticeFor, noticeLevel } from './notices';
 import { defaultsFrom, openSettings } from './settings';
 import { createTerminals, type Terminals } from './terminal';
+import { openMachines } from './machines';
+import { serveEngine, type EngineSocket } from './serve';
+import { installLauncher, refreshLauncher } from '../../../vscode/src/cli-install';
 
 declare const self: Worker;
 
@@ -60,6 +63,8 @@ interface Started {
   orch: Orchestrator;
   context: shim.ExtensionContext;
   terminals: Terminals;
+  /** The app's engine on a socket, for `claudestrator` from a shell. */
+  socket: EngineSocket;
 }
 let started: Started | undefined;
 
@@ -73,7 +78,7 @@ async function start(msg: Extract<ToEngine, { type: 'init' }>): Promise<Started>
   // The Claudestrator directory: the one chosen in Settings, else the default, made on first use.
   if (!settings.all()['claudestrator.workspaceFolder']) await fs.mkdir(msg.defaultRoot, { recursive: true });
   shim.setWorkspaceFolders([msg.defaultRoot]);
-  const context = shim.createContext({ storageDir: msg.storageDir, extensionDir: import.meta.dir, version: msg.version });
+  const context = shim.createContext({ storageDir: msg.storageDir, extensionDir: import.meta.dir, version: msg.version, host: 'desktop' });
   const orch = new Orchestrator(vscodeContext(context));
 
   // What VS Code's output channel shows, in a file (Help → Show Log), and what it shows as notifications.
@@ -89,8 +94,30 @@ async function start(msg: Extract<ToEngine, { type: 'init' }>): Promise<Started>
     if (e.affectsConfiguration('claudestrator.claudePath')) void orch.refreshHealth();
     else if (e.affectsConfiguration('claudestrator.settingSources')) void orch.refreshDefaults(true);
   });
+  // How many tasks run here, for the main thread: a closed window or a quit then asks before stopping them.
+  let running = 0;
+  orch.onDidChange(() => {
+    const count = orch.engines().reduce((n, e) => n + e.running.size, 0);
+    if (count !== running) send({ type: 'running', count: (running = count) });
+  });
   await orch.init();
-  return { orch, context, terminals };
+  // Your other machines, over ssh: their tasks on the dashboard's home.
+  const other = openMachines({ onChange: () => orch.fire(), log: (level, message) => log({ level, message }) });
+  orch.machines = other.machines;
+  void other.reload();
+  // `claudestrator` from a shell reaches this app's tasks; a launcher installed from here follows its directory.
+  const socket = serveEngine({ orch, version: msg.version, log: (level, message) => log({ level, message }) });
+  const follow = (): void =>
+    void socket
+      .sync()
+      .then(async () => {
+        const launcher = orch.cliLauncher();
+        if (launcher) await refreshLauncher(launcher);
+      })
+      .catch((e: Error) => log({ level: 'warn', message: `the command line was not updated: ${e.message}` }));
+  follow();
+  orch.onDidChange(() => orch.root !== socket.root() && follow());
+  return { orch, context, terminals, socket };
 }
 
 /** Appends lines as the engine logs them; a log grown past LOG_MAX starts over. */
@@ -122,6 +149,13 @@ async function command(s: Started, c: Command): Promise<void> {
     case 'openConfig':
       if (s.orch.root) await openConfig(s.orch.root, 'project');
       return;
+    case 'installCli': {
+      const launcher = s.orch.cliLauncher();
+      if (!launcher) return;
+      const { file, onPath } = await installLauncher(launcher);
+      post({ type: 'toast', kind: 'ok', text: `Installed ${file}. ${onPath ? 'Try `claudestrator tasks` in a terminal.' : `Add ${path.dirname(file)} to your PATH in your shell's profile, then try \`claudestrator tasks\`.`}` });
+      return;
+    }
     default: {
       const unhandled: never = c;
       return unhandled;
@@ -142,7 +176,10 @@ async function handle(s: Started, msg: Exclude<ToEngine, { type: 'init' | 'res' 
       return command(s, msg.command).catch((e: Error) => post({ type: 'toast', kind: 'error', text: e.message }));
     case 'shutdown':
       // Agents stopped cleanly resume from the same step next time. Terminals are the user's: they stay open.
-      await s.orch.stopAll().catch((e: Error) => console.error('[engine] stopping failed', e.message));
+      await s.orch.stopAll('the app quit').catch((e: Error) => console.error('[engine] stopping failed', e.message));
+      // The ssh links to other machines end with the app; their tasks go on there.
+      s.orch.machines?.dispose();
+      await s.socket.dispose();
       flush();
       return send({ type: 'stopped' });
     default: {

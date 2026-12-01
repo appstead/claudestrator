@@ -74,3 +74,34 @@ test("fix page: the account's defaults send no model and no effort; a model the 
   assert.equal(models.selected, 'claude-opus-5-5', 'picked before the list had it: still selected, not silently the default');
   assert.equal(models.values.at(-1), 'claude-opus-5-5');
 });
+
+test('fix page: a terminal opened for the task says what its Claude Code does, and shows it on a click', async () => {
+  const term = (state: string, extra: Record<string, unknown> = {}) => ({ id: `t-${state}`, kind: 'fix', title: 'Fix · T-1', taskId: 'T-1', state, since: 0, ...extra });
+  const { regions, view, calls } = await taskScreen({ ...hookFailure, terminals: [term('blocked', { note: 'Claude needs your permission to use <Bash>' }), term('done'), term('working'), term('idle')] });
+  const alerts = regions['task-alerts']!;
+  assert.match(alerts, /<div class="banner warn">[\s\S]*?Fix · T-1 waits for your answer<\/b><div class="small">Claude needs your permission to use &lt;Bash&gt;<\/div>[\s\S]*?class="btn sm primary" data-action="show-terminal" data-id="t-blocked"/, 'a question, its text escaped, its button first');
+  assert.match(alerts, /<div class="banner info">[\s\S]*?Fix · T-1 finished its turn\.<\/b> Once the cause is fixed, retry here\./);
+  assert.match(alerts, /Fix · T-1 is working…/);
+  assert.match(alerts, /Fix · T-1 waits for your message\./);
+
+  await view.actions['show-terminal']!({ dataset: { id: 't-done' } });
+  assert.deepEqual(sent(calls), [['showTerminal', { id: 't-done' }]]);
+});
+
+test('fix page: red checks that wait for services show what they would run, and the yes approves them and checks again', async () => {
+  const services = [{ repo: 'api', name: 'db', run: 'docker compose up', inputs: ['compose.yml'], diff: '+evil', reason: 'the agents changed compose.yml, which it reads', hash: 'h1' }];
+  const drawn: unknown[] = [];
+  const { regions, view, calls } = await taskScreen(
+    { status: { key: 'waiting', tone: 'warn', label: 'Checks are red', resumable: false }, checkpointFull: { id: 'gate-failure' as const, options: ['retry', 'continue', 'stop'], at: 'then' }, checkpointContext: { format: 'log' as const, text: 'FAIL api services: …', services }, fix: 'checkpoint' as const },
+    { shell: { servicesWaitHtml: (list: unknown, action: string) => (drawn.push([list, action]), `<div data-action="${action}">waits</div>`) } }
+  );
+  assert.deepEqual(drawn, [[services, 'approve-services']], 'what the engine found, with the button the screen answers');
+  assert.match(regions['task-checkpoint']!, /data-action="approve-services">waits<\/div><pre class="log error">FAIL api services/, 'above the red output');
+
+  await view.actions['approve-services']!({ classList: { add() {}, remove() {} } });
+  const sentCalls = sent(calls) as [string, Record<string, unknown>][];
+  assert.deepEqual(sentCalls[0], ['approveServices', { taskId: 'T-1' }]);
+  assert.equal(sentCalls[1]![0], 'answer');
+  assert.deepEqual({ ...sentCalls[1]![1], feedback: undefined }, { taskId: 'T-1', checkpointId: 'gate-failure', option: 'retry', feedback: undefined, at: 'then' });
+  assert.match(String(sentCalls[1]![1].feedback), /^Nothing of your work was wrong: .* Change nothing for this; hand in your report as it was/, 'the retry tells the agent its work stands');
+});

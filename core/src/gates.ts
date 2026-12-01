@@ -5,7 +5,7 @@ import { spawn } from 'child_process';
 import { getChildEnv, GitRepo } from './git';
 import { writeReplacing } from './files';
 import { plainLauncher, type Launcher } from './sandbox';
-import { credentialVars, GITHUB_TOKENS } from './settings';
+import { AGENT_ENV, credentialVars, GITHUB_TOKENS } from './settings';
 import type { RepoConfig } from './types';
 import type { GateResult, RepoGates } from './wire';
 
@@ -59,11 +59,13 @@ function plain(output: string): string {
 
 /**
  * The environment a gate or a git hook runs in: yours without its credentials. What runs there is code the agents
- * wrote or changed (a test, a package.json script), which must not find a token to send somewhere.
+ * wrote or changed (a test, a package.json script), which must not find a token to send somewhere, nor drive
+ * Claudestrator (AGENT_ENV).
  */
 function withoutCredentials(env: NodeJS.ProcessEnv, keep: string[] = []): NodeJS.ProcessEnv {
   const out = { ...env };
   for (const name of [...credentialVars(env), ...GITHUB_TOKENS]) if (!keep.includes(name)) delete out[name];
+  out[AGENT_ENV] = '1';
   return out;
 }
 
@@ -82,7 +84,7 @@ const LOCAL_PORT_HINT = 'note: checks and git hooks run in the sandbox (policy.s
  * ~/.docker/config.json), the daemon's socket out of reach, Testcontainers finding no container runtime.
  */
 const DOCKER_REFUSAL = /\.docker[\\/]config\.json|docker\.sock\b|\bdocker daemon\b|\bcontainer runtime\b/i;
-const DOCKER_HINT = 'note: checks and git hooks run in the sandbox (policy.sandbox), which gives them no Docker, and no setting does: Docker would let them out of it. No change of the code fixes that. A test that starts its database or Redis in a container needs, from you: 1) those services started outside the sandbox, on 127.0.0.1, with a test database of its own (the tests may wipe it); 2) "Let commands open local ports" in Settings → Safety (policy.localPorts), so the test reaches them; 3) their URLs exported in your login shell (~/.zprofile), then VS Code quit and opened again, since it reads that environment only when it starts (a .env file is out of the sandbox\'s reach); 4) those variables named in "Variables checks and git hooks still get" in Settings → Safety (policy.checkEnv) when a URL carries a password.';
+const DOCKER_HINT = 'note: checks and git hooks run in the sandbox (policy.sandbox), which gives them no Docker, and no setting does: Docker would let them out of it. No change of the code fixes that. A test that starts its database or Redis in a container needs, from you, either its services named on the repo in config.yaml (repos.<name>.services: Claudestrator starts them outside the sandbox before the checks, once you let them) or: 1) those services started outside the sandbox, on 127.0.0.1, with a test database of its own (the tests may wipe it); 2) "Let commands open local ports" in Settings → Safety (policy.localPorts), so the test reaches them; 3) their URLs exported in your login shell (~/.zprofile), then VS Code quit and opened again, since it reads that environment only when it starts (a .env file is out of the sandbox\'s reach); 4) those variables named in "Variables checks and git hooks still get" in Settings → Safety (policy.checkEnv) when a URL carries a password.';
 
 /** What the sandbox refused a command, by what it said: Docker, a local port, or something else (a folder, a host). */
 type SandboxRefusal = 'docker' | 'localPort' | 'other';
@@ -225,6 +227,8 @@ interface GatesArgs {
   launch?: Launcher | undefined;
   /** `policy.checkEnv`: credential-like variables the gates keep. */
   keepEnv?: string[] | undefined;
+  /** What the repo's services give its checks while they run (a database's URL). */
+  env?: Record<string, string> | undefined;
 }
 
 /**
@@ -236,7 +240,7 @@ function changedUnder(file: string, when: string): boolean {
   return w === '' || w === '.' || file === w || file.startsWith(`${w}/`);
 }
 
-async function runGates({ repo, dir, logDir, timeoutMs = 15 * 60000, force = false, onGate, signal, launch, keepEnv }: GatesArgs): Promise<RepoGates> {
+async function runGates({ repo, dir, logDir, timeoutMs = 15 * 60000, force = false, onGate, signal, launch, keepEnv, env = {} }: GatesArgs): Promise<RepoGates> {
   const git = new GitRepo(dir);
   if (!(await git.isRepo())) {
     return { repo: repo.name, status: 'fail', results: [{ repo: repo.name, gate: '(repo)', status: 'fail' }], summary: `FAIL ${repo.name}: not a git repo at ${dir}` };
@@ -276,7 +280,7 @@ async function runGates({ repo, dir, logDir, timeoutMs = 15 * 60000, force = fal
     const started = Date.now();
     // A check's own time limit (`timeout`, in seconds) over the default: an integration suite may need longer.
     const limitMs = gate.timeout ? gate.timeout * 1000 : timeoutMs;
-    const r = await runShell(gate.cmd, { cwd, timeoutMs: limitMs, env: { ...withoutCredentials(getChildEnv(), keepEnv), ...PLAIN_ENV }, signal, launch });
+    const r = await runShell(gate.cmd, { cwd, timeoutMs: limitMs, env: { ...withoutCredentials(getChildEnv(), keepEnv), ...env, ...PLAIN_ENV }, signal, launch });
     const ms = Date.now() - started;
     const log = path.join(logDir, `${slug(repo.name)}.${slug(gate.name)}.log`);
     const refused = launch !== undefined && r.code !== 0 ? sandboxRefusal(r.output) : null;
@@ -290,7 +294,7 @@ async function runGates({ repo, dir, logDir, timeoutMs = 15 * 60000, force = fal
       const tail = tailOf(output);
       // Out of time is not an error an agent can fix by changing code (a slow suite, a hung service), nor is a local port
       // or Docker the sandbox refuses: it goes to you.
-      const unfixable = r.killed === 'timeout' ? `it ran out of its ${Math.round(limitMs / 1000)}s (a longer one is its timeout, in seconds)` : refused === 'localPort' ? 'the sandbox refused a test a local port (policy.localPorts)' : refused === 'docker' ? 'the sandbox gives a test no Docker: start the services it needs yourself (Settings → Safety: local ports, variables checks get)' : undefined;
+      const unfixable = r.killed === 'timeout' ? `it ran out of its ${Math.round(limitMs / 1000)}s (a longer one is its timeout, in seconds)` : refused === 'localPort' ? 'the sandbox refused a test a local port (policy.localPorts)' : refused === 'docker' ? 'the sandbox gives a test no Docker: name the services it needs on the repo (repos.<name>.services in config.yaml), or start them yourself (Settings → Safety: local ports, variables checks get)' : undefined;
       results.push({ repo: repo.name, gate: gate.name, status: 'fail', log, ms, tail, ...(unfixable && { unfixable }) });
       lines.push(`FAIL ${repo.name} ${gate.name} (exit ${r.code}; cd ${repo.name}/${gate.dir ?? '.'} && ${gate.cmd}) log: ${log}\n${tail.split('\n').map((l) => `    ${l}`).join('\n')}`);
     }

@@ -15,7 +15,7 @@ interface Views {
 }
 
 (function () {
-  const { call, attempt, toast, icon, esc, md, $, $$, ago, clock, dur, money, size, plural, stepName, agentColor, S, views, go, patch, persist, statusBadge, sourceChip, permissionCard, autosize, shake, fmtTokens, meter, level, effortTag, scenarioChip, groupChip, sevCounts, SCENARIO_INFO, pipeRowHtml, pipeEditors, pipeDragging, modelChoices, EFFORT_LABEL, awakeMenu, awakePick, awakeHours, closeMenus } = window.CS;
+  const { call, attempt, toast, icon, esc, md, $, $$, ago, clock, dur, money, size, plural, stepName, agentColor, S, views, go, patch, persist, statusBadge, sourceChip, permissionCard, servicesWaitHtml, autosize, shake, fmtTokens, meter, level, effortTag, scenarioChip, groupChip, sevCounts, SCENARIO_INFO, pipeRowHtml, pipeEditors, pipeDragging, modelChoices, EFFORT_LABEL, awakeMenu, awakePick, awakeHours, closeMenus } = window.CS;
 
   type ReadinessResult = Extract<TaskResult, { kind: 'readiness' }>;
   type AuditResult = Extract<TaskResult, { kind: 'audit' }>;
@@ -179,6 +179,9 @@ interface Views {
   /** A field of untyped JSON, such as the input of a tool call. */
   const field = (v: unknown, key: string): unknown => (typeof v === 'object' && v !== null ? (v as Record<string, unknown>)[key] : undefined);
   const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+
+  /** What the retry after approved services tells the agent: nothing of its work was wrong. */
+  const SERVICES_APPROVED = 'Nothing of your work was wrong: the checks could not run, because a service they need waited for the user to let it run outside the sandbox, and the user has now. Change nothing for this; hand in your report as it was, and the checks run again.';
 
   const FIX_EFFORTS: Effort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
   const fixModel = () => S.ui.fixModel || 'inherit';
@@ -520,6 +523,26 @@ interface Views {
         const r = await attempt('fixInChat', { taskId: T.taskId, model: fixModel(), ...(effort && { effort }) });
         if (r !== undefined) toast('Claude Code opened in a terminal with this failure. Retry here once it is fixed.', 'ok');
       },
+      'show-terminal': (el) => void attempt('showTerminal', { id: el.dataset.id || '' }),
+      // The agent's work stands: only the checks could not run. Its retry is told so, and hands its report in again.
+      'approve-services': async (el) => {
+        const cp = T.d && T.d.checkpointFull;
+        if (!cp || cp.id !== 'gate-failure') return;
+        el.classList.add('busy');
+        const approved = await attempt('approveServices', { taskId: T.taskId });
+        const ok = approved !== undefined && (await attempt('answer', { taskId: T.taskId, checkpointId: cp.id, option: 'retry', feedback: SERVICES_APPROVED, at: cp.at })) !== undefined;
+        el.classList.remove('busy');
+        if (!ok) return;
+        T.follow = true;
+        toast('Approved: the checks run again with the services', 'ok');
+        views.task.refresh();
+      },
+      why: () => {
+        S.ui.whyOpen = !S.ui.whyOpen;
+        if (!T.d) return;
+        patch('task-header', headerHtml(T.d));
+        patch('task-alerts', alertsHtml(T.d));
+      },
       'fix-gaps': () => {
         const r = T.d!.result;
         if (r && r.kind === 'readiness') go({ name: 'home', scenario: 'deliver', compose: fixGapsText(T.d!, r) });
@@ -623,6 +646,7 @@ interface Views {
           ${scenarioChip(d.scenario, d.scenarioLabel)}
           ${groupChip(d.group)}
           ${statusBadge(d.status, d.live)}
+          ${d.why.length ? `<button class="chip why-toggle" data-action="why" aria-expanded="${S.ui.whyOpen ? 'true' : 'false'}" title="What it waits for, what holds it back, and what a Resume would run into">${icon('info')}Why?</button>` : ''}
           ${since ? `<span class="muted small">${icon('clock')}<span data-since="${since}"></span></span>` : ''}
           ${d.round > 1 ? `<span class="chip">${icon('refresh')}round ${d.round}/${d.maxRounds}</span>` : ''}
           ${d.cost ? `<span class="chip" title="Spent by this task's agents so far">${icon('dollar')}${money(d.cost).slice(1)}</span>` : ''}
@@ -648,8 +672,28 @@ interface Views {
     </header>`;
   }
 
+  /** What a Claude Code session in a terminal opened for this task is doing, as its hooks report it. */
+  function terminalHtml(t: TaskScreen['terminals'][number]) {
+    const fix = t.kind === 'fix';
+    const [tone, ic, what] =
+      t.state === 'blocked'
+        ? ['warn', 'alert', `<b>${esc(t.title)} waits for your answer</b>${t.note ? `<div class="small">${esc(t.note)}</div>` : ''}`]
+        : t.state === 'done'
+          ? ['info', 'check', `<b>${esc(t.title)} finished its turn.</b>${fix ? ' Once the cause is fixed, retry here.' : ''}`]
+          : t.state === 'working'
+            ? ['muted', 'terminal', `<b>${esc(t.title)} is working…</b>`]
+            : ['muted', 'terminal', `<b>${esc(t.title)} waits for your message.</b>${fix ? ' Once the cause is fixed, retry here.' : ''}`];
+    return `<div class="banner ${tone}">${icon(ic)}<div class="grow">${what}</div><div class="banner-actions"><button class="btn sm${t.state === 'blocked' ? ' primary' : ''}" data-action="show-terminal" data-id="${esc(t.id)}">${icon('terminal')}Show terminal</button></div></div>`;
+  }
+
+  /** Why the task is where it is, as the engine explains it: opened from the header's Why?. */
+  function whyHtml(d: TaskScreen) {
+    if (!S.ui.whyOpen || !d.why.length) return '';
+    return `<div class="banner muted why">${icon('info')}<div class="grow"><b>Why it is here</b><ul>${d.why.map((r) => `<li data-code="${esc(r.code)}">${esc(r.text)}</li>`).join('')}</ul></div><div class="banner-actions"><button class="btn sm ghost" data-action="why" aria-label="Close">${icon('x')}</button></div></div>`;
+  }
+
   function alertsHtml(d: TaskScreen) {
-    const parts: string[] = [];
+    const parts: string[] = [whyHtml(d), ...d.terminals.map(terminalHtml)];
     if (d.error && d.status.key === 'failed') {
       const e = d.error;
       const message = e.message ?? '';
@@ -670,7 +714,11 @@ interface Views {
       parts.push(`<div class="banner error">${icon('alert')}<div class="grow">${body}</div><div class="banner-actions">${action}</div></div>`);
     }
     if (d.status.key === 'elsewhere') {
-      parts.push(`<div class="banner muted">${icon('info')}<div class="grow"><b>This task runs in another VS Code window</b> on this workspace. Its steps, decisions and output show up here as they are recorded; Stop here stops it there too.</div></div>`);
+      parts.push(
+        d.inBackground
+          ? `<div class="banner muted">${icon('info')}<div class="grow"><b>This task runs in the background engine</b>, which goes on when every window is closed. Its steps, decisions and output show up here as they are recorded; Stop here stops it there too.</div></div>`
+          : `<div class="banner muted">${icon('info')}<div class="grow"><b>This task runs in another VS Code window</b> on this workspace. Its steps, decisions and output show up here as they are recorded; Stop here stops it there too.</div></div>`
+      );
     }
     if (d.status.key === 'interrupted') {
       parts.push(`<div class="banner warn">${icon('alert')}<div class="grow"><b>This step was interrupted.</b> VS Code closed while it ran, or it runs in another tool (the claudestrator CLI or plugin). Resume here to start the step again.</div><div class="banner-actions"><button class="btn sm primary" data-action="run">${icon('play')}Resume here</button></div></div>`);
@@ -781,6 +829,7 @@ interface Views {
       body = `<div class="doc-frame"><div class="markdown">${(ctx.text || '').split('\n\n---\n\n').map((part) => md(stripJsonBlock(part))).join('<hr>')}</div></div>`;
     } else {
       body = ctx.text ? `<pre class="log ${cp.id === 'gate-failure' || cp.id === 'hook-failure' ? 'error' : ''}">${esc(ctx.text)}</pre>` : '';
+      if (cp.id === 'gate-failure' && ctx.services && ctx.services.length) body = servicesWaitHtml(ctx.services, 'approve-services') + body;
       // An agent that failed because Claude Code is signed out needs a sign-in, not a retry.
       if (cp.id === 'agent-failure' && /Failed to authenticate|OAuth (session|token) (has )?expired|Invalid API key|Please run \/login|not logged in|authentication_error/i.test(ctx.text || '')) {
         body += `<div class="banner error">${icon('user')}<div class="grow"><b>Claude Code is signed out for this account.</b> Sign in again (or switch the account), then retry the step.</div><div class="banner-actions"><button class="btn sm primary" data-action="claude-login">Sign in to Claude</button><button class="btn sm" data-action="open-account-menu">Switch account</button></div></div>`;

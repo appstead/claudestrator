@@ -1,0 +1,259 @@
+// `claudestrator`: Claudestrator's tasks from a shell. It talks to the background engine of the workspace folder (started
+// if none runs) over its socket, as a window does, and does what the bridge does for a Claude Code terminal: list,
+// start, follow, answer, stop, resume. Exit codes: 0 done, 1 failed or timed out (why on stderr), 2 a mistake in the
+// arguments. A pipeline agent (AGENT_ENV) gets nothing from it.
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+
+import { AGENT_ENV } from '../../core/src/settings';
+import { daemonPaths, readInfo, readToken } from '../../core/src/daemon/discovery';
+import { DaemonClient } from '../src/daemon-client';
+import { USAGE, parseArgs, type CliCommand } from './cli-args';
+import { publishes } from '../../core/src/protocol';
+import { SKILLS } from '../../core/src/skills';
+import { formatReport, formatScenarios, formatTasks, formatTranscriptLine } from './cli-format';
+import type { EngineHost } from '../../core/src/daemon/discovery';
+import type { TaskReport, WaitUntil } from '../../core/src/bridge';
+
+/** Which build's engine it talks to: the launcher says so for a host whose build has no package.json beside it (JetBrains). */
+const HOST_ENV = 'CLAUDESTRATOR_CLI_HOST';
+const VERSION_ENV = 'CLAUDESTRATOR_CLI_VERSION';
+/** The workspace folder when none is found from here: the desktop app's Claudestrator directory, as its launcher says. */
+const WORKSPACE_ENV = 'CLAUDESTRATOR_CLI_WORKSPACE';
+/** How often `log --follow` looks for more. */
+const FOLLOW_MS = 500;
+
+class CliError extends Error {
+  constructor(
+    readonly code: string,
+    message: string
+  ) {
+    super(message);
+  }
+}
+
+const out = (text: string): void => void process.stdout.write(`${text}\n`);
+const err = (text: string): void => void process.stderr.write(`${text}\n`);
+
+/**
+ * The workspace folder: the one given, else the nearest one up from here with a .claudestrator/config.yaml, else the
+ * one the launcher names.
+ */
+async function findWorkspace(given: string | null): Promise<string> {
+  if (given) return fs.promises.realpath(path.resolve(given)).catch(() => {
+    throw new CliError('no_workspace', `${given} is not a folder`);
+  });
+  let dir = await fs.promises.realpath(process.cwd());
+  for (;;) {
+    if (await fs.promises.access(path.join(dir, '.claudestrator', 'config.yaml')).then(() => true, () => false)) return dir;
+    const up = path.dirname(dir);
+    if (up === dir) {
+      const fallback = process.env[WORKSPACE_ENV];
+      if (fallback) return findWorkspace(fallback);
+      throw new CliError('no_workspace', 'no .claudestrator/config.yaml here or above: run it in a Claudestrator workspace, or pass --workspace <dir>');
+    }
+    dir = up;
+  }
+}
+
+/** This build: its host and version, and the folder it treats as the extension's. */
+async function build(): Promise<{ host: EngineHost; version: string; extensionDir: string }> {
+  const extensionDir = path.resolve(__dirname, '..', '..', '..');
+  const named = process.env[HOST_ENV];
+  const host: EngineHost = named === 'jetbrains' || named === 'desktop' ? named : 'vscode';
+  const fromEnv = process.env[VERSION_ENV];
+  if (fromEnv) return { host, version: fromEnv, extensionDir };
+  const pkg: unknown = JSON.parse(await fs.promises.readFile(path.join(extensionDir, 'package.json'), 'utf8').catch(() => '{}'));
+  const version = typeof pkg === 'object' && pkg !== null && typeof (pkg as { version?: unknown }).version === 'string' ? (pkg as { version: string }).version : null;
+  if (!version) throw new CliError('no_build', `no version for this build: set ${VERSION_ENV}`);
+  return { host, version, extensionDir };
+}
+
+/** What a task's question would send out, for an answer that needs --yes. */
+function publishRefusal(r: TaskReport, option: string): string {
+  return [`${option} at ${r.checkpoint!.id} sends this out (a push and its PRs, a review on a PR, or a Jira comment).`, `Answer again with --yes once the person you work for asked for it:`, `  claudestrator answer ${r.taskId} ${option} --yes`, '', r.checkpoint!.text.trim()].join('\n');
+}
+
+async function waitFor(client: DaemonClient, taskId: string, until: WaitUntil[], timeoutS: number | null, json: boolean): Promise<number> {
+  const r = await client.call('wait', { taskId, until, timeoutMs: timeoutS === null ? null : timeoutS * 1000 }, { timeoutMs: null });
+  if (json) out(JSON.stringify(r));
+  else out(formatReport(r.report));
+  if (r.matched) return 0;
+  // A timeout proves nothing was done meanwhile only once its status says so.
+  err(`claudestrator: ${taskId} is not at ${until.join(' or ')} after ${timeoutS} s; it may still get there. Look with: claudestrator status ${taskId}`);
+  return 1;
+}
+
+/** The newest transcript of a task: its current (or last) step's. */
+async function latestTranscript(taskDir: string): Promise<string | null> {
+  const dir = path.join(taskDir, 'transcripts');
+  const names = (await fs.promises.readdir(dir).catch(() => [] as string[])).filter((n) => n.endsWith('.ndjson')).sort();
+  const last = names[names.length - 1];
+  return last ? path.join(dir, last) : null;
+}
+
+async function log(client: DaemonClient, taskId: string, follow: boolean, lines: number): Promise<number> {
+  const report = await client.call('task', { taskId });
+  let file = await latestTranscript(report.taskDir);
+  if (!file && !follow) {
+    out(`${taskId} has no agent output yet.`);
+    return 0;
+  }
+  let read = 0;
+  const print = async (tail: boolean): Promise<void> => {
+    if (!file) return;
+    const all = (await fs.promises.readFile(file, 'utf8').catch(() => '')).split('\n');
+    const complete = all.slice(0, -1); // the last piece may be a line still being written
+    const fresh = complete.slice(read).map(formatTranscriptLine).filter((l): l is string => l !== null);
+    read = complete.length;
+    for (const l of tail ? fresh.slice(-lines) : fresh) out(l);
+  };
+  if (file) out(`== ${path.basename(file, '.ndjson')}`);
+  await print(true);
+  if (!follow) return 0;
+  for (;;) {
+    await new Promise((r) => setTimeout(r, FOLLOW_MS));
+    const newest = await latestTranscript(report.taskDir);
+    if (newest && newest !== file) {
+      await print(false);
+      file = newest;
+      read = 0;
+      out(`== ${path.basename(file, '.ndjson')}`);
+    }
+    await print(false);
+  }
+}
+
+async function run(command: Exclude<CliCommand, { cmd: 'help' | 'skill' }>, client: DaemonClient, ws: string, b: Awaited<ReturnType<typeof build>>): Promise<number> {
+  const json = 'json' in command && command.json;
+  const show = (value: unknown, human: () => string): number => (out(json ? JSON.stringify(value) : human()), 0);
+  switch (command.cmd) {
+    case 'tasks': {
+      const tasks = await client.call('tasks', {});
+      return show(tasks, () => formatTasks(tasks));
+    }
+    case 'scenarios': {
+      const list = await client.call('scenarios', {});
+      return show(list, () => formatScenarios(list));
+    }
+    case 'start': {
+      const text = command.repos.length ? `${command.text} --repos ${command.repos.join(',')}` : command.text;
+      const r = await client.call('start', { text, ...(command.scenario && { scenario: command.scenario }) });
+      if (!command.wait) return show(r, () => `${r.taskId} ${r.created ? 'started' : 'is already there: it goes on'}`);
+      if (!json) out(`${r.taskId} ${r.created ? 'started' : 'is already there: it goes on'}`);
+      return waitFor(client, r.taskId, command.until, command.timeoutS, json);
+    }
+    case 'status': {
+      const r = await client.call('task', { taskId: command.taskId });
+      return show(r, () => formatReport(r));
+    }
+    case 'explain': {
+      const r = await client.call('task', { taskId: command.taskId });
+      return show(r.why, () => (r.why.length ? r.why.join('\n') : `${r.taskId}: ${r.status}`));
+    }
+    case 'wait':
+      return waitFor(client, command.taskId, command.until, command.timeoutS, json);
+    case 'answer': {
+      const r = await client.call('task', { taskId: command.taskId });
+      if (!r.checkpoint) throw new CliError('no_question', `${command.taskId} waits for no answer now (${r.status})`);
+      if (publishes(r.checkpoint.id, command.option) && !command.yes) throw new CliError('needs_yes', publishRefusal(r, command.option));
+      await client.call('answer', { taskId: command.taskId, option: command.option, ...(command.feedback && { feedback: command.feedback }) });
+      return show({ taskId: command.taskId, answered: r.checkpoint.id, option: command.option }, () => `${command.taskId}: ${command.option} (${r.checkpoint!.id}); it goes on`);
+    }
+    case 'stop':
+      await client.call('stop', { taskId: command.taskId });
+      return show({ taskId: command.taskId, stopped: true }, () => `${command.taskId} stopped; resume it to go on from the same step`);
+    case 'resume':
+      await client.call('resume', { taskId: command.taskId });
+      return show({ taskId: command.taskId, resumed: true }, () => `${command.taskId} goes on`);
+    case 'log':
+      return log(client, command.taskId, command.follow, command.lines);
+    case 'daemon': {
+      const paths = daemonPaths({ home: os.homedir(), workspace: ws, host: b.host, version: b.version });
+      if (command.action === 'ensure') {
+        // A call starts it if none runs.
+        const status = await client.call('status', {});
+        const info = await readInfo(paths);
+        const token = await readToken(paths);
+        if (!info || !token) throw new CliError('not_running', 'the background engine went away as it started');
+        // Its token on stdout, only when asked: the desktop reads it over ssh and keeps it in memory.
+        if (command.print) return show({ socket: info.socket, token, protocol: info.protocol, pid: info.pid, version: info.version }, () => JSON.stringify({ socket: info.socket, token, protocol: info.protocol, pid: info.pid, version: info.version }));
+        return show(status, () => `The background engine runs (process ${status.pid}).`);
+      }
+      const info = await readInfo(paths);
+      if (!info) return show({ running: false }, () => `No background engine runs for ${ws}.`);
+      if (command.action === 'status') {
+        const status = await client.call('status', {});
+        return show(status, () => [`process ${status.pid}, build ${status.version}${status.draining ? ', draining' : ''}`, `windows and clients: ${status.clients}`, `running: ${status.running.join(', ') || 'none'}`, `log: ${paths.log}`].join('\n'));
+      }
+      if (command.whenIdle) {
+        await client.call('drain', {});
+        return show({ draining: true, pid: info.pid }, () => `The background engine (process ${info.pid}) takes no new task and exits once its own are through.`);
+      }
+      if (b.host === 'desktop') throw new CliError('desktop', `the engine is Claudestrator, the desktop app (process ${info.pid}): quit it there`);
+      process.kill(info.pid, 'SIGTERM');
+      return show({ stopped: true, pid: info.pid }, () => `The background engine (process ${info.pid}) stops; its tasks resume from the same step.`);
+    }
+    default: {
+      const unknown: never = command;
+      throw new CliError('usage', `unknown command ${JSON.stringify(unknown)}`);
+    }
+  }
+}
+
+async function main(argv: readonly string[]): Promise<number> {
+  const p = parseArgs(argv);
+  if (!p.ok) {
+    err(`claudestrator: ${p.error}\n\n${USAGE}`);
+    return 2;
+  }
+  if (p.command.cmd === 'help') {
+    out(USAGE);
+    return 0;
+  }
+  if (p.command.cmd === 'skill') {
+    out(SKILLS.find((s) => s.name === 'claudestrator-cli')!.files['SKILL.md']!.trimEnd());
+    return 0;
+  }
+  const json = 'json' in p.command && p.command.json;
+  const fail = (code: string, message: string): number => {
+    err(json ? JSON.stringify({ error: { code, message } }) : `claudestrator: ${message}`);
+    return 1;
+  };
+  // A pipeline agent's shell, or a check it changed: starting, answering and stopping tasks is the person's to do.
+  if (process.env[AGENT_ENV]) return fail('agent', 'an agent of a Claudestrator task cannot drive Claudestrator: tasks, answers and pushes are for the person it works for');
+  let client: DaemonClient | null = null;
+  try {
+    const ws = await findWorkspace(p.workspace);
+    const b = await build();
+    client = new DaemonClient({
+      root: ws,
+      home: os.homedir(),
+      version: b.version,
+      // The desktop app's engine is the app: it runs, or it is opened; none is started from here.
+      main: b.host === 'desktop' ? null : path.join(__dirname, 'main.js'),
+      extensionDir: b.extensionDir,
+      host: b.host,
+      snapshot: null,
+      onPush: () => undefined,
+      onPid: () => undefined,
+      log: (level, message) => level !== 'info' && err(`claudestrator: ${message}`),
+      fallback: () => undefined,
+    });
+    return await run(p.command, client, ws, b);
+  } catch (e) {
+    const x = e as Error & { code?: unknown };
+    return fail(typeof x.code === 'string' ? x.code : 'failed', x.message || String(e));
+  } finally {
+    client?.dispose();
+  }
+}
+
+main(process.argv.slice(2)).then(
+  (code) => (process.exitCode = code),
+  (e: Error) => {
+    err(`claudestrator: ${e.stack || e.message}`);
+    process.exitCode = 1;
+  }
+);
