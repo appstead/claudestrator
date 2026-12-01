@@ -1,4 +1,4 @@
-// UI preview: serves the dashboard in a browser, backed by the real Orchestrator, DashboardPanel handlers
+// UI preview: serves the dashboard in a browser, backed by the real Orchestrator, page session handlers
 // and engine, with a stubbed `vscode` module and the fake Claude CLI. `npm run preview`, then open the URL.
 //   PREVIEW_PORT=4780  PREVIEW_DELAY=600 (ms the fake agent waits per tool call)  PREVIEW_SETUP=1 (start configured)
 import * as http from 'http';
@@ -168,7 +168,7 @@ moduleLoader._load = function (this: unknown, request: string, ...rest: unknown[
 
 // Loaded only now: they `require('vscode')`, which the loader above answers with the stub.
 const { Orchestrator } = require(path.join(DIST, 'vscode', 'src', 'orchestrator.js')) as typeof import('../../src/orchestrator');
-const { DashboardPanel } = require(path.join(DIST, 'vscode', 'src', 'panel.js')) as typeof import('../../src/panel');
+const { PageSession } = require(path.join(DIST, 'vscode', 'src', 'panel.js')) as typeof import('../../src/panel');
 
 const secrets = new Map<string, unknown>();
 const context = {
@@ -197,12 +197,8 @@ void (async () => {
     const flaky = `cs-flaky-${path.basename(ws)}`;
     await createProjectConfig(ws, { repos: { api: { gates: [{ name: 'lint', cmd: 'true' }] }, web: { gates: [{ name: 'flaky', cmd: `test -f "\${TMPDIR:-/tmp}/${flaky}" || { touch "\${TMPDIR:-/tmp}/${flaky}"; echo "lint: 1 error in pages/index.vue"; exit 1; }` }] } } });
   }
-  // A panel without a webview: same handlers, messages go to the browser over SSE.
-  const panel: InstanceType<typeof DashboardPanel> = Object.create(DashboardPanel.prototype);
-  // The panel's own fields (Object.create skips their initializers) and a page that is always in view.
-  Object.assign(panel, { context, orch, initialRoute: null, disposables: [], panel: { visible: true }, missedChange: false, outputQueue: [], outputTimer: undefined, missedText: new Set(), viewing: null, post: (m: unknown) => broadcast(m) });
-  // What the page hears comes through the panel's own listeners: batched output, toasts, changes.
-  panel.listen();
+  // A page session without a webview: same handlers, messages go to the browser over SSE, a page always in view.
+  const panel = new PageSession({ context, orch, view: { visible: true, post: async (m) => (broadcast(m), true) } });
 
   const theme = fs.readFileSync(path.join(ROOT, 'test', 'harness', 'theme-dark.css'), 'utf8');
   const page = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Claudestrator preview</title>

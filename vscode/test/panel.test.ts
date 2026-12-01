@@ -71,7 +71,7 @@ function panel() {
   const posted: HostMessage[] = [];
   const view = { visible: true };
   const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, {
-    panel: view,
+    view,
     booted: true,
     outputQueue: [],
     outputTimer: undefined,
@@ -327,7 +327,7 @@ test('panel: a finished task whose screen is in view is no longer new; a hidden 
     seen: { see: (taskId: string, at: string) => void seen.push([taskId, at]) },
   };
   const view = { visible: false };
-  const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { panel: view, orch: { engine, keepAwake: { of: () => null }, terminals: { list: () => [] }, pendingPermissions: () => [] }, pipelineEdit: async () => null });
+  const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { view, orch: { engine, keepAwake: { of: () => null }, terminals: { list: () => [] }, pendingPermissions: () => [] }, pipelineEdit: async () => null });
   try {
     await p.$task({ taskId: 'T-1' });
     assert.deepEqual(seen, [], 'a hidden panel: nobody looked');

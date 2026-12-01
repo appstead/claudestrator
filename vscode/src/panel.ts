@@ -1,5 +1,6 @@
-// The dashboard webview: one panel, routed inside (home, task, agents, repos, settings, setup).
-// The page asks with `{ type: 'req', id, method, params }`; pushes are `changed`, `output`, `live`, `permission`, `toast`.
+// The dashboard: a page session (what the page asks and hears, over any transport) and the webview panel VS Code shows
+// it in: one panel, routed inside (home, task, agents, repos, settings, setup). The page asks with
+// `{ type: 'req', id, method, params }`; pushes are `changed`, `output`, `live`, `permission`, `toast`.
 import * as vscode from 'vscode';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -58,30 +59,28 @@ const ACCOUNT_ALIASES = 'claudestrator.accountAliases';
 const MCP_HIDDEN = 'claudestrator.mcpHidden';
 const LANGUAGES = ['English', 'Ukrainian', 'German', 'French', 'Spanish', 'Polish', 'Portuguese', 'Italian', 'Japanese', 'Chinese'];
 
-class DashboardPanel implements RpcHandlers {
-  static current: DashboardPanel | undefined;
+/** Where a page session's page is: whether it is in view, and how a message gets to it. */
+interface PageView {
+  readonly visible: boolean;
+  post(msg: HostMessage): Thenable<boolean>;
+}
 
+/**
+ * One page's session: its requests, answered over the orchestrator, and what it hears of the engine. The webview panel
+ * is one (DashboardPanel); the preview harness is another.
+ */
+class PageSession implements RpcHandlers {
   context: vscode.ExtensionContext;
   orch: Orchestrator;
   initialRoute: Route | undefined;
   disposables: vscode.Disposable[];
-  panel: vscode.WebviewPanel;
+  view: PageView;
   missedChange = false;
   /** Streamed output not posted yet, and the timer that posts it. */
   outputQueue: OutputPush[] = [];
   outputTimer: NodeJS.Timeout | undefined;
   /** Steps (task and key) whose text pieces went unposted while the panel was hidden: none goes until their message ends. */
   missedText = new Set<string>();
-
-  static show(context: vscode.ExtensionContext, orch: Orchestrator, route?: Route): DashboardPanel {
-    if (DashboardPanel.current) {
-      DashboardPanel.current.panel.reveal(DashboardPanel.current.panel.viewColumn);
-      if (route) DashboardPanel.current.navigate(route);
-      return DashboardPanel.current;
-    }
-    DashboardPanel.current = new DashboardPanel(context, orch, route);
-    return DashboardPanel.current;
-  }
 
   /** Whether the page has asked where to start: before that, a screen to show is where it starts. */
   booted = false;
@@ -95,35 +94,24 @@ class DashboardPanel implements RpcHandlers {
     else this.initialRoute = route;
   }
 
-  constructor(context: vscode.ExtensionContext, orch: Orchestrator, route?: Route) {
+  constructor({ context, orch, view, route }: { context: vscode.ExtensionContext; orch: Orchestrator; view: PageView; route?: Route | undefined }) {
     this.context = context;
     this.orch = orch;
     this.initialRoute = route;
     this.disposables = [];
-    // The page (core/page) as the build lays it out: its compiled scripts, stylesheet and tab icon.
-    const page = vscode.Uri.joinPath(context.extensionUri, 'dist', 'page');
-    this.panel = vscode.window.createWebviewPanel('claudestrator.dashboard', 'Claudestrator', vscode.ViewColumn.Active, {
-      enableScripts: true,
-      retainContextWhenHidden: true,
-      localResourceRoots: [page],
-    });
-    this.panel.iconPath = vscode.Uri.joinPath(page, 'tab-icon-orchestra.svg');
-    this.panel.webview.html = this.html(page);
-    this.panel.onDidDispose(() => this.dispose(), null, this.disposables);
-    this.panel.onDidChangeViewState((e) => {
-      // What changed while the panel was hidden is refreshed once, as it shows again.
-      if (e.webviewPanel.visible && this.missedChange) {
-        this.missedChange = false;
-        this.post({ type: 'changed' });
-      }
-    }, null, this.disposables);
-    this.panel.webview.onDidReceiveMessage((msg) => this.onMessage(msg), null, this.disposables);
+    this.view = view;
     this.listen();
   }
 
+  /** What changed while the page was out of view is refreshed once, as it shows again. */
+  shown(): void {
+    if (!this.missedChange) return;
+    this.missedChange = false;
+    void this.post({ type: 'changed' });
+  }
+
   /**
-   * What the page hears of the engine and the config: streamed output in batches, the rest as it comes. Apart from the
-   * constructor so the preview harness, which has no webview, sends the page exactly what VS Code's panel would.
+   * What the page hears of the engine and the config: streamed output in batches, the rest as it comes.
    */
   listen(): void {
     const orch = this.orch;
@@ -159,7 +147,7 @@ class DashboardPanel implements RpcHandlers {
     }, null, this.disposables);
     // A hidden panel keeps its page (retainContextWhenHidden), but reloading it on every change would be wasted work.
     orch.onDidChange(() => {
-      if (this.panel.visible) this.post({ type: 'changed' });
+      if (this.view.visible) this.post({ type: 'changed' });
       else this.missedChange = true;
     }, null, this.disposables);
     orch.onDidChangeConfig(() => this.post({ type: 'config' }), null, this.disposables);
@@ -175,7 +163,7 @@ class DashboardPanel implements RpcHandlers {
     const step = `${push.taskId}\n${push.key}`;
     if (push.item.type === 'text_delta') {
       // Pieces missed while hidden would leave the next ones mid-sentence; the step's whole text comes next anyway.
-      if (!this.panel.visible) this.missedText.add(step);
+      if (!this.view.visible) this.missedText.add(step);
       if (this.missedText.has(step)) return;
     } else if (push.item.type !== 'usage' && push.item.type !== 'user') this.missedText.delete(step); // the message ended (or a new one starts)
     view.queueOutput(this.outputQueue, push);
@@ -191,12 +179,11 @@ class DashboardPanel implements RpcHandlers {
 
   dispose(): void {
     clearTimeout(this.outputTimer);
-    DashboardPanel.current = undefined;
     this.disposables.forEach((d) => d.dispose());
   }
 
   post(msg: HostMessage): Thenable<boolean> {
-    return this.panel.webview.postMessage(msg);
+    return this.view.post(msg);
   }
 
   async onMessage(msg: unknown): Promise<void> {
@@ -444,7 +431,7 @@ class DashboardPanel implements RpcHandlers {
     const context = state.checkpoint ? await engine.checkpointContext(state, state.checkpoint) : null;
     const problem = fixProblem({ status: detail.status.key, error: detail.error, checkpoint: state.checkpoint, checkpointText: context ? context.text : '' });
     // Its screen in view: a finished task's result is no longer new (the page reads this again as the task changes).
-    if (state.status === 'done' && this.panel.visible) engine.seen.see(taskId, state.updatedAt);
+    if (state.status === 'done' && this.view.visible) engine.seen.see(taskId, state.updatedAt);
     return {
       ...detail,
       unseen: false,
@@ -1207,6 +1194,44 @@ class DashboardPanel implements RpcHandlers {
     if (!client) throw new Error('Fill in the email and API token first');
     return client.myself();
   }
+}
+
+/** The dashboard in a VS Code webview panel: one, shown again rather than opened twice. */
+class DashboardPanel extends PageSession {
+  static current: DashboardPanel | undefined;
+  panel: vscode.WebviewPanel;
+
+  static show(context: vscode.ExtensionContext, orch: Orchestrator, route?: Route): DashboardPanel {
+    if (DashboardPanel.current) {
+      DashboardPanel.current.panel.reveal(DashboardPanel.current.panel.viewColumn);
+      if (route) DashboardPanel.current.navigate(route);
+      return DashboardPanel.current;
+    }
+    DashboardPanel.current = new DashboardPanel(context, orch, route);
+    return DashboardPanel.current;
+  }
+
+  constructor(context: vscode.ExtensionContext, orch: Orchestrator, route?: Route) {
+    // The page (core/page) as the build lays it out: its compiled scripts, stylesheet and tab icon.
+    const page = vscode.Uri.joinPath(context.extensionUri, 'dist', 'page');
+    const panel = vscode.window.createWebviewPanel('claudestrator.dashboard', 'Claudestrator', vscode.ViewColumn.Active, {
+      enableScripts: true,
+      retainContextWhenHidden: true,
+      localResourceRoots: [page],
+    });
+    super({ context, orch, route, view: { get visible() { return panel.visible; }, post: (msg) => panel.webview.postMessage(msg) } });
+    this.panel = panel;
+    panel.iconPath = vscode.Uri.joinPath(page, 'tab-icon-orchestra.svg');
+    panel.webview.html = this.html(page);
+    panel.onDidDispose(() => this.dispose(), null, this.disposables);
+    panel.onDidChangeViewState((e) => e.webviewPanel.visible && this.shown(), null, this.disposables);
+    panel.webview.onDidReceiveMessage((msg) => this.onMessage(msg), null, this.disposables);
+  }
+
+  override dispose(): void {
+    super.dispose();
+    DashboardPanel.current = undefined;
+  }
 
   html(page: vscode.Uri): string {
     const webview = this.panel.webview;
@@ -1265,5 +1290,5 @@ async function openConfig(root: string, which: string): Promise<void> {
   await vscode.window.showTextDocument(vscode.Uri.file(file));
 }
 
-export type { Route };
-export { DashboardPanel, deleteTask, openConfig };
+export type { Route, PageView };
+export { PageSession, DashboardPanel, deleteTask, openConfig };
