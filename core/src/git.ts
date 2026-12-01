@@ -2,7 +2,7 @@
 // responsive), with every read degrading to a safe answer when git fails.
 import * as fs from 'fs';
 import * as path from 'path';
-import { execFile } from 'child_process';
+import { spawn } from 'child_process';
 import { exists, ownTemp } from './files';
 import { ORCH_DIR } from './store';
 import { branchName } from './machine';
@@ -55,23 +55,105 @@ const SLOW_GIT_MS = 10 * 60000;
 /** The most a command's output is read into memory; more is cut, and the result says so (code 125). */
 const MAX_OUTPUT = 64 * 1024 * 1024;
 
+/**
+ * Stops a command and what it started (the ssh under a `git fetch`, a hook's children): its whole process group, as
+ * killing the process ends only the process itself. A group is made by `detached`, so not on Windows.
+ */
+function killGroup(pid: number | undefined, signal: NodeJS.Signals): void {
+  if (pid === undefined || process.platform === 'win32') return;
+  try {
+    process.kill(-pid, signal);
+  } catch {
+    // already gone
+  }
+}
+
 /** Never rejects: `{ code, stdout, stderr }`, code 127 when the binary is missing, 124 on timeout, 125 when cut, 130 when stopped. */
 function exec(cmd: string, args: readonly string[], { cwd, timeoutMs = 60000, env, input, maxBytes = MAX_OUTPUT, signal }: ExecOptions = {}): Promise<ExecResult> {
   return new Promise((resolve) => {
     if (signal && signal.aborted) return resolve({ code: 130, stdout: '', stderr: `${cmd}: stopped` });
     const [file, argv] = launch(cmd, args);
-    const child = execFile(file, argv, { cwd, timeout: timeoutMs, maxBuffer: maxBytes, env: env || childEnv, ...(signal && { signal }) }, (err, stdout, stderr) => {
-      let code = 0;
-      const overflow = Boolean(err && (err.code as unknown) === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER');
-      const stopped = Boolean(err && signal && signal.aborted);
-      if (err) code = stopped ? 130 : err.code === 'ENOENT' ? 127 : overflow ? 125 : err.killed ? 124 : typeof err.code === 'number' ? err.code : 1;
-      resolve({ code, stdout: String(stdout ?? ''), stderr: `${stderr ?? ''}${stopped ? `\n${cmd}: stopped` : err && err.code === 'ENOENT' ? `${cmd}: not found` : ''}${overflow ? `\n${cmd}: its output passed ${maxBytes} bytes and was cut there` : !stopped && err && err.killed ? `\nkilled after ${Math.round(timeoutMs / 1000)}s` : ''}` });
-    });
-    if (input !== undefined) {
-      child.stdin!.on('error', () => {}); // a git that exits before reading it all
-      child.stdin!.end(input);
+    let stdout = '';
+    let stderr = '';
+    let overflow = false;
+    let timedOut = false;
+    let stopped = false;
+    let child: ReturnType<typeof spawn>;
+    try {
+      // Its own group, so a timeout or a Stop ends what it started too, not only the process.
+      child = spawn(file, argv, { cwd, env: env || childEnv, detached: process.platform !== 'win32', stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], windowsHide: true });
+    } catch (e) {
+      return resolve({ code: 127, stdout: '', stderr: `${cmd}: ${(e as Error).message}` });
+    }
+    const stop = (): void => {
+      killGroup(child.pid, 'SIGKILL');
+      child.kill('SIGKILL'); // where there is no group
+    };
+    const take = (into: 'stdout' | 'stderr') => (chunk: string): void => {
+      if (overflow) return;
+      const text = into === 'stdout' ? stdout + chunk : stderr + chunk;
+      if (text.length > maxBytes) {
+        overflow = true;
+        stop();
+      }
+      if (into === 'stdout') stdout = text.slice(0, maxBytes);
+      else stderr = text.slice(0, maxBytes);
+    };
+    child.stdout!.setEncoding('utf8').on('data', take('stdout'));
+    child.stderr!.setEncoding('utf8').on('data', take('stderr'));
+    const timer = setTimeout(() => {
+      timedOut = true;
+      stop();
+    }, timeoutMs);
+    const onAbort = (): void => {
+      stopped = true;
+      stop();
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    let done = false;
+    const finish = (code: number | null, note: string): void => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      const status = stopped ? 130 : overflow ? 125 : timedOut ? 124 : (code ?? 1);
+      const why = stopped ? `\n${cmd}: stopped` : overflow ? `\n${cmd}: its output passed ${maxBytes} bytes and was cut there` : timedOut ? `\nkilled after ${Math.round(timeoutMs / 1000)}s` : '';
+      resolve({ code: status, stdout, stderr: `${stderr}${note}${why}` });
+    };
+    child.on('error', (e) => finish(127, (e as NodeJS.ErrnoException).code === 'ENOENT' ? `${cmd}: not found` : `${cmd}: ${e.message}`));
+    child.on('close', (code) => finish(code, ''));
+    if (input !== undefined && child.stdin) {
+      child.stdin.on('error', () => {}); // a git that exits before reading it all
+      child.stdin.end(input);
     }
   });
+}
+
+/** The git commands that talk to a remote, and so may ask for a password or a host key. */
+const NETWORK_GIT = new Set(['fetch', 'push', 'pull', 'ls-remote', 'clone']);
+
+/** The git command in these arguments: the first word that is not an option (nor the value of `-c`). */
+function gitSubcommand(args: readonly string[]): string | undefined {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === '-c' || a === '-C') i++;
+    else if (!a.startsWith('-')) return a;
+  }
+  return undefined;
+}
+
+/**
+ * What keeps a git that talks to a remote from waiting for a person who is not there (a password prompt, an ssh
+ * host-key or passphrase question on a terminal nobody sees): the command fails at once instead, and its timeout is
+ * for a slow network only. `ssh` gets `-o BatchMode=yes` appended to the ssh command the user already has
+ * (`GIT_SSH_COMMAND` in the environment, else `core.sshCommand` as git reads it: `sshCommand`), so a key or a jump host
+ * they set stays. A user's `GIT_SSH` program is left alone: it is not an ssh command line.
+ */
+function nonInteractiveGit({ env, sshCommand }: { env: NodeJS.ProcessEnv; sshCommand: string | undefined }): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = { GIT_TERMINAL_PROMPT: '0' };
+  const ssh = env.GIT_SSH_COMMAND || sshCommand || (env.GIT_SSH ? undefined : 'ssh');
+  if (ssh !== undefined && !/\bBatchMode\b/i.test(ssh)) out.GIT_SSH_COMMAND = `${ssh} -o BatchMode=yes`;
+  return out;
 }
 
 /**
@@ -132,7 +214,10 @@ class GitRepo {
 
   /** `git(...)` with more in its environment, text on its stdin, longer than two minutes to run, or a Stop that ends it. */
   async gitWith({ env, input, timeoutMs = 120000, signal }: { env?: NodeJS.ProcessEnv; input?: string; timeoutMs?: number; signal?: AbortSignal | undefined }, ...args: string[]): Promise<ExecResult> {
-    return exec('git', [...HOST_GIT, '-C', this.dir, ...args], { cwd: (await exists(this.dir)) ? this.dir : undefined, timeoutMs, signal, ...(env && { env: { ...childEnv, ...env } }), ...(input !== undefined && { input }) });
+    const base = { ...childEnv, ...env };
+    const network = NETWORK_GIT.has(gitSubcommand(args) ?? '');
+    const sshCommand = network && !base.GIT_SSH_COMMAND && !base.GIT_SSH ? (await exec('git', [...HOST_GIT, '-C', this.dir, 'config', '--get', 'core.sshCommand'], { timeoutMs: 10000 })).stdout.trim() || undefined : undefined;
+    return exec('git', [...HOST_GIT, '-C', this.dir, ...args], { cwd: (await exists(this.dir)) ? this.dir : undefined, timeoutMs, signal, env: { ...base, GIT_TERMINAL_PROMPT: '0', ...(network && nonInteractiveGit({ env: base, sshCommand })) }, ...(input !== undefined && { input }) });
   }
 
   /**
@@ -559,4 +644,4 @@ async function removeWorktrees(workspace: string, state: TaskState, config: Repo
 }
 
 export type { ExecResult, ExecOptions, TaskRepo, Prepared, PrepareErrorCode, PrepareResult, StartPoint };
-export { AS_TEXT, OWNER_KEY, writeStagingDirs, exec, launch, setShim, setChildEnv, getChildEnv, GitRepo, branchAt, worktreeDir, taskRepos, prepareRepos, taskDiff, removeWorktrees, isOwn, atStart, SLOW_GIT_MS };
+export { nonInteractiveGit, AS_TEXT, OWNER_KEY, writeStagingDirs, exec, launch, setShim, setChildEnv, getChildEnv, GitRepo, branchAt, worktreeDir, taskRepos, prepareRepos, taskDiff, removeWorktrees, isOwn, atStart, SLOW_GIT_MS };
