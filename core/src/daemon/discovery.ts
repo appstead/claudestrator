@@ -93,12 +93,23 @@ export async function otherEngines({ home, workspace, host, version }: EngineOf)
   return names.filter((n) => n.startsWith(prefix) && n !== mine).map((n) => path.join(enginesDir(home), n));
 }
 
-/** Makes the folders (0700, also when they were there with other rights), for the engine about to start. */
+/**
+ * A folder that is yours alone (0700, also when it was there with other rights). The temp folder is shared: a folder of
+ * the same name made there first by someone else, or a link to theirs, is refused rather than used for a socket.
+ */
+export async function ensurePrivateDir(dir: string): Promise<void> {
+  await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
+  const at = await fs.promises.lstat(dir);
+  if (at.isSymbolicLink() || !at.isDirectory()) throw new Error(`${dir} is not a plain folder`);
+  if (process.getuid && at.uid !== process.getuid()) throw new Error(`${dir} is not yours`);
+  await fs.promises.chmod(dir, 0o700);
+}
+
+/** Makes the folders (yours alone), for the engine about to start. */
 export async function prepareDirs(paths: DaemonPaths): Promise<void> {
   for (const dir of new Set([paths.dir, path.dirname(paths.socket)])) {
     if (dir.startsWith('\\\\.\\pipe')) continue;
-    await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
-    await fs.promises.chmod(dir, 0o700);
+    await ensurePrivateDir(dir);
   }
 }
 

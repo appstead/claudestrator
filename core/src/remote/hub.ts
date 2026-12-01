@@ -7,7 +7,7 @@ import * as crypto from 'node:crypto';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { promises as fs } from 'node:fs';
-import { socketPath } from '../daemon/discovery';
+import { ensurePrivateDir, socketPath } from '../daemon/discovery';
 import { lineReader } from '../daemon/protocol';
 import type { EngineEvent, Route } from '../wire';
 import type { BotEngine, BotOps } from './bot';
@@ -231,7 +231,8 @@ class HubServer {
     const { socket, token: tokenFile } = this.#a.paths;
     await fs.mkdir(path.dirname(tokenFile), { recursive: true, mode: 0o700 });
     if (!socket.startsWith('\\\\.\\pipe')) {
-      await fs.mkdir(path.dirname(socket), { recursive: true, mode: 0o700 });
+      // The socket's folder may be in the shared temp folder: it must be yours, and no link, before a socket goes in it.
+      await ensurePrivateDir(path.dirname(socket));
       await fs.rm(socket, { force: true });
     }
     const token = crypto.randomBytes(32).toString('hex');
