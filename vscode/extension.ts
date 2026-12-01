@@ -286,8 +286,8 @@ function activate(context: vscode.ExtensionContext) {
     vscode.workspace.onDidChangeWorkspaceFolders(() => void orch.rebuild()),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration('claudestrator.workspaceFolder')) void orch.rebuild();
-      if (e.affectsConfiguration('claudestrator.claudePath')) orch.refreshHealth();
-      else if (e.affectsConfiguration('claudestrator.settingSources')) orch.refreshDefaults(true);
+      if (e.affectsConfiguration('claudestrator.claudePath')) orch.runAside(orch.refreshHealth(), 'Finding Claude Code');
+      else if (e.affectsConfiguration('claudestrator.settingSources')) orch.runAside(orch.refreshDefaults(true), 'Reading the models and defaults');
 
     })
   );

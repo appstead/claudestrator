@@ -1178,7 +1178,7 @@ class DashboardPanel implements RpcHandlers {
     if (issues.length) throw new Error(`invalid setting: ${issues.join('; ')}`);
     await settings().update(key, value, vscode.ConfigurationTarget.Global);
     if (key === 'claudePath') await this.orch.refreshHealth();
-    else if (key === 'settingSources') this.orch.refreshDefaults(true);
+    else if (key === 'settingSources') this.orch.runAside(this.orch.refreshDefaults(true), 'Reading the models and defaults');
   }
 
   async $pickClaude() {

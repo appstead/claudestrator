@@ -231,8 +231,8 @@ class Orchestrator {
     try {
       this.health = await probe({ claudePath: s.get<string>('claudePath') as string });
       setChildEnv(this.health.env!);
-      this.refreshDefaults(true);
-      this.refreshAuth();
+      this.runAside(this.refreshDefaults(true), 'Reading the models and defaults');
+      this.runAside(this.refreshAuth(), 'Reading the Claude accounts');
       if (!this.mcp.checkedAt) void this.refreshMcp();
       await this.checkAwake();
     } catch (e) {
@@ -493,6 +493,11 @@ class Orchestrator {
     }
   }
 
+  /** Lets work run on its own: one that fails says so in the log rather than as a rejection nobody hears. */
+  runAside(work: Promise<unknown>, what: string): void {
+    work.catch((e: Error) => this._onEngine.fire({ name: 'log', data: { level: 'warn', message: `${what} failed: ${e.message}` } }));
+  }
+
   clearRemotePermissions(): void {
     for (const id of this.remotePermissions.keys()) this._onEngine.fire({ name: 'permissionDone', data: id });
     this.remotePermissions.clear();
@@ -539,7 +544,7 @@ class Orchestrator {
       clearTimeout(ctimer);
       ctimer = setTimeout(() => {
         this._onDidChangeConfig.fire();
-        this.refreshDefaults();
+        this.runAside(this.refreshDefaults(), 'Reading the models and defaults');
       }, 200);
     };
     const cfg = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(base, '.claudestrator/**'));
@@ -727,13 +732,16 @@ class Orchestrator {
       clearInterval(poll);
       if (sub) sub.dispose();
       this.claudeLoginTerminal = null;
-      this.refreshAuth().then(async () => {
-        const account = await this.account();
-        const ok = account.loggedIn === true;
-        this._onEngine.fire({ name: 'mcpLogin', data: { ok, kind: ok ? 'ok' : 'info', message: ok ? `Signed in to Claude as ${account.email || account.label}` : 'The Claude sign-in did not finish' } });
-        if (ok) this.onAccountChanged();
-        if (then) await then(ok);
-      });
+      this.runAside(
+        this.refreshAuth().then(async () => {
+          const account = await this.account();
+          const ok = account.loggedIn === true;
+          this._onEngine.fire({ name: 'mcpLogin', data: { ok, kind: ok ? 'ok' : 'info', message: ok ? `Signed in to Claude as ${account.email || account.label}` : 'The Claude sign-in did not finish' } });
+          if (ok) this.onAccountChanged();
+          if (then) await then(ok);
+        }),
+        'Checking the Claude sign-in'
+      );
     };
     const poll = setInterval(() => terminal.exitStatus && done(), 1000);
     sub = vscode.window.onDidCloseTerminal((t) => t === terminal && done());
@@ -815,8 +823,8 @@ class Orchestrator {
   /** A new account means other MCP servers, limits and defaults. */
   onAccountChanged(): void {
     this.mcp = { servers: [], checking: false, checkedAt: null, error: null };
-    this.refreshAuth();
-    this.refreshDefaults(true);
+    this.runAside(this.refreshAuth(), 'Reading the Claude accounts');
+    this.runAside(this.refreshDefaults(true), 'Reading the models and defaults');
     void this.refreshMcp();
     this.fire();
   }
