@@ -153,8 +153,14 @@ function renderReport(state: TaskState, language?: string): string {
   return `${parts.join('\n\n')}\n`;
 }
 
+interface JiraTextArgs {
+  state: TaskState;
+  language?: string | undefined;
+  max?: number | undefined;
+}
+
 /** A compact plain-text version for a Jira comment (Jira renders paragraphs and line breaks). */
-function jiraText(state: TaskState, language?: string, max = 20000): string {
+function jiraText({ state, language, max = 20000 }: JiraTextArgs): string {
   const r = resultOf(state);
   if (!r) return '';
   const t = labels(language);

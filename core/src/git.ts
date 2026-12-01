@@ -459,7 +459,13 @@ async function branchAt(dir: string): Promise<string | null> {
   }
 }
 
-const worktreeDir = (workspace: string, taskId: string, repo: string): string => path.join(workspace, ORCH_DIR, 'worktrees', taskId, repo);
+interface WorktreeDirArgs {
+  workspace: string;
+  taskId: string;
+  repo: string;
+}
+
+const worktreeDir = ({ workspace, taskId, repo }: WorktreeDirArgs): string => path.join(workspace, ORCH_DIR, 'worktrees', taskId, repo);
 
 /**
  * Where a task branch would start (`ref` at `sha`) and how the checkout stands against it: on `branch` at `head`,
@@ -490,17 +496,24 @@ interface TaskRepo {
 
 type RepoLookup = Pick<Config, 'repos' | 'baseBranch'>;
 
+interface TaskReposArgs {
+  workspace: string;
+  state: TaskState;
+  config: RepoLookup | null | undefined;
+  names: string[];
+}
+
 /**
  * Where each repo of a task lives, and the base its branch starts from: the plan's for that repo, else the config's.
  * Repos missing from the config sit at `<workspace>/<name>` on the default base.
  */
-function taskRepos(workspace: string, state: TaskState, config: RepoLookup | null | undefined, names: string[]): TaskRepo[] {
+function taskRepos({ workspace, state, config, names }: TaskReposArgs): TaskRepo[] {
   return names.map((name) => {
     const r = config && config.repos[name];
     const planned = state.repos.find((x) => x.name === name);
     const checkout = path.resolve(workspace, (r && r.path) || name);
     // A pull request under review is read in a worktree at its head, whatever the git mode: your checkout stays as it is.
-    const dir = state.gitMode === 'worktree' || state.source.kind === 'pr' ? worktreeDir(workspace, state.taskId, name) : checkout;
+    const dir = state.gitMode === 'worktree' || state.source.kind === 'pr' ? worktreeDir({ workspace, taskId: state.taskId, repo: name }) : checkout;
     return { name, checkout, dir, base: (planned && planned.baseBranch) || (r && r.baseBranch) || (config && config.baseBranch) || 'main', git: new GitRepo(dir) };
   });
 }
@@ -519,15 +532,21 @@ type Prepared =
   | { ok: true; branch: string; repos: PrepareResult[] }
   | { ok: false; code: PrepareErrorCode; error: string; branch?: string; blocked?: Blocked[] };
 
+interface PrepareReposArgs {
+  workspace: string;
+  state: TaskState;
+  config: RepoLookup | null | undefined;
+}
+
 /**
  * Puts every plan repo on the task branch. All-or-nothing: if any repo is not ready, nothing changes.
  * Branch mode switches the user's checkout (which must be clean); worktree mode adds a worktree per repo
  * and never touches the checkout. Idempotent.
  */
-async function prepareRepos(workspace: string, state: TaskState, config: RepoLookup | null | undefined): Promise<Prepared> {
+async function prepareRepos({ workspace, state, config }: PrepareReposArgs): Promise<Prepared> {
   const branch = branchName(state);
   if (!branch) return { ok: false, code: 'no_plan', error: 'no plan yet, so no branch name; prepare repos after the plan is approved' };
-  const repos = taskRepos(workspace, state, config, state.repos.map((r) => r.name));
+  const repos = taskRepos({ workspace, state, config, names: state.repos.map((r) => r.name) });
   const worktree = state.gitMode === 'worktree';
 
   const blocked: Blocked[] = [];
@@ -628,11 +647,18 @@ async function taskDiff(repos: TaskRepo[]): Promise<{ text: string; empty: boole
   return { text: `${parts.join('\n\n')}\n`, empty: stats.length > 0 && stats.every((r) => r.files === 0), repos: stats };
 }
 
+interface RemoveWorktreesArgs {
+  workspace: string;
+  state: TaskState;
+  config: RepoLookup | null | undefined;
+  force?: boolean | undefined;
+}
+
 /** Removes a finished task's worktrees. Refuses a worktree with uncommitted work unless `force`. */
-async function removeWorktrees(workspace: string, state: TaskState, config: RepoLookup | null | undefined, force = false): Promise<{ repo: string; status: string; error?: string }[]> {
+async function removeWorktrees({ workspace, state, config, force = false }: RemoveWorktreesArgs): Promise<{ repo: string; status: string; error?: string }[]> {
   if (state.gitMode !== 'worktree' && state.source.kind !== 'pr') return [];
   const out: { repo: string; status: string; error?: string }[] = [];
-  for (const { name, checkout, dir } of taskRepos(workspace, state, config, state.repos.map((r) => r.name))) {
+  for (const { name, checkout, dir } of taskRepos({ workspace, state, config, names: state.repos.map((r) => r.name) })) {
     if (!(await exists(dir))) {
       out.push({ repo: name, status: 'absent' });
       continue;

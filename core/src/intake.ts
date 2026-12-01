@@ -226,12 +226,18 @@ const pad = (n: number): string => String(n).padStart(2, '0');
 const stamp = (now: Date): string => `${now.getUTCFullYear()}${pad(now.getUTCMonth() + 1)}${pad(now.getUTCDate())}-${pad(now.getUTCHours())}${pad(now.getUTCMinutes())}`;
 const SCENARIO_SUFFIX: Record<string, string> = { readiness: 'check', audit: 'audit' };
 
+interface DeriveTaskIdArgs {
+  source: Source;
+  now: Date;
+  scenario?: string | undefined;
+}
+
 /**
  * Jira and Linear → the key, Confluence → `DOC-<pageId>`, a GitHub or GitLab issue → `<repo>-<number>` (`api-12`),
  * text → `T-<YYYYMMDD-HHMM>` (UTC).
  * A report scenario gets its own id next to the delivery task: `CP-1-check`, `CHECK-<stamp>`, `AUDIT-<stamp>`.
  */
-function deriveTaskId(source: Source, now: Date, scenario = 'deliver'): string {
+function deriveTaskId({ source, now, scenario = 'deliver' }: DeriveTaskIdArgs): string {
   const suffix = SCENARIO_SUFFIX[scenario];
   const id = (base: string): string => (suffix ? `${base}-${suffix}` : base);
   switch (source.kind) {
@@ -293,17 +299,29 @@ class IntakeError extends Error {
 const MAX_DESCRIPTION = 40000;
 const MAX_CONTEXT = 20000;
 
+interface HeadArgs {
+  text: string;
+  max: number;
+  what: string;
+}
+
+interface TailArgs {
+  text: string;
+  max: number;
+  what: string;
+}
+
 /**
  * A ticket every agent of the task reads, and every replay of its state carries: a description cut at its end, the
  * comments from their end (the latest say most), each saying so. Hundreds of bot comments cost every agent tokens.
  */
 function capSpec(spec: Spec): Spec {
-  const head = (text: string, max: number, what: string): string => (text.length <= max ? text : `${text.slice(0, max)}\n\n[${text.length - max} more characters of the ${what} are left out here: read the rest where the ticket is]`);
-  const tail = (text: string, max: number, what: string): string => (text.length <= max ? text : `[${text.length - max} characters of the ${what} before this are left out here: read them where the ticket is]\n\n${text.slice(-max)}`);
+  const head = ({ text, max, what }: HeadArgs): string => (text.length <= max ? text : `${text.slice(0, max)}\n\n[${text.length - max} more characters of the ${what} are left out here: read the rest where the ticket is]`);
+  const tail = ({ text, max, what }: TailArgs): string => (text.length <= max ? text : `[${text.length - max} characters of the ${what} before this are left out here: read them where the ticket is]\n\n${text.slice(-max)}`);
   return {
     ...spec,
-    description: head(spec.description, MAX_DESCRIPTION, 'description'),
-    ...(spec.context !== undefined && { context: tail(spec.context, MAX_CONTEXT, 'comments') }),
+    description: head({ text: spec.description, max: MAX_DESCRIPTION, what: 'description' }),
+    ...(spec.context !== undefined && { context: tail({ text: spec.context, max: MAX_CONTEXT, what: 'comments' }) }),
   };
 }
 
@@ -337,18 +355,24 @@ function childIssues(raw: unknown): ChildIssue[] {
   return out;
 }
 
+interface RunIntakeArgs {
+  taskId: string;
+  source: Source;
+  opts?: IntakeOptions | undefined;
+}
+
 /** Turns a classified source into a task spec. Refuses disallowed Jira projects before any request is made. */
-async function runIntake(taskId: string, source: Source, opts: IntakeOptions = {}): Promise<Spec> {
+async function runIntake({ taskId, source, opts = {} }: RunIntakeArgs): Promise<Spec> {
   switch (source.kind) {
     case 'text':
       return fromText(taskId, source);
     case 'github':
     case 'gitlab':
-      return fromForge(taskId, source, opts.run);
+      return fromForge({ taskId, source, run: opts.run });
     case 'linear':
       throw new IntakeError('linear_mcp', `${source.key} is read through a Linear MCP server, not here`);
     case 'pr':
-      return fromPullRequest(taskId, source, opts);
+      return fromPullRequest({ taskId, source, opts });
     case 'jira': {
       const allowed = opts.allowedProjects ?? [];
       if (!projectAllowed(source.key, allowed)) {
@@ -389,8 +413,14 @@ async function runIntake(taskId: string, source: Source, opts: IntakeOptions = {
   throw new IntakeError('fetch_failed', `unknown source ${(source as { kind: string }).kind}`);
 }
 
+interface FromForgeArgs {
+  taskId: string;
+  source: Extract<Source, { kind: 'github' | 'gitlab' }>;
+  run: Run | undefined;
+}
+
 /** A GitHub or GitLab issue, read with gh or glab under your login: its body is the description, its comments the context. */
-async function fromForge(taskId: string, source: Extract<Source, { kind: 'github' | 'gitlab' }>, run: Run | undefined): Promise<Spec> {
+async function fromForge({ taskId, source, run }: FromForgeArgs): Promise<Spec> {
   if (!run) throw new IntakeError('fetch_failed', `${issueRef(source)} cannot be read here`);
   let issue;
   try {
@@ -414,15 +444,21 @@ async function fromForge(taskId: string, source: Extract<Source, { kind: 'github
   };
 }
 
+interface FromPullRequestArgs {
+  taskId: string;
+  source: Extract<Source, { kind: 'pr' }>;
+  opts: IntakeOptions;
+}
+
 /**
  * A pull request to review: its title and description are the ticket, its comments the context, and where it comes
  * from and goes to (with the commit reviewed) what the engine checks out and comments on.
  */
-async function fromPullRequest(taskId: string, source: Extract<Source, { kind: 'pr' }>, opts: IntakeOptions): Promise<Spec> {
+async function fromPullRequest({ taskId, source, opts }: FromPullRequestArgs): Promise<Spec> {
   if (!opts.run || !opts.prRepo) throw new IntakeError('fetch_failed', `${prRef(source)} cannot be read here`);
   let pr;
   try {
-    pr = await readPullRequest(source, opts.run, opts.bitbucket ?? null);
+    pr = await readPullRequest({ src: source, run: opts.run, bitbucket: opts.bitbucket ?? null });
   } catch (e) {
     if (e instanceof ForgeError) throw new IntakeError(e.code, e.message);
     throw e;
@@ -720,8 +756,14 @@ function codeLanguage(params: string): string {
   return m ? plainText(m[1]!) : '';
 }
 
+interface AttributeArgs {
+  html: string;
+  tag: string;
+  name: string;
+}
+
 /** The decoded value of an attribute of the first `tag` in `html` that has it (`ri:page`'s `ri:content-title`). */
-function attribute(html: string, tag: string, name: string): string | undefined {
+function attribute({ html, tag, name }: AttributeArgs): string | undefined {
   for (const m of html.matchAll(/<([\w:-]+)\b([^>]*)>/g)) {
     if (m[1] !== tag) continue;
     const value = m[2]!.match(new RegExp(`(?:^|\\s)${name}="([^"]*)"`));
@@ -734,11 +776,11 @@ function attribute(html: string, tag: string, name: string): string | undefined 
 function confluenceLink(inner: string): string {
   const body = inner.match(/<ac:(?:plain-text-)?link-body>([\s\S]*?)<\/ac:(?:plain-text-)?link-body>/);
   const text = body ? cdata(body[1]!).trim() : '';
-  const page = attribute(inner, 'ri:page', 'ri:content-title') ?? attribute(inner, 'ri:blog-post', 'ri:content-title');
+  const page = attribute({ html: inner, tag: 'ri:page', name: 'ri:content-title' }) ?? attribute({ html: inner, tag: 'ri:blog-post', name: 'ri:content-title' });
   if (page) return `[page: ${page}]`;
-  const file = attribute(inner, 'ri:attachment', 'ri:filename');
+  const file = attribute({ html: inner, tag: 'ri:attachment', name: 'ri:filename' });
   if (file) return attachment(file);
-  const url = attribute(inner, 'ri:url', 'ri:value');
+  const url = attribute({ html: inner, tag: 'ri:url', name: 'ri:value' });
   return url ? markdownLink(text, url) : text;
 }
 
@@ -767,7 +809,7 @@ function storageToText(html: string): string {
     // Links before other CDATA: a link's text is CDATA too.
     .replace(/<ac:link\b[^>]*>([\s\S]*?)<\/ac:link>/g, (_, inner: string) => keep(confluenceLink(inner)))
     .replace(/<ac:image\b([^>]*)>([\s\S]*?)<\/ac:image>/g, (_, attrs: string, inner: string) =>
-      keep(attachment(attribute(inner, 'ri:attachment', 'ri:filename'), attribute(inner, 'ri:url', 'ri:value'), attribute(`<ac:image${attrs}>`, 'ac:image', 'ac:alt')))
+      keep(attachment(attribute({ html: inner, tag: 'ri:attachment', name: 'ri:filename' }), attribute({ html: inner, tag: 'ri:url', name: 'ri:value' }), attribute({ html: `<ac:image${attrs}>`, tag: 'ac:image', name: 'ac:alt' })))
     )
     // Other plain-text bodies (noformat): their text is all CDATA, which the tag stripping below would drop.
     .replace(/<ac:plain-text-body>([\s\S]*?)<\/ac:plain-text-body>/g, (_, body: string) => block(fenced(cdata(body))))
@@ -775,11 +817,11 @@ function storageToText(html: string): string {
     .replace(/<pre\b[^>]*>([\s\S]*?)<\/pre>/g, (_, code: string) => block(fenced(plainText(code))))
     .replace(/<code\b[^>]*>([\s\S]*?)<\/code>/g, (_, code: string) => keep(inlineCode(plainText(code))))
     .replace(/<a\b([^>]*)>([\s\S]*?)<\/a>/g, (_, attrs: string, inner: string) => {
-      const href = attribute(`<a${attrs}>`, 'a', 'href');
+      const href = attribute({ html: `<a${attrs}>`, tag: 'a', name: 'href' });
       return href === undefined ? inner : keep(markdownLink(plainText(inner), href));
     })
     // A file a macro shows (view-file, a PDF).
-    .replace(/<ri:attachment\b[^>]*>/g, (tag: string) => keep(attachment(attribute(tag, 'ri:attachment', 'ri:filename'))))
+    .replace(/<ri:attachment\b[^>]*>/g, (tag: string) => keep(attachment(attribute({ html: tag, tag: 'ri:attachment', name: 'ri:filename' }))))
     .replace(/<(strong|b)\b[^>]*>([\s\S]*?)<\/\1>/g, (_, _tag: string, inner: string) => (plainText(inner).trim() ? inside(inner, (t) => `**${t}**`) : inner))
     .replace(/<(em|i)\b[^>]*>([\s\S]*?)<\/\1>/g, (_, _tag: string, inner: string) => (plainText(inner).trim() ? inside(inner, (t) => `*${t}*`) : inner))
     // Task lists: a checklist item each, without the task's id.
@@ -939,6 +981,12 @@ interface ConfluencePageReply {
   _links?: { webui?: string };
 }
 
+interface RequestArgs {
+  method: string;
+  pathAndQuery: string;
+  body?: unknown | undefined;
+}
+
 class AtlassianClient {
   auth: AtlassianAuth;
   base: string;
@@ -962,7 +1010,7 @@ class AtlassianClient {
    * One REST call with a timeout. A GET is tried again after a network error, a timeout or a "try later" status;
    * a POST only after a status that says the server did not handle it.
    */
-  async request<T = unknown>(method: string, pathAndQuery: string, body?: unknown): Promise<T> {
+  async request<T = unknown>({ method, pathAndQuery, body }: RequestArgs): Promise<T> {
     const retryable = method === 'GET' ? RETRY_STATUS : RETRY_STATUS_POST;
     const credentials = Buffer.from(`${this.auth.email}:${this.auth.token}`).toString('base64');
     // What goes into an error never carries the token, whatever a server or a library put in its text (an API token is
@@ -1008,7 +1056,7 @@ class AtlassianClient {
   }
 
   async myself(): Promise<{ name: string | undefined; email: string | undefined }> {
-    const me = await this.request<{ displayName?: string; emailAddress?: string }>('GET', '/rest/api/3/myself');
+    const me = await this.request<{ displayName?: string; emailAddress?: string }>({ method: 'GET', pathAndQuery: '/rest/api/3/myself' });
     return { name: me.displayName, email: me.emailAddress };
   }
 
@@ -1018,12 +1066,12 @@ class AtlassianClient {
       .map((p) => p.trim())
       .filter(Boolean)
       .map((p) => ({ type: 'paragraph', content: p.split('\n').flatMap((line, i) => [...(i ? [{ type: 'hardBreak' }] : []), ...(line ? [{ type: 'text', text: line }] : [])]) }));
-    const r = await this.request<{ id: string | number }>('POST', `/rest/api/3/issue/${encodeURIComponent(key)}/comment`, { body: { type: 'doc', version: 1, content } });
+    const r = await this.request<{ id: string | number }>({ method: 'POST', pathAndQuery: `/rest/api/3/issue/${encodeURIComponent(key)}/comment`, body: { body: { type: 'doc', version: 1, content } } });
     return String(r.id);
   }
 
   async issue(key: string) {
-    const data = await this.request<JiraIssueReply>('GET', `/rest/api/3/issue/${encodeURIComponent(key)}?fields=summary,description,comment,issuelinks,issuetype`);
+    const data = await this.request<JiraIssueReply>({ method: 'GET', pathAndQuery: `/rest/api/3/issue/${encodeURIComponent(key)}?fields=summary,description,comment,issuelinks,issuetype` });
     const f = data.fields ?? {};
     const browse = (k: string): string => `${this.base}/browse/${k}`;
     return {
@@ -1053,7 +1101,7 @@ class AtlassianClient {
     // The search answers a page at a time, with the token of the next one until `isLast`; an epic may have many more than 100.
     let token: string | undefined;
     for (let page = 0; page < MAX_SEARCH_PAGES; page++) {
-      const data = await this.request<JiraSearchReply>('GET', `/rest/api/3/search/jql?jql=${jql}&fields=summary,issuetype,status&maxResults=100${token ? `&nextPageToken=${encodeURIComponent(token)}` : ''}`);
+      const data = await this.request<JiraSearchReply>({ method: 'GET', pathAndQuery: `/rest/api/3/search/jql?jql=${jql}&fields=summary,issuetype,status&maxResults=100${token ? `&nextPageToken=${encodeURIComponent(token)}` : ''}` });
       issues.push(...(data.issues ?? []));
       token = data.isLast === false || (data.isLast === undefined && data.nextPageToken) ? data.nextPageToken : undefined;
       if (!token) break;
@@ -1062,7 +1110,7 @@ class AtlassianClient {
   }
 
   async page(id: string) {
-    const data = await this.request<ConfluencePageReply>('GET', `/wiki/api/v2/pages/${encodeURIComponent(id)}?body-format=storage`);
+    const data = await this.request<ConfluencePageReply>({ method: 'GET', pathAndQuery: `/wiki/api/v2/pages/${encodeURIComponent(id)}?body-format=storage` });
     const webui = data._links && data._links.webui;
     return {
       id: String(data.id),
@@ -1073,13 +1121,19 @@ class AtlassianClient {
   }
 }
 
+interface PlanFromTicketArgs {
+  spec: Pick<Spec, 'title' | 'source'>;
+  input: string;
+  repos: string[];
+}
+
 /**
  * The plan of a pipeline without a planner, from the ticket: its repos, a type and a branch slug from the title (latin
  * letters and digits; `change` when the title has none), and the title as the commit subject. A Jira ticket's title
  * starts with its key (`CP-12 Fix login`), which the branch (`fix/CP-12-…`) and the PR title (`… (CP-12)`) have
  * already: the slug and the subject take the summary after it.
  */
-function planFromTicket(spec: Pick<Spec, 'title' | 'source'>, input: string, repos: string[]): PlanMeta {
+function planFromTicket({ spec, input, repos }: PlanFromTicketArgs): PlanMeta {
   const summary = spec.source.kind === 'jira' || spec.source.kind === 'linear' ? withoutKey(spec.title, spec.source.key) : spec.title;
   const title = summary.replace(/\s+/g, ' ').trim().slice(0, 100);
   const slug =

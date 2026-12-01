@@ -67,7 +67,7 @@ function engine(running: string[], waiting: PermissionRequest[]) {
   const e = {
     running: new Set(running),
     pendingPermissions: () => waiting,
-    permissionReply: (id: string) => (waiting.some((w) => w.requestId === id) ? (answered.push(id), true) : false),
+    permissionReply: ({ requestId }: { requestId: string }) => (waiting.some((w) => w.requestId === requestId) ? (answered.push(requestId), true) : false),
     stop: async (taskId: string) => void stopped.push(taskId),
   };
   return { e: e as unknown as Engine, answered, stopped };
@@ -80,9 +80,9 @@ test('orchestrator: a question of a replaced engine\'s agent is listed and answe
   const orch = Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, { engine: current.e, retired: [old.e], background: null, remotePermissions: new Map() });
 
   assert.deepEqual(orch.pendingPermissions().map((p) => p.requestId), ['r-new', 'r-old']);
-  assert.equal(await orch.permissionReply('r-old', true), true);
+  assert.equal(await orch.permissionReply({ requestId: 'r-old', allow: true }), true);
   assert.deepEqual(old.answered, ['r-old'], 'the engine that asked answers it');
-  assert.equal(await orch.permissionReply('gone', true), false);
+  assert.equal(await orch.permissionReply({ requestId: 'gone', allow: true }), false);
   assert.equal(orch.engineOf('OLD-1'), old.e);
   assert.equal(orch.engineOf('NEW-1'), current.e);
   await orch.engineOf('OLD-1')!.stop('OLD-1');
@@ -95,7 +95,7 @@ test("orchestrator: the background engine's agents' questions are listed with th
   const calls: [string, unknown][] = [];
   const fired: { name: string; data: unknown }[] = [];
   const background = {
-    call: async (method: string, params: unknown) => {
+    call: async ({ method, params }: { method: string; params: unknown }) => {
       calls.push([method, params]);
       return method === 'permissionReply' ? true : null;
     },
@@ -114,9 +114,9 @@ test("orchestrator: the background engine's agents' questions are listed with th
   orch.onBackground(here.e, { type: 'permission', request: ask('r-bg', 'T-2') });
   assert.deepEqual(orch.pendingPermissions().map((p) => p.requestId), ['r-here', 'r-bg']);
   assert.deepEqual(fired.map((e) => e.name), ['permission'], 'shown as one of its own');
-  assert.equal(await orch.permissionReply('r-here', true), true);
+  assert.equal(await orch.permissionReply({ requestId: 'r-here', allow: true }), true);
   assert.deepEqual([here.answered, calls], [['r-here'], []], 'one asked here is answered here');
-  assert.equal(await orch.permissionReply('r-bg', false, 'not that file'), true, 'true once the engine confirmed it');
+  assert.equal(await orch.permissionReply({ requestId: 'r-bg', allow: false, message: 'not that file' }), true, 'true once the engine confirmed it');
   assert.deepEqual(calls, [['permissionReply', { requestId: 'r-bg', allow: false, message: 'not that file' }]]);
   assert.deepEqual(orch.pendingPermissions().map((p) => p.requestId), ['r-here']);
 
@@ -142,7 +142,7 @@ test('orchestrator: an answer to the background engine is true only once it conf
   const timeouts: unknown[] = [];
   const fired: { name: string; data: unknown }[] = [];
   const background = {
-    call: async (_method: string, _params: unknown, opts?: { timeoutMs?: number | null }) => {
+    call: async ({ opts }: { opts?: { timeoutMs?: number | null } }) => {
       timeouts.push(opts?.timeoutMs);
       if (reply instanceof Error) throw reply;
       return reply;
@@ -158,18 +158,18 @@ test('orchestrator: an answer to the background engine is true only once it conf
   });
 
   reply = new Error('the background engine did not answer permissionReply');
-  await assert.rejects(orch.permissionReply('r1', true), /did not reach the background engine: the background engine did not answer/);
+  await assert.rejects(orch.permissionReply({ requestId: 'r1', allow: true }), /did not reach the background engine: the background engine did not answer/);
   assert.deepEqual(orch.pendingPermissions().map((p) => p.requestId), ['r1', 'r2'], 'still listed: another try is possible');
   assert.ok(timeouts[0] !== null && typeof timeouts[0] === 'number', 'it waits for a bounded time');
 
   reply = false;
-  assert.equal(await orch.permissionReply('r1', true), false, 'the engine says it no longer waits');
+  assert.equal(await orch.permissionReply({ requestId: 'r1', allow: true }), false, 'the engine says it no longer waits');
   assert.deepEqual(orch.pendingPermissions().map((p) => p.requestId), ['r2']);
-  assert.equal(await orch.permissionReply('r1', true), false, 'unknown here: not asked again');
+  assert.equal(await orch.permissionReply({ requestId: 'r1', allow: true }), false, 'unknown here: not asked again');
   assert.equal(timeouts.length, 2);
 
   reply = true;
-  assert.equal(await orch.permissionReply('r2', true), true);
+  assert.equal(await orch.permissionReply({ requestId: 'r2', allow: true }), true);
   assert.deepEqual(orch.pendingPermissions(), []);
   assert.deepEqual(fired.filter((e) => e.name === 'permissionDone').map((e) => e.data), ['r1', 'r2']);
 });

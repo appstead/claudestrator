@@ -73,7 +73,7 @@ test("atlassian: a link to another site is not read or commented on with this si
   assert.equal(otherSite(classifyInput('https://ACME.atlassian.net/browse/PROJ-12'), client.site), null, 'the same site, any case');
   assert.equal(otherSite(classifyInput('PROJ-12'), client.site), null, 'a bare key is on the token\'s site');
   assert.equal(otherSite(classifyInput('https://clientb.atlassian.net/wiki/spaces/X/pages/123/Title'), client.site), 'clientb.atlassian.net');
-  await assert.rejects(runIntake('PROJ-12', elsewhere, { atlassian: client }), (e: IntakeError) => e.code === 'other_site' && /PROJ-12 is on clientb\.atlassian\.net/.test(e.message));
+  await assert.rejects(runIntake({ taskId: 'PROJ-12', source: elsewhere, opts: { atlassian: client } }), (e: IntakeError) => e.code === 'other_site' && /PROJ-12 is on clientb\.atlassian\.net/.test(e.message));
   assert.equal(none.calls.length, 0, "acme's PROJ-12 was never asked for");
 
   // The engine reads it through the account's Atlassian MCP server instead, and comments there too; without one it says why.
@@ -114,7 +114,7 @@ test('atlassian: a refused token, a missing access or a misspelt site says what 
   assert.equal((expired as AtlassianError).status, 401);
   // The intake tells a refused token from the rest, so the engine can read through the MCP server instead.
   const { fetch } = scripted([{ status: 401 }]);
-  await assert.rejects(runIntake('PROJ-1', { kind: 'jira', key: 'PROJ-1' }, { atlassian: new AtlassianClient(secret, { fetch, sleep }) }), (e: IntakeError) => e.code === 'atlassian_auth' && /API token/.test(e.message));
+  await assert.rejects(runIntake({ taskId: 'PROJ-1', source: { kind: 'jira', key: 'PROJ-1' }, opts: { atlassian: new AtlassianClient(secret, { fetch, sleep }) } }), (e: IntakeError) => e.code === 'atlassian_auth' && /API token/.test(e.message));
 
   assert.match((await failure([{ status: 403 }], (c) => c.issue('PROJ-1'))).message, /403: the API token's account has no access to this on acme\.atlassian\.net/);
   assert.match((await failure([{ status: 404 }], (c) => c.page('42'))).message, /404: there is no such issue or page on acme\.atlassian\.net, or the API token's account cannot see it/);
@@ -151,7 +151,7 @@ test("atlassian: a ticket's sub-tasks (an epic's child issues) come with it, by 
       },
     },
   ]);
-  const spec = await runIntake('PROJ-805', { kind: 'jira', key: 'PROJ-805' }, { atlassian: new AtlassianClient(AUTH, { fetch: found.fetch, sleep }) });
+  const spec = await runIntake({ taskId: 'PROJ-805', source: { kind: 'jira', key: 'PROJ-805' }, opts: { atlassian: new AtlassianClient(AUTH, { fetch: found.fetch, sleep }) } });
   assert.equal(spec.issueType, 'Story');
   assert.deepEqual(spec.children, [
     { key: 'PROJ-806', summary: '[BE] seeds', type: 'Sub-task', done: false },
@@ -161,7 +161,7 @@ test("atlassian: a ticket's sub-tasks (an epic's child issues) come with it, by 
   assert.equal(found.calls[1]!.url, `https://${AUTH.site}/rest/api/3/search/jql?jql=${encodeURIComponent('parent = PROJ-805 ORDER BY key ASC')}&fields=summary,issuetype,status&maxResults=100`);
 
   const refused = scripted([{ status: 200, body: issue }, { status: 400, body: { errorMessages: ['no such field'] } }]);
-  const plain = await runIntake('PROJ-805', { kind: 'jira', key: 'PROJ-805' }, { atlassian: new AtlassianClient(AUTH, { fetch: refused.fetch, sleep }) });
+  const plain = await runIntake({ taskId: 'PROJ-805', source: { kind: 'jira', key: 'PROJ-805' }, opts: { atlassian: new AtlassianClient(AUTH, { fetch: refused.fetch, sleep }) } });
   assert.equal(plain.title, 'PROJ-805 RNG');
   assert.deepEqual(plain.children, [], 'the ticket reads; it just does not split');
 });

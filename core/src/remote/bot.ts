@@ -181,6 +181,58 @@ const realClock: BotClock = {
     }),
 };
 
+interface SendArgs {
+  chatId: number;
+  text: string;
+  rows?: readonly (readonly Button[])[] | undefined;
+}
+
+interface EditArgs {
+  chatId: number;
+  messageId: number;
+  text: string;
+  rows?: readonly (readonly Button[])[] | undefined;
+}
+
+interface ButtonsArgs {
+  chatId: number;
+  messageId: number;
+  rows: readonly (readonly Button[])[];
+}
+
+interface AckArgs {
+  callbackId: string;
+  text?: string | undefined;
+  alert?: boolean | undefined;
+}
+
+interface RetireArgs {
+  chat: number;
+  ws: string;
+  taskId: string;
+  answered?: string | undefined;
+}
+
+interface PressArgs {
+  chat: number;
+  callbackId: string;
+  messageId: number;
+  data: string;
+}
+
+interface TaskArgs {
+  chat: number;
+  taskId: string;
+  ws?: string | undefined;
+}
+
+interface ScenariosArgs {
+  chat: number;
+  p: WorkspaceProvider;
+  text: string;
+  messageId?: number | undefined;
+}
+
 class TelegramBot {
   readonly #a: BotArgs;
   readonly #clock: BotClock;
@@ -345,21 +397,21 @@ class TelegramBot {
     return key;
   }
 
-  async #send(chatId: number, text: string, rows?: readonly (readonly Button[])[]): Promise<number> {
+  async #send({ chatId, text, rows }: SendArgs): Promise<number> {
     return parseSent(await this.#call('sendMessage', { chat_id: chatId, text: cut(text, MAX_TEXT), ...this.#markup(rows) }));
   }
 
   /** The message's text again, its buttons replaced (none: gone). */
-  async #edit(chatId: number, messageId: number, text: string, rows?: readonly (readonly Button[])[]): Promise<void> {
+  async #edit({ chatId, messageId, text, rows }: EditArgs): Promise<void> {
     await this.#call('editMessageText', { chat_id: chatId, message_id: messageId, text: cut(text, MAX_TEXT), ...this.#markup(rows) });
   }
 
-  async #buttons(chatId: number, messageId: number, rows: readonly (readonly Button[])[]): Promise<void> {
+  async #buttons({ chatId, messageId, rows }: ButtonsArgs): Promise<void> {
     await this.#call('editMessageReplyMarkup', { chat_id: chatId, message_id: messageId, reply_markup: this.#keyboard(rows) });
   }
 
   /** The spinner on a pressed button stops; `text` shows for a moment (an alert, for what went wrong). */
-  async #ack(callbackId: string, text?: string, alert = false): Promise<void> {
+  async #ack({ callbackId, text, alert = false }: AckArgs): Promise<void> {
     await this.#call('answerCallbackQuery', { callback_query_id: callbackId, ...(text && { text: cut(text, 200), show_alert: alert }) }).catch(() => undefined);
   }
 
@@ -375,7 +427,7 @@ class TelegramBot {
         const r = e.data;
         const what = describeInput(r.input);
         const text = `${this.#where(w)}🔐 ${r.taskId}: ${r.agent}${r.repo ? ` @ ${r.repo}` : ''} asks to use ${r.tool}${what ? `:\n${what}` : '.'}\nUnanswered, it is denied.`;
-        const id = await this.#send(chat, text, [[{ text: 'Allow', action: { ws, kind: 'permission', requestId: r.requestId, allow: true } }, { text: 'Deny', action: { ws, kind: 'permission', requestId: r.requestId, allow: false } }], this.#open(ws, r.taskId)]);
+        const id = await this.#send({ chatId: chat, text, rows: [[{ text: 'Allow', action: { ws, kind: 'permission', requestId: r.requestId, allow: true } }, { text: 'Deny', action: { ws, kind: 'permission', requestId: r.requestId, allow: false } }], this.#open(ws, r.taskId)] });
         this.#permissions.set(keyOf(ws, r.requestId), id);
         return;
       }
@@ -384,7 +436,7 @@ class TelegramBot {
         const id = this.#permissions.get(key);
         if (id === undefined) return;
         this.#permissions.delete(key);
-        await this.#edit(chat, id, `${this.#where(w)}🔐 Answered in Claudestrator.`);
+        await this.#edit({ chatId: chat, messageId: id, text: `${this.#where(w)}🔐 Answered in Claudestrator.` });
         return;
       }
       case 'checkpoint': {
@@ -394,9 +446,9 @@ class TelegramBot {
       }
       case 'finished': {
         const { taskId } = e.data;
-        await this.#retire(chat, ws, taskId);
+        await this.#retire({ chat, ws, taskId });
         const report = await this.#provider(ws).engine.ops.task(taskId).catch(() => null);
-        await this.#send(chat, `${this.#where(w)}${report ? this.#reportText(report) : `${taskId} ended.`}`, [[{ text: 'Details', action: { ws, kind: 'task', taskId } }, ...this.#open(ws, taskId)]]);
+        await this.#send({ chatId: chat, text: `${this.#where(w)}${report ? this.#reportText(report) : `${taskId} ended.`}`, rows: [[{ text: 'Details', action: { ws, kind: 'task', taskId } }, ...this.#open(ws, taskId)]] });
         return;
       }
       default:
@@ -406,8 +458,8 @@ class TelegramBot {
 
   /** Shows a task's question with its answers; the one shown before for the task loses its buttons. */
   async #showCheckpoint(chat: number, cp: Omit<ShownCheckpoint, 'messageId'>): Promise<void> {
-    await this.#retire(chat, cp.ws, cp.taskId);
-    const messageId = await this.#send(chat, cp.text, this.#answerRows(cp));
+    await this.#retire({ chat, ws: cp.ws, taskId: cp.taskId });
+    const messageId = await this.#send({ chatId: chat, text: cp.text, rows: this.#answerRows(cp) });
     this.#checkpoints.set(keyOf(cp.ws, cp.taskId), { ...cp, messageId });
   }
 
@@ -421,12 +473,12 @@ class TelegramBot {
   }
 
   /** The task's question shown before is no longer the one to answer: its buttons go. */
-  async #retire(chat: number, ws: string, taskId: string, answered?: string): Promise<void> {
+  async #retire({ chat, ws, taskId, answered }: RetireArgs): Promise<void> {
     const key = keyOf(ws, taskId);
     const shown = this.#checkpoints.get(key);
     if (!shown) return;
     this.#checkpoints.delete(key);
-    await this.#edit(chat, shown.messageId, answered ? `${shown.text}\n→ ${answered}` : shown.text).catch(() => undefined);
+    await this.#edit({ chatId: chat, messageId: shown.messageId, text: answered ? `${shown.text}\n→ ${answered}` : shown.text }).catch(() => undefined);
   }
 
   #reportText(r: TaskReport): string {
@@ -441,8 +493,8 @@ class TelegramBot {
     const state = await this.#a.pairing.read();
     const owner = pairedWith(state, this.#a.botId);
     if (u.kind === 'callback') {
-      if (!owner || u.userId !== owner.userId) return this.#ack(u.callbackId);
-      return this.#press(owner.chatId, u.callbackId, u.messageId, u.data);
+      if (!owner || u.userId !== owner.userId) return this.#ack({ callbackId: u.callbackId });
+      return this.#press({ chat: owner.chatId, callbackId: u.callbackId, messageId: u.messageId, data: u.data });
     }
     const cmd = parseCommand(u.text);
     if (!owner) {
@@ -461,15 +513,15 @@ class TelegramBot {
       case 'tasks':
         return this.#tasks(chat);
       case 'task':
-        if (!cmd.args) return void (await this.#send(chat, 'Which task? /task <id>, or pick one in /tasks.'));
-        return this.#task(chat, cmd.args);
+        if (!cmd.args) return void (await this.#send({ chatId: chat, text: 'Which task? /task <id>, or pick one in /tasks.' }));
+        return this.#task({ chat, taskId: cmd.args });
       case 'new':
         return this.#newTask(chat, cmd.args);
       case 'open':
-        await this.#send(chat, this.#app ? 'The dashboard, on your phone:' : 'The dashboard is not reachable from your phone now: its tunnel is not up on the computer (see Integrations → Telegram).', [this.#open()]);
+        await this.#send({ chatId: chat, text: this.#app ? 'The dashboard, on your phone:' : 'The dashboard is not reachable from your phone now: its tunnel is not up on the computer (see Integrations → Telegram).', rows: [this.#open()] });
         return;
       default:
-        await this.#send(chat, HELP);
+        await this.#send({ chatId: chat, text: HELP });
     }
   }
 
@@ -495,7 +547,7 @@ class TelegramBot {
       await this.#a.pairing.write(r.state);
       this.#tries = { code: null, byUser: new Map() };
       this.#a.log('info', `Telegram: the bot answers ${u.name} now`);
-      await this.#send(u.chatId, `Paired with Claudestrator.\n\n${HELP}`);
+      await this.#send({ chatId: u.chatId, text: `Paired with Claudestrator.\n\n${HELP}` });
       if (this.#app) await this.#menu(u.chatId);
       return;
     }
@@ -513,60 +565,60 @@ class TelegramBot {
         }
       }
     }
-    await this.#send(u.chatId, 'That code is wrong or expired. Make a new one in Claudestrator’s settings.');
+    await this.#send({ chatId: u.chatId, text: 'That code is wrong or expired. Make a new one in Claudestrator’s settings.' });
   }
 
-  async #press(chat: number, callbackId: string, messageId: number, data: string): Promise<void> {
+  async #press({ chat, callbackId, messageId, data }: PressArgs): Promise<void> {
     const action = this.#actions.get(data);
-    if (!action) return this.#ack(callbackId, 'This button is out of date: see /tasks', true);
+    if (!action) return this.#ack({ callbackId, text: 'This button is out of date: see /tasks', alert: true });
     try {
       switch (action.kind) {
         case 'permission': {
           // Said only once the engine has it: a window that cannot be reached leaves the buttons for another try.
           const ok = await this.#provider(action.ws).engine.permissionReply(action.requestId, action.allow);
           this.#permissions.delete(keyOf(action.ws, action.requestId));
-          await this.#edit(chat, messageId, ok ? `🔐 ${action.allow ? 'Allowed' : 'Denied'}.` : '🔐 It no longer waits for an answer.');
-          return this.#ack(callbackId);
+          await this.#edit({ chatId: chat, messageId, text: ok ? `🔐 ${action.allow ? 'Allowed' : 'Denied'}.` : '🔐 It no longer waits for an answer.' });
+          return this.#ack({ callbackId });
         }
         case 'answer': {
           const shown = this.#checkpoints.get(keyOf(action.ws, action.taskId));
-          if (!shown || shown.at !== action.at) return this.#ack(callbackId, 'This question is no longer open: see /task ' + action.taskId, true);
+          if (!shown || shown.at !== action.at) return this.#ack({ callbackId, text: 'This question is no longer open: see /task ' + action.taskId, alert: true });
           if ((FEEDBACK_REQUIRED[shown.id] ?? []).includes(action.option)) {
             const id = await this.#call('sendMessage', { chat_id: chat, text: `${label(action.option)}: what should change? Reply to this message.`, reply_markup: { force_reply: true, input_field_placeholder: 'What to change' } });
             this.#prompts.set(parseSent(id), { ws: action.ws, taskId: action.taskId, at: action.at, option: action.option });
-            return this.#ack(callbackId);
+            return this.#ack({ callbackId });
           }
           if (publishes(shown.id, action.option) && !action.confirmed) {
-            await this.#buttons(chat, messageId, [[{ text: `Yes: ${label(action.option)}`, action: { ...action, confirmed: true } }, { text: 'Back', action: { ws: action.ws, kind: 'cancel', taskId: action.taskId, at: action.at } }]]);
-            return this.#ack(callbackId, `${label(action.option)} sends it out. Sure?`);
+            await this.#buttons({ chatId: chat, messageId, rows: [[{ text: `Yes: ${label(action.option)}`, action: { ...action, confirmed: true } }, { text: 'Back', action: { ws: action.ws, kind: 'cancel', taskId: action.taskId, at: action.at } }]] });
+            return this.#ack({ callbackId, text: `${label(action.option)} sends it out. Sure?` });
           }
-          await this.#ack(callbackId);
+          await this.#ack({ callbackId });
           return this.#answer(chat, action);
         }
         case 'cancel': {
           const shown = this.#checkpoints.get(keyOf(action.ws, action.taskId));
-          if (shown && shown.at === action.at) await this.#buttons(chat, messageId, this.#answerRows(shown));
-          return this.#ack(callbackId);
+          if (shown && shown.at === action.at) await this.#buttons({ chatId: chat, messageId, rows: this.#answerRows(shown) });
+          return this.#ack({ callbackId });
         }
         case 'task':
-          await this.#ack(callbackId);
-          return this.#task(chat, action.taskId, action.ws);
+          await this.#ack({ callbackId });
+          return this.#task({ chat, taskId: action.taskId, ws: action.ws });
         case 'stop':
           await this.#provider(action.ws).engine.ops.stop(action.taskId);
-          await this.#buttons(chat, messageId, []);
-          return this.#ack(callbackId, 'Stopped');
+          await this.#buttons({ chatId: chat, messageId, rows: [] });
+          return this.#ack({ callbackId, text: 'Stopped' });
         case 'resume':
           await this.#provider(action.ws).engine.ops.resume(action.taskId);
-          await this.#buttons(chat, messageId, []);
-          return this.#ack(callbackId, 'Resumed');
+          await this.#buttons({ chatId: chat, messageId, rows: [] });
+          return this.#ack({ callbackId, text: 'Resumed' });
         case 'new-in':
-          await this.#ack(callbackId);
-          return this.#scenarios(chat, this.#provider(action.ws), action.text, messageId);
+          await this.#ack({ callbackId });
+          return this.#scenarios({ chat, p: this.#provider(action.ws), text: action.text, messageId });
         case 'new': {
           const p = this.#provider(action.ws);
           const r = await p.engine.ops.start({ text: action.text, scenario: action.scenario });
-          await this.#edit(chat, messageId, `${this.#where(p.workspace)}▶️ ${r.created ? 'Started' : 'Already there'}: ${r.taskId}\n${cut(action.text, 300)}`, [[{ text: 'Details', action: { ws: action.ws, kind: 'task', taskId: r.taskId } }, ...this.#open(action.ws, r.taskId)]]);
-          return this.#ack(callbackId);
+          await this.#edit({ chatId: chat, messageId, text: `${this.#where(p.workspace)}▶️ ${r.created ? 'Started' : 'Already there'}: ${r.taskId}\n${cut(action.text, 300)}`, rows: [[{ text: 'Details', action: { ws: action.ws, kind: 'task', taskId: r.taskId } }, ...this.#open(action.ws, r.taskId)]] });
+          return this.#ack({ callbackId });
         }
         default: {
           const unknown: never = action;
@@ -574,7 +626,7 @@ class TelegramBot {
         }
       }
     } catch (e) {
-      return this.#ack(callbackId, (e as Error).message, true);
+      return this.#ack({ callbackId, text: (e as Error).message, alert: true });
     }
   }
 
@@ -583,17 +635,17 @@ class TelegramBot {
     try {
       await this.#provider(a.ws).engine.ops.answer({ taskId: a.taskId, option: a.option, at: a.at, ...(a.feedback && { feedback: a.feedback }), ...(a.confirmed && { confirmed: true }) });
     } catch (e) {
-      await this.#retire(chat, a.ws, a.taskId);
-      await this.#send(chat, `Not answered: ${(e as Error).message}`);
+      await this.#retire({ chat, ws: a.ws, taskId: a.taskId });
+      await this.#send({ chatId: chat, text: `Not answered: ${(e as Error).message}` });
       return;
     }
-    await this.#retire(chat, a.ws, a.taskId, label(a.option));
+    await this.#retire({ chat, ws: a.ws, taskId: a.taskId, answered: label(a.option) });
   }
 
   /** The latest tasks of every folder open, a folder's under its name when there is more than one. */
   async #tasks(chat: number): Promise<void> {
     const providers = this.#a.workspaces();
-    if (!providers.length) return void (await this.#send(chat, 'No folder is open in Claudestrator.'));
+    if (!providers.length) return void (await this.#send({ chatId: chat, text: 'No folder is open in Claudestrator.' }));
     const lists = await Promise.all(providers.map(async (p) => ({ p, tasks: (await p.engine.ops.tasks().catch(() => [])).slice(0, LIST_TASKS) })));
     const many = providers.length > 1;
     const lines: string[] = [];
@@ -605,12 +657,12 @@ class TelegramBot {
         rows.push([{ text: `${icon(t.state)} ${many ? `${cut(p.workspace.name, 14)} · ` : ''}${cut(t.title, 40)}`, action: { ws: p.workspace.id, kind: 'task', taskId: t.taskId } }]);
       }
     }
-    if (!rows.length) return void (await this.#send(chat, 'No tasks yet. /new <what to do> starts one.'));
-    await this.#send(chat, lines.join('\n'), rows);
+    if (!rows.length) return void (await this.#send({ chatId: chat, text: 'No tasks yet. /new <what to do> starts one.' }));
+    await this.#send({ chatId: chat, text: lines.join('\n'), rows });
   }
 
   /** A task, of the folder given or of the first open folder that has it. */
-  async #task(chat: number, taskId: string, ws?: string): Promise<void> {
+  async #task({ chat, taskId, ws }: TaskArgs): Promise<void> {
     const providers = ws ? [this.#provider(ws)] : this.#a.workspaces();
     let found: { r: TaskReport; p: WorkspaceProvider } | null = null;
     let error = `No folder open in Claudestrator has a task ${taskId}`;
@@ -622,7 +674,7 @@ class TelegramBot {
         if (ws) error = (e as Error).message;
       }
     }
-    if (!found) return void (await this.#send(chat, error));
+    if (!found) return void (await this.#send({ chatId: chat, text: error }));
     const { r, p } = found;
     const id = p.workspace.id;
     const text = `${this.#where(p.workspace)}${this.#reportText(r)}`;
@@ -631,26 +683,26 @@ class TelegramBot {
     if (RUNNING.has(r.state)) rows.push([{ text: 'Stop', action: { ws: id, kind: 'stop', taskId } }]);
     else if (RESUMABLE.has(r.state)) rows.push([{ text: 'Resume', action: { ws: id, kind: 'resume', taskId } }]);
     rows.push(this.#open(id, taskId));
-    await this.#send(chat, text, rows);
+    await this.#send({ chatId: chat, text, rows });
   }
 
   /** A new task: in which folder (with more than one open), then as which scenario. */
   async #newTask(chat: number, text: string): Promise<void> {
-    if (!text) return void (await this.#send(chat, 'What should the task do? /new <what to do>, e.g. /new Add a health endpoint to the API'));
+    if (!text) return void (await this.#send({ chatId: chat, text: 'What should the task do? /new <what to do>, e.g. /new Add a health endpoint to the API' }));
     const providers = this.#a.workspaces();
-    if (!providers.length) return void (await this.#send(chat, 'No folder is open in Claudestrator.'));
-    if (providers.length === 1) return this.#scenarios(chat, providers[0]!, text);
-    await this.#send(chat, `Start “${cut(text, 200)}” in:`, providers.map((p) => [{ text: `📁 ${p.workspace.name}`, action: { ws: p.workspace.id, kind: 'new-in', text } }]));
+    if (!providers.length) return void (await this.#send({ chatId: chat, text: 'No folder is open in Claudestrator.' }));
+    if (providers.length === 1) return this.#scenarios({ chat, p: providers[0]!, text });
+    await this.#send({ chatId: chat, text: `Start “${cut(text, 200)}” in:`, rows: providers.map((p) => [{ text: `📁 ${p.workspace.name}`, action: { ws: p.workspace.id, kind: 'new-in', text } }]) });
   }
 
   /** The scenarios of a folder to start a task as; in the message of the folder's choice, when there was one. */
-  async #scenarios(chat: number, p: WorkspaceProvider, text: string, messageId?: number): Promise<void> {
+  async #scenarios({ chat, p, text, messageId }: ScenariosArgs): Promise<void> {
     const scenarios = await p.engine.ops.scenarios();
     const ws = p.workspace.id;
     const say = scenarios.length ? `${this.#where(p.workspace)}Start “${cut(text, 200)}” as:` : `${p.workspace.name} has no scenarios.`;
     const rows = scenarios.map((s) => [{ text: s.label, action: { ws, kind: 'new', text, scenario: s.id } as const }]);
-    if (messageId === undefined) await this.#send(chat, say, rows);
-    else await this.#edit(chat, messageId, say, rows);
+    if (messageId === undefined) await this.#send({ chatId: chat, text: say, rows });
+    else await this.#edit({ chatId: chat, messageId, text: say, rows });
   }
 }
 

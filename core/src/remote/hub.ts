@@ -319,7 +319,7 @@ async function joinHub({ paths, provider, log }: PeerArgs): Promise<{ event(e: E
           return;
         case 'req': {
           try {
-            const value = await answer(provider, msg.method, msg.params);
+            const value = await answer({ provider, method: msg.method, params: msg.params });
             send(s, { t: 'res', id: msg.id, ok: true, value: value ?? null });
           } catch (e) {
             send(s, { t: 'res', id: msg.id, ok: false, error: (e as Error).message });
@@ -378,8 +378,14 @@ async function joinHub({ paths, provider, log }: PeerArgs): Promise<{ event(e: E
   });
 }
 
+interface AnswerArgs {
+  provider: WorkspaceProvider;
+  method: BotMethod | 'permissionReply';
+  params: unknown;
+}
+
 /** A request of the hub, done by this folder's engine. */
-async function answer(provider: WorkspaceProvider, method: BotMethod | 'permissionReply', params: unknown): Promise<unknown> {
+async function answer({ provider, method, params }: AnswerArgs): Promise<unknown> {
   const p = isRecord(params) ? params : {};
   const str = (k: string): string => {
     const v = p[k];

@@ -75,8 +75,16 @@ function publishRefusal(r: TaskReport, option: string): string {
   return [`${option} at ${r.checkpoint!.id} sends this out (a push and its PRs, a review on a PR, or a Jira comment).`, `Answer again with --yes once the person you work for asked for it:`, `  claudestrator answer ${r.taskId} ${option} --yes`, '', r.checkpoint!.text.trim()].join('\n');
 }
 
-async function waitFor(client: DaemonClient, taskId: string, until: WaitUntil[], timeoutS: number | null, json: boolean): Promise<number> {
-  const r = await client.call('wait', { taskId, until, timeoutMs: timeoutS === null ? null : timeoutS * 1000 }, { timeoutMs: null });
+interface WaitForArgs {
+  client: DaemonClient;
+  taskId: string;
+  until: WaitUntil[];
+  timeoutS: number | null;
+  json: boolean;
+}
+
+async function waitFor({ client, taskId, until, timeoutS, json }: WaitForArgs): Promise<number> {
+  const r = await client.call({ method: 'wait', params: { taskId, until, timeoutMs: timeoutS === null ? null : timeoutS * 1000 }, opts: { timeoutMs: null } });
   if (json) out(JSON.stringify(r));
   else out(formatReport(r.report));
   if (r.matched) return 0;
@@ -93,8 +101,15 @@ async function latestTranscript(taskDir: string): Promise<string | null> {
   return last ? path.join(dir, last) : null;
 }
 
-async function log(client: DaemonClient, taskId: string, follow: boolean, lines: number): Promise<number> {
-  const report = await client.call('task', { taskId });
+interface LogArgs {
+  client: DaemonClient;
+  taskId: string;
+  follow: boolean;
+  lines: number;
+}
+
+async function log({ client, taskId, follow, lines }: LogArgs): Promise<number> {
+  const report = await client.call({ method: 'task', params: { taskId } });
   let file = await latestTranscript(report.taskDir);
   if (!file && !follow) {
     out(`${taskId} has no agent output yet.`);
@@ -125,55 +140,62 @@ async function log(client: DaemonClient, taskId: string, follow: boolean, lines:
   }
 }
 
-async function run(command: Exclude<CliCommand, { cmd: 'help' | 'skill' }>, client: DaemonClient, ws: string, b: Awaited<ReturnType<typeof build>>): Promise<number> {
+interface RunArgs {
+  command: Exclude<CliCommand, { cmd: 'help' | 'skill' }>;
+  client: DaemonClient;
+  ws: string;
+  b: Awaited<ReturnType<typeof build>>;
+}
+
+async function run({ command, client, ws, b }: RunArgs): Promise<number> {
   const json = 'json' in command && command.json;
   const show = (value: unknown, human: () => string): number => (out(json ? JSON.stringify(value) : human()), 0);
   switch (command.cmd) {
     case 'tasks': {
-      const tasks = await client.call('tasks', {});
+      const tasks = await client.call({ method: 'tasks', params: {} });
       return show(tasks, () => formatTasks(tasks));
     }
     case 'scenarios': {
-      const list = await client.call('scenarios', {});
+      const list = await client.call({ method: 'scenarios', params: {} });
       return show(list, () => formatScenarios(list));
     }
     case 'start': {
       const text = command.repos.length ? `${command.text} --repos ${command.repos.join(',')}` : command.text;
-      const r = await client.call('start', { text, ...(command.scenario && { scenario: command.scenario }) });
+      const r = await client.call({ method: 'start', params: { text, ...(command.scenario && { scenario: command.scenario }) } });
       if (!command.wait) return show(r, () => `${r.taskId} ${r.created ? 'started' : 'is already there: it goes on'}`);
       if (!json) out(`${r.taskId} ${r.created ? 'started' : 'is already there: it goes on'}`);
-      return waitFor(client, r.taskId, command.until, command.timeoutS, json);
+      return waitFor({ client, taskId: r.taskId, until: command.until, timeoutS: command.timeoutS, json });
     }
     case 'status': {
-      const r = await client.call('task', { taskId: command.taskId });
+      const r = await client.call({ method: 'task', params: { taskId: command.taskId } });
       return show(r, () => formatReport(r));
     }
     case 'explain': {
-      const r = await client.call('task', { taskId: command.taskId });
+      const r = await client.call({ method: 'task', params: { taskId: command.taskId } });
       return show(r.why, () => (r.why.length ? r.why.join('\n') : `${r.taskId}: ${r.status}`));
     }
     case 'wait':
-      return waitFor(client, command.taskId, command.until, command.timeoutS, json);
+      return waitFor({ client, taskId: command.taskId, until: command.until, timeoutS: command.timeoutS, json });
     case 'answer': {
-      const r = await client.call('task', { taskId: command.taskId });
+      const r = await client.call({ method: 'task', params: { taskId: command.taskId } });
       if (!r.checkpoint) throw new CliError('no_question', `${command.taskId} waits for no answer now (${r.status})`);
       if (publishes(r.checkpoint.id, command.option) && !command.yes) throw new CliError('needs_yes', publishRefusal(r, command.option));
-      await client.call('answer', { taskId: command.taskId, option: command.option, ...(command.feedback && { feedback: command.feedback }) });
+      await client.call({ method: 'answer', params: { taskId: command.taskId, option: command.option, ...(command.feedback && { feedback: command.feedback }) } });
       return show({ taskId: command.taskId, answered: r.checkpoint.id, option: command.option }, () => `${command.taskId}: ${command.option} (${r.checkpoint!.id}); it goes on`);
     }
     case 'stop':
-      await client.call('stop', { taskId: command.taskId });
+      await client.call({ method: 'stop', params: { taskId: command.taskId } });
       return show({ taskId: command.taskId, stopped: true }, () => `${command.taskId} stopped; resume it to go on from the same step`);
     case 'resume':
-      await client.call('resume', { taskId: command.taskId });
+      await client.call({ method: 'resume', params: { taskId: command.taskId } });
       return show({ taskId: command.taskId, resumed: true }, () => `${command.taskId} goes on`);
     case 'log':
-      return log(client, command.taskId, command.follow, command.lines);
+      return log({ client, taskId: command.taskId, follow: command.follow, lines: command.lines });
     case 'daemon': {
       const paths = daemonPaths({ home: os.homedir(), workspace: ws, host: b.host, version: b.version });
       if (command.action === 'ensure') {
         // A call starts it if none runs.
-        const status = await client.call('status', {});
+        const status = await client.call({ method: 'status', params: {} });
         const info = await readInfo(paths);
         const token = await readToken(paths);
         if (!info || !token) throw new CliError('not_running', 'the background engine went away as it started');
@@ -184,11 +206,11 @@ async function run(command: Exclude<CliCommand, { cmd: 'help' | 'skill' }>, clie
       const info = await readInfo(paths);
       if (!info) return show({ running: false }, () => `No background engine runs for ${ws}.`);
       if (command.action === 'status') {
-        const status = await client.call('status', {});
+        const status = await client.call({ method: 'status', params: {} });
         return show(status, () => [`process ${status.pid}, build ${status.version}${status.draining ? ', draining' : ''}`, `windows and clients: ${status.clients}`, `running: ${status.running.join(', ') || 'none'}`, `log: ${paths.log}`].join('\n'));
       }
       if (command.whenIdle) {
-        await client.call('drain', {});
+        await client.call({ method: 'drain', params: {} });
         return show({ draining: true, pid: info.pid }, () => `The background engine (process ${info.pid}) takes no new task and exits once its own are through.`);
       }
       if (b.host === 'desktop') throw new CliError('desktop', `the engine is Claudestrator, the desktop app (process ${info.pid}): quit it there`);
@@ -241,7 +263,7 @@ async function main(argv: readonly string[]): Promise<number> {
       log: (level, message) => level !== 'info' && err(`claudestrator: ${message}`),
       fallback: () => undefined,
     });
-    return await run(p.command, client, ws, b);
+    return await run({ command: p.command, client, ws, b });
   } catch (e) {
     const x = e as Error & { code?: unknown };
     return fail(typeof x.code === 'string' ? x.code : 'failed', x.message || String(e));

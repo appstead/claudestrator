@@ -1,3 +1,15 @@
+interface BlockSideArgs {
+  d: DiagramDraft;
+  type: 'parallel' | 'branch' | 'loop';
+  i: number;
+}
+
+interface HeadArgs {
+  label: string;
+  ic: string;
+  text: string;
+}
+
 // The scenario diagram's right column: the scenario, the ticket, a step, a block, You approve or a new agent, whichever
 // is selected, and the route check under it.
 
@@ -122,13 +134,13 @@ const dgSide = (function () {
   }
 
   /** A Parallel, a Branch or a Loop: what it does, what it is set to, and how to undo it. */
-  function blockSide(d: DiagramDraft, type: 'parallel' | 'branch' | 'loop', i: number) {
+  function blockSide({ d, type, i }: BlockSideArgs) {
     const st = d.steps[i];
     if (!st) return '';
-    const head = (label: string, ic: string, text: string) => `<div class="dg-side-head"><span class="muted small">${label.toUpperCase()}</span><button class="icon-btn" data-action="dg-deselect" aria-label="Close">${icon('x')}</button></div><h3>${icon(ic)}${label}</h3><p class="muted small">${text}</p>`;
+    const head = ({ label, ic, text }: HeadArgs) => `<div class="dg-side-head"><span class="muted small">${label.toUpperCase()}</span><button class="icon-btn" data-action="dg-deselect" aria-label="Close">${icon('x')}</button></div><h3>${icon(ic)}${label}</h3><p class="muted small">${text}</p>`;
     const members = (pred: (x: ScenarioStep) => boolean) => d.steps.map((x, k) => [x, k] as const).filter(([x]) => pred(x)).map(([x, k]) => `<button class="btn ghost sm dg-member" data-action="dg-select" data-i="${k}"><span class="${agentColor(agentOf(x.name)?.color)}"><span class="adot"></span></span>${esc(x.name)}</button>`).join('');
     if (type === 'parallel') {
-      return `<section class="card dg-side-card">${head('Parallel', 'activity', 'Its agents start together, each in its own session, and the next step waits for all of them. Only agents that read run at once: reviewers, readiness and audit agents. One that fails is asked about after the others end.')}
+      return `<section class="card dg-side-card">${head({ label: 'Parallel', ic: 'activity', text: 'Its agents start together, each in its own session, and the next step waits for all of them. Only agents that read run at once: reviewers, readiness and audit agents. One that fails is asked about after the others end.' })}
         <h4>Agents</h4><div class="dg-members">${members((x) => x.parallel === st.parallel)}</div>
         <p class="muted small">+ under them adds another. Several at once cost as much as one after another, only sooner.</p>
         <div class="row dg-remove"><button class="btn ghost sm" data-action="dg-unblock" data-kind="parallel" data-i="${i}">${icon('x')}Run them one after another</button></div>
@@ -140,7 +152,7 @@ const dgSide = (function () {
       const sources = branchSources(d.steps, first);
       const out = agentOf(w.on)?.output ?? '';
       const choices = CONDITIONS[out] ?? [];
-      return `<section class="card dg-side-card">${head('Branch', 'branch', 'Its steps run only when a result of a step before it holds; the otherwise steps when it does not. The task decides from what the step reported, so a task shows which way it went.')}
+      return `<section class="card dg-side-card">${head({ label: 'Branch', ic: 'branch', text: 'Its steps run only when a result of a step before it holds; the otherwise steps when it does not. The task decides from what the step reported, so a task shows which way it went.' })}
         ${simpleCondition(w.if) ? `<div class="field-row two">
           <label class="field"><span>On</span><select class="input" data-change="dg-branch-on" data-i="${i}">${sources.map((x) => `<option value="${esc(x.name)}" ${x.name === w.on ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}${sources.some((x) => x.name === w.on) ? '' : `<option selected>${esc(w.on)}</option>`}</select></label>
           <label class="field"><span>When it</span><select class="input" data-change="dg-branch-if" data-i="${i}">${choices.map(([val, label]) => `<option value="${val}" ${val === conditionValue(w.if) ? 'selected' : ''}>${esc(label)}</option>`).join('')}</select></label>
@@ -153,7 +165,7 @@ const dgSide = (function () {
     }
     const limit = v().c!.config.limits.reviewRounds;
     const rounds = st.loop!.rounds;
-    return `<section class="card dg-side-card">${head('Loop', 'refresh', 'Its steps run again while the reviewers at its end request changes, each round with their findings, up to its rounds; then you decide. In place of the review loop the outputs make.')}
+    return `<section class="card dg-side-card">${head({ label: 'Loop', ic: 'refresh', text: 'Its steps run again while the reviewers at its end request changes, each round with their findings, up to its rounds; then you decide. In place of the review loop the outputs make.' })}
       <label class="field"><span>Rounds</span><select class="input" data-change="dg-loop-rounds" data-i="${i}"><option value="">limits.reviewRounds (${limit})</option>${[1, 2, 3, 4, 5, 6, 8, 10].map((n) => `<option value="${n}" ${n === rounds ? 'selected' : ''}>${plural(n, 'round')}</option>`).join('')}</select></label>
       <h4>Steps</h4><div class="dg-members">${members((x) => Boolean(x.loop))}</div>
       <p class="muted small">Drag a step onto an arrow in the frame to put it in the Loop; it must end with a reviewer.</p>
@@ -201,7 +213,7 @@ const dgSide = (function () {
   /** The right column for what is selected, with the route check under it. */
   function sideHtml(d: DiagramDraft): string {
     const sel = v().sel;
-    const main = sel.kind === 'start' ? startSide(d) : sel.kind === 'step' ? stepSide(d, sel.i) : sel.kind === 'block' ? blockSide(d, sel.type, sel.i) : sel.kind === 'approve' ? approveSide(d, sel.i) : sel.kind === 'create' ? createSide(d, sel.at) : scenarioSide(d);
+    const main = sel.kind === 'start' ? startSide(d) : sel.kind === 'step' ? stepSide(d, sel.i) : sel.kind === 'block' ? blockSide({ d, type: sel.type, i: sel.i }) : sel.kind === 'approve' ? approveSide(d, sel.i) : sel.kind === 'create' ? createSide(d, sel.at) : scenarioSide(d);
     return main + routeHtml(d);
   }
 

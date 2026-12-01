@@ -203,11 +203,17 @@ function redirectTargets(segment: string): string[] {
   return out;
 }
 
+interface ParseOptionsArgs {
+  args: string[];
+  short: string;
+  long: string[];
+}
+
 /**
  * Options parsed as a command does: `-o F`, `-oF`, `-sSLo F` (a cluster ends at its first option that takes a value),
  * `--output F`, `--output=F`. `short` holds the letters of the options that take a value, `long` the long ones.
  */
-function parseOptions(args: string[], short: string, long: string[]): { values: (...names: string[]) => string[]; flags: Set<string>; plain: string[] } {
+function parseOptions({ args, short, long }: ParseOptionsArgs): { values: (...names: string[]) => string[]; flags: Set<string>; plain: string[] } {
   const found: [string, string][] = [];
   const flags = new Set<string>();
   const plain: string[] = [];
@@ -542,8 +548,14 @@ function splitPrefixes(argv: string[]): { env: string[]; argv: string[]; fed: bo
   return { env, argv: fill(argv.slice(i)), fed, fromFile: fromFile || (fed && argv.slice(i).some((w) => /^::::\+?$/.test(w))) };
 }
 
+interface ResolveInArgs {
+  dir: string | null;
+  p: string;
+  ctx: { home?: string | undefined };
+}
+
 /** A path as the shell finds it from dir (`~` and `$HOME` are your home); null if it is relative to a folder not known. */
-function resolveIn(dir: string | null, p: string, ctx: { home?: string | undefined }): string | null {
+function resolveIn({ dir, p, ctx }: ResolveInArgs): string | null {
   const home = ctx.home ?? os.homedir();
   const expanded = p.replace(/^~(?=$|\/)/, home).replace(/^\$\{?HOME\}?(?=$|\/)/, home);
   if (path.isAbsolute(expanded)) return path.resolve(expanded);

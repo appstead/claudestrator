@@ -74,7 +74,7 @@ export class RepoChecks {
     for (const service of repo.services) {
       const inputs: Record<string, string | null> = {};
       for (const f of service.inputs) inputs[f] = await fs.promises.readFile(path.join(dir, f), 'utf8').catch(() => null);
-      const hash = approvalHash(repo.name, service, inputs);
+      const hash = approvalHash({ repo: repo.name, s: service, inputs });
       const changedInputs = service.inputs.filter((f) => changed.has(f.replace(/\\/g, '/').replace(/^(\.\/)+/, '')));
       const reason = approvalNeeded({ service, changedInputs, approved: await this.ctx.serviceApprovals.has(hash) });
       if (!reason) continue;

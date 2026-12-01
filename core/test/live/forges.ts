@@ -26,8 +26,14 @@ import type { Source } from '../../src/types';
 let failed = 0;
 const results: string[] = [];
 
+interface CheckArgs {
+  name: string;
+  needs: string[];
+  fn: () => Promise<string>;
+}
+
 /** Runs one check when `needs` are all set; a failure is counted, and the rest still run. */
-async function check(name: string, needs: string[], fn: () => Promise<string>): Promise<void> {
+async function check({ name, needs, fn }: CheckArgs): Promise<void> {
   const missing = needs.filter((v) => !process.env[v]);
   if (missing.length) {
     results.push(`- skip  ${name} (set ${missing.join(', ')})`);
@@ -66,91 +72,91 @@ function sourceOf(input: string): Source {
 }
 
 async function main(): Promise<void> {
-  await check('GitHub issue with gh', ['LIVE_GITHUB_ISSUE'], async () => {
-    const src = sourceOf(process.env.LIVE_GITHUB_ISSUE!);
-    expect(src.kind === 'github', `${process.env.LIVE_GITHUB_ISSUE} is not a GitHub issue`);
-    const issue = await readIssue(src, exec);
-    expect(issue.title, 'no title');
-    expect(/^https:\/\//.test(issue.url), `no link: ${issue.url}`);
-    return `"${issue.title}", ${issue.comments.length} comment(s), labels [${issue.labels.join(', ')}]`;
-  });
+  await check({ name: 'GitHub issue with gh', needs: ['LIVE_GITHUB_ISSUE'], fn: async () => {
+      const src = sourceOf(process.env.LIVE_GITHUB_ISSUE!);
+      expect(src.kind === 'github', `${process.env.LIVE_GITHUB_ISSUE} is not a GitHub issue`);
+      const issue = await readIssue(src, exec);
+      expect(issue.title, 'no title');
+      expect(/^https:\/\//.test(issue.url), `no link: ${issue.url}`);
+      return `"${issue.title}", ${issue.comments.length} comment(s), labels [${issue.labels.join(', ')}]`;
+    } });
 
-  await check('GitLab issue and merge requests with glab', ['LIVE_GITLAB_ISSUE'], async () => {
-    const src = sourceOf(process.env.LIVE_GITLAB_ISSUE!);
-    expect(src.kind === 'gitlab', `${process.env.LIVE_GITLAB_ISSUE} is not a GitLab issue link`);
-    const issue = await readIssue(src, exec);
-    expect(issue.title, 'no title');
-    const remote = parseRemote(`https://${src.host}/${src.project}.git`, 'gitlab');
-    const mrs = changeRequests({ remote, dir: os.tmpdir(), run: exec });
-    const found = await mrs.search(`#${src.number}`);
-    expect(found.ok, `searching MRs: ${found.ok ? '' : found.error}`);
-    expect((await mrs.findOpen(NO_BRANCH)) === null, 'an open MR from a branch that is not there');
-    const made = await mrs.create({ base: NO_BRANCH, head: NO_BRANCH, title: 'live check', bodyFile: bodyFile(), draft: true });
-    expect(!made.ok, `an MR was opened from ${NO_BRANCH}: close it by hand`);
-    expect(!/unknown (flag|shorthand)|accepts \d+ arg|usage:/i.test(made.error), `glab did not take the call: ${made.error}`);
-    expect(!/not signed in|401/.test(made.error), `no write access: ${made.error}`);
-    return `"${issue.title}"; ${found.value.length} MR(s) mention #${src.number}; opening one from a missing branch is refused: ${made.error.slice(0, 160)}`;
-  });
+  await check({ name: 'GitLab issue and merge requests with glab', needs: ['LIVE_GITLAB_ISSUE'], fn: async () => {
+      const src = sourceOf(process.env.LIVE_GITLAB_ISSUE!);
+      expect(src.kind === 'gitlab', `${process.env.LIVE_GITLAB_ISSUE} is not a GitLab issue link`);
+      const issue = await readIssue(src, exec);
+      expect(issue.title, 'no title');
+      const remote = parseRemote(`https://${src.host}/${src.project}.git`, 'gitlab');
+      const mrs = changeRequests({ remote, dir: os.tmpdir(), run: exec });
+      const found = await mrs.search(`#${src.number}`);
+      expect(found.ok, `searching MRs: ${found.ok ? '' : found.error}`);
+      expect((await mrs.findOpen(NO_BRANCH)) === null, 'an open MR from a branch that is not there');
+      const made = await mrs.create({ base: NO_BRANCH, head: NO_BRANCH, title: 'live check', bodyFile: bodyFile(), draft: true });
+      expect(!made.ok, `an MR was opened from ${NO_BRANCH}: close it by hand`);
+      expect(!/unknown (flag|shorthand)|accepts \d+ arg|usage:/i.test(made.error), `glab did not take the call: ${made.error}`);
+      expect(!/not signed in|401/.test(made.error), `no write access: ${made.error}`);
+      return `"${issue.title}"; ${found.value.length} MR(s) mention #${src.number}; opening one from a missing branch is refused: ${made.error.slice(0, 160)}`;
+    } });
 
-  await check('Bitbucket Cloud pull requests over the API', ['LIVE_BITBUCKET_REPO', 'BITBUCKET_EMAIL', 'BITBUCKET_API_TOKEN'], async () => {
-    const client = new BitbucketClient({ email: process.env.BITBUCKET_EMAIL!, token: process.env.BITBUCKET_API_TOKEN! });
-    const me = await client.myself();
-    const prs = changeRequests({ remote: parseRemote(`git@bitbucket.org:${process.env.LIVE_BITBUCKET_REPO}.git`), dir: os.tmpdir(), run: exec, bitbucket: client });
-    expect(prs.forge === 'bitbucket', `${process.env.LIVE_BITBUCKET_REPO} is not read as a Bitbucket repo`);
-    const found = await prs.search('claudestrator');
-    expect(found.ok, `searching PRs (repository and pull request read scopes): ${found.ok ? '' : found.error}`);
-    expect((await prs.findOpen(NO_BRANCH)) === null, 'an open PR from a branch that is not there');
-    const made = await prs.create({ base: NO_BRANCH, head: NO_BRANCH, title: 'live check', bodyFile: bodyFile(), draft: true });
-    expect(!made.ok, `a PR was opened from ${NO_BRANCH}: decline it by hand`);
-    expect(!/\b(401|403)\b/.test(made.error), `the token may not write pull requests: ${made.error}`);
-    return `signed in as ${me.name}; ${found.value.length} PR(s) mention claudestrator; opening one from a missing branch is refused: ${made.error.slice(0, 160)}`;
-  });
+  await check({ name: 'Bitbucket Cloud pull requests over the API', needs: ['LIVE_BITBUCKET_REPO', 'BITBUCKET_EMAIL', 'BITBUCKET_API_TOKEN'], fn: async () => {
+      const client = new BitbucketClient({ email: process.env.BITBUCKET_EMAIL!, token: process.env.BITBUCKET_API_TOKEN! });
+      const me = await client.myself();
+      const prs = changeRequests({ remote: parseRemote(`git@bitbucket.org:${process.env.LIVE_BITBUCKET_REPO}.git`), dir: os.tmpdir(), run: exec, bitbucket: client });
+      expect(prs.forge === 'bitbucket', `${process.env.LIVE_BITBUCKET_REPO} is not read as a Bitbucket repo`);
+      const found = await prs.search('claudestrator');
+      expect(found.ok, `searching PRs (repository and pull request read scopes): ${found.ok ? '' : found.error}`);
+      expect((await prs.findOpen(NO_BRANCH)) === null, 'an open PR from a branch that is not there');
+      const made = await prs.create({ base: NO_BRANCH, head: NO_BRANCH, title: 'live check', bodyFile: bodyFile(), draft: true });
+      expect(!made.ok, `a PR was opened from ${NO_BRANCH}: decline it by hand`);
+      expect(!/\b(401|403)\b/.test(made.error), `the token may not write pull requests: ${made.error}`);
+      return `signed in as ${me.name}; ${found.value.length} PR(s) mention claudestrator; opening one from a missing branch is refused: ${made.error.slice(0, 160)}`;
+    } });
 
-  await check('Linear issue through the Linear MCP server', ['LIVE_LINEAR_ISSUE'], async () => {
-    const src = sourceOf(process.env.LIVE_LINEAR_ISSUE!);
-    expect(src.kind === 'linear', `${process.env.LIVE_LINEAR_ISSUE} is not a Linear issue link`);
-    const claude = process.env.CLAUDE_PATH || 'claude';
-    const configDir = process.env.CLAUDE_CONFIG_DIR || null;
-    const ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-live-linear-')));
-    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: ws });
-    fs.mkdirSync(path.join(ws, '.claudestrator'));
-    fs.writeFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'repos:\n  app:\n    path: .\npipeline: [planner]\nintake: { model: haiku, effort: low }\nlimits: { budgetUsd: 1 }\n');
-    const server = (await mcp.configuredMcpServers(ws, configDir)).find((s) => /linear/i.test(`${s.name} ${s.target || ''}`) && !s.disabled);
-    expect(server, 'no Linear MCP server is configured for this account: claude mcp add --transport http linear https://mcp.linear.app/mcp');
-    const env: NodeJS.ProcessEnv = { ...process.env };
-    delete env.CLAUDECODE;
-    setChildEnv(env);
-    const hooks = new HookServer();
-    await hooks.listen();
-    const mcpFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-live-mcp-')), 'agent-mcp.json');
-    const runner = new ClaudeRunner({
-      command: () => claude,
-      version: () => execFileSync(claude, ['--version'], { encoding: 'utf8' }).trim(),
-      flags: () => parseFlags(execFileSync(claude, ['--help'], { encoding: 'utf8' })),
-      settingSources: () => ['project', 'local'],
-      mcpConfig: () => mcp.writeUserMcpConfig(mcpFile, configDir),
-      env: () => (configDir ? { CLAUDE_CONFIG_DIR: configDir } : {}),
-    });
-    const engine = new Engine({ workspace: ws, runner, hooks, mcpIntake: async (tracker) => (tracker === 'linear' ? { server: server.name, site: undefined } : null), secretFiles: () => [mcpFile] });
-    try {
-      const { taskId } = await engine.start({ text: process.env.LIVE_LINEAR_ISSUE! });
-      const spec = await engine.readTicket(await engine.svc.state(taskId));
-      expect(spec.title.startsWith(src.key), `the title does not start with ${src.key}: ${spec.title}`);
-      const blocked = (await engine.svc.readTranscript(taskId, '0000-intake')).filter((i) => i.type === 'blocked');
-      return `"${spec.title}", ${spec.acceptanceCriteria.length} criteria, read through "${server.name}"${blocked.length ? `; blocked: ${blocked.map((i) => String(i.tool)).join(', ')}` : ''}`;
-    } finally {
-      hooks.dispose();
-    }
-  });
+  await check({ name: 'Linear issue through the Linear MCP server', needs: ['LIVE_LINEAR_ISSUE'], fn: async () => {
+      const src = sourceOf(process.env.LIVE_LINEAR_ISSUE!);
+      expect(src.kind === 'linear', `${process.env.LIVE_LINEAR_ISSUE} is not a Linear issue link`);
+      const claude = process.env.CLAUDE_PATH || 'claude';
+      const configDir = process.env.CLAUDE_CONFIG_DIR || null;
+      const ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-live-linear-')));
+      execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: ws });
+      fs.mkdirSync(path.join(ws, '.claudestrator'));
+      fs.writeFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'repos:\n  app:\n    path: .\npipeline: [planner]\nintake: { model: haiku, effort: low }\nlimits: { budgetUsd: 1 }\n');
+      const server = (await mcp.configuredMcpServers(ws, configDir)).find((s) => /linear/i.test(`${s.name} ${s.target || ''}`) && !s.disabled);
+      expect(server, 'no Linear MCP server is configured for this account: claude mcp add --transport http linear https://mcp.linear.app/mcp');
+      const env: NodeJS.ProcessEnv = { ...process.env };
+      delete env.CLAUDECODE;
+      setChildEnv(env);
+      const hooks = new HookServer();
+      await hooks.listen();
+      const mcpFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-live-mcp-')), 'agent-mcp.json');
+      const runner = new ClaudeRunner({
+        command: () => claude,
+        version: () => execFileSync(claude, ['--version'], { encoding: 'utf8' }).trim(),
+        flags: () => parseFlags(execFileSync(claude, ['--help'], { encoding: 'utf8' })),
+        settingSources: () => ['project', 'local'],
+        mcpConfig: () => mcp.writeUserMcpConfig(mcpFile, configDir),
+        env: () => (configDir ? { CLAUDE_CONFIG_DIR: configDir } : {}),
+      });
+      const engine = new Engine({ workspace: ws, runner, hooks, mcpIntake: async (tracker) => (tracker === 'linear' ? { server: server.name, site: undefined } : null), secretFiles: () => [mcpFile] });
+      try {
+        const { taskId } = await engine.start({ text: process.env.LIVE_LINEAR_ISSUE! });
+        const spec = await engine.readTicket(await engine.svc.state(taskId));
+        expect(spec.title.startsWith(src.key), `the title does not start with ${src.key}: ${spec.title}`);
+        const blocked = (await engine.svc.readTranscript({ taskId, key: '0000-intake' })).filter((i) => i.type === 'blocked');
+        return `"${spec.title}", ${spec.acceptanceCriteria.length} criteria, read through "${server.name}"${blocked.length ? `; blocked: ${blocked.map((i) => String(i.tool)).join(', ')}` : ''}`;
+      } finally {
+        hooks.dispose();
+      }
+    } });
 
-  await check('a pull request, as PR review reads it', ['LIVE_PR'], async () => {
-    const src = sourceOf(process.env.LIVE_PR!);
-    expect(src.kind === 'pr', `${process.env.LIVE_PR} is not a pull or merge request link`);
-    const bitbucket = process.env.BITBUCKET_EMAIL && process.env.BITBUCKET_API_TOKEN ? new BitbucketClient({ email: process.env.BITBUCKET_EMAIL, token: process.env.BITBUCKET_API_TOKEN }) : null;
-    const pr = await readPullRequest(src, exec, bitbucket);
-    expect(pr.title && pr.base && pr.head && /^[0-9a-f]{7,40}$/.test(pr.headSha), `incomplete: ${JSON.stringify({ ...pr, body: undefined, comments: pr.comments.length })}`);
-    return `"${pr.title}", ${pr.head} → ${pr.base} at ${pr.headSha.slice(0, 12)}, ${pr.comments.length} comment(s); its head is fetched as ${prFetchRef(src, pr)}`;
-  });
+  await check({ name: 'a pull request, as PR review reads it', needs: ['LIVE_PR'], fn: async () => {
+      const src = sourceOf(process.env.LIVE_PR!);
+      expect(src.kind === 'pr', `${process.env.LIVE_PR} is not a pull or merge request link`);
+      const bitbucket = process.env.BITBUCKET_EMAIL && process.env.BITBUCKET_API_TOKEN ? new BitbucketClient({ email: process.env.BITBUCKET_EMAIL, token: process.env.BITBUCKET_API_TOKEN }) : null;
+      const pr = await readPullRequest({ src, run: exec, bitbucket });
+      expect(pr.title && pr.base && pr.head && /^[0-9a-f]{7,40}$/.test(pr.headSha), `incomplete: ${JSON.stringify({ ...pr, body: undefined, comments: pr.comments.length })}`);
+      return `"${pr.title}", ${pr.head} → ${pr.base} at ${pr.headSha.slice(0, 12)}, ${pr.comments.length} comment(s); its head is fetched as ${prFetchRef(src, pr)}`;
+    } });
 
   console.log(results.join('\n'));
   if (failed) {

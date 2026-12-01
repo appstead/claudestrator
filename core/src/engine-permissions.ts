@@ -45,6 +45,18 @@ export interface PermissionsContext extends Logs, Emits {
   live(taskId: string): Live | null;
 }
 
+interface ReplyArgs {
+  requestId: string;
+  allow: boolean;
+  message?: string | undefined;
+}
+
+interface DenyArgs {
+  taskId: string;
+  message: string;
+  step?: StepRef | undefined;
+}
+
 export class Permissions {
   constructor(private readonly ctx: PermissionsContext) {}
 
@@ -82,11 +94,11 @@ export class Permissions {
     const member = ctx.tracker.hasMember(taskId, label);
     const prev = member ? ctx.tracker.member(taskId, label) : ctx.live(taskId);
     const asking: Live = { ...(prev || {}), phase: 'permission', step, text: `${label} asks to use ${tool}` };
-    if (member) ctx.tracker.setMember(taskId, label, asking);
+    if (member) ctx.tracker.setMember({ taskId, member: label, live: asking });
     else ctx.tracker.set(taskId, asking);
     ctx.emit('changed', taskId);
     const answer = await new Promise<PermissionAnswer>((resolve) => {
-      const timer = setTimeout(() => this.reply(requestId, false, `no answer in ${Math.round(PERMISSION_TIMEOUT_MS / 60000)} minutes`), PERMISSION_TIMEOUT_MS);
+      const timer = setTimeout(() => this.reply({ requestId, allow: false, message: `no answer in ${Math.round(PERMISSION_TIMEOUT_MS / 60000)} minutes` }), PERMISSION_TIMEOUT_MS);
       timer.unref();
       ctx.permissions.set(requestId, { request, resolve, timer });
       ctx.emit('permission', request);
@@ -94,7 +106,7 @@ export class Permissions {
     // Only the line this question set goes back: a step that moved on meanwhile keeps its own.
     const now = member ? ctx.tracker.member(taskId, label) : ctx.live(taskId);
     if (prev && now && now.phase === 'permission' && now.text === asking.text) {
-      if (member) ctx.tracker.setMember(taskId, label, prev);
+      if (member) ctx.tracker.setMember({ taskId, member: label, live: prev });
       else ctx.tracker.set(taskId, prev);
     }
     return answer;
@@ -104,7 +116,7 @@ export class Permissions {
     return [...this.ctx.permissions.values()].map((p) => p.request).filter((r) => !taskId || r.taskId === taskId);
   }
 
-  reply(requestId: string, allow: boolean, message?: string): boolean {
+  reply({ requestId, allow, message }: ReplyArgs): boolean {
     const p = this.ctx.permissions.get(requestId);
     if (!p) return false;
     this.ctx.permissions.delete(requestId);
@@ -115,7 +127,7 @@ export class Permissions {
   }
 
   /** Refuses the task's open questions about a tool: of one step (its session ended), or all of them. */
-  deny(taskId: string, message: string, step?: StepRef): void {
-    for (const [id, p] of this.ctx.permissions) if (p.request.taskId === taskId && (!step || sameStep(p.request, step))) this.reply(id, false, message);
+  deny({ taskId, message, step }: DenyArgs): void {
+    for (const [id, p] of this.ctx.permissions) if (p.request.taskId === taskId && (!step || sameStep(p.request, step))) this.reply({ requestId: id, allow: false, message });
   }
 }

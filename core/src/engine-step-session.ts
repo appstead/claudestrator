@@ -70,6 +70,12 @@ export interface StepSessionsContext extends Logs, Emits {
   workedOnRepos: Repos['workedOnRepos'];
 }
 
+interface StepAgentArgs {
+  s: TaskState;
+  step: Step;
+  config: Config;
+}
+
 export class StepSessions {
   constructor(private readonly ctx: StepSessionsContext) {}
 
@@ -93,14 +99,14 @@ export class StepSessions {
   }
 
   /** The step's agent as the task runs it: its scenario's or the composer's model, effort and instructions on top of the config's. */
-  stepAgent(s: TaskState, step: Step, config: Config): Config['agents'][string] | undefined {
+  stepAgent({ s, step, config }: StepAgentArgs): Config['agents'][string] | undefined {
     const configured = config.agents[step.agent];
     if (!configured) return undefined;
     const effort = s.effort && s.effort[step.agent];
     const model = s.model && s.model[step.agent];
     // What the scenario's step adds goes after the agent's own instructions, as the task started with it.
     const extra = s.stepInstructions && s.stepInstructions[step.agent];
-    return { ...configured, ...(effort && { effort }), ...(model && { model }), ...(extra && { instructions: withStepInstructions(configured.instructions, extra, s.scenarioLabel) }) };
+    return { ...configured, ...(effort && { effort }), ...(model && { model }), ...(extra && { instructions: withStepInstructions({ own: configured.instructions, step: extra, scenario: s.scenarioLabel }) }) };
   }
 
   /**
@@ -116,7 +122,7 @@ export class StepSessions {
       REPORT_OUTPUTS.has(stage.output) || stage.output === 'plan'
         ? Object.values(config.repos).map((r) => ({ name: r.name, dir: path.resolve(this.ctx.workspace, r.path), baseBranch: r.baseBranch, ...(r.role && { role: r.role }) }))
         : pr
-          ? [{ name: pr.repo, dir: worktreeDir(this.ctx.workspace, taskId, pr.repo), baseBranch: pr.base, ...(prRepo && prRepo.role && { role: prRepo.role }) }]
+          ? [{ name: pr.repo, dir: worktreeDir({ workspace: this.ctx.workspace, taskId, repo: pr.repo }), baseBranch: pr.base, ...(prRepo && prRepo.role && { role: prRepo.role }) }]
           : [];
     // A planner before the task works in its repos reads them as they are checked out, and the task branch starts from
     // origin's base later: it is told where that is and whether the checkout is it. After the work, the checkouts are
@@ -175,7 +181,7 @@ export class StepSessions {
       const id = `${repo.name}/${file}`;
       const was = proposals.get(id);
       const now = was ? was.content : await fs.promises.readFile(abs, 'utf8').catch(() => null);
-      const content = contentAfter(tool, input, now);
+      const content = contentAfter({ tool, input, now });
       if (content === null) return false;
       proposals.set(id, { repo: repo.name, dir: repo.dir, file, content });
       return true;
@@ -192,7 +198,7 @@ export class StepSessions {
     await this.ctx.guardListening();
     const hook = this.ctx.hooks.register((call) => {
       // A tool call is a sign of work, also one of a subagent the agent started.
-      this.ctx.tracker.touch(taskId, key);
+      this.ctx.tracker.touch({ taskId, key });
       return this.ctx.decide({ taskId, step, writeRoots: allowWrite, runsOutside, webHosts, config, call, emitItem: run.emitItem, propose });
     });
     let session: ClaudeSession;
@@ -219,7 +225,7 @@ export class StepSessions {
             if (item.type === 'tool_result' && item.isError) noteRefused(item.text);
           },
         }),
-        onActivity: () => this.ctx.tracker.touch(taskId, key),
+        onActivity: () => this.ctx.tracker.touch({ taskId, key }),
         onWarn: (message) => this.ctx.log('warn', `${label}: ${message}`, taskId),
         // The account the session started under: switching accounts meanwhile does not move its limits to the other.
         onLimits: ((account) => (limits: EngineLimits) => {

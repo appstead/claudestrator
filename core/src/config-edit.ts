@@ -65,7 +65,7 @@ async function readProjectLayer(workspace: string): Promise<ConfigLayer> {
 async function editProjectConfig(workspace: string, mutate: (doc: YAML.Document) => unknown, { home }: { home?: string | undefined } = {}): Promise<string> {
   const before = await looseningTokens({ workspace, home });
   const file = await editYamlFile(projectConfigFile(workspace), mutate, { validate: validateConfigLayer, what: `${CONFIG_DIR}/${CONFIG_FILE}`, snapshots: projectSnapshotsDir(workspace) });
-  await approveEdit(workspace, before, home);
+  await approveEdit({ workspace, before, home });
   return file;
 }
 
@@ -122,7 +122,7 @@ async function configSnapshots({ workspace, home }: Omit<SnapshotOf, 'scope'>): 
 /** What restoring a snapshot would change in the config as it is now: its lines out, the snapshot's in. */
 async function configSnapshotDiff({ name, ...of }: SnapshotOf & { name: string }): Promise<DiffLine[]> {
   const { file, dir } = snapshotPlace(of);
-  return lineDiff((await readIfThere(file)) ?? '', await readSnapshot(dir, name));
+  return lineDiff({ before: (await readIfThere(file)) ?? '', after: await readSnapshot(dir, name) });
 }
 
 /**
@@ -155,7 +155,7 @@ const YAML_OUT: YAML.ToStringOptions = { lineWidth: 0 };
  */
 function inOwnFormatting(original: string, doc: YAML.Document): string {
   const after = doc.toString(YAML_OUT);
-  const merged = keepUnchangedLines(original, YAML.parseDocument(original).toString(YAML_OUT), after);
+  const merged = keepUnchangedLines({ original, before: YAML.parseDocument(original).toString(YAML_OUT), after });
   if (merged === null) return after;
   const check = YAML.parseDocument(merged);
   return check.errors.length === 0 && isDeepStrictEqual(check.toJS(), YAML.parse(after)) ? merged : after;
@@ -167,13 +167,19 @@ const spacing = (line: string): string => {
   return line.slice(0, line.length - body.length) + body.trimEnd().replace(/\s+/g, ' ').replace(/([[{]) /g, '$1').replace(/ ([\]}])/g, '$1');
 };
 
+interface KeepUnchangedLinesArgs {
+  original: string;
+  before: string;
+  after: string;
+}
+
 /**
  * A three-way merge by lines. `before` is the library's text of `original`, `after` its text of the edited document.
  * The file's lines are paired with the library's lines that differ from them in spacing at most; a paired line, and the
  * lines between two pairs, are written as the file has them when the edit kept all their lines, else as `after` has
  * them. Null when the files are too long to compare line by line.
  */
-function keepUnchangedLines(original: string, before: string, after: string): string | null {
+function keepUnchangedLines({ original, before, after }: KeepUnchangedLinesArgs): string | null {
   const eol = original.includes('\r\n') ? '\r\n' : '\n';
   const o = original.split(eol);
   const a = before.split('\n');
@@ -232,6 +238,12 @@ function pruneEmpty(doc: YAML.Document, at: string[]): void {
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const keyOf = (pair: YAML.Pair): string => String(YAML.isScalar(pair.key) ? pair.key.value : pair.key);
 
+interface MergeNodeArgs {
+  doc: YAML.Document;
+  node: unknown;
+  value: unknown;
+}
+
 /**
  * `value` written into the node that holds the old one, changing only what differs, so the comments in it and its
  * layout stay. A map keeps its keys' order and its flow or block style, and loses only the keys `value` lacks (or has
@@ -239,13 +251,13 @@ const keyOf = (pair: YAML.Pair): string => String(YAML.isScalar(pair.key) ? pair
  * edited in place, and a new map in it is written like most maps in it (`{ name: lint, cmd: … }`). A scalar keeps
  * its quotes and comment. A node of another kind is replaced, keeping the comments on it. Returns the node to use.
  */
-function mergeNode(doc: YAML.Document, node: unknown, value: unknown): unknown {
+function mergeNode({ doc, node, value }: MergeNodeArgs): unknown {
   if (YAML.isMap(node) && isRecord(value)) {
     const want = new Map(Object.entries(value).filter(([, v]) => v !== undefined));
     node.items = node.items.filter((pair) => want.has(keyOf(pair)));
     for (const [key, v] of want) {
       const pair = node.items.find((p) => keyOf(p) === key);
-      if (pair) pair.value = mergeNode(doc, pair.value, v);
+      if (pair) pair.value = mergeNode({ doc, node: pair.value, value: v });
       else node.set(key, doc.createNode(v));
     }
     return node;
@@ -267,7 +279,7 @@ function mergeNode(doc: YAML.Document, node: unknown, value: unknown): unknown {
       if (i !== -1) return items[i];
       const here = n < items.length && !taken.has(n) ? items[n] : undefined;
       taken.add(n);
-      const item = mergeNode(doc, here, v);
+      const item = mergeNode({ doc, node: here, value: v });
       if (YAML.isMap(item) && !items.includes(item)) item.flow = flow;
       return item;
     });
@@ -285,30 +297,49 @@ function mergeNode(doc: YAML.Document, node: unknown, value: unknown): unknown {
   return fresh;
 }
 
+interface WriteInArgs {
+  doc: YAML.Document;
+  at: readonly string[];
+  value: unknown;
+}
+
 /** Writes `value` at `at` into what the file has there (`mergeNode`); `undefined` removes it. */
-function writeIn(doc: YAML.Document, at: readonly string[], value: unknown): void {
+function writeIn({ doc, at, value }: WriteInArgs): void {
   if (value === undefined) {
     if (doc.hasIn(at)) doc.deleteIn(at);
     return;
   }
   const node = doc.getIn(at, true);
-  const next = node === undefined ? doc.createNode(value) : mergeNode(doc, node, value);
+  const next = node === undefined ? doc.createNode(value) : mergeNode({ doc, node, value });
   if (next !== node) doc.setIn(at, next);
 }
 
+interface WriteNamesArgs {
+  doc: YAML.Document;
+  at: readonly string[];
+  names: string[];
+}
+
 /** Writes a list of names at `at`: into the list there, or as a new one on one line (`[planner, developer]`). */
-function writeNames(doc: YAML.Document, at: readonly string[], names: string[]): void {
-  if (YAML.isSeq(doc.getIn(at, true))) return writeIn(doc, at, names);
+function writeNames({ doc, at, names }: WriteNamesArgs): void {
+  if (YAML.isSeq(doc.getIn(at, true))) return writeIn({ doc, at, value: names });
   const node = doc.createNode(names);
   node.flow = true;
   doc.setIn(at, node);
+}
+
+interface RenameInArgs {
+  doc: YAML.Document;
+  at: readonly string[];
+  from: string;
+  to: string;
 }
 
 /**
  * Renames the entry `from` of the map at `at` to `to` where it stands, with the comments on it. When `to` is taken,
  * `from` goes and what is written next goes into `to`.
  */
-function renameIn(doc: YAML.Document, at: readonly string[], from: string, to: string): void {
+function renameIn({ doc, at, from, to }: RenameInArgs): void {
   const map = doc.getIn(at, true);
   if (!YAML.isMap(map)) return;
   const pair = map.items.find((p) => keyOf(p) === from);
@@ -318,8 +349,14 @@ function renameIn(doc: YAML.Document, at: readonly string[], from: string, to: s
   else pair.key = doc.createNode(to);
 }
 
+interface UpdateAgentConfigArgs {
+  workspace: string;
+  agent: string;
+  patch: Record<string, unknown>;
+}
+
 /** Sets (or, with `undefined`/null, removes) fields of one agent in the project config. */
-async function updateAgentConfig(workspace: string, agent: string, patch: Record<string, unknown>): Promise<string> {
+async function updateAgentConfig({ workspace, agent, patch }: UpdateAgentConfigArgs): Promise<string> {
   const set = Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined && v !== null));
   const issues = validateAgentPatch(set);
   if (issues.length) throw new Error(`invalid agent change: ${issues.join('; ')}`);
@@ -328,7 +365,7 @@ async function updateAgentConfig(workspace: string, agent: string, patch: Record
       // An agent the project's config does not change yet has nothing to remove.
       if (value === undefined || value === null) {
         if (doc.hasIn(['agents', agent, key])) doc.deleteIn(['agents', agent, key]);
-      } else writeIn(doc, ['agents', agent, key], value);
+      } else writeIn({ doc, at: ['agents', agent, key], value });
     }
     // Back to the definition below it: no `planner: {}` or `agents: {}` left behind.
     for (const at of [['agents', agent], ['agents']]) {
@@ -338,9 +375,15 @@ async function updateAgentConfig(workspace: string, agent: string, patch: Record
   });
 }
 
+interface SetAgentLayerArgs {
+  workspace: string;
+  agent: string;
+  layer: AgentLayer;
+}
+
 /** Replaces everything the project layer says about an agent with `layer` (a backup restores agents this way). */
-async function setAgentLayer(workspace: string, agent: string, layer: AgentLayer): Promise<string> {
-  return editProjectConfig(workspace, (doc) => writeIn(doc, ['agents', agent], defined(layer)));
+async function setAgentLayer({ workspace, agent, layer }: SetAgentLayerArgs): Promise<string> {
+  return editProjectConfig(workspace, (doc) => writeIn({ doc, at: ['agents', agent], value: defined(layer) }));
 }
 
 /** Removes everything the project layer says about an agent: back to the user/built-in definition. */
@@ -348,15 +391,28 @@ async function resetAgentConfig(workspace: string, agent: string): Promise<strin
   return editProjectConfig(workspace, (doc) => doc.deleteIn(['agents', agent]));
 }
 
-async function setScenario(workspace: string, scenario: string, agents: string[]): Promise<string> {
-  return editProjectConfig(workspace, (doc) => writeNames(doc, ['scenarios', scenario], agents));
+interface SetScenarioArgs {
+  workspace: string;
+  scenario: string;
+  agents: string[];
+}
+
+async function setScenario({ workspace, scenario, agents }: SetScenarioArgs): Promise<string> {
+  return editProjectConfig(workspace, (doc) => writeNames({ doc, at: ['scenarios', scenario], names: agents }));
+}
+
+interface SetCustomScenarioArgs {
+  workspace: string;
+  id: string;
+  def: { label: string; description?: string | undefined; agents: ScenarioStep[]; intake?: IntakeLayer | undefined };
+  oldId?: string | undefined;
 }
 
 /**
  * Writes a custom scenario: `{ label, description?, agents: [{ name, model?, effort?, instructions?, instructionsFile? }] }`.
  * A step without its own model, effort or instructions is written as the bare agent name. `oldId` renames it.
  */
-async function setCustomScenario(workspace: string, id: string, def: { label: string; description?: string | undefined; agents: ScenarioStep[]; intake?: IntakeLayer | undefined }, oldId?: string): Promise<string> {
+async function setCustomScenario({ workspace, id, def, oldId }: SetCustomScenarioArgs): Promise<string> {
   const agents = nestSteps(
     def.agents.map((st): FlatStep => {
       const instructions = stepInstructionsLayer(workspace, st);
@@ -365,9 +421,9 @@ async function setCustomScenario(workspace: string, id: string, def: { label: st
     })
   );
   return editProjectConfig(workspace, (doc) => {
-    if (oldId && oldId !== id) renameIn(doc, ['scenarios'], oldId, id);
+    if (oldId && oldId !== id) renameIn({ doc, at: ['scenarios'], from: oldId, to: id });
     const intake = def.intake && (def.intake.model || def.intake.effort) ? def.intake : undefined;
-    writeIn(doc, ['scenarios', id], { label: def.label, description: def.description || undefined, agents, intake });
+    writeIn({ doc, at: ['scenarios', id], value: { label: def.label, description: def.description || undefined, agents, intake } });
   });
 }
 
@@ -401,24 +457,30 @@ async function restoreScenario(workspace: string, id: string, { home }: { home?:
   const under = mergeLayers(layers.filter((l) => l.name !== 'project')).scenarios[id];
   const builtin = BUILTIN.scenarios[id];
   if (builtin && !Array.isArray(builtin)) {
-    if (!under || under.value === false) return editProjectConfig(workspace, (doc) => writeIn(doc, ['scenarios', id], clone(builtin)));
-  } else if (!under || !Array.isArray(under.value)) return setScenario(workspace, id, builtin || []);
+    if (!under || under.value === false) return editProjectConfig(workspace, (doc) => writeIn({ doc, at: ['scenarios', id], value: clone(builtin) }));
+  } else if (!under || !Array.isArray(under.value)) return setScenario({ workspace, scenario: id, agents: builtin || [] });
   return editProjectConfig(workspace, (doc) => {
-    writeIn(doc, ['scenarios', id], undefined);
+    writeIn({ doc, at: ['scenarios', id], value: undefined });
     const left = doc.getIn(['scenarios'], true);
     if (YAML.isMap(left) && left.items.length === 0) doc.deleteIn(['scenarios']);
   });
 }
 
 async function setPipeline(workspace: string, pipeline: string[]): Promise<string> {
-  return editProjectConfig(workspace, (doc) => writeNames(doc, ['pipeline'], pipeline));
+  return editProjectConfig(workspace, (doc) => writeNames({ doc, at: ['pipeline'], names: pipeline }));
+}
+
+interface SetProjectValueArgs {
+  workspace: string;
+  keyPath: string[];
+  value: unknown;
 }
 
 /** Sets any top-level path (e.g. ['limits', 'reviewRounds']); `undefined` removes it. */
-async function setProjectValue(workspace: string, keyPath: string[], value: unknown): Promise<string> {
+async function setProjectValue({ workspace, keyPath, value }: SetProjectValueArgs): Promise<string> {
   return editProjectConfig(workspace, (doc) => {
     if (value === undefined || value === null || (Array.isArray(value) && value.length === 0 && keyPath[0] !== 'pipeline')) doc.deleteIn(keyPath);
-    else writeIn(doc, keyPath, value);
+    else writeIn({ doc, at: keyPath, value });
     // Drop parents left empty, e.g. `limits: {}`.
     for (let i = keyPath.length - 1; i > 0; i--) {
       const parent = doc.getIn(keyPath.slice(0, i), true) as YamlCollection | undefined;
@@ -427,21 +489,34 @@ async function setProjectValue(workspace: string, keyPath: string[], value: unkn
   });
 }
 
+interface SetRepoArgs {
+  workspace: string;
+  name: string;
+  layer: RepoLayer | undefined;
+  oldName?: string | undefined;
+}
+
 /** Writes a repo's entry as the Repos page has it; `forge`, which the page does not edit, stays as written. */
-async function setRepo(workspace: string, name: string, layer: RepoLayer | undefined, oldName?: string): Promise<string> {
+async function setRepo({ workspace, name, layer, oldName }: SetRepoArgs): Promise<string> {
   return editProjectConfig(workspace, (doc) => {
     const forge = doc.getIn(['repos', oldName || name, 'forge']);
     // What the Repos page does not edit stays as the file has it: the forge, and the services.
     const servicesNode = doc.getIn(['repos', oldName || name, 'services'], true);
     const services = YAML.isNode(servicesNode) ? (servicesNode.toJSON() as RepoLayer['services']) : undefined;
-    if (oldName && oldName !== name) renameIn(doc, ['repos'], oldName, name);
+    if (oldName && oldName !== name) renameIn({ doc, at: ['repos'], from: oldName, to: name });
     const kept = layer && { ...layer, ...(!layer.forge && (forge === 'github' || forge === 'gitlab') && { forge }), ...(!layer.services && services && { services }) };
-    writeIn(doc, ['repos', name], kept);
+    writeIn({ doc, at: ['repos', name], value: kept });
   });
 }
 
+interface CreateProjectConfigArgs {
+  workspace: string;
+  layer: ConfigLayer;
+  header?: string | undefined;
+}
+
 /** Writes a fresh project config (setup wizard). Refuses to overwrite an existing one. */
-function createProjectConfig(workspace: string, layer: ConfigLayer, header?: string): Promise<string> {
+function createProjectConfig({ workspace, layer, header }: CreateProjectConfigArgs): Promise<string> {
   return serialized(async () => {
     const file = projectConfigFile(workspace);
     if ((await readIfThere(file)) !== null) throw new Error(`${CONFIG_DIR}/${CONFIG_FILE} already exists`);
@@ -451,16 +526,22 @@ function createProjectConfig(workspace: string, layer: ConfigLayer, header?: str
     if (header) doc.commentBefore = header;
     await writeMaking(file, doc.toString(YAML_OUT));
     // You made it: whatever it says is approved.
-    await approveEdit(workspace, new Map(), undefined);
+    await approveEdit({ workspace, before: new Map(), home: undefined });
     return file;
   });
+}
+
+interface EnsureInstructionsFileArgs {
+  workspace: string;
+  agentName: string;
+  resolved?: { instructions?: string } | null | undefined;
 }
 
 /**
  * Points an agent at its own instructions file (`.claudestrator/prompts/<name>.md`), seeding it with what
  * the agent resolves to today, so editing that file changes the agent. Returns the file.
  */
-function ensureInstructionsFile(workspace: string, agentName: string, resolved?: { instructions?: string } | null): Promise<string> {
+function ensureInstructionsFile({ workspace, agentName, resolved }: EnsureInstructionsFileArgs): Promise<string> {
   return serialized(async () => {
     const rel = `./${PROMPTS_DIR}/${agentName}.md`;
     const file = path.join(workspace, CONFIG_DIR, PROMPTS_DIR, `${agentName}.md`);
@@ -478,7 +559,7 @@ function ensureInstructionsFile(workspace: string, agentName: string, resolved?:
       return existing;
     }
     if ((await readIfThere(file)) === null) await writeMaking(file, seed);
-    await updateAgentConfig(workspace, agentName, { instructions: { mode: 'replace', file: rel } });
+    await updateAgentConfig({ workspace, agent: agentName, patch: { instructions: { mode: 'replace', file: rel } } });
     return file;
   });
 }
@@ -529,7 +610,7 @@ async function ensureStepInstructionsFile({ workspace, home, scenario, agent }: 
   await withConfigRollback({ workspace, home }, async (remember) => {
     await remember(file);
     if ((await readIfThere(file)) === null) await writeMaking(file, seed);
-    await setCustomScenario(workspace, scenario, { label: sc.label, description: sc.description, intake: sc.intake, agents: sc.agents.map((st) => (st.name === agent ? { ...st, instructionsFile: file } : st)) });
+    await setCustomScenario({ workspace, id: scenario, def: { label: sc.label, description: sc.description, intake: sc.intake, agents: sc.agents.map((st) => (st.name === agent ? { ...st, instructionsFile: file } : st)) } });
   });
   return file;
 }
@@ -583,8 +664,14 @@ function withConfigRollback<T>({ workspace, home, explain }: { workspace: string
   });
 }
 
+interface IdFromLabelArgs {
+  label: string;
+  taken: Set<string>;
+  fallback: string;
+}
+
 /** A new entry's id, made from its name: `Quick fix` → `quick-fix`, `-2` for a taken one, `fallback` for a name without Latin letters. */
-function idFromLabel(label: string, taken: Set<string>, fallback: string): string {
+function idFromLabel({ label, taken, fallback }: IdFromLabelArgs): string {
   const base = label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^[^a-z]+|-+$/g, '') || fallback;
   let id = base;
   for (let n = 2; taken.has(id); n++) id = `${base}-${n}`;
@@ -605,10 +692,10 @@ async function saveCustomScenario({ workspace, home, id, label, description, age
   if (!clean) throw new Error('Give the scenario a name');
   if (id && !custom[id]) throw new Error(`There is no scenario "${id}"`);
   if (Object.values(custom).some((sc) => sc.id !== id && sc.label.toLowerCase() === clean.toLowerCase())) throw new Error(`A scenario called "${clean}" already exists`);
-  const finalId = id || idFromLabel(clean, new Set([...RESERVED_SCENARIOS, ...Object.keys(custom)]), 'scenario');
+  const finalId = id || idFromLabel({ label: clean, taken: new Set([...RESERVED_SCENARIOS, ...Object.keys(custom)]), fallback: 'scenario' });
   // Some mistakes (an unknown agent, code and report agents mixed) only show once the agents resolve.
   await withConfigRollback({ workspace, home, explain: (errors) => errors.filter((e) => e.message.includes(`"${finalId}"`)) }, () =>
-    setCustomScenario(workspace, finalId, { label: clean, description: description && description.trim(), agents, intake })
+    setCustomScenario({ workspace, id: finalId, def: { label: clean, description: description && description.trim(), agents, intake } })
   );
   return finalId;
 }
@@ -616,17 +703,25 @@ async function saveCustomScenario({ workspace, home, id, label, description, age
 const ENTRY_NAMES = { groups: 'group', instructions: 'instruction' } as const;
 type EntrySection = keyof typeof ENTRY_NAMES;
 
+interface SaveEntryArgs {
+  workspace: string;
+  section: EntrySection;
+  existing: Record<string, { id: string; label: string }>;
+  id: string | undefined;
+  value: GroupLayer | InstructionLayer;
+}
+
 /**
  * Writes a group or an instruction to the project config. Without `id` a new one gets an id from its name; names are
  * unique within the section, ignoring case. Returns the id.
  */
-async function saveEntry(workspace: string, section: EntrySection, existing: Record<string, { id: string; label: string }>, id: string | undefined, value: GroupLayer | InstructionLayer): Promise<string> {
+async function saveEntry({ workspace, section, existing, id, value }: SaveEntryArgs): Promise<string> {
   const what = ENTRY_NAMES[section];
   if (!value.label) throw new Error(`Give the ${what} a name`);
   if (id && !existing[id]) throw new Error(`There is no ${what} "${id}"`);
   if (Object.values(existing).some((x) => x.id !== id && x.label.toLowerCase() === value.label.toLowerCase())) throw new Error(`A ${what} called "${value.label}" already exists`);
-  const finalId = id || idFromLabel(value.label, new Set(Object.keys(existing)), what);
-  await editProjectConfig(workspace, (doc) => writeIn(doc, [section, finalId], value));
+  const finalId = id || idFromLabel({ label: value.label, taken: new Set(Object.keys(existing)), fallback: what });
+  await editProjectConfig(workspace, (doc) => writeIn({ doc, at: [section, finalId], value }));
   return finalId;
 }
 
@@ -657,21 +752,27 @@ async function saveGroup({ workspace, home, id, type, label, jira, instructions,
   const base = (baseBranch || '').trim();
   if (base && !BRANCH_PATTERN.test(base)) throw new Error(`"${baseBranch}" is not a branch name (e.g. feat/checkout-revamp)`);
   const value: GroupLayer = { type, label: label.trim(), ...(key && { jira: key }), ...(text && { instructions: text }), ...(ticks.length && { defaultInstructions: ticks }), ...(base && { baseBranch: base }) };
-  return saveEntry(workspace, 'groups', r.ok ? r.config.groups : {}, id, value);
+  return saveEntry({ workspace, section: 'groups', existing: r.ok ? r.config.groups : {}, id, value });
 }
 
 /** Creates or changes an instruction tasks can pick. Returns its id. */
 async function saveInstruction({ workspace, home, id, label, text }: { workspace: string; home?: string | undefined; id?: string | undefined; label: string; text: string }): Promise<string> {
   const r = await loadConfig({ workspace, home });
   if (!text.trim()) throw new Error('Write the instruction');
-  return saveEntry(workspace, 'instructions', r.ok ? r.config.instructions : {}, id, { label: label.trim(), text: text.trim() });
+  return saveEntry({ workspace, section: 'instructions', existing: r.ok ? r.config.instructions : {}, id, value: { label: label.trim(), text: text.trim() } });
+}
+
+interface RemoveEntryArgs {
+  workspace: string;
+  section: EntrySection;
+  id: string;
 }
 
 /**
  * Deletes a group or an instruction from the project config; a deleted instruction is no longer ticked by the project's
  * groups. One only your user config has is not this project's to delete.
  */
-async function removeEntry(workspace: string, section: EntrySection, id: string): Promise<string> {
+async function removeEntry({ workspace, section, id }: RemoveEntryArgs): Promise<string> {
   const layer = await readProjectLayer(workspace);
   if (!(layer[section] || {})[id]) throw new Error(`The ${ENTRY_NAMES[section]} "${id}" is not in this project's config.yaml; it comes from ~/${CONFIG_DIR}/${CONFIG_FILE}`);
   return editProjectConfig(workspace, (doc) => {
@@ -680,7 +781,7 @@ async function removeEntry(workspace: string, section: EntrySection, id: string)
       for (const [gid, g] of Object.entries(layer.groups ?? {})) {
         const rest = (g.defaultInstructions ?? []).filter((x) => x !== id);
         if (rest.length === (g.defaultInstructions ?? []).length) continue;
-        writeIn(doc, ['groups', gid, 'defaultInstructions'], rest.length ? rest : undefined);
+        writeIn({ doc, at: ['groups', gid, 'defaultInstructions'], value: rest.length ? rest : undefined });
       }
     }
     const node = doc.getIn([section], true) as YamlCollection | undefined;
@@ -703,20 +804,20 @@ async function addAgent({ workspace, home, name, base, description, output, mode
     if ((await readIfThere(file)) === null) {
       await writeMaking(file, base ? `<!-- Added to the instructions of "${base}". Write what this agent should do differently or check in addition. -->\n\n` : `You are the ${name} stage.\n\nDescribe what this agent does, what it reads first and what its report must contain.\n`);
     }
-    await updateAgentConfig(workspace, name, {
-      ...(base && { extends: base }),
-      ...(description && { description }),
-      ...(!base && { output: output || 'verdict' }),
-      ...(model && { model }),
-      ...(effort && { effort }),
-      instructions: { mode: base ? 'append' : 'replace', file: `./${PROMPTS_DIR}/${name}.md` },
-    });
+    await updateAgentConfig({ workspace, agent: name, patch: {
+          ...(base && { extends: base }),
+          ...(description && { description }),
+          ...(!base && { output: output || 'verdict' }),
+          ...(model && { model }),
+          ...(effort && { effort }),
+          instructions: { mode: base ? 'append' : 'replace', file: `./${PROMPTS_DIR}/${name}.md` },
+        } });
     // A scenario's diagram places the agent itself; anywhere else it joins the pipeline or report scenario of its kind.
     if (standalone) return file;
     const now = await loadConfig({ workspace, home });
     if (!now.ok) return file; // the rollback reports it
     const scenario = base ? Object.keys(now.config.scenarios).find((sc) => now.config.scenarios[sc]!.includes(base)) : Object.keys(SCENARIO_OUTPUT).find((sc) => SCENARIO_OUTPUT[sc] === output);
-    if (scenario) await setScenario(workspace, scenario, [...now.config.scenarios[scenario]!, name]);
+    if (scenario) await setScenario({ workspace, scenario, agents: [...now.config.scenarios[scenario]!, name] });
     else {
       const pipeline = [...now.config.pipeline];
       const at = base ? pipeline.indexOf(base) : -1;

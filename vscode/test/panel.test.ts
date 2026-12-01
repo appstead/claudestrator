@@ -109,16 +109,22 @@ test('panel: a hidden panel gets no text pieces, and none of that message after 
   assert.deepEqual(posted.map((m) => (m.type === 'output' && 'text' in m.item ? [m.key, m.item.type, m.item.text] : null)), [['b', 'text_delta', 'Another step'], ['a', 'text', 'Half a sentence.'], ['a', 'text_delta', 'Next ']]);
 });
 
+interface OfArgs {
+  taskId: string;
+  key: string;
+  item: TranscriptItem;
+}
+
 test('panel: text missed while hidden holds back that step of that task only, until its message ends', async () => {
   const { p, posted, view } = panel();
-  const of = (taskId: string, key: string, item: TranscriptItem) => ({ type: 'output' as const, taskId, key, item });
+  const of = ({ taskId, key, item }: OfArgs) => ({ type: 'output' as const, taskId, key, item });
   view.visible = false;
-  p.queueOutput(of('A', 'k', { type: 'text_delta', text: 'Half ' }));
+  p.queueOutput(of({ taskId: 'A', key: 'k', item: { type: 'text_delta', text: 'Half ' } }));
   view.visible = true;
-  p.queueOutput(of('A', 'k', { type: 'text_delta', text: 'a sentence' }));
-  p.queueOutput(of('B', 'k', { type: 'text_delta', text: 'Another task, the same key' }));
-  p.queueOutput(of('A', 'k', { type: 'turn_end', ok: false, costUsd: 0, turns: 1 }));
-  p.queueOutput(of('A', 'k', { type: 'text_delta', text: 'Next turn' }));
+  p.queueOutput(of({ taskId: 'A', key: 'k', item: { type: 'text_delta', text: 'a sentence' } }));
+  p.queueOutput(of({ taskId: 'B', key: 'k', item: { type: 'text_delta', text: 'Another task, the same key' } }));
+  p.queueOutput(of({ taskId: 'A', key: 'k', item: { type: 'turn_end', ok: false, costUsd: 0, turns: 1 } }));
+  p.queueOutput(of({ taskId: 'A', key: 'k', item: { type: 'text_delta', text: 'Next turn' } }));
   await flushed();
   assert.deepEqual(posted.map((m) => (m.type === 'output' ? `${m.taskId}:${m.item.type}${'text' in m.item ? `:${m.item.text}` : ''}` : m.type)), ['B:text_delta:Another task, the same key', 'A:turn_end', 'A:text_delta:Next turn']);
 });
@@ -664,7 +670,7 @@ test('panel: Sync pulls the configured repos named, with the tasks still running
     return { repo, dir, base: 'main', pull: { kind: 'up-to-date', branch: 'main' }, merged: [branch('local', 'a'), branch('origin', 'a')], kept: [] };
   };
   const deleted: { dir: string; ids: string[] }[] = [];
-  sync.deleteMerged = async (dir: string, branches: { id: string }[]) => (deleted.push({ dir, ids: branches.map((b) => b.id) }), branches.map((b, i) => ({ id: b.id, ok: i === 0, ...(i > 0 && { note: 'refused' }) })));
+  sync.deleteMerged = async ({ dir, branches }: { dir: string; branches: { id: string }[] }) => (deleted.push({ dir, ids: branches.map((b) => b.id) }), branches.map((b, i) => ({ id: b.id, ok: i === 0, ...(i > 0 && { note: 'refused' }) })));
   const states: Record<string, string> = { 'T-run': 'active', 'T-stopped': 'stopped', 'T-done': 'done' };
   const engine = { svc: { state: async (id: string) => (states[id] ? { status: states[id] } : Promise.reject(new Error('no task'))) } };
   const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, {
@@ -738,12 +744,12 @@ test("panel: a task of another machine is answered there; an answer that sends s
 });
 
 test("panel: an answer from the page reaches the engine as the person's own, so a push is not refused there", async () => {
-  const calls: unknown[][] = [];
+  const calls: unknown[] = [];
   const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, {
-    orch: { ensureReady: async () => {}, engine: { answer: async (...args: unknown[]) => void calls.push(args) } },
+    orch: { ensureReady: async () => {}, engine: { answer: async (a: unknown) => void calls.push(a) } },
   });
   await p.$answer({ taskId: 'T-1', checkpointId: 'confirm-push', option: 'push', at: 'A' });
-  assert.deepEqual(calls, [['T-1', 'confirm-push', 'push', { feedback: undefined, at: 'A', omit: undefined, confirmed: true }]]);
+  assert.deepEqual(calls, [{ taskId: 'T-1', checkpointId: 'confirm-push', option: 'push', args: { feedback: undefined, at: 'A', omit: undefined, confirmed: true } }]);
 });
 
 /** A panel over a workspace folder, whose config names these repos' gates; `ask` answers the dialog, and what it was asked is returned. */

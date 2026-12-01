@@ -106,20 +106,20 @@ test('bridge: only a session with its token reaches it, over the loopback, and n
 });
 
 test('bridge: a session cannot answer what sends something out (a push, a review, a Jira comment): that is the user’s', async () => {
-  const answered: unknown[] = [];
+  const answered: { option: string; args?: { confirmed?: boolean } }[] = [];
   const at = (id: string, options: string[]) => ({ checkpoint: { id, options, at: 'A' } });
   let state = at('confirm-push', ['push', 'push-comment', 'local']);
-  const engine = { svc: { state: async () => state }, answer: async (...args: unknown[]) => void answered.push(args) };
+  const engine = { svc: { state: async () => state }, answer: async (a: { option: string; args?: { confirmed?: boolean } }) => void answered.push(a) };
   const ops = engineOps(() => engine as unknown as Engine);
   await assert.rejects(ops.answer({ taskId: 'T-1', option: 'push' }), /sends this out.*the user answers it themselves/);
   await assert.rejects(ops.answer({ taskId: 'T-1', option: 'push-comment', at: 'A' }), /sends this out/);
-  assert.deepEqual(answered, [], 'the engine was not asked');
+  assert.equal(answered.length, 0, 'the engine was not asked');
   await ops.answer({ taskId: 'T-1', option: 'local' });
   await ops.answer({ taskId: 'T-1', option: 'push', confirmed: true });
-  assert.deepEqual(answered.map((a) => (a as unknown[])[2]), ['local', 'push'], 'what keeps things here goes; a pushed one, with the person’s yes');
+  assert.deepEqual(answered.map((a) => a.option), ['local', 'push'], 'what keeps things here goes; a pushed one, with the person’s yes');
   // The engine refuses a publishing answer without `confirmed`, so the yes has to reach it, not stop at the bridge.
-  assert.equal(((answered[1]! as unknown[])[3] as { confirmed?: boolean }).confirmed, true, 'the yes goes on to the engine');
-  assert.equal(((answered[0]! as unknown[])[3] as { confirmed?: boolean }).confirmed, undefined, 'an answer that keeps things here carries none');
+  assert.equal(answered[1]!.args?.confirmed, true, 'the yes goes on to the engine');
+  assert.equal(answered[0]!.args?.confirmed, undefined, 'an answer that keeps things here carries none');
   state = at('post-review', ['post', 'close']);
   await assert.rejects(ops.answer({ taskId: 'T-1', option: 'post' }), /sends this out/);
   state = at('approve-plan', ['approve', 'approve-post', 'change']);

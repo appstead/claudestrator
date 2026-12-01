@@ -22,6 +22,12 @@ const readJson = async (file: string): Promise<ClaudeJson | null> => {
   return typeof value === 'object' && value !== null ? (value as ClaudeJson) : null;
 };
 
+interface AddArgs {
+  servers: ClaudeJson['mcpServers'];
+  scope: string;
+  isDisabled: (name: string) => boolean;
+}
+
 /**
  * Server names Claude Code would talk to, from its config files. Reads keys and transports only: configs carry secrets.
  * `configDir` is CLAUDE_CONFIG_DIR as the CLI gets it; without one Claude Code keeps its config in ~/.claude.json
@@ -35,16 +41,16 @@ async function configuredMcpServers(workspace: string, configDir?: string | null
   const local = (await readJson(path.join(workspace, '.claude', 'settings.local.json'))) || {};
   const disabledJson = new Set(Array.isArray(local.disabledMcpjsonServers) ? local.disabledMcpjsonServers : []);
   const out: McpServer[] = [];
-  const add = (servers: ClaudeJson['mcpServers'], scope: string, isDisabled: (name: string) => boolean): void => {
+  const add = ({ servers, scope, isDisabled }: AddArgs): void => {
     if (!servers || typeof servers !== 'object') return;
     for (const [name, cfg] of Object.entries(servers)) {
       const transport = (cfg && (cfg.type || (cfg.url ? 'http' : 'stdio'))) || 'stdio';
       out.push({ name, scope, state: 'installed', transport, ...(isDisabled(name) && { disabled: true }) });
     }
   };
-  add(global.mcpServers, 'user', (n) => disabled.has(n));
-  add(project.mcpServers, 'local', (n) => disabled.has(n));
-  add(((await readJson(path.join(workspace, '.mcp.json'))) || ({} as ClaudeJson)).mcpServers, 'project', (n) => disabledJson.has(n) || disabled.has(n));
+  add({ servers: global.mcpServers, scope: 'user', isDisabled: (n) => disabled.has(n) });
+  add({ servers: project.mcpServers, scope: 'local', isDisabled: (n) => disabled.has(n) });
+  add({ servers: ((await readJson(path.join(workspace, '.mcp.json'))) || ({} as ClaudeJson)).mcpServers, scope: 'project', isDisabled: (n) => disabledJson.has(n) || disabled.has(n) });
   return out;
 }
 
@@ -82,11 +88,17 @@ function parseMcpList(text: string): McpServer[] {
   return servers;
 }
 
+interface MergeMcpArgs {
+  configured: McpServer[];
+  checked: McpServer[];
+  checkOk?: boolean | undefined;
+}
+
 /**
  * What the health check reports, with the scope from the config files. After a successful check, a server that is
  * only in a file is one Claude Code does not load (another account, a stale file): it is marked `missing`.
  */
-function mergeMcp(configured: McpServer[], checked: McpServer[], checkOk = false): McpServer[] {
+function mergeMcp({ configured, checked, checkOk = false }: MergeMcpArgs): McpServer[] {
   const byName = new Map(configured.map((s) => [s.name, s] as const));
   const merged = checked.map((c) => {
     const conf = byName.get(c.name);
@@ -103,7 +115,7 @@ async function checkMcpServers({ command, workspace, configDir, env }: { command
   const r = await exec(command, ['mcp', 'list'], { cwd: workspace, timeoutMs: 90000, env });
   const checked = parseMcpList(r.stdout);
   return {
-    servers: mergeMcp(configured, checked, r.code === 0),
+    servers: mergeMcp({ configured, checked, checkOk: r.code === 0 }),
     checkedAt: new Date().toISOString(),
     ...(r.code !== 0 && !checked.length && { error: (r.stderr || r.stdout).trim().slice(0, 500) || `claude mcp list exited ${r.code}` }),
   };

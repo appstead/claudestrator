@@ -32,7 +32,7 @@ function resolveConfig(layers: Layer[], opts: { flags?: Flags | undefined; readF
   };
   const diags: Diagnostic[] = [];
   const merged = mergeLayers(layers);
-  applyFlags(merged, opts.flags ?? {}, diags);
+  applyFlags({ merged, flags: opts.flags ?? {}, diagnostics: diags });
 
   const inherited = resolveExtends(merged.agents, diags);
   const agents: Record<string, Agent> = {};
@@ -45,9 +45,8 @@ function resolveConfig(layers: Layer[], opts: { flags?: Flags | undefined; readF
     if (!base.description) diags.push({ level: 'error', code: 'missing_description', agent: name, message: `agent "${name}" needs a description (or extends an agent that has one)` });
     if (!base.output) diags.push({ level: 'error', code: 'missing_output', agent: name, message: `agent "${name}" needs an output: plan, code, tests or verdict (or extends an agent that has one)` });
 
-    const instructions = applyOps(base.ops, read, (op, err) =>
-      diags.push({ level, code: 'instructions_unreadable', agent: name, source: op.source, message: `cannot read instructions for "${name}": ${err}` })
-    );
+    const instructions = applyOps({ ops: base.ops, read, onError: (op, err) =>
+          diags.push({ level, code: 'instructions_unreadable', agent: name, source: op.source, message: `cannot read instructions for "${name}": ${err}` }) });
     if (enabled && instructions.trim() === '') diags.push({ level: 'warning', code: 'empty_instructions', agent: name, message: `agent "${name}" has no instructions` });
     if (!base.description || !base.output) continue;
     if (base.runs && base.output !== 'code' && base.output !== 'tests') diags.push({ level: 'warning', code: 'runs_ignored', agent: name, message: `"${name}" has runs: ${base.runs}, which only applies to code and tests agents` });
@@ -77,10 +76,10 @@ function resolveConfig(layers: Layer[], opts: { flags?: Flags | undefined; readF
     };
   }
 
-  const { scenarios, removed } = resolveScenarios(merged.scenarios, merged.agents, agents, diags);
-  const custom = resolveCustomScenarios(merged.scenarios, merged.agents, agents, diags, read);
+  const { scenarios, removed } = resolveScenarios({ merged: merged.scenarios, drafts: merged.agents, agents, diags });
+  const custom = resolveCustomScenarios({ merged: merged.scenarios, drafts: merged.agents, agents, diags, read });
   const inCustom = Object.values(custom).flatMap((s) => s.agents.map((st) => st.name));
-  const pipeline = resolvePipeline(merged.pipeline, merged.agents, diags, scenarios, inCustom);
+  const pipeline = resolvePipeline({ pipeline: merged.pipeline, drafts: merged.agents, diags, scenarios, elsewhere: inCustom });
   for (const name of pipeline) {
     const a = agents[name];
     if (a && Object.values(SCENARIO_OUTPUT).includes(a.output)) {
@@ -233,7 +232,13 @@ function resolveExtends(drafts: Map<string, Draft>, diags: Diagnostic[]): Map<st
   return out;
 }
 
-function applyOps(ops: InstructionOp[], read: ReadFile, onError: (op: InstructionOp, message: string) => void): string {
+interface ApplyOpsArgs {
+  ops: InstructionOp[];
+  read: ReadFile;
+  onError: (op: InstructionOp, message: string) => void;
+}
+
+function applyOps({ ops, read, onError }: ApplyOpsArgs): string {
   let text = '';
   for (const op of ops) {
     let fragment: string;
@@ -255,8 +260,15 @@ function applyOps(ops: InstructionOp[], read: ReadFile, onError: (op: Instructio
   return text;
 }
 
+interface ResolveScenariosArgs {
+  merged: Record<string, ScenarioEntry>;
+  drafts: Map<string, Draft>;
+  agents: Record<string, Agent>;
+  diags: Diagnostic[];
+}
+
 /** The agents of each built-in report scenario. They must exist and produce that scenario's report. A removed one has none. */
-function resolveScenarios(merged: Record<string, ScenarioEntry>, drafts: Map<string, Draft>, agents: Record<string, Agent>, diags: Diagnostic[]): { scenarios: Record<string, string[]>; removed: string[] } {
+function resolveScenarios({ merged, drafts, agents, diags }: ResolveScenariosArgs): { scenarios: Record<string, string[]>; removed: string[] } {
   const out: Record<string, string[]> = {};
   const removed: string[] = [];
   for (const [scenario, output] of Object.entries(SCENARIO_OUTPUT)) {
@@ -289,11 +301,19 @@ function stepFileOps(merged: Record<string, ScenarioEntry>): InstructionOp[] {
   );
 }
 
+interface ResolveCustomScenariosArgs {
+  merged: Record<string, ScenarioEntry>;
+  drafts: Map<string, Draft>;
+  agents: Record<string, Agent>;
+  diags: Diagnostic[];
+  read: ReadFile;
+}
+
 /**
  * Custom scenarios: `{ id: { id, label, description, kind, agents: [{ name, model?, effort?, instructions? }] } }`. Their kind is
  * `deliver` when the agents change code, else the report they all write; `null` while a scenario has no agents.
  */
-function resolveCustomScenarios(merged: Record<string, ScenarioEntry>, drafts: Map<string, Draft>, agents: Record<string, Agent>, diags: Diagnostic[], read: ReadFile): Record<string, CustomScenario> {
+function resolveCustomScenarios({ merged, drafts, agents, diags, read }: ResolveCustomScenariosArgs): Record<string, CustomScenario> {
   const out: Record<string, CustomScenario> = {};
   for (const [id, entry] of Object.entries(customEntries(merged))) {
     const def = entry.value;
@@ -320,7 +340,7 @@ function resolveCustomScenarios(merged: Record<string, ScenarioEntry>, drafts: M
       seen.add(name);
       if (agents[name]) kinds.add(Object.values(SCENARIO_OUTPUT).includes(agents[name]!.output) ? agents[name]!.output : 'deliver');
     }
-    blockProblems(id, steps, agents).forEach(([code, agent, message]) => diags.push({ level: 'error', code, ...(agent && { agent }), source: entry.source, message }));
+    blockProblems({ id, steps, agents }).forEach(([code, agent, message]) => diags.push({ level: 'error', code, ...(agent && { agent }), source: entry.source, message }));
     if (kinds.size > 1) {
       diags.push({ level: 'error', code: 'scenario_mixed', source: entry.source, message: `scenario "${id}" mixes agents that change code with report agents (${[...kinds].join(', ')}); keep one kind per scenario` });
     }
@@ -332,12 +352,18 @@ function resolveCustomScenarios(merged: Record<string, ScenarioEntry>, drafts: M
 /** Outputs that may run at once: they read, and write only their own report. */
 const PARALLEL_OUTPUTS: Output[] = ['verdict', 'readiness', 'audit'];
 
+interface BlockProblemsArgs {
+  id: string;
+  steps: readonly ScenarioStep[];
+  agents: Record<string, Agent>;
+}
+
 /**
  * What is wrong with the blocks of a scenario's steps, as `[code, agent, message]`: a Parallel of agents that write,
  * a Branch on a step that does not come before it or reports no such result, a Loop that is not one block or does not
  * end with a review.
  */
-function blockProblems(id: string, steps: readonly ScenarioStep[], agents: Record<string, Agent>): [string, string | undefined, string][] {
+function blockProblems({ id, steps, agents }: BlockProblemsArgs): [string, string | undefined, string][] {
   const out: [string, string | undefined, string][] = [];
   const output = (name: string): Output | undefined => agents[name]?.output;
   for (const st of steps) {
@@ -365,8 +391,16 @@ function blockProblems(id: string, steps: readonly ScenarioStep[], agents: Recor
   return out;
 }
 
+interface ResolvePipelineArgs {
+  pipeline: Merged['pipeline'];
+  drafts: Map<string, Draft>;
+  diags: Diagnostic[];
+  scenarios?: Record<string, string[]> | undefined;
+  elsewhere?: string[] | undefined;
+}
+
 /** `elsewhere`: agents a custom scenario runs, so they are not reported as never running. */
-function resolvePipeline(pipeline: Merged['pipeline'], drafts: Map<string, Draft>, diags: Diagnostic[], scenarios: Record<string, string[]> = {}, elsewhere: string[] = []): string[] {
+function resolvePipeline({ pipeline, drafts, diags, scenarios = {}, elsewhere = [] }: ResolvePipelineArgs): string[] {
   const inScenario = new Set(Object.values(scenarios).flat());
   const used = new Set([...inScenario, ...elsewhere]);
   // An agent only a library defines is there to be picked (for a scenario, or into the pipeline), not run by default.
@@ -446,12 +480,18 @@ function secretPath(abs: string, home: string): boolean {
   });
 }
 
+interface InstructionFileProblemArgs {
+  op: InstructionOp;
+  workspace: string;
+  home: string;
+}
+
 /**
  * Why an agent's instruction file may not be read, or null. Its text goes into the agent's system prompt, so a
  * project's config (a repo someone else wrote) names one inside the workspace, and a library one inside the library;
  * no config names a credential or a system file.
  */
-async function instructionFileProblem(op: InstructionOp, workspace: string, home: string): Promise<string | null> {
+async function instructionFileProblem({ op, workspace, home }: InstructionFileProblemArgs): Promise<string | null> {
   const file = op.file!;
   const real = await realOrSame(file);
   if (SYSTEM_DIRS.some((d) => within(real, d))) return `${file} is a system file, not instructions`;
@@ -468,7 +508,7 @@ async function instructionFileProblem(op: InstructionOp, workspace: string, home
  * them, for what copies their text elsewhere (a backup, a library), where no check would come after it.
  */
 async function projectInstructionsProblem(file: string, { workspace, home }: { workspace: string; home?: string | undefined }): Promise<string | null> {
-  return instructionFileProblem({ mode: 'replace', file, source: 'project', dir: path.join(workspace, CONFIG_DIR), layer: 'project' }, workspace, home ?? os.homedir());
+  return instructionFileProblem({ op: { mode: 'replace', file, source: 'project', dir: path.join(workspace, CONFIG_DIR), layer: 'project' }, workspace, home: home ?? os.homedir() });
 }
 
 /** `policy.writable` entries that open your home folder, one above it or the whole disk to sandboxed commands. */
@@ -520,7 +560,7 @@ async function readConfig({ workspace, home, flags }: { workspace: string; home?
   const refused = new Map<string, Error>();
   const ops = [...[...merged.agents.values()].flatMap((d) => d.ops), ...stepFileOps(merged.scenarios)];
   for (const op of ops) {
-    const problem = op.file !== undefined && !refused.has(op.file) ? await instructionFileProblem(op, workspace, homeDir) : null;
+    const problem = op.file !== undefined && !refused.has(op.file) ? await instructionFileProblem({ op, workspace, home: homeDir }) : null;
     if (problem) refused.set(op.file!, new Error(problem));
   }
   const named = [...new Set([...ops.flatMap((op) => (op.file !== undefined ? [op.file] : [])), ...(merged.context ?? [])])];

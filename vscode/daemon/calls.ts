@@ -55,7 +55,7 @@ export function engineCalls(a: CallsArgs): <M extends DaemonMethod>(method: M, p
         return a.started()?.pendingPermissions() ?? [];
       case 'permissionReply': {
         const { requestId, allow, message } = params as DaemonCalls['permissionReply']['params'];
-        return a.started()?.permissionReply(requestId, allow, message) ?? false;
+        return a.started()?.permissionReply({ requestId, allow, message }) ?? false;
       }
       case 'awake': {
         const { taskId, minutes } = params as DaemonCalls['awake']['params'];

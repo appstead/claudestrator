@@ -72,6 +72,56 @@ interface Views {
   setup: SetupView;
 }
 
+interface TreeSectionArgs {
+  s: TaskSection;
+  byId: Map<string, Card>;
+  filter: string;
+}
+
+interface ItemArgs {
+  minutes: number | null | 'off';
+  text: string;
+  hint?: string | undefined;
+}
+
+interface PipeSaveArgs {
+  id: string;
+  names: string[];
+  done: string | null;
+}
+
+interface ItemArgs2 {
+  ok: boolean | undefined;
+  label: string;
+  text: string | undefined;
+  action?: string | undefined;
+}
+
+interface MenuArgs {
+  name: string;
+  configured: string | null | undefined;
+  current: string | undefined;
+}
+
+interface ToolsArgs {
+  kind: string;
+  id: string;
+  label: string;
+}
+
+interface PartArgs {
+  scope: 'project' | 'user';
+  label: string;
+  list: Snapshot[];
+}
+
+interface ToolArgs {
+  ok: boolean | undefined;
+  name: string;
+  text: string | undefined;
+  fix?: string | undefined;
+}
+
 (function () {
   const vscode = acquireVsCodeApi();
   const esc = window.escapeHtml;
@@ -741,7 +791,7 @@ interface Views {
    * One section of the tree: open while it holds unfinished tasks (or the one on screen) unless folded by hand; its
    * finished tasks folded into one row beside the others. A filter opens every section that has a match.
    */
-  function treeSection(s: TaskSection, byId: Map<string, Card>, filter: string) {
+  function treeSection({ s, byId, filter }: TreeSectionArgs) {
     const all = s.taskIds.flatMap((id) => byId.get(id) ?? []);
     // A filter that names the section (its Jira key or label) keeps all of it; else the tasks it names.
     const named = filter && `${s.jira ?? ''} ${s.label}`.toLowerCase().includes(filter);
@@ -766,7 +816,7 @@ interface Views {
     if (!o || !o.tasks.length) return '';
     const byId = new Map(o.tasks.map((t) => [t.taskId, t]));
     const filter = (S.ui.treeFilter ?? '').trim().toLowerCase();
-    const sections = o.sections.map((s) => treeSection(s, byId, filter)).join('');
+    const sections = o.sections.map((s) => treeSection({ s, byId, filter })).join('');
     return `<input id="tree-filter" class="input sm tree-filter" type="search" placeholder="Filter tasks" aria-label="Filter tasks" data-input="tree-filter" value="${esc(S.ui.treeFilter ?? '')}">
       <div class="tree-sections">${sections || '<div class="tree-empty muted small">No task matches</div>'}</div>`;
   }
@@ -844,7 +894,7 @@ interface Views {
     const label = !choice ? 'Stay awake' : choice.minutes === null ? 'Awake while it runs' : typeof until === 'number' ? `Awake · ${resetIn(until / 1000)} left` : `Awake · ${awakeSpan(choice.minutes)}`;
     const here = !tool ? 'Looking for the tool…' : `Here: ${tool.about}${ready ? ' (installed)' : ''}`;
     const tip = `Keep the computer awake while this task runs, so its agents go on while you are away.\nmacOS: caffeinate (built in) · Linux: systemd-inhibit (part of systemd)\n${here}`;
-    const item = (minutes: number | null | 'off', text: string, hint = '') => {
+    const item = ({ minutes, text, hint = '' }: ItemArgs) => {
       const on = minutes === 'off' ? !choice : choice !== null && choice.minutes === minutes;
       return `<button role="menuitemradio" aria-checked="${on}" data-action="${scope}-awake" data-minutes="${minutes === null ? 'run' : minutes}" ${usable || minutes === 'off' ? '' : 'disabled'}>${on ? icon('check') : '<span class="ic"></span>'}<span class="acc-row"><b>${text}</b>${hint ? `<span class="muted small">${hint}</span>` : ''}</span></button>`;
     };
@@ -858,9 +908,9 @@ interface Views {
       <button class="sc-current awake-btn ${choice ? 'picked' : ''} ${choice && !ready ? 'bad' : ''}" data-action="eff-menu" aria-haspopup="menu" title="${esc(tip)}">${icon(choice && !ready ? 'alert' : 'coffee')}${esc(label)}<span class="sc-caret">▾</span></button>
       <div class="menu awake-menu" role="menu">
         <div class="menu-title">Keep the computer awake while the task runs</div>
-        ${item('off', 'Off', 'the computer sleeps as usual')}
-        ${item(null, 'As long as it runs', 'no time limit: until it finishes or waits for you')}
-        ${AWAKE_HOURS.map((h) => item(h * 60, `At most ${h} h`)).join('')}
+        ${item({ minutes: 'off', text: 'Off', hint: 'the computer sleeps as usual' })}
+        ${item({ minutes: null, text: 'As long as it runs', hint: 'no time limit: until it finishes or waits for you' })}
+        ${AWAKE_HOURS.map((h) => item({ minutes: h * 60, text: `At most ${h} h` })).join('')}
         <label class="awake-custom">For <input type="number" class="input sm" min="0.5" max="168" step="0.5" placeholder="hours" value="${custom}" data-change="${scope}-awake-hours" aria-label="Hours to keep the computer awake" ${usable ? '' : 'disabled'}> hours</label>
         ${status}
         <div class="menu-note muted small">${icon('info')}<span>The display may still sleep, and closing a laptop's lid still puts it to sleep.</span></div>
@@ -1090,7 +1140,7 @@ interface Views {
     },
   };
 
-  async function pipeSave(id: string, names: string[], done: string | null) {
+  async function pipeSave({ id, names, done }: PipeSaveArgs) {
     const ed = pipeEditors[id];
     if (!ed) return;
     if ((await ed.save(names)) !== false && done) toast(done, 'ok');
@@ -1143,7 +1193,7 @@ interface Views {
     list.splice(i, 0, name);
     pipeDrag = null;
     pipeClearDrop();
-    if (list.join() !== before.join()) pipeSave(id, list, null);
+    if (list.join() !== before.join()) pipeSave({ id, names: list, done: null });
   });
 
   // Task tabs are dragged into the order you want them in.
@@ -1287,14 +1337,14 @@ interface Views {
 
   function healthLine(h: HealthSummary | null | undefined) {
     if (!h || h.checking) return `<div class="health">${'<span class="hi"><span class="spinner xs"></span>Checking tools…</span>'}</div>`;
-    const item = (ok: boolean | undefined, label: string, text: string | undefined, action?: string) => `<span class="hi ${ok ? 'ok' : 'bad'}" ${action ? `data-action="${action}" role="button" tabindex="0"` : ''} title="${esc(text || '')}">${icon(ok ? 'check' : 'alert')}<b>${label}</b>${text ? `<span>${esc(text)}</span>` : ''}</span>`;
+    const item = ({ ok, label, text, action }: ItemArgs2) => `<span class="hi ${ok ? 'ok' : 'bad'}" ${action ? `data-action="${action}" role="button" tabindex="0"` : ''} title="${esc(text || '')}">${icon(ok ? 'check' : 'alert')}<b>${label}</b>${text ? `<span>${esc(text)}</span>` : ''}</span>`;
     return `<div class="health">
-      ${item(h.claude.ok, 'Claude Code', h.claude.ok ? h.claude.version : h.claude.error, h.claude.ok ? '' : 'nav-settings')}
+      ${item({ ok: h.claude.ok, label: 'Claude Code', text: h.claude.ok ? h.claude.version : h.claude.error, action: h.claude.ok ? '' : 'nav-settings' })}
       ${h.account ? `<span class="hi">${icon('user')}<b>Account</b><span>${esc(h.account.email || h.account.label)}</span></span>` : ''}
-      ${item(h.git.ok, 'Git', h.git.version)}
-      ${item(h.gh.ok, 'GitHub CLI', h.gh.ok ? h.gh.account || h.gh.version : h.gh.error)}
-      ${h.glab.installed ? item(h.glab.ok, 'GitLab CLI', h.glab.ok ? h.glab.account || h.glab.version : h.glab.error) : ''}
-      ${h.atlassian ? item(true, 'Jira', 'API token') : h.atlassianMcp ? item(true, 'Jira', `via MCP “${h.atlassianMcp}”`) : ''}
+      ${item({ ok: h.git.ok, label: 'Git', text: h.git.version })}
+      ${item({ ok: h.gh.ok, label: 'GitHub CLI', text: h.gh.ok ? h.gh.account || h.gh.version : h.gh.error })}
+      ${h.glab.installed ? item({ ok: h.glab.ok, label: 'GitLab CLI', text: h.glab.ok ? h.glab.account || h.glab.version : h.glab.error }) : ''}
+      ${h.atlassian ? item({ ok: true, label: 'Jira', text: 'API token' }) : h.atlassianMcp ? item({ ok: true, label: 'Jira', text: `via MCP “${h.atlassianMcp}”` }) : ''}
       ${mcpHealth()}
       <button class="icon-btn" data-action="recheck" title="Check again">${icon('refresh')}</button>
     </div>`;
@@ -1568,14 +1618,14 @@ interface Views {
       const on = enabled.filter((a) => !S.draft.no.includes(a.name));
       const levels = new Set(on.map(own));
       const allLabel = !on.some(own) ? 'as configured' : levels.size === 1 ? [...levels][0] : 'mixed';
-      const menu = (name: string, configured: string | null | undefined, current: string | undefined) => `<div class="menu eff-menu">
+      const menu = ({ name, configured, current }: MenuArgs) => `<div class="menu eff-menu">
         <div class="menu-title">${name === '*' ? 'Effort for every agent of this task' : `Effort of ${esc(name)} for this task`}</div>
         <button data-action="set-effort" data-name="${esc(name)}" data-level="" class="${!current ? 'current' : ''}">${icon(!current ? 'check' : 'refresh')}${name === '*' ? 'As each agent is configured' : `As configured (${esc(configured || '…')})`}</button>
         ${EFFORT_LEVELS.map((l) => `<button data-action="set-effort" data-name="${esc(name)}" data-level="${l}" class="${current === l ? 'current' : ''}">${current === l ? icon('check') : '<span class="ic"></span>'}<span class="effort eff-${l}">${l}</span><span class="muted small">${EFFORT_HINTS[l]}</span></button>`).join('')}
       </div>`;
       patch(
         'agent-chips',
-        `<span class="menu-wrap"><button class="btn ghost sm eff-all" data-action="eff-menu" title="Set the effort of every agent for this task">${icon('gauge')}Effort: <b>${esc(allLabel)}</b></button>${menu('*', '', levels.size === 1 && on.some(own) ? [...levels][0] : '')}</span>
+        `<span class="menu-wrap"><button class="btn ghost sm eff-all" data-action="eff-menu" title="Set the effort of every agent for this task">${icon('gauge')}Effort: <b>${esc(allLabel)}</b></button>${menu({ name: '*', configured: '', current: levels.size === 1 && on.some(own) ? [...levels][0] : '' })}</span>
         <span class="muted small chips-label">Agents</span>${enabled
           .map((a) => {
             const off = S.draft.no.includes(a.name);
@@ -1586,7 +1636,7 @@ interface Views {
             const model = act.modelName || (a.model && a.model !== 'inherit' ? a.model : '');
             return `<span class="agent-chip ${agentColor(a.color)} ${off ? 'off' : ''}">
               <button class="ac-toggle" data-action="toggle-agent" data-name="${a.name}" title="${esc(`${a.description}\n\nModel: ${model || a.model}${a.model === 'inherit' ? ' (the default for your account)' : ''}\n${off ? 'Off for this task: click to turn on' : 'Click to skip this agent for this task'}`)}" aria-pressed="${!off}"><span class="adot"></span>${esc(a.name)}${model ? `<span class="chip-sub">${esc(model)}</span>` : ''}</button>
-              <span class="menu-wrap"><button class="ac-eff ${override ? 'overridden' : ''} ${isDefault ? 'is-default' : ''} ${level ? `eff-${level}` : ''}" data-action="eff-menu" ${off ? 'disabled' : ''} title="${esc(override ? `Effort ${override} for this task (the agent is set to ${a.effort || `the default, ${act.defaultEffort || 'unknown'}`})` : `Runs at ${level || 'the model default'}${isDefault ? ` (the default of ${model || 'its model'} for your account)` : ' (set on the agent)'}. Click to change it for this task`)}">${esc(level || '…')}${override ? '<span class="ov-dot"></span>' : ''}▾</button>${menu(a.name, act.effort || a.effort, override)}</span>
+              <span class="menu-wrap"><button class="ac-eff ${override ? 'overridden' : ''} ${isDefault ? 'is-default' : ''} ${level ? `eff-${level}` : ''}" data-action="eff-menu" ${off ? 'disabled' : ''} title="${esc(override ? `Effort ${override} for this task (the agent is set to ${a.effort || `the default, ${act.defaultEffort || 'unknown'}`})` : `Runs at ${level || 'the model default'}${isDefault ? ` (the default of ${model || 'its model'} for your account)` : ' (set on the agent)'}. Click to change it for this task`)}">${esc(level || '…')}${override ? '<span class="ov-dot"></span>' : ''}▾</button>${menu({ name: a.name, configured: act.effort || a.effort, current: override })}</span>
             </span>`;
           })
           .join('')}`
@@ -1604,15 +1654,15 @@ interface Views {
       }
       const group = c.groups.find((g) => g.id === S.draft.group);
       const picked = c.instructions.filter((x) => S.draft.instructions.includes(x.id));
-      const tools = (kind: string, id: string, label: string) =>
+      const tools = ({ kind, id, label }: ToolsArgs) =>
         `<button class="icon-btn" data-action="extra-edit" data-kind="${kind}" data-id="${esc(id)}" title="Edit ${esc(label)}">${icon('edit')}</button><button class="icon-btn extra-del" data-action="extra-delete" data-kind="${kind}" data-id="${esc(id)}" title="Delete ${esc(label)}">${icon('trash')}</button>`;
       const groupItem = (g: TaskGroup) => `<div class="sc-item ${group === g ? 'current' : ''}">
-          <button class="sc-pick" role="menuitemradio" aria-checked="${group === g}" data-action="set-group" data-id="${esc(g.id)}">${icon(group === g ? 'check' : 'folder')}<span class="sc-text"><b>${esc(g.label)}</b><span class="muted small">${GROUP_TYPES[g.type]}${g.jira ? ` · ${esc(g.jira)}` : ''}${g.instructions ? ' · with instructions' : ''}${g.defaultInstructions ? ` · ticks ${plural(g.defaultInstructions.length, 'instruction')}` : ''}</span></span></button>${tools('group', g.id, g.label)}
+          <button class="sc-pick" role="menuitemradio" aria-checked="${group === g}" data-action="set-group" data-id="${esc(g.id)}">${icon(group === g ? 'check' : 'folder')}<span class="sc-text"><b>${esc(g.label)}</b><span class="muted small">${GROUP_TYPES[g.type]}${g.jira ? ` · ${esc(g.jira)}` : ''}${g.instructions ? ' · with instructions' : ''}${g.defaultInstructions ? ` · ticks ${plural(g.defaultInstructions.length, 'instruction')}` : ''}</span></span></button>${tools({ kind: 'group', id: g.id, label: g.label })}
         </div>`;
       const instructionItem = (x: TaskInstruction) => {
         const on = picked.includes(x);
         return `<div class="sc-item ${on ? 'current' : ''}">
-          <button class="sc-pick" role="menuitemcheckbox" aria-checked="${on}" data-action="toggle-instruction" data-id="${esc(x.id)}">${on ? icon('check') : '<span class="ic"></span>'}<span class="sc-text"><b>${esc(x.label)}</b><span class="muted small extra-text">${esc(x.text)}</span></span></button>${tools('instruction', x.id, x.label)}
+          <button class="sc-pick" role="menuitemcheckbox" aria-checked="${on}" data-action="toggle-instruction" data-id="${esc(x.id)}">${on ? icon('check') : '<span class="ic"></span>'}<span class="sc-text"><b>${esc(x.label)}</b><span class="muted small extra-text">${esc(x.text)}</span></span></button>${tools({ kind: 'instruction', id: x.id, label: x.label })}
         </div>`;
       };
       const instructionsLabel = !picked.length ? 'No instructions' : picked.length === 1 ? esc(picked[0]!.label) : `${picked.length} instructions`;
@@ -1831,12 +1881,12 @@ interface Views {
           <button class="btn sm" data-action="snap-restore" data-scope="${scope}" data-name="${esc(s.name)}">${icon('refresh')}Restore</button></div>
           ${diff ? (diff.length ? `<div class="diff snap-diff">${diff.map(line).join('')}</div>` : '<p class="muted small">The same as the config is now.</p>') : ''}`;
       };
-      const part = (scope: 'project' | 'user', label: string, list: Snapshot[]) => (list.length ? `<h4 class="sc-list-head">${label}</h4>${list.map((s) => row(scope, s)).join('')}` : '');
+      const part = ({ scope, label, list }: PartArgs) => (list.length ? `<h4 class="sc-list-head">${label}</h4>${list.map((s) => row(scope, s)).join('')}` : '');
       const none = !v.project.length && !v.user.length;
       return `<section class="card sc-versions">
           <div class="row"><h3 class="grow">${icon('clock')}Earlier versions of config.yaml</h3><button class="icon-btn" data-action="sc-versions" aria-label="Close">${icon('x')}</button></div>
           <p class="muted small">Kept as the dashboard changes the config: the version before a change, at most one every 15 minutes, the last 48. <b>Changes</b> shows what restoring one would change in the config as it is now; <b>Restore</b> puts the whole file back, keeping the one it replaces as a version too. This project's are in <code>.orch/config-snapshots</code>, yours in <code>~/.claudestrator/config-snapshots</code>.</p>
-          ${none ? '<p class="muted">None yet: the first is kept with the next change made here.</p>' : `${part('project', "This project's", v.project)}${part('user', 'Yours (all your projects)', v.user)}`}
+          ${none ? '<p class="muted">None yet: the first is kept with the next change made here.</p>' : `${part({ scope: 'project', label: "This project's", list: v.project })}${part({ scope: 'user', label: 'Yours (all your projects)', list: v.user })}`}
         </section>`;
     },
     refresh() {
@@ -2020,17 +2070,17 @@ interface Views {
             )
             .join('')
         : `<div class="banner info">${icon('info')}<div>No git repositories found in ${esc(o!.rootName)}. Add them from anywhere on disk below, or continue: agents then work in folders named by the plan.</div></div>`;
-      const tool = (ok: boolean | undefined, name: string, text: string | undefined, fix?: string) => `<div class="tool-check ${ok ? 'ok' : 'bad'}">${icon(ok ? 'check' : 'alert')}<b>${name}</b><span>${esc(text || '')}</span>${!ok && fix ? `<span class="fix">${fix}</span>` : ''}</div>`;
+      const tool = ({ ok, name, text, fix }: ToolArgs) => `<div class="tool-check ${ok ? 'ok' : 'bad'}">${icon(ok ? 'check' : 'alert')}<b>${name}</b><span>${esc(text || '')}</span>${!ok && fix ? `<span class="fix">${fix}</span>` : ''}</div>`;
       $('#view')!.innerHTML = `
         <div class="page narrow setup">
           <h1>${icon('wand')}Set up ${esc(o!.rootName)}</h1>
           <p class="lead">Three quick choices. Everything ends up in <code>.claudestrator/config.yaml</code>, which you can edit here later or commit for your team.</p>
           <section class="card step-card"><div class="step-no">1</div><div class="step-body">
             <h3>Tools</h3>
-            ${h && !h.checking ? `${tool(h.claude.ok, 'Claude Code CLI', h.claude.ok ? h.claude.version : h.claude.error, 'Install it from <a data-action="open-url" data-url="https://docs.claude.com/en/docs/claude-code/setup">docs.claude.com</a> or set its path in Settings.')}
-            ${tool(h.git.ok, 'Git', h.git.version)}
-            ${tool(h.gh.ok, 'GitHub CLI', h.gh.ok ? `logged in${h.gh.account ? ` as ${h.gh.account}` : ''}` : h.gh.error, 'Optional: needed only to open PRs and read GitHub issues. Run <code>gh auth login</code>.')}
-            ${tool(h.glab.ok, 'GitLab CLI', h.glab.ok ? `logged in${h.glab.account ? ` as ${h.glab.account}` : ''}` : h.glab.error, 'Optional: needed only for repos and issues on GitLab. Run <code>glab auth login</code>.')}` : '<div class="muted">Checking…</div>'}
+            ${h && !h.checking ? `${tool({ ok: h.claude.ok, name: 'Claude Code CLI', text: h.claude.ok ? h.claude.version : h.claude.error, fix: 'Install it from <a data-action="open-url" data-url="https://docs.claude.com/en/docs/claude-code/setup">docs.claude.com</a> or set its path in Settings.' })}
+            ${tool({ ok: h.git.ok, name: 'Git', text: h.git.version })}
+            ${tool({ ok: h.gh.ok, name: 'GitHub CLI', text: h.gh.ok ? `logged in${h.gh.account ? ` as ${h.gh.account}` : ''}` : h.gh.error, fix: 'Optional: needed only to open PRs and read GitHub issues. Run <code>gh auth login</code>.' })}
+            ${tool({ ok: h.glab.ok, name: 'GitLab CLI', text: h.glab.ok ? `logged in${h.glab.account ? ` as ${h.glab.account}` : ''}` : h.glab.error, fix: 'Optional: needed only for repos and issues on GitLab. Run <code>glab auth login</code>.' })}` : '<div class="muted">Checking…</div>'}
           </div></section>
           <section class="card step-card"><div class="step-no">2</div><div class="step-body">
             <h3>Repositories agents may change</h3>
@@ -2215,7 +2265,7 @@ interface Views {
     'pipe-remove': (el) => {
       const { pipe, name } = el.dataset;
       const ed = pipeEditors[pipe];
-      if (ed) pipeSave(pipe, ed.names().filter((n) => n !== name), `${name} removed`);
+      if (ed) pipeSave({ id: pipe, names: ed.names().filter((n) => n !== name), done: `${name} removed` });
     },
     'pipe-runs': (el) => {
       const { pipe, name, runs } = el.dataset;
@@ -2226,7 +2276,7 @@ interface Views {
       const { pipe, name } = el.dataset;
       el.closest('.menu-wrap')?.classList.remove('open');
       const ed = pipeEditors[pipe];
-      if (ed) pipeSave(pipe, [...ed.names(), name], `${name} added at the end`);
+      if (ed) pipeSave({ id: pipe, names: [...ed.names(), name], done: `${name} added at the end` });
     },
     // Edit as list: the scenario's agents as chips, in the panel over the tiles.
     'sc-edit': (el) => {

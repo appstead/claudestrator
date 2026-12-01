@@ -89,7 +89,7 @@ test('PR review: a pull request link is reviewed in a worktree at its head, and 
     assert.deepEqual(s.repos, [{ name: 'api', mode: 'full', baseBranch: 'main' }]);
 
     // Read at the PR's head, in a worktree; your checkout stays on main, as it was.
-    const dir = worktreeDir(ws, taskId, 'api');
+    const dir = worktreeDir({ workspace: ws, taskId, repo: 'api' });
     assert.equal(git(dir, 'rev-parse', 'HEAD'), sha);
     assert.equal(git(api, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
     assert.equal(git(api, 'status', '--porcelain'), '');
@@ -115,7 +115,7 @@ test('PR review: a pull request link is reviewed in a worktree at its head, and 
 
     // The minor one unticked: it goes nowhere.
     const minor = ctx.review!.items.find((i) => i.severity === 'minor')!.id;
-    await h.engine.answer(taskId, 'post-review', 'post', { omit: [minor], confirmed: true });
+    await h.engine.answer({ taskId, checkpointId: 'post-review', option: 'post', args: { omit: [minor], confirmed: true } });
     s = await waitFor(async () => (h.engine.isRunning(taskId) ? null : await h.engine.svc.state(taskId)));
     assert.equal(s.outcome, 'posted', JSON.stringify(h.engine.lastError(taskId)));
     assert.deepEqual(s.reviewPosted, { url: 'https://github.com/acme/api/pull/12#pullrequestreview-1', inline: 1 });
@@ -148,7 +148,7 @@ test('PR review: with the appsec reviewer on, the two review at once; finishing 
     assert.deepEqual(s.review.verdicts.map((v) => v.agent).sort(), ['appsec-reviewer', 'reviewer']);
     assert.match((await h.engine.checkpointContext(s, s.checkpoint)).text, /\*\*appsec-reviewer\*\* \(no blocking findings\): appsec-reviewer read it/);
 
-    await h.engine.answer(taskId, 'post-review', 'skip');
+    await h.engine.answer({ taskId, checkpointId: 'post-review', option: 'skip' });
     s = await waitFor(async () => (h.engine.isRunning(taskId) ? null : await h.engine.svc.state(taskId)));
     assert.equal(s.outcome, 'completed');
     assert.equal(posted.length, 0);
@@ -174,7 +174,7 @@ test('PR review: a line GitHub refuses keeps its comment out of the review, and 
   try {
     const { taskId } = await h.engine.start({ text: PR });
     await runTask(h.engine, taskId);
-    await h.engine.answer(taskId, 'post-review', 'post', { confirmed: true });
+    await h.engine.answer({ taskId, checkpointId: 'post-review', option: 'post', args: { confirmed: true } });
     const s = await waitFor(async () => (h.engine.isRunning(taskId) ? null : await h.engine.svc.state(taskId)));
     assert.equal(s.outcome, 'posted', JSON.stringify(h.engine.lastError(taskId)));
     assert.equal((posted[0]!.comments as unknown[]).length, 2, 'first as one review, which GitHub refused');

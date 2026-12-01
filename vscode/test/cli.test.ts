@@ -78,8 +78,8 @@ test('cli: the launcher runs this build with its Node, passes the arguments as t
   await assert.rejects(installLauncher(args), /Claudestrator did not write it/);
   assert.match(launcherText({ ...args, platform: 'win32', node: 'C:\\Code\\Code.exe', script: 'C:\\x\\cli.js' }), /"C:\\Code\\Code\.exe" "C:\\x\\cli\.js" %\*/);
   assert.match(launcherText({ ...args, host: 'desktop', workspace: "/Users/me/Claude's strator" }), /CLAUDESTRATOR_CLI_HOST=desktop CLAUDESTRATOR_CLI_VERSION='1\.2\.3' CLAUDESTRATOR_CLI_WORKSPACE='\/Users\/me\/Claude'\\''s strator' /, "the desktop app's directory, for where none is found");
-  assert.equal(onPath('/home/u/.local/bin', '/usr/bin:/home/u/.local/bin/', 'linux'), true);
-  assert.equal(onPath('/home/u/.local/bin', '/usr/bin', 'linux'), false);
+  assert.equal(onPath({ dir: '/home/u/.local/bin', PATH: '/usr/bin:/home/u/.local/bin/', platform: 'linux' }), true);
+  assert.equal(onPath({ dir: '/home/u/.local/bin', PATH: '/usr/bin', platform: 'linux' }), false);
 });
 
 interface Run {

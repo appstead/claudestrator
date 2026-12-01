@@ -132,8 +132,14 @@ async function openLog(file: string): Promise<(data: { level: string; message: s
   };
 }
 
-function dashboard(s: Started, route: Route | undefined, reveal: boolean): DashboardPanel {
-  const show = (): DashboardPanel => DashboardPanel.show(vscodeContext(s.context), s.orch, route);
+interface DashboardArgs {
+  s: Started;
+  route: Route | undefined;
+  reveal: boolean;
+}
+
+function dashboard({ s, route, reveal }: DashboardArgs): DashboardPanel {
+  const show = (): DashboardPanel => DashboardPanel.show({ context: vscodeContext(s.context), orch: s.orch, route });
   // A page already on screen (a new engine for it) is attached without being brought forward.
   return reveal ? show() : shim.quietly(show);
 }
@@ -141,7 +147,7 @@ function dashboard(s: Started, route: Route | undefined, reveal: boolean): Dashb
 async function command(s: Started, c: Command): Promise<void> {
   switch (c) {
     case 'pickRoot':
-      await dashboard(s, { name: 'settings', section: 'workspace' }, true).$pickWorkspace();
+      await dashboard({ s, route: { name: 'settings', section: 'workspace' }, reveal: true }).$pickWorkspace();
       return;
     case 'revealRoot':
       if (s.orch.root) await main({ method: 'reveal', path: s.orch.root });
@@ -168,7 +174,7 @@ async function handle(s: Started, msg: Exclude<ToEngine, { type: 'init' | 'res' 
     case 'page':
       return shim.deliverPageMessage(msg.msg);
     case 'dashboard':
-      dashboard(s, msg.route, msg.reveal);
+      dashboard({ s, route: msg.route, reveal: msg.reveal });
       return;
     case 'dashboardClosed':
       return shim.closeDashboard();

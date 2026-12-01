@@ -62,18 +62,24 @@ const inGitMetadata = (p: string): boolean => p.split(/[\\/]/).some((s) => s.rep
  *        branchOf(dir) → string|null, isRepoRoot(dir) → boolean, readFile(file) → string|null }
  */
 async function guardBash(command: string, ctx: GuardContext): Promise<Verdict> {
-  return guardIn(command, { ...ctx, line: command }, ctx.cwd);
+  return guardIn({ command, ctx: { ...ctx, line: command }, start: ctx.cwd });
 }
 
 /** Commands that start a loop: a `cd` in one may run any number of times. */
 const LOOPS = new Set(['for', 'while', 'until', 'select']);
+
+interface GuardInArgs {
+  command: string;
+  ctx: GuardContext;
+  start: Dir;
+}
 
 /**
  * A command line run from start. A `cd` (`pushd`, `popd`) moves only the commands that run once it succeeded, in its
  * shell (`cd x && …`): after `;`, `||`, a pipe or a subshell they may run where the shell was before (the cd failed or
  * ran elsewhere), so they are checked in every folder the shell may be in by then.
  */
-async function guardIn(command: string, ctx: GuardContext, start: Dir): Promise<Verdict> {
+async function guardIn({ command, ctx, start }: GuardInArgs): Promise<Verdict> {
   // A folder in CDPATH comes first: `CDPATH=~ cd Documents` is ~/Documents, not ./Documents.
   const cdpath = /(^|\W)CDPATH=/.test(command);
   let here: Dir[] = [start];
@@ -93,7 +99,7 @@ async function guardIn(command: string, ctx: GuardContext, start: Dir): Promise<
       else if (!KEYWORDS.has(w)) break;
     }
     for (const dir of dirs) {
-      const verdict = await checkSimple(simple, dir, ctx);
+      const verdict = await checkSimple({ simple, dir, ctx });
       if (!verdict.allow) return verdict;
     }
     const [first, ...args] = stripPrefixes(simple.words);
@@ -102,7 +108,7 @@ async function guardIn(command: string, ctx: GuardContext, start: Dir): Promise<
     if (cmd === 'cd' || cmd === 'pushd') {
       let to = cdTarget(cmd, args);
       if (to !== null && cdpath && !/^(\/|~|\$|\.{1,2}(\/|$))/.test(to)) to = null;
-      next = loops ? [null] : [...new Set(dirs.map((d) => (to === null ? null : resolveIn(d, to, ctx))))];
+      next = loops ? [null] : [...new Set(dirs.map((d) => (to === null ? null : resolveIn({ dir: d, p: to, ctx }))))];
       if (cmd === 'pushd') pushed.push(...dirs);
     } else if (cmd === 'popd') {
       // Back to where a pushd left from: any of them, as one that failed pushed nothing.
@@ -139,24 +145,30 @@ function cdTarget(cmd: string, args: string[]): string | null {
   return to;
 }
 
+interface CheckSimpleArgs {
+  simple: Simple;
+  dir: Dir;
+  ctx: GuardContext;
+}
+
 /** What a simple command does in dir: the files it writes or links, and what it runs. */
-async function checkSimple(simple: Simple, dir: Dir, ctx: GuardContext): Promise<Verdict> {
+async function checkSimple({ simple, dir, ctx }: CheckSimpleArgs): Promise<Verdict> {
   // A brace list too long to expand stands for words the guard never sees: an option (`{,}…{-i,-i}`) as much as a path.
   if ([...simple.words, ...simple.redirects].some((w) => w.includes(TOO_MANY_BRACES))) return deny('a brace list too long to expand ({,}{,}…) is not allowed: the guard cannot see the words it becomes; write them out');
   const split = splitPrefixes(simple.words);
   const [first, ...args] = split.argv;
   // A redirection with no command (`> f`, what `x &> f` was split into before) still writes its file.
-  if (!first) return checkWrites(simple.redirects, 'a redirection', dir, ctx);
+  if (!first) return checkWrites({ targets: simple.redirects, cmd: 'a redirection', dir, ctx });
   // One word that is a whole command (`watch "git push"`): the shell splits it again. A path with spaces in its
   // folders (`"/Users/A B/bin/git"`) is still the command its name says.
   if (/\s/.test(path.basename(first))) {
-    const writes = checkWrites(simple.redirects, 'a redirection', dir, ctx);
-    return writes.allow ? guardIn(split.argv.join(' '), ctx, dir) : writes;
+    const writes = checkWrites({ targets: simple.redirects, cmd: 'a redirection', dir, ctx });
+    return writes.allow ? guardIn({ command: split.argv.join(' '), ctx, start: dir }) : writes;
   }
   // A command named by what only the shell knows (`$CMD`, `$(which git)`, a pattern) cannot be checked.
   if (ctx.agent && first !== '[' && first !== '[[' && /[$`*?[\]{}]/.test(first)) return deny(`${first} is not a command the guard can read: spell out its name`);
   const cmd = path.basename(first);
-  const env = ctx.agent ? gitEnvRefusal(cmd, split.env, args) : null;
+  const env = ctx.agent ? gitEnvRefusal({ cmd, env: split.env, args }) : null;
   if (env) return env;
   // xargs and parallel add what they read from input to the command: a recursive delete of paths nobody sees.
   if (split.fed && cmd === 'rm' && recursive(args)) return deny('rm -r of paths xargs or parallel read from input is not allowed: the guard cannot see them; name them, or use find … -exec rm -r {} +');
@@ -164,14 +176,14 @@ async function checkSimple(simple: Simple, dir: Dir, ctx: GuardContext): Promise
   // What they feed to a command that deletes, edits or changes the files it is given (`xargs rm -f`, `xargs sed -i`,
   // `xargs chmod`): those stay allowed while what they read can only be names inside what this stage writes.
   if (split.fed && ctx.writeRoots && !args.some((a) => a.includes(INPUT)) && writeTargets(cmd, [...args, INPUT]).includes(INPUT)) {
-    const escapes = split.fromFile ? 'they are read from a file' : await feedEscapes(simple.producers, dir, ctx);
+    const escapes = split.fromFile ? 'they are read from a file' : await feedEscapes({ producers: simple.producers, dir, ctx });
     if (escapes) return deny(`${cmd} of paths xargs or parallel read from input is not allowed: ${escapes}; name the paths, or pipe in ls, find, grep -l or git ls-files over folders this stage writes`);
   }
   const scripts = await scriptEffects(cmd, args, dir, ctx);
   if (scripts.reason) return deny(scripts.reason);
-  const writes = checkWrites([...simple.redirects, ...writeTargets(cmd, args), ...scripts.writes], cmd, dir, ctx);
+  const writes = checkWrites({ targets: [...simple.redirects, ...writeTargets(cmd, args), ...scripts.writes], cmd, dir, ctx });
   if (!writes.allow) return writes;
-  const links = checkLinks(cmd, args, dir, ctx);
+  const links = checkLinks({ cmd, args, dir, ctx });
   if (!links.allow) return links;
   return checkCommand({ cmd, args, herestring: simple.herestring }, dir, ctx);
 }
@@ -211,17 +223,24 @@ function findRoots(args: string[]): string[] {
   return listed.length ? listed : ['.'];
 }
 
+interface ListsOutsideArgs {
+  cmd: string;
+  args: string[];
+  dir: Dir;
+  ctx: GuardContext;
+}
+
 /**
  * Why what a command prints could name paths outside the folders this stage writes; null for a command that lists only
  * inside them: `ls`, `find`, `grep -l` or `git ls-files` over folders it writes.
  */
-async function listsOutside(cmd: string, args: string[], dir: Dir, ctx: GuardContext): Promise<string | null> {
+async function listsOutside({ cmd, args, dir, ctx }: ListsOutsideArgs): Promise<string | null> {
   const flags = flagSet(args);
   const inRoots = (operands: string[]): string | null => {
-    const verdict = checkWrites(operands, `${cmd} lists`, dir, ctx);
+    const verdict = checkWrites({ targets: operands, cmd: `${cmd} lists`, dir, ctx });
     return verdict.allow ? null : verdict.reason;
   };
-  const reachesGit = async (root: string): Promise<boolean> => !(await checkRm(['-r', '--', resolveIn(dir, root, ctx)!], dir, ctx)).allow;
+  const reachesGit = async (root: string): Promise<boolean> => !(await checkRm({ args: ['-r', '--', resolveIn({ dir, p: root, ctx })!], dir, ctx })).allow;
   switch (cmd) {
     case 'ls':
       // -a lists `.` and `..`, a long listing prints where a link leads.
@@ -242,7 +261,7 @@ async function listsOutside(cmd: string, args: string[], dir: Dir, ctx: GuardCon
     case 'egrep':
     case 'fgrep': {
       if (!['-l', '-L', '--files-with-matches', '--files-without-match'].some((f) => flags.has(f))) return 'grep prints the lines it finds unless it is given -l';
-      const p = parseOptions(args, GREP_VALUED, GREP_LONG);
+      const p = parseOptions({ args, short: GREP_VALUED, long: GREP_LONG });
       const operands = p.values('-e', '--regexp', '-f', '--file').length ? p.plain : p.plain.slice(1);
       const search = ['-r', '-R', '--recursive'].some((f) => flags.has(f)) || p.values('-d', '--directories').includes('recurse');
       const roots = search && !operands.length ? ['.'] : operands;
@@ -297,8 +316,14 @@ function passesOn(cmd: string, args: string[]): boolean {
   if (!/^e?f?grep$/.test(cmd)) return false;
   const flags = flagSet(args);
   if (['-r', '-R', '--recursive', '-f', '--file'].some((f) => flags.has(f)) || args.some((a) => /^(-f|--file|-d|--directories)/.test(a))) return false;
-  const p = parseOptions(args, GREP_VALUED, GREP_LONG);
+  const p = parseOptions({ args, short: GREP_VALUED, long: GREP_LONG });
   return p.plain.length <= (p.values('-e', '--regexp').length ? 0 : 1);
+}
+
+interface FeedEscapesArgs {
+  producers: string[];
+  dir: Dir;
+  ctx: GuardContext;
 }
 
 /**
@@ -306,10 +331,10 @@ function passesOn(cmd: string, args: string[]): boolean {
  * a command that can say anything (`echo /home/u/x`, `cat list`), or from one that lists folders this stage does not
  * write. Null: the pipe starts with one that lists inside them, and anything between only passes lines on.
  */
-async function feedEscapes(producers: string[], dir: Dir, ctx: GuardContext): Promise<string | null> {
+async function feedEscapes({ producers, dir, ctx }: FeedEscapesArgs): Promise<string | null> {
   if (!producers.length) return 'they are read from a file, a here-string or a terminal the guard cannot see';
   // Names print relative to where the command runs, as xargs resolves them.
-  const here = checkWrites(['.'], 'xargs', dir, ctx);
+  const here = checkWrites({ targets: ['.'], cmd: 'xargs', dir, ctx });
   if (!here.allow) return here.reason;
   for (const [index, text] of producers.entries()) {
     const [first, ...args] = splitPrefixes(withoutRedirects(wordsOf(text)).words).argv;
@@ -317,7 +342,7 @@ async function feedEscapes(producers: string[], dir: Dir, ctx: GuardContext): Pr
     const cmd = path.basename(first);
     // The first has nothing to pass on: it must list.
     if (index > 0 && passesOn(cmd, args)) continue;
-    const outside = await listsOutside(cmd, args, dir, ctx);
+    const outside = await listsOutside({ cmd, args, dir, ctx });
     if (outside) return outside;
   }
   return null;
@@ -376,7 +401,7 @@ const PATCH_LONG = ['--prefix', '--directory', '--ifdef', '--fuzz', '--input', '
 
 /** The files curl writes: -o (in --output-dir), the name -O takes from the address, headers, cookies, traces. */
 function curlWrites(args: string[]): string[] {
-  const p = parseOptions(args, 'AbcCdDeEFHKmoPQrtTuUwxXyYz', CURL_LONG);
+  const p = parseOptions({ args, short: 'AbcCdDeEFHKmoPQrtTuUwxXyYz', long: CURL_LONG });
   const [outDir] = p.values('--output-dir');
   const inDir = (f: string): string => (outDir !== undefined && !/^[/~$]/.test(f) ? path.join(outDir, f) : f);
   const files = p.values('-o', '--output').filter((f) => f !== '-').map(inDir);
@@ -389,7 +414,7 @@ function curlWrites(args: string[]): string[] {
 
 /** The files wget writes: -O, logs and cookies, else each address's name in -P's folder (-e sets them too). */
 function wgetWrites(args: string[]): string[] {
-  const p = parseOptions(args, 'OoaPtTwQUeiBDIXARln', WGET_LONG);
+  const p = parseOptions({ args, short: 'OoaPtTwQUeiBDIXARln', long: WGET_LONG });
   // `-e output_document=~/.zshrc` is -O as a wgetrc command.
   const settings = p.values('-e', '--execute').map((e) => e.match(/^\s*([\w-]+)\s*=\s*(.*)$/s)).filter((m): m is RegExpMatchArray => m !== null);
   const setting = (name: string): string[] => settings.filter((m) => m[1]!.replace(/[_-]/g, '').toLowerCase() === name).map((m) => m[2]!);
@@ -408,7 +433,7 @@ const tarArgs = (args: string[]): string[] => (args[0] && /^[A-Za-z]+$/.test(arg
 
 /** What tar writes: the folder it extracts into (anywhere with -P), or the archive it creates or adds to. */
 function tarWrites(args: string[]): string[] {
-  const p = parseOptions(tarArgs(args), TAR_SHORT, TAR_LONG);
+  const p = parseOptions({ args: tarArgs(args), short: TAR_SHORT, long: TAR_LONG });
   const has = (...f: string[]): boolean => f.some((x) => p.flags.has(x));
   if (has('-x', '--extract', '--get')) {
     if (has('-P', '--absolute-names')) return ['/'];
@@ -421,7 +446,7 @@ function tarWrites(args: string[]): string[] {
 
 /** What patch writes: the file it is given (in -d's folder), -o, the reject file, backups by -B, and what is in -d. */
 function patchWrites(args: string[]): string[] {
-  const p = parseOptions(args, 'BdDFiopVYzrg', PATCH_LONG);
+  const p = parseOptions({ args, short: 'BdDFiopVYzrg', long: PATCH_LONG });
   const [into] = p.values('-d', '--directory').slice(-1);
   const inDir = (f: string): string => (into !== undefined && !/^[/~$]/.test(f) ? path.join(into, f) : f);
   return [
@@ -451,7 +476,7 @@ function opensslWrites(args: string[]): string[] {
 
 /** What ssh-keygen writes: the key given with -f and its .pub, unless the options only read it (-l, -y, -F…). */
 function sshKeygenWrites(args: string[]): string[] {
-  const p = parseOptions(args, 'aCDEFfGIJMmNnOPRrSsTtVWwYzbd', []);
+  const p = parseOptions({ args, short: 'aCDEFfGIJMmNnOPRrSsTtVWwYzbd', long: [] });
   const has = (...f: string[]): boolean => f.some((x) => p.flags.has(x) || p.values(x).length > 0);
   const keys = p.values('-f');
   // `-Y sign` writes <file>.sig next to each file it signs.
@@ -461,7 +486,7 @@ function sshKeygenWrites(args: string[]): string[] {
 
 /** What zip writes: the archive (the first plain word, or -O), and -b's folder for temporary files. */
 function zipWrites(args: string[]): string[] {
-  const p = parseOptions(args, 'btnxiPOsZ', ['--output-file', '--temp-path', '--exclude', '--include', '--password', '--suffixes', '--split-size']);
+  const p = parseOptions({ args, short: 'btnxiPOsZ', long: ['--output-file', '--temp-path', '--exclude', '--include', '--password', '--suffixes', '--split-size'] });
   return [...p.plain.slice(0, 1), ...p.values('-O', '--output-file'), ...p.values('-b', '--temp-path').map((d) => path.join(d, 'x'))].filter((f) => f !== '-');
 }
 
@@ -998,11 +1023,17 @@ function awkWrites(args: string[]): string[] {
 
 const WRITTEN_ON_THE_LINE = 'the command line names the file elsewhere too, which may write it after the guard read it: write the script in a command of its own';
 
+interface NamedElsewhereArgs {
+  file: string;
+  args: string[];
+  ctx: GuardContext;
+}
+
 /**
  * Whether the command line names a script file outside the command that reads it (`printf … > s.sed; sed -f s.sed`):
  * the guard reads the file before the line runs, and what runs first may change it.
  */
-function namedElsewhere(file: string, args: string[], ctx: GuardContext): boolean {
+function namedElsewhere({ file, args, ctx }: NamedElsewhereArgs): boolean {
   const name = path.basename(file);
   if (name === '' || ctx.line === undefined) return false;
   const count = (text: string): number => text.split(name).length - 1;
@@ -1019,7 +1050,7 @@ async function scriptEffects(cmd: string, args: string[], dir: Dir, ctx: GuardCo
   if (!ctx.writeRoots) return nothing;
   const readable = async (file: string): Promise<string | null> => {
     if (file === '-' || /\$(?!\{?HOME\}?(\/|$))|`/.test(file)) return null;
-    const abs = resolveIn(dir, file, ctx);
+    const abs = resolveIn({ dir, p: file, ctx });
     // A device or a process's file (`/dev/stdin`, `<(…)` as /dev/fd/63) is what the command reads, not the guard.
     return abs === null || /^\/(dev|proc)(\/|$)/.test(abs) ? null : ctx.readFile(abs);
   };
@@ -1028,7 +1059,7 @@ async function scriptEffects(cmd: string, args: string[], dir: Dir, ctx: GuardCo
       const { scripts, scriptFiles } = parseSed(args);
       const writes: string[] = [];
       for (const file of scriptFiles) {
-        if (namedElsewhere(file, args, ctx)) return { reason: `sed -f ${file}: ${WRITTEN_ON_THE_LINE}`, writes };
+        if (namedElsewhere({ file, args, ctx })) return { reason: `sed -f ${file}: ${WRITTEN_ON_THE_LINE}`, writes };
         const text = await readable(file);
         if (text === null) return { reason: `sed -f ${file}: the guard cannot read the script; give its commands with -e`, writes };
         scripts.push(text);
@@ -1043,7 +1074,7 @@ async function scriptEffects(cmd: string, args: string[], dir: Dir, ctx: GuardCo
       const command = awkCommand(args);
       const texts = [...command.programs];
       for (const file of command.files) {
-        if (namedElsewhere(file, args, ctx)) return { reason: `${cmd} -f ${file}: ${WRITTEN_ON_THE_LINE}`, writes: [] };
+        if (namedElsewhere({ file, args, ctx })) return { reason: `${cmd} -f ${file}: ${WRITTEN_ON_THE_LINE}`, writes: [] };
         const text = await readable(file);
         if (text === null) return { reason: `${cmd} -f ${file}: the guard cannot read the program; give it as an argument`, writes: [] };
         texts.push(text);
@@ -1055,7 +1086,7 @@ async function scriptEffects(cmd: string, args: string[], dir: Dir, ctx: GuardCo
     case 'gsplit':
       // `--filter` runs a shell command on each chunk.
       for (const filter of optionValues(args, ['--filter'])) {
-        const verdict = await guardIn(filter, ctx, dir);
+        const verdict = await guardIn({ command: filter, ctx, start: dir });
         if (!verdict.allow) return { reason: `split --filter: ${verdict.reason}`, writes: [] };
       }
       return nothing;
@@ -1109,24 +1140,24 @@ function writeTargets(cmd: string, args: string[]): string[] {
     case 'ln':
     case 'rsync':
     case 'ditto':
-      return [...copied(cmd, args), ...(cmd === 'rsync' ? parseOptions(args, 'T', ['--log-file', '--backup-dir', '--temp-dir', '--partial-dir']).values('--log-file', '--backup-dir', '-T', '--temp-dir', '--partial-dir').map((d) => path.join(d, 'x')) : [])];
+      return [...copied(cmd, args), ...(cmd === 'rsync' ? parseOptions({ args, short: 'T', long: ['--log-file', '--backup-dir', '--temp-dir', '--partial-dir'] }).values('--log-file', '--backup-dir', '-T', '--temp-dir', '--partial-dir').map((d) => path.join(d, 'x')) : [])];
     case 'curl':
       return curlWrites(args);
     case 'wget':
       return wgetWrites(args);
     case 'sort':
-      return parseOptions(args, 'kotST', ['--output', '--key', '--field-separator', '--buffer-size', '--temporary-directory', '--files0-from', '--batch-size', '--parallel', '--compress-program', '--random-source']).values('-o', '--output');
+      return parseOptions({ args, short: 'kotST', long: ['--output', '--key', '--field-separator', '--buffer-size', '--temporary-directory', '--files0-from', '--batch-size', '--parallel', '--compress-program', '--random-source'] }).values('-o', '--output');
     case 'shuf':
-      return parseOptions(args, 'ino', ['--output', '--input-range', '--head-count', '--random-source']).values('-o', '--output');
+      return parseOptions({ args, short: 'ino', long: ['--output', '--input-range', '--head-count', '--random-source'] }).values('-o', '--output');
     case 'iconv':
-      return parseOptions(args, 'fto', ['--output', '--from-code', '--to-code']).values('-o', '--output');
+      return parseOptions({ args, short: 'fto', long: ['--output', '--from-code', '--to-code'] }).values('-o', '--output');
     case 'uniq':
       return plainWords(args, ['-f', '-s', '-w', '--skip-fields', '--skip-chars', '--check-chars']).slice(1, 2);
     case 'tar':
     case 'bsdtar':
       return tarWrites(args);
     case 'unzip': {
-      const p = parseOptions(args, 'dP', []);
+      const p = parseOptions({ args, short: 'dP', long: [] });
       if (['-p', '-l', '-t', '-v', '-Z', '-z'].some((f) => p.flags.has(f))) return [];
       return [path.join(p.values('-d').pop() ?? '.', 'x')];
     }
@@ -1165,7 +1196,7 @@ function writeTargets(cmd: string, args: string[]): string[] {
     case 'gpg2':
       return optionValues(args, ['--output', '-o']).filter((f) => f !== '-');
     case 'base64':
-      return parseOptions(args, 'io', ['--output', '--input']).values('-o', '--output').filter((f) => f !== '-');
+      return parseOptions({ args, short: 'io', long: ['--output', '--input'] }).values('-o', '--output').filter((f) => f !== '-');
     case 'split':
     case 'gsplit':
       return splitWrites(args);
@@ -1251,14 +1282,21 @@ function settingsWay(abs: string, ctx: GuardContext): string {
   return root && /^\.(claude|mcp\.json|vscode)$/i.test(path.basename(root)) ? '. To change it, use the Write or Edit tool instead: Claudestrator keeps that change and puts it to the user when your step ends' : '';
 }
 
+interface CheckWritesArgs {
+  targets: string[];
+  cmd: string;
+  dir: Dir;
+  ctx: GuardContext;
+}
+
 /** An agent writes only where its stage works (or a temp folder), and never into git metadata. */
-function checkWrites(targets: string[], cmd: string, dir: Dir, ctx: GuardContext): Verdict {
+function checkWrites({ targets, cmd, dir, ctx }: CheckWritesArgs): Verdict {
   if (!ctx.writeRoots || !targets.length) return allow;
   const roots = ctx.writeRoots.map((r) => path.resolve(r));
   for (const t of targets) {
     if (/^\/dev\/(null|stdout|stderr|tty|fd\/\d+)$/.test(t)) continue;
     if (/\$(?!\{?HOME\}?(\/|$))|`/.test(t)) return deny(`${cmd} writes to ${t}: spell out the path instead of a variable`);
-    const abs = resolveIn(dir, t, ctx);
+    const abs = resolveIn({ dir, p: t, ctx });
     if (abs === null) return lost(`${cmd} writes ${t}`);
     if (localInstructions(abs)) return deny(`${cmd} writes ${abs}: ${LOCAL_INSTRUCTIONS}`);
     const owned = ownedBy(abs, ctx);
@@ -1282,24 +1320,31 @@ function linkedTo(cmd: string, args: string[]): { sources: string[]; at: string 
   return { sources: plain.slice(0, -1), at: plain[plain.length - 1], symbolic };
 }
 
+interface CheckLinksArgs {
+  cmd: string;
+  args: string[];
+  dir: Dir;
+  ctx: GuardContext;
+}
+
 /**
  * An agent links to nothing it may not write: Write and Edit run outside the sandbox, so a write through a link to
  * `.git/config` or Claudestrator's config would land there. Nor to a folder that holds the repository (`ln -s .. up`)
  * or to anything outside where the stage writes (`ln -s ~ h`): a write or an `rm -r h/` through it lands there.
  */
-function checkLinks(cmd: string, args: string[], dir: Dir, ctx: GuardContext): Verdict {
+function checkLinks({ cmd, args, dir, ctx }: CheckLinksArgs): Verdict {
   const link = ctx.writeRoots && linkedTo(cmd, args);
   if (!link || !ctx.writeRoots) return allow;
-  const at = link.at === undefined ? dir : resolveIn(dir, link.at, ctx);
+  const at = link.at === undefined ? dir : resolveIn({ dir, p: link.at, ctx });
   if (at === null) return lost(`${cmd} makes a link`);
   const roots = ctx.writeRoots.map((r) => path.resolve(r));
   const kept = [...(ctx.runsOutside || []), ...(ctx.protect || [])].map((p) => path.resolve(p));
   for (const s of link.sources) {
     if (/\$(?!\{?HOME\}?(\/|$))|`/.test(s)) return deny(`${cmd} links to ${s}: spell out the path instead of a variable`);
     // A symlink's target counts from where the link is (`ln -s ../.git/config src/cfg`), a hard link's from here.
-    const here = resolveIn(dir, s, ctx);
+    const here = resolveIn({ dir, p: s, ctx });
     if (here === null) return lost(`${cmd} links to ${s}`);
-    const fromLink = [resolveIn(at, s, ctx)!, resolveIn(path.dirname(at), s, ctx)!];
+    const fromLink = [resolveIn({ dir: at, p: s, ctx })!, resolveIn({ dir: path.dirname(at), p: s, ctx })!];
     for (const abs of [here, ...fromLink]) {
       if (localInstructions(abs)) return deny(`${cmd} would link to ${abs}: ${LOCAL_INSTRUCTIONS}`);
       const owned = ownedBy(abs, ctx);
@@ -1307,7 +1352,7 @@ function checkLinks(cmd: string, args: string[], dir: Dir, ctx: GuardContext): V
       if ((ctx.protect || []).some((p) => inside(abs, path.resolve(p)))) return deny(`${cmd} would link to ${abs}: Claudestrator's config and task state are not an agent's to change`);
     }
     // Where the link really leads: from the folder it is made in (or, made in a folder, from that folder).
-    const leads = !link.symbolic ? [here] : link.at === undefined ? [resolveIn(at, s, ctx)!] : fromLink;
+    const leads = !link.symbolic ? [here] : link.at === undefined ? [resolveIn({ dir: at, p: s, ctx })!] : fromLink;
     for (const abs of leads) {
       if (roots.some((r) => inside(r, abs)) || kept.some((p) => inside(p, abs))) return deny(`${cmd} would link to ${abs}, which holds the repository or what runs outside the sandbox: a write through the link would land there`);
       if (!roots.some((r) => within(abs, r)) && !TEMP_DIRS().some((t) => within(abs, t))) return deny(`${cmd} would link to ${abs}, outside ${roots.join(', ') || 'what this stage writes'}: a write or an rm -r through the link would land there`);
@@ -1330,7 +1375,7 @@ interface Call {
 }
 
 async function checkCommand({ cmd, args, herestring }: Call, dir: Dir, ctx: GuardContext): Promise<Verdict> {
-  const inner = (script: string): Promise<Verdict> => guardIn(script, ctx, dir);
+  const inner = (script: string): Promise<Verdict> => guardIn({ command: script, ctx, start: dir });
   // What a shell or `source` reads on its input the guard never sees (`| bash`, `bash <<EOF`, `source <(…)`), except a
   // here-string, which it reads as the shell would: commands go with -c, in a here-string, or in a file.
   const fromInput = (): Promise<Verdict> => (herestring !== null ? inner(herestring) : Promise.resolve(deny(`${cmd} reading commands from its input is not allowed: pass them with -c, or write them to a script file`)));
@@ -1366,10 +1411,10 @@ async function checkCommand({ cmd, args, herestring }: Call, dir: Dir, ctx: Guar
     }
     return allow;
   }
-  if (cmd === 'tmux') return checkTmux(args, dir, ctx);
+  if (cmd === 'tmux') return checkTmux({ args, dir, ctx });
   if (cmd === 'tar' || cmd === 'bsdtar') {
     // Programs tar runs: on each file, to compress, at a checkpoint, between volumes, to reach a remote tape.
-    const p = parseOptions(tarArgs(args), TAR_SHORT, TAR_LONG);
+    const p = parseOptions({ args: tarArgs(args), short: TAR_SHORT, long: TAR_LONG });
     const scripts = [...p.values('--to-command', '-I', '--use-compress-program', '-F', '--info-script', '--new-volume-script', '--rsh-command', '--rmt-command'), ...p.values('--checkpoint-action').filter((v) => v.startsWith('exec=')).map((v) => v.slice(5))];
     for (const script of scripts) {
       const verdict = await inner(script);
@@ -1382,17 +1427,17 @@ async function checkCommand({ cmd, args, herestring }: Call, dir: Dir, ctx: Guar
   if (ctx.agent && cmd === '--install') return deny('busybox --install writes links to its applets into a folder: not for agents');
   // They run commands later, outside any check.
   if (ctx.agent && ['at', 'batch', 'crontab'].includes(cmd) && !args.includes('-l')) return deny(`agents do not schedule commands (${cmd}): they would run later, unchecked`);
-  if (cmd === 'find') return checkFind(args, dir, ctx);
-  if (cmd === 'git') return checkGit({ all: args, cwd: dir, ctx, writes: (targets, name, where) => checkWrites(targets, name, where, ctx) });
-  if (cmd === 'gh') return checkGh(args, dir, ctx);
-  if (cmd === 'glab') return checkGlab(args, dir, ctx);
-  if (cmd === 'rm') return checkRm(args, dir, ctx);
+  if (cmd === 'find') return checkFind({ args, dir, ctx });
+  if (cmd === 'git') return checkGit({ all: args, cwd: dir, ctx, writes: (targets, name, where) => checkWrites({ targets, cmd: name, dir: where, ctx }) });
+  if (cmd === 'gh') return checkGh({ all: args, dir, ctx });
+  if (cmd === 'glab') return checkGlab({ all: args, dir, ctx });
+  if (cmd === 'rm') return checkRm({ args, dir, ctx });
   // `npm@10`, `yarn@4` (through corepack or npx) are npm and yarn.
   const tool = cmd.replace(/(?<=.)@.*$/, '');
   if (ctx.agent && drivesClaudestrator(tool, args)) return deny('agents do not drive Claudestrator (claudestrator): starting, answering and stopping tasks is for the person it works for');
   const run = runs(tool, args);
   if (run) {
-    const verdict = await checkSimple({ words: run, redirects: [], herestring, producers: [] }, dir, ctx);
+    const verdict = await checkSimple({ simple: { words: run, redirects: [], herestring, producers: [] }, dir, ctx });
     if (!verdict.allow) return verdict;
   }
   if (ctx.agent && publishes(tool, args)) return deny(`${cmd} ${plainWords(args, VALUED[tool] ?? []).slice(0, 2).join(' ')} publishes a package or an image, or changes one in its registry; releases are for humans`);
@@ -1418,11 +1463,17 @@ const TMUX_RUNS = new Set(['new-session', 'new', 'new-window', 'neww', 'split-wi
 /** Options of those that take a value (`-d`, `-h` and `-b` do not in `new -d` and `splitw -h`, the common ones). */
 const TMUX_VALUED = ['-c', '-e', '-F', '-n', '-s', '-t', '-x', '-y', '-f', '-l', '-p', '-S', '-T', '-w', '-L'];
 
+interface CheckTmuxArgs {
+  args: string[];
+  dir: Dir;
+  ctx: GuardContext;
+}
+
 /** tmux runs a shell command in a new session or pane, or types one (`send-keys`): the guard checks the first, refuses the second. */
-async function checkTmux(args: string[], dir: Dir, ctx: GuardContext): Promise<Verdict> {
+async function checkTmux({ args, dir, ctx }: CheckTmuxArgs): Promise<Verdict> {
   let i = 0;
   for (; i < args.length && args[i]!.startsWith('-'); i++) {
-    if (args[i] === '-c') return guardIn(args[i + 1] ?? '', ctx, dir); // tmux -c runs a shell command
+    if (args[i] === '-c') return guardIn({ command: args[i + 1] ?? '', ctx, start: dir }); // tmux -c runs a shell command
     if (['-L', '-S', '-f', '-T'].includes(args[i]!)) i++;
   }
   // Commands are separated by `;` words (`tmux new -d \; send-keys …`).
@@ -1435,11 +1486,11 @@ async function checkTmux(args: string[], dir: Dir, ctx: GuardContext): Promise<V
     if (ctx.agent && ['send-keys', 'send', 'source-file', 'source', 'command-prompt', 'confirm-before'].includes(name ?? '')) return deny(`tmux ${name} types or runs tmux commands the guard cannot read`);
     if (name === undefined || !TMUX_RUNS.has(name)) continue;
     const words = plainWords(rest, TMUX_VALUED);
-    const verdict = await guardIn(name === 'if-shell' || name === 'if' ? (words[0] ?? '') : words.join(' '), ctx, dir);
+    const verdict = await guardIn({ command: name === 'if-shell' || name === 'if' ? (words[0] ?? '') : words.join(' '), ctx, start: dir });
     if (!verdict.allow) return verdict;
     // if-shell's other words are tmux commands.
     for (const w of name === 'if-shell' || name === 'if' ? words.slice(1) : []) {
-      const nested = await checkTmux(wordsOf(w), dir, ctx);
+      const nested = await checkTmux({ args: wordsOf(w), dir, ctx });
       if (!nested.allow) return nested;
     }
   }
@@ -1632,15 +1683,21 @@ const FIND_TESTS = new Set(['-name', '-iname', '-path', '-ipath', '-wholename', 
 /** Of a repository, what a find from its root must not match to delete: git's metadata and what keeps it a repository. */
 const GIT_NAMES = ['.git', 'config', 'HEAD', 'index', 'objects', 'refs', 'hooks', 'packed-refs'];
 
+interface CheckFindArgs {
+  args: string[];
+  dir: Dir;
+  ctx: GuardContext;
+}
+
 /**
  * `find … -exec cmd {} ;` runs cmd; `find … -delete` and `find … -exec rm -r {} +` are recursive deletes of what it
  * searches.
  */
-async function checkFind(args: string[], dir: Dir, ctx: GuardContext): Promise<Verdict> {
+async function checkFind({ args, dir, ctx }: CheckFindArgs): Promise<Verdict> {
   // `-fprint FILE`, `-fprint0 FILE`, `-fprintf FILE FORMAT` and `-fls FILE` write the file.
   for (const [i, a] of args.entries()) {
     if (!['-fprint', '-fprint0', '-fprintf', '-fls'].includes(a) || args[i + 1] === undefined) continue;
-    const verdict = checkWrites([args[i + 1]!], `find ${a}`, dir, ctx);
+    const verdict = checkWrites({ targets: [args[i + 1]!], cmd: `find ${a}`, dir, ctx });
     if (!verdict.allow) return verdict;
   }
   let deletes = args.includes('-delete') ? '-delete' : '';
@@ -1651,7 +1708,7 @@ async function checkFind(args: string[], dir: Dir, ctx: GuardContext): Promise<V
     const end = args.findIndex((a, j) => j > i && (a === ';' || a === '+' || a === '\\;'));
     const run = args.slice(i + 1, end === -1 ? undefined : end).filter((a) => a !== '\\');
     const argv = run.filter((a) => a !== '{}');
-    const verdict = await checkSimple({ words: argv, redirects: [], herestring: null, producers: [] }, dir, ctx);
+    const verdict = await checkSimple({ simple: { words: argv, redirects: [], herestring: null, producers: [] }, dir, ctx });
     if (!verdict.allow) return verdict;
     const [first, ...rest] = stripPrefixes(argv);
     if (first !== undefined && path.basename(first) === 'rm' && recursive(rest)) deletes = `${args[i]} rm -r`;
@@ -1662,9 +1719,9 @@ async function checkFind(args: string[], dir: Dir, ctx: GuardContext): Promise<V
   if (changes && args.includes('-files0-from')) return deny(`find -files0-from … ${changes}: it searches the folders a file names, which the guard cannot see: name them`);
   if (changes && ctx.writeRoots) {
     for (const root of roots) {
-      const verdict = checkWrites([root], `find ${root} … ${changes}`, dir, ctx);
+      const verdict = checkWrites({ targets: [root], cmd: `find ${root} … ${changes}`, dir, ctx });
       if (!verdict.allow) return verdict;
-      if (!(await checkRm(['-r', '--', resolveIn(dir, root, ctx)!], dir, ctx)).allow && !sparesGit(args, root)) {
+      if (!(await checkRm({ args: ['-r', '--', resolveIn({ dir, p: root, ctx })!], dir, ctx })).allow && !sparesGit(args, root)) {
         return deny(`find ${root} … ${changes} could change .git or what is in it: match by -name (not .git, config, HEAD…), without ! or -o, or run it from a folder inside the repository`);
       }
     }
@@ -1673,11 +1730,11 @@ async function checkFind(args: string[], dir: Dir, ctx: GuardContext): Promise<V
   // Without a test (`find dir -delete`) the whole folder goes, as with `rm -r dir`. With one (`-name '*.log'`) only
   // matches inside it do: that folder must be where `rm -r` of something inside it would be allowed.
   const filtered = args.some((a) => FIND_TESTS.has(a));
-  if (!filtered) return checkRm(['-r', ...roots], dir, ctx);
+  if (!filtered) return checkRm({ args: ['-r', ...roots], dir, ctx });
   for (const root of roots) {
-    const abs = resolveIn(dir, root, ctx);
+    const abs = resolveIn({ dir, p: root, ctx });
     if (abs === null) return lost(`find ${root} … ${deletes}`);
-    const verdict = await checkRm(['-r', path.join(abs, 'x')], dir, ctx);
+    const verdict = await checkRm({ args: ['-r', path.join(abs, 'x')], dir, ctx });
     if (!verdict.allow) return deny(`find ${root} … ${deletes}: ${verdict.reason}`);
     // rm -r of a match takes all in it: from the workspace or above a repository, the match can be a repository.
     const holds = [ctx.workspace, ...(ctx.repoDirs || [])].some((r) => within(path.resolve(r), abs));
@@ -1686,7 +1743,7 @@ async function checkFind(args: string[], dir: Dir, ctx: GuardContext): Promise<V
     }
     // From a folder rm -r may not take whole (the repository's root, a folder above it) a match can be .git or what
     // is in it (`-name config`, `! -name src`, `-type d -empty`): only names that are none of git's are deleted there.
-    if (!(await checkRm(['-r', '--', abs], dir, ctx)).allow && !sparesGit(args, root)) {
+    if (!(await checkRm({ args: ['-r', '--', abs], dir, ctx })).allow && !sparesGit(args, root)) {
       return deny(`find ${root} … ${deletes} could delete .git or what is in it: match by -name (not .git, config, HEAD…), without ! or -o, or run it from a folder inside the repository`);
     }
   }
@@ -1706,11 +1763,17 @@ function sparesGit(args: string[], root: string): boolean {
     ...optionValues(args, ['-path', '-wholename']).map((p) => ({ p, caseless: false, samples: gitPaths })),
     ...optionValues(args, ['-ipath', '-iwholename']).map((p) => ({ p, caseless: true, samples: gitPaths })),
   ];
-  return tests.length > 0 && tests.every(({ p, caseless, samples }) => !samples.some((s) => globMatches(p, s, caseless)));
+  return tests.length > 0 && tests.every(({ p, caseless, samples }) => !samples.some((s) => globMatches({ pattern: p, name: s, caseless })));
+}
+
+interface GlobMatchesArgs {
+  pattern: string;
+  name: string;
+  caseless: boolean;
 }
 
 /** Whether a pattern of find's (`*`, `?`, `[…]`, a `\` escape; `*` also matches `/`) matches a name. */
-function globMatches(pattern: string, name: string, caseless: boolean): boolean {
+function globMatches({ pattern, name, caseless }: GlobMatchesArgs): boolean {
   let re = '';
   for (let i = 0; i < pattern.length; i++) {
     const c = pattern[i]!;
@@ -1735,7 +1798,13 @@ function recursive(args: string[]): boolean {
   return flags.has('-r') || flags.has('-R') || flags.has('--recursive');
 }
 
-async function checkRm(args: string[], dir: Dir, ctx: GuardContext): Promise<Verdict> {
+interface CheckRmArgs {
+  args: string[];
+  dir: Dir;
+  ctx: GuardContext;
+}
+
+async function checkRm({ args, dir, ctx }: CheckRmArgs): Promise<Verdict> {
   if (!recursive(args)) return allow;
   const home = ctx.home ?? os.homedir();
   const ws = path.resolve(ctx.workspace);
@@ -1756,13 +1825,13 @@ async function checkRm(args: string[], dir: Dir, ctx: GuardContext): Promise<Ver
     const glob = t.search(/[*?[]/);
     if (glob !== -1) {
       if (/\.\./.test(t.slice(glob))) return deny(`rm -r ${t}: a pattern that climbs out with .. is not allowed`);
-      const from = resolveIn(dir, t.slice(0, glob).replace(/[^/]*$/, '') || '.', ctx);
+      const from = resolveIn({ dir, p: t.slice(0, glob).replace(/[^/]*$/, '') || '.', ctx });
       if (from === null) return lost(`rm -r ${t}`);
-      const verdict = await checkRm(['-r', '--', from], dir, ctx);
+      const verdict = await checkRm({ args: ['-r', '--', from], dir, ctx });
       if (!verdict.allow) return deny(`rm -r ${t} deletes what is in ${from}: ${verdict.reason}`);
       continue;
     }
-    const abs = resolveIn(dir, t.replace(/\/\*$/, ''), ctx);
+    const abs = resolveIn({ dir, p: t.replace(/\/\*$/, ''), ctx });
     if (abs === null) return lost(`rm -r ${t}`);
     const inside = (root: string): boolean => abs === root || abs.startsWith(root + path.sep);
     const contains = (root: string): boolean => root === abs || root.startsWith(abs + path.sep);

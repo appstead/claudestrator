@@ -80,11 +80,11 @@ function connect(socket: string) {
 }
 
 test('daemon: a notification is a command with its text as arguments, where the platform has one', () => {
-  const [cmd, args] = notifyCommand('darwin', 'T-1 needs you', 'say "hi"; rm -rf ~')!;
+  const [cmd, args] = notifyCommand({ platform: 'darwin', title: 'T-1 needs you', body: 'say "hi"; rm -rf ~' })!;
   assert.equal(cmd, 'osascript');
   assert.deepEqual(args.slice(-2), ['T-1 needs you', 'say "hi"; rm -rf ~'], 'never inside the script');
-  assert.deepEqual(notifyCommand('linux', 't', 'b'), ['notify-send', ['--app-name=Claudestrator', '--', 't', 'b']]);
-  assert.equal(notifyCommand('win32', 't', 'b'), null);
+  assert.deepEqual(notifyCommand({ platform: 'linux', title: 't', body: 'b' }), ['notify-send', ['--app-name=Claudestrator', '--', 't', 'b']]);
+  assert.equal(notifyCommand({ platform: 'win32', title: 't', body: 'b' }), null);
 });
 
 test('daemon: it runs a task a window hands it to its first question, tells the window, and exits once drained', { skip: process.platform === 'win32' && 'a named pipe; checked by hand' }, async () => {

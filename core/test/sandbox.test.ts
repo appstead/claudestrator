@@ -30,7 +30,7 @@ async function available(): Promise<string | null> {
   const problem = sandboxProblem();
   if (problem) return problem;
   const dir = tmp('cs-probe-');
-  return probeSandbox(sandboxLauncher({ allowWrite: [dir], denyWrite: [], denyRead: [], network: [], localPorts: false }), process.env);
+  return probeSandbox({ launch: sandboxLauncher({ allowWrite: [dir], denyWrite: [], denyRead: [], network: [], localPorts: false }), env: process.env });
 }
 
 test('sandbox: a check writes only in its repo, never its git hooks, reads no secret and reaches only the hosts it may', async (t) => {
@@ -157,7 +157,7 @@ test('sandbox: a commit hook that writes the repo works; one that changes git co
     assert.doesNotMatch(fs.readFileSync(path.join(api, '.git', 'config'), 'utf8'), /fsmonitor/, 'git config is not the hook\'s to change');
 
     fs.writeFileSync(path.join(api, '.git', 'hooks', 'pre-commit'), `#!/bin/sh\necho hooked > hooked.txt\necho x > ${outside}/escaped.txt || true\n`, { mode: 0o755 });
-    await engine.answer(taskId, 'hook-failure', 'retry');
+    await engine.answer({ taskId, checkpointId: 'hook-failure', option: 'retry' });
     s = await waitFor(async () => (engine.isRunning(taskId) ? null : await engine.svc.state(taskId)), 60000);
     assert.equal(s.checkpoint && s.checkpoint.id, 'confirm-push', JSON.stringify(engine.lastError(taskId)));
     assert.equal(git(api, 'log', '-1', '--format=%s'), 'feat: add the feature', 'git wrote its objects and refs in the sandbox');

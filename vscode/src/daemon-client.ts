@@ -41,6 +41,12 @@ interface ClientArgs {
 
 const fail = (code: string, message: string): Error => Object.assign(new Error(message), { code });
 
+interface CallArgs<M extends DaemonMethod> {
+  method: M;
+  params: DaemonCalls[M]['params'];
+  opts?: { timeoutMs?: number | null } | undefined;
+}
+
 export class DaemonClient implements TaskLauncher {
   readonly #args: ClientArgs;
   #conn: Promise<Connection> | null = null;
@@ -55,7 +61,7 @@ export class DaemonClient implements TaskLauncher {
 
   /** Hands the task to the engine (started if none runs); one it cannot take runs in this window. */
   launch(taskId: string): void {
-    this.call('launch', { taskId }).catch((e: Error) => {
+    this.call({ method: 'launch', params: { taskId } }).catch((e: Error) => {
       this.#args.log('warn', `${taskId} runs in this window: ${e.message}`);
       this.#args.fallback(taskId);
     });
@@ -67,7 +73,7 @@ export class DaemonClient implements TaskLauncher {
   }
 
   /** Calls the engine (started if none runs); `timeoutMs` null waits for its answer as long as it takes (a wait). */
-  async call<M extends DaemonMethod>(method: M, params: DaemonCalls[M]['params'], opts: { timeoutMs?: number | null } = {}): Promise<DaemonCalls[M]['value']> {
+  async call<M extends DaemonMethod>({ method, params, opts = {} }: CallArgs<M>): Promise<DaemonCalls[M]['value']> {
     return (await this.#connect(true)).call(method, params, opts);
   }
 
@@ -76,7 +82,7 @@ export class DaemonClient implements TaskLauncher {
     const snapshot = this.#args.snapshot;
     if (!this.#conn || !snapshot) return;
     void snapshot()
-      .then((snap) => this.call('settings', snap))
+      .then((snap) => this.call({ method: 'settings', params: snap }))
       .catch((e: Error) => this.#args.log('warn', `the background engine did not get the new settings: ${e.message}`));
   }
 

@@ -17,13 +17,26 @@ const GIT_ENV_OK = /^(GIT_TERMINAL_PROMPT|GIT_OPTIONAL_LOCKS|GIT_PAGER=(cat|less
 const GIT_ENV = /^(GIT_[A-Z0-9_]*|PAGER)=/;
 const DECLARES = new Set(['export', 'declare', 'typeset', 'readonly', 'local']);
 
-function gitEnvRefusal(cmd: string, env: string[], args: string[]): Verdict | null {
+interface GitEnvRefusalArgs {
+  cmd: string;
+  env: string[];
+  args: string[];
+}
+
+function gitEnvRefusal({ cmd, env, args }: GitEnvRefusalArgs): Verdict | null {
   const set = cmd === 'git' ? env : DECLARES.has(cmd) ? args.filter((a) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(a)) : [];
   const bad = set.find((v) => GIT_ENV.test(v) && !GIT_ENV_OK.test(v));
   return bad ? deny(`agents do not set git's environment (${bad.split('=')[0]}); Claudestrator owns git`) : null;
 }
 
-async function attributionIn(texts: string[], files: string[], dir: Dir, ctx: GuardContext): Promise<Verdict> {
+interface AttributionInArgs {
+  texts: string[];
+  files: string[];
+  dir: Dir;
+  ctx: GuardContext;
+}
+
+async function attributionIn({ texts, files, dir, ctx }: AttributionInArgs): Promise<Verdict> {
   if (!ctx.policy.forbidAiAttribution) return allow;
   if (texts.some((t) => AI_CREDIT.test(t))) return deny('no AI attribution in commits or PRs (policy.forbidAiAttribution); remove the Co-Authored-By / Generated-with lines');
   for (const f of files) {
@@ -118,7 +131,7 @@ async function checkGit({ all, cwd, ctx, writes: checkWrites }: { all: string[];
   while (i < all.length && all[i]!.startsWith('-')) {
     const opt = all[i];
     if (opt === '-C') {
-      dir = resolveIn(dir, all[i + 1] ?? '.', ctx);
+      dir = resolveIn({ dir, p: all[i + 1] ?? '.', ctx });
       i += 2;
     } else if (opt === '-c' || opt === '--git-dir' || opt === '--work-tree') i += 2;
     else i++;
@@ -185,7 +198,7 @@ async function checkGit({ all, cwd, ctx, writes: checkWrites }: { all: string[];
       if (dir === null) return lost('git commit');
       const b = await ctx.branchOf(dir);
       if (b && protectedBranches.includes(b)) return deny(`refusing to commit on ${b} in ${dir}; create the task branch first`);
-      return attributionIn(optionValues(args, ['-m', '--message']), optionValues(args, ['-F', '--file']), dir, ctx);
+      return attributionIn({ texts: optionValues(args, ['-m', '--message']), files: optionValues(args, ['-F', '--file']), dir, ctx });
     }
     case 'branch':
       if (ctx.task && (flags.has('-D') || (flags.has('-d') && flags.has('--force')))) return deny('force-deleting branches is not allowed during a task');
@@ -204,7 +217,13 @@ async function checkGit({ all, cwd, ctx, writes: checkWrites }: { all: string[];
 /** gh actions an agent may use, for reading only. */
 const AGENT_GH_READ = new Set<string>(['view', 'list', 'diff', 'checks', 'status']);
 
-async function checkGh(all: string[], dir: Dir, ctx: GuardContext): Promise<Verdict> {
+interface CheckGhArgs {
+  all: string[];
+  dir: Dir;
+  ctx: GuardContext;
+}
+
+async function checkGh({ all, dir, ctx }: CheckGhArgs): Promise<Verdict> {
   const [group, action, ...args] = all;
   // `gh auth status --show-token` and `gh auth token` print the token: no gh auth at all, whatever reads.
   if (ctx.agent && (group === 'auth' || all.some((a) => a.startsWith('--show-token')))) return deny('agents do not use gh auth: it can print your GitHub token');
@@ -219,7 +238,7 @@ async function checkGh(all: string[], dir: Dir, ctx: GuardContext): Promise<Verd
       if (ctx.policy.draftPrsOnly && !flags.has('--draft') && !flags.has('-d')) return deny('PRs are opened as drafts only: add --draft (policy.draftPrsOnly)');
       if (ctx.task && !ctx.task.canPush) return deny(`task ${ctx.task.taskId} has not reached publish: open PRs only after the user confirms the push`);
     }
-    return attributionIn(optionValues(args, ['--body', '-b', '--title', '-t']), optionValues(args, ['--body-file', '-F']), dir, ctx);
+    return attributionIn({ texts: optionValues(args, ['--body', '-b', '--title', '-t']), files: optionValues(args, ['--body-file', '-F']), dir, ctx });
   }
   return allow;
 }
@@ -227,11 +246,17 @@ async function checkGh(all: string[], dir: Dir, ctx: GuardContext): Promise<Verd
 /** glab actions an agent may use, for reading only (`ci trace` prints a job's log). */
 const AGENT_GLAB_READ = new Set<string>(['view', 'list', 'diff', 'status', 'trace']);
 
+interface CheckGlabArgs {
+  all: string[];
+  dir: Dir;
+  ctx: GuardContext;
+}
+
 /**
  * GitLab's CLI, as gh: agents only read (merge requests, issues, pipelines), never sign in or read glab's config (it
  * holds the token), and nobody merges. An MR is opened as a draft, and only once the task may push.
  */
-async function checkGlab(all: string[], dir: Dir, ctx: GuardContext): Promise<Verdict> {
+async function checkGlab({ all, dir, ctx }: CheckGlabArgs): Promise<Verdict> {
   const [group, action, ...args] = all;
   if (ctx.agent && (group === 'auth' || group === 'config' || group === 'token')) return deny(`agents do not use glab ${group}: it can print your GitLab token`);
   if (ctx.agent && group !== 'api' && !AGENT_GLAB_READ.has(action ?? '')) return deny(`agents only read with glab (view, list, diff, status); glab ${group ?? ''} ${action ?? ''} is the orchestrator's`);
@@ -245,7 +270,7 @@ async function checkGlab(all: string[], dir: Dir, ctx: GuardContext): Promise<Ve
       if (ctx.policy.draftPrsOnly && !flags.has('--draft') && !flags.has('--wip')) return deny('MRs are opened as drafts only: add --draft (policy.draftPrsOnly)');
       if (ctx.task && !ctx.task.canPush) return deny(`task ${ctx.task.taskId} has not reached publish: open MRs only after the user confirms the push`);
     }
-    return attributionIn(optionValues(args, ['--description', '-d', '--title', '-t']), [], dir, ctx);
+    return attributionIn({ texts: optionValues(args, ['--description', '-d', '--title', '-t']), files: [], dir, ctx });
   }
   return allow;
 }

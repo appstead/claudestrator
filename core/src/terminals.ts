@@ -80,8 +80,14 @@ function parseNotification(body: unknown): TermEvent | null {
   return { event: 'Notification', kind: notificationKind(type, clean), message: clean.length > NOTE_CHARS ? `${clean.slice(0, NOTE_CHARS - 1)}…` : clean };
 }
 
+interface NextTermStateArgs {
+  s: TermSession;
+  e: TermEvent;
+  now: number;
+}
+
 /** What a hook event makes of a session. An ended one stays ended: a late event does not bring it back. */
-function nextTermState(s: TermSession, e: TermEvent, now: number): TermSession {
+function nextTermState({ s, e, now }: NextTermStateArgs): TermSession {
   if (s.state === 'ended') return s;
   const to = (state: TermState, note?: string): TermSession => (state === s.state && note === s.note ? s : { ...s, state, since: state === s.state ? s.since : now, note });
   switch (e.event) {

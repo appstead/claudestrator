@@ -37,6 +37,12 @@ export interface SandboxContext {
   mcpIntake(tracker: Tracker): Promise<McpIntake | null>;
 }
 
+interface AgentEnvArgs {
+  hookEnv: Record<string, string>;
+  config: Config;
+  sandbox?: boolean | undefined;
+}
+
 export class AgentSandbox {
   constructor(private readonly ctx: SandboxContext) {}
 
@@ -121,7 +127,7 @@ export class AgentSandbox {
   async ensureSandbox(config: Config): Promise<void> {
     const launch = this.sandboxFor(config, [this.ctx.workspace]);
     if (!launch || this.ctx.sandboxReady) return;
-    const problem = (this.ctx.sandbox === sandboxLauncher && sandboxProblem()) || (await probeSandbox(launch, withoutCredentials(getChildEnv())));
+    const problem = (this.ctx.sandbox === sandboxLauncher && sandboxProblem()) || (await probeSandbox({ launch, env: withoutCredentials(getChildEnv()) }));
     if (problem) {
       const fix = process.platform === 'linux' ? 'install bubblewrap, socat and ripgrep, or ' : '';
       throw new EngineError('sandbox_unavailable', `checks and git hooks run in the sandbox (policy.sandbox), and it does not start here: ${problem}. To go on, ${fix}turn the sandbox off in Settings → Safety.`);
@@ -134,7 +140,7 @@ export class AgentSandbox {
    * scrub, which strips credentials from what its shell commands, hooks and MCP servers inherit (the sandbox does that
    * for shell commands by name).
    */
-  agentEnv(hookEnv: Record<string, string>, config: Config, sandbox: boolean = config.policy.sandbox): Record<string, string> {
+  agentEnv({ hookEnv, config, sandbox = config.policy.sandbox }: AgentEnvArgs): Record<string, string> {
     return { ...hookEnv, ...(!sandbox && { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1' }) };
   }
 }

@@ -200,8 +200,14 @@ function repoPath(project: string): string {
   return `/repositories/${encodeURIComponent(workspace!)}/${encodeURIComponent(rest.join('/'))}`;
 }
 
+interface ReadBitbucketPullRequestArgs {
+  client: BitbucketClient;
+  project: string;
+  n: number;
+}
+
 /** A pull request to review: its text and comments, and the branches and commit it is about. */
-async function readBitbucketPullRequest(client: BitbucketClient, project: string, n: number): Promise<ForgePullRequest> {
+async function readBitbucketPullRequest({ client, project, n }: ReadBitbucketPullRequestArgs): Promise<ForgePullRequest> {
   const base = `${repoPath(project)}/pullrequests/${n}`;
   const pr = obj(await client.request('GET', base));
   // Comments are a ticket's context, not the ticket: a pull request whose comments cannot be read is still read.
@@ -221,8 +227,15 @@ async function readBitbucketPullRequest(client: BitbucketClient, project: string
   };
 }
 
+interface PostBitbucketReviewArgs {
+  client: BitbucketClient;
+  project: string;
+  n: number;
+  post: ReviewPost;
+}
+
 /** Each line comment on its own, then the summary, which lists the ones a line refused. */
-async function postBitbucketReview(client: BitbucketClient, project: string, n: number, post: ReviewPost): Promise<Posted> {
+async function postBitbucketReview({ client, project, n, post }: PostBitbucketReviewArgs): Promise<Posted> {
   const endpoint = `${repoPath(project)}/pullrequests/${n}/comments`;
   const missed: InlineComment[] = [];
   for (const c of post.inline) {

@@ -136,6 +136,12 @@ const parseJson = (text: string): unknown => {
   }
 };
 
+interface WriteArgs {
+  s: Pick<Session, 'streams'>;
+  res: http.ServerResponse;
+  data: string;
+}
+
 class PageServer {
   readonly #a: PageServerArgs;
   readonly #now: () => number;
@@ -301,7 +307,7 @@ class PageServer {
     s.streams.add(res);
     const backlog = s.missed.items.splice(0);
     s.missed.bytes = 0;
-    for (const data of backlog) this.#write(s, res, data);
+    for (const data of backlog) this.#write({ s, res, data });
     if (wasHidden) s.handle.shown();
     req.on('close', () => {
       s.streams.delete(res);
@@ -310,7 +316,7 @@ class PageServer {
   }
 
   /** Writes to one stream; one that is not read (the phone's tunnel stalled) is closed rather than held in memory. */
-  #write(s: Pick<Session, 'streams'>, res: http.ServerResponse, data: string): void {
+  #write({ s, res, data }: WriteArgs): void {
     if (res.writableLength > MAX_STREAM_BUFFER) {
       s.streams.delete(res);
       res.destroy();
@@ -327,12 +333,12 @@ class PageServer {
       while (s.missed.items.length > MAX_MISSED || s.missed.bytes > MAX_MISSED_BYTES) s.missed.bytes -= s.missed.items.shift()?.length ?? s.missed.bytes;
       return;
     }
-    for (const res of [...s.streams]) this.#write(s, res, data);
+    for (const res of [...s.streams]) this.#write({ s, res, data });
   }
 
   /** A comment now and then keeps a quiet stream open through the tunnel. */
   #beat(): void {
-    for (const s of this.#sessions.values()) for (const res of [...s.streams]) this.#write(s, res, ': \n\n');
+    for (const s of this.#sessions.values()) for (const res of [...s.streams]) this.#write({ s, res, data: ': \n\n' });
   }
 
   #sweepSessions(): void {

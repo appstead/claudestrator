@@ -86,12 +86,12 @@ test('engine: a member of a group that hangs is stopped while the other one work
     assert.equal(r.ok, false);
     assert.match(r.error ?? '', /no sign of work/);
 
-    engine.tracker.setMember('T-1', 'reviewer', { phase: 'agent', text: 'reviewer is working', key: 'k1' });
-    engine.tracker.setMember('T-1', 'security', { phase: 'agent', text: 'security is working', key: 'k2' });
+    engine.tracker.setMember({ taskId: 'T-1', member: 'reviewer', live: { phase: 'agent', text: 'reviewer is working', key: 'k1' } });
+    engine.tracker.setMember({ taskId: 'T-1', member: 'security', live: { phase: 'agent', text: 'security is working', key: 'k2' } });
     assert.equal(engine.live('T-1')!.text, 'reviewer is working · security is working');
-    engine.tracker.setMember('T-1', 'reviewer', null);
+    engine.tracker.setMember({ taskId: 'T-1', member: 'reviewer', live: null });
     assert.equal(engine.live('T-1')!.text, 'security is working');
-    engine.tracker.setMember('T-1', 'security', null);
+    engine.tracker.setMember({ taskId: 'T-1', member: 'security', live: null });
     assert.equal(engine.live('T-1'), null);
   } finally {
     h.hooks.dispose();
@@ -131,9 +131,9 @@ test('engine: a session of a parallel group that ends leaves the others their tu
     await second;
     assert.equal(engine.tracker.inTurn('T-1'), false);
 
-    engine.tracker.output('T-1', '0006-reviewer', { type: 'turn_end', ok: true, costUsd: 0.5, turns: 1 }, 1);
-    engine.tracker.output('T-1', '0007-security', { type: 'turn_end', ok: true, costUsd: 0.25, turns: 1 }, 1);
-    engine.tracker.output('T-1', '0007-security', { type: 'usage', model: undefined, effort: undefined, ctxTokens: 1, tokens: 1, costUsd: 0.25 }, 1);
+    engine.tracker.output({ taskId: 'T-1', key: '0006-reviewer', item: { type: 'turn_end', ok: true, costUsd: 0.5, turns: 1 }, at: 1 });
+    engine.tracker.output({ taskId: 'T-1', key: '0007-security', item: { type: 'turn_end', ok: true, costUsd: 0.25, turns: 1 }, at: 1 });
+    engine.tracker.output({ taskId: 'T-1', key: '0007-security', item: { type: 'usage', model: undefined, effort: undefined, ctxTokens: 1, tokens: 1, costUsd: 0.25 }, at: 1 });
     engine.tracker.sessionEnded('T-1', '0006-reviewer');
     assert.equal(engine.tracker.cost('T-1'), 0.25, 'its cost goes; the other one\'s stays');
     assert.equal(engine.tracker.usage('T-1')!.key, '0007-security');

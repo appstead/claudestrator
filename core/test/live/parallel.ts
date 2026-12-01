@@ -56,6 +56,12 @@ const until = async (fn: () => boolean | Promise<boolean>, ms: number): Promise<
   return false;
 };
 
+interface CheckArgs {
+  name: string;
+  ok: boolean;
+  detail?: string | undefined;
+}
+
 async function main(): Promise<void> {
   const claude = process.env.CLAUDE_PATH || 'claude';
   const version = execFileSync(claude, ['--version'], { encoding: 'utf8' }).trim();
@@ -82,44 +88,40 @@ async function main(): Promise<void> {
   engine.on('log', (l: { level: string; message: string }) => console.log(`  [${l.level}] ${l.message}`));
 
   const results: [string, boolean, string][] = [];
-  const check = (name: string, ok: boolean, detail = ''): void => void results.push([name, ok, detail]);
+  const check = ({ name, ok, detail = '' }: CheckArgs): void => void results.push([name, ok, detail]);
   try {
-    check('Claude Code takes --max-budget-usd', flags.has('--max-budget-usd'));
+    check({ name: 'Claude Code takes --max-budget-usd', ok: flags.has('--max-budget-usd') });
     const { taskId } = await engine.start({ text: TASK, scenario: 'ship-reviewed', auto: true });
     const run = engine.run(taskId).catch((e: Error) => e);
 
     // Both reviewers at work: two sessions of the task, each in its turn.
     const both = await until(() => (engine.sessions.get(taskId)?.length ?? 0) === 2 && engine.tracker.inTurn(taskId), 6 * 60000);
-    check('both reviewers work at once', both, `${engine.sessions.get(taskId)?.length ?? 0} sessions`);
+    check({ name: 'both reviewers work at once', ok: both, detail: `${engine.sessions.get(taskId)?.length ?? 0} sessions` });
     if (!both) throw new Error(`the group did not start: ${JSON.stringify(engine.lastError(taskId))}`);
     const shares = started.filter((x) => REVIEWERS.includes(x.agent));
     const spentBefore = (await engine.svc.events(taskId)).filter((e) => e.type === 'agent_stopped').reduce((a, e) => a + (Number((e as { payload?: { costUsd?: unknown } }).payload?.costUsd) || 0), 0);
     const left = BUDGET - spentBefore;
-    check(
-      'each reviewer has half of what is left of the budget',
-      shares.length === 2 && shares.every((x) => x.maxBudgetUsd !== undefined && Math.abs(x.maxBudgetUsd - left / 2) < 0.02),
-      `${shares.map((x) => `${x.agent} $${x.maxBudgetUsd?.toFixed(2)}`).join(', ')} of $${left.toFixed(2)} left`
-    );
+    check({ name: 'each reviewer has half of what is left of the budget', ok: shares.length === 2 && shares.every((x) => x.maxBudgetUsd !== undefined && Math.abs(x.maxBudgetUsd - left / 2) < 0.02), detail: `${shares.map((x) => `${x.agent} $${x.maxBudgetUsd?.toFixed(2)}`).join(', ')} of $${left.toFixed(2)} left` });
 
     await engine.stop(taskId);
     await run;
     const ended = await until(() => shares.every((x) => x.session.ended), 20000);
-    check('Stop ended both real sessions mid-turn', ended, shares.map((x) => `${x.agent}: ${x.session.ended ? 'ended' : 'still running'}`).join(', '));
-    check('nothing of the task is left running', !engine.isRunning(taskId) && !engine.sessions.has(taskId) && !engine.stoppableRunning(taskId));
+    check({ name: 'Stop ended both real sessions mid-turn', ok: ended, detail: shares.map((x) => `${x.agent}: ${x.session.ended ? 'ended' : 'still running'}`).join(', ') });
+    check({ name: 'nothing of the task is left running', ok: !engine.isRunning(taskId) && !engine.sessions.has(taskId) && !engine.stoppableRunning(taskId) });
     let s = await engine.svc.state(taskId);
-    check('the task is stopped', s.status === 'stopped', `${s.status}, at: ${s.running.map((x) => x.agent).join(', ') || 'none running'}`);
+    check({ name: 'the task is stopped', ok: s.status === 'stopped', detail: `${s.status}, at: ${s.running.map((x) => x.agent).join(', ') || 'none running'}` });
 
     await engine.resume(taskId);
     await until(() => engine.isRunning(taskId), 5000);
     await until(() => !engine.isRunning(taskId), 6 * 60000);
     s = await engine.svc.state(taskId);
     const verdicts = REVIEWERS.map((a) => s.review.lastVerdicts.find((v) => v.agent === a) ?? s.review.verdicts.find((v) => v.agent === a));
-    check('Resume ran the group again, and both reviewers reported', verdicts.every(Boolean), verdicts.map((v, i) => `${REVIEWERS[i]}: ${v ? v.status : 'none'}`).join(', '));
+    check({ name: 'Resume ran the group again, and both reviewers reported', ok: verdicts.every(Boolean), detail: verdicts.map((v, i) => `${REVIEWERS[i]}: ${v ? v.status : 'none'}`).join(', ') });
     const again = started.filter((x) => REVIEWERS.includes(x.agent)).slice(2);
-    check('the resumed reviewers share what is left too', again.length === 2 && again[0]!.maxBudgetUsd === again[1]!.maxBudgetUsd, again.map((x) => `$${x.maxBudgetUsd?.toFixed(2)}`).join(', '));
-    check('the task goes on past the group, with no error', s.status !== 'stopped' && !engine.lastError(taskId) && (Boolean(s.checkpoint) || s.status === 'done'), s.checkpoint ? s.checkpoint.id : `${s.status} ${engine.lastError(taskId)?.message ?? ''}`);
+    check({ name: 'the resumed reviewers share what is left too', ok: again.length === 2 && again[0]!.maxBudgetUsd === again[1]!.maxBudgetUsd, detail: again.map((x) => `$${x.maxBudgetUsd?.toFixed(2)}`).join(', ') });
+    check({ name: 'the task goes on past the group, with no error', ok: s.status !== 'stopped' && !engine.lastError(taskId) && (Boolean(s.checkpoint) || s.status === 'done'), detail: s.checkpoint ? s.checkpoint.id : `${s.status} ${engine.lastError(taskId)?.message ?? ''}` });
     const spent = await engine.spentUsd(taskId);
-    check('the task stayed within its budget', spent > 0 && spent <= BUDGET, `$${spent.toFixed(3)} of $${BUDGET}`);
+    check({ name: 'the task stayed within its budget', ok: spent > 0 && spent <= BUDGET, detail: `$${spent.toFixed(3)} of $${BUDGET}` });
   } finally {
     hooks.dispose();
   }

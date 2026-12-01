@@ -34,6 +34,12 @@ export interface ProtectedContext {
   config(): Promise<Config>;
 }
 
+interface WriteProtectedArgs {
+  dir: string;
+  file: string;
+  content: string;
+}
+
 export class ProtectedChanges {
   constructor(private readonly ctx: ProtectedContext) {}
 
@@ -45,7 +51,7 @@ export class ProtectedChanges {
     const kept: ProtectedChange[] = [];
     for (const p of proposals) {
       if (mode === 'rules' && isInstructionsOnly(p.file)) {
-        await this.writeProtected(p.dir, p.file, p.content);
+        await this.writeProtected({ dir: p.dir, file: p.file, content: p.content });
         await this.ctx.svc.record(taskId, { type: 'note', message: `Applied ${p.repo}/${p.file}, a rule the ${agent} agent wrote (policy.protectedChanges: rules)` });
         continue;
       }
@@ -63,11 +69,11 @@ export class ProtectedChanges {
     // One tried with a command has no content to write: it stays yours to make.
     const written = (s.proposed ?? []).filter((c): c is ProtectedChange & { artifact: string } => Boolean(c.artifact));
     for (const c of written) {
-      const repo = taskRepos(this.ctx.workspace, s, config, [c.repo])[0];
+      const repo = taskRepos({ workspace: this.ctx.workspace, state: s, config, names: [c.repo] })[0];
       if (!repo) throw new EngineError('protected_repo', `${c.repo} is not a repo of this task`);
       const content = await fs.promises.readFile(this.ctx.svc.artifactFile(s.taskId, c.artifact), 'utf8').catch(() => null);
       if (content === null) throw new EngineError('protected_missing', `the change to ${c.repo}/${c.file} is no longer in the task folder (${c.artifact})`);
-      await this.writeProtected(repo.dir, c.file, content);
+      await this.writeProtected({ dir: repo.dir, file: c.file, content });
     }
     const files = written.map((c) => `${c.repo}/${c.file}`);
     if (files.length) await this.ctx.svc.record(s.taskId, { type: 'note', message: `Applied ${files.join(', ')}, as you confirmed` });
@@ -77,7 +83,7 @@ export class ProtectedChanges {
    * Writes a file of a repo's settings, outside the sandbox: only where it says, in the repo, never through a link or a
    * hard link to somewhere else (git metadata, another project).
    */
-  async writeProtected(dir: string, file: string, content: string): Promise<void> {
+  async writeProtected({ dir, file, content }: WriteProtectedArgs): Promise<void> {
     if (!isProtectedFile(file) || file.split('/').some((p) => p === '..' || p === '')) throw new EngineError('protected_path', `${file} is not a file of the repo's settings`);
     const abs = path.join(dir, ...file.split('/'));
     const real = await realPath(abs);

@@ -83,11 +83,17 @@ interface PromptArgs {
   checkEnv?: string[] | undefined;
 }
 
+interface WithStepInstructionsArgs {
+  own: string;
+  step: string;
+  scenario: string | undefined;
+}
+
 /**
  * An agent's instructions with what a custom scenario's step adds to them: the agent's own come first, the step's
  * follow under a heading of their own, so they read as this scenario's part of the job.
  */
-function withStepInstructions(own: string, step: string, scenario: string | undefined): string {
+function withStepInstructions({ own, step, scenario }: WithStepInstructionsArgs): string {
   const heading = `## In this scenario${scenario ? ` (${scenario})` : ''}`;
   return own.trim() ? `${own.trim()}\n\n${heading}\n\n${step.trim()}` : `${heading}\n\n${step.trim()}`;
 }
@@ -130,7 +136,7 @@ function buildAgentPrompt({ state, next, taskDir, language, repoDir, workRepos, 
   }
   if (state.source && (state.source.kind === 'github' || state.source.kind === 'gitlab') && next.output === 'readiness') {
     const ref = sourceRef(state.source);
-    lines.push('', `${state.source.kind === 'github' ? 'GitHub' : 'GitLab'} issue: ${ref}. Its work is on branches named <type>/${deriveTaskId(state.source, new Date(0))}-<slug>, and its commits say "Refs: ${ref}": search branches and commits for both.`);
+    lines.push('', `${state.source.kind === 'github' ? 'GitHub' : 'GitLab'} issue: ${ref}. Its work is on branches named <type>/${deriveTaskId({ source: state.source, now: new Date(0) })}-<slug>, and its commits say "Refs: ${ref}": search branches and commits for both.`);
   }
   lines.push('', 'Read these files first, in this order:', ...inputs.map((p) => `- ${p}`));
   // The ticket comes from Jira or Confluence, where anyone with access writes; the repos and earlier reports are not
@@ -212,6 +218,12 @@ function planProseProblem(prose: string, plan: PlanMeta): string | null {
   return `the plan's text has no section for ${missing.join(', ')}: give each repository of the plan its own section, headed with its name (### ${missing[0]}), saying what changes there`;
 }
 
+interface ParseStageReportArgs {
+  output: Output;
+  text: string;
+  structured?: unknown | undefined;
+}
+
 /**
  * Plan, verdict, readiness and audit stages hand over data matching their schema: as structured output, or (a CLI
  * without --json-schema) as the report's last JSON block. Code and tests stages hand over none.
@@ -219,7 +231,7 @@ function planProseProblem(prose: string, plan: PlanMeta): string | null {
  * handed over through StructuredOutput with no text written is not a report.
  * Returns `{ ok, [output]: value }`, e.g. `{ ok: true, plan }`.
  */
-function parseStageReport(output: Output, text: string, structured?: unknown): StageReport {
+function parseStageReport({ output, text, structured }: ParseStageReportArgs): StageReport {
   const prose = proseOf(text, structured !== undefined);
   const noText = output === 'verdict' || prose ? null : WORK_OUTPUTS.has(output) ? 'the report has no text, only its status: hand over the status again with the whole report in its `report` field' : 'the report has no text, only its data: write the report as the text of your final message, then hand over the data again (it does not replace the report)';
   // Every problem at once: each one sent back alone would cost the agent a turn of its own.

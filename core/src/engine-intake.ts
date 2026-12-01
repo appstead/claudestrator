@@ -144,13 +144,13 @@ export class Tickets {
     const src = s.source;
     switch (src.kind) {
       case 'text':
-        return runIntake(s.taskId, src, { run: this.ctx.cli });
+        return runIntake({ taskId: s.taskId, source: src, opts: { run: this.ctx.cli } });
       case 'github':
       case 'gitlab':
         if (!(await this.ctx.forgeHostKnown(src.kind, src.host, await this.ctx.config()))) {
           throw new EngineError('forge_host_unknown', `${src.host} is neither ${src.kind}.com nor where a repo of this workspace has its origin: ${src.kind === 'github' ? 'gh' : 'glab'} would send your login there. Add a repo from it in Repos & checks, then start again`);
         }
-        return runIntake(s.taskId, src, { run: this.ctx.cli });
+        return runIntake({ taskId: s.taskId, source: src, opts: { run: this.ctx.cli } });
       case 'linear': {
         const via = await this.ctx.mcpIntake('linear');
         if (!via) throw new EngineError('linear_not_connected', `${src.key} is a Linear issue, read through Linear's MCP server, and this account has none connected: add it (claude mcp add --transport http linear https://mcp.linear.app/mcp), sign in on the MCP tab, and start again`);
@@ -165,7 +165,7 @@ export class Tickets {
       case 'pr': {
         const repo = await this.ctx.repoOfPr(src, await this.ctx.config());
         if (!repo) throw new EngineError('pr_repo_unknown', `no repo of this workspace has ${src.project} on ${src.host} as its origin: add it in Repos & checks, then start the review again`);
-        return runIntake(s.taskId, src, { run: this.ctx.cli, bitbucket: this.ctx.bitbucket(), prRepo: repo });
+        return runIntake({ taskId: s.taskId, source: src, opts: { run: this.ctx.cli, bitbucket: this.ctx.bitbucket(), prRepo: repo } });
       }
     }
   }
@@ -176,7 +176,7 @@ export class Tickets {
    */
   async intakeOverRest(s: TaskState, client: AtlassianClient | null): Promise<Spec> {
     try {
-      return await runIntake(s.taskId, s.source, { atlassian: client, allowedProjects: (await this.ctx.config()).jira.allowedProjects });
+      return await runIntake({ taskId: s.taskId, source: s.source, opts: { atlassian: client, allowedProjects: (await this.ctx.config()).jira.allowedProjects } });
     } catch (e) {
       if (!(e instanceof IntakeError) || e.code !== 'atlassian_auth') throw e;
       const via = await this.ctx.mcpIntake('atlassian').catch(() => null);

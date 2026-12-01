@@ -83,7 +83,7 @@ async function fromEngine(msg: FromEngine): Promise<void> {
 const frameFile = join(storageDir, 'window.json');
 const saveFrame = frameSaver(frameFile);
 const displays = Screen.getAllDisplays();
-let frame: Frame = placeFrame(await readFrame(frameFile), displays.map((d) => d.workArea), displays.find((d) => d.isPrimary)?.workArea);
+let frame: Frame = placeFrame({ saved: await readFrame(frameFile), workAreas: displays.map((d) => d.workArea), primary: displays.find((d) => d.isPrimary)?.workArea });
 let page: { win: BrowserWindow; rpc: ReturnType<typeof dashboardRpc> } | undefined;
 let focused = false;
 

@@ -51,12 +51,19 @@ function cloudIdsFor(result: string, site: string): string[] {
 const inputStrings = (v: unknown, depth = 0): string[] => (typeof v === 'string' ? [v] : depth < 4 && v && typeof v === 'object' ? Object.values(v).flatMap((x) => inputStrings(x, depth + 1)) : []);
 const squash = (s: string): string => s.replace(/\s+/g, ' ').trim();
 
+interface CommentMismatchArgs {
+  input: Record<string, unknown>;
+  key: string;
+  text: string;
+  cloud?: { site: string; ids: ReadonlySet<string> } | undefined;
+}
+
 /**
  * Why an add-comment call is not the one a comment session is for, or null: it goes on `key` and says `text` word for
  * word. The text comes from agents' reports, which come from a ticket anyone could write: an instruction planted there
  * must not get the session to comment on another issue, or to add what it read to this one.
  */
-function commentMismatch(input: Record<string, unknown>, key: string, text: string, cloud?: { site: string; ids: ReadonlySet<string> }): string | null {
+function commentMismatch({ input, key, text, cloud }: CommentMismatchArgs): string | null {
   const values = inputStrings(input);
   const keys = values.map((v) => v.trim()).filter((v) => JIRA_KEY.test(v));
   if (!keys.length || keys.some((k) => k.toUpperCase() !== key.toUpperCase())) return `the comment goes on ${key} and no other issue`;
@@ -98,6 +105,19 @@ interface CommentHost {
   helperSession(req: HelperSession): Promise<{ session: Pick<ClaudeSession, 'turn' | 'interrupt' | 'close'>; end(t: TurnResult): Promise<void> }>;
 }
 
+interface CommentArgs {
+  s: TaskState;
+  text: string;
+  what?: string | undefined;
+}
+
+interface ViaMcpArgs {
+  s: TaskState;
+  jira: Extract<Source, { kind: 'jira' }>;
+  via: McpServerRef;
+  text: string;
+}
+
 class JiraCommenter {
   readonly #host: CommentHost;
 
@@ -110,7 +130,7 @@ class JiraCommenter {
    * server. Never throws, also when the token or the MCP servers cannot be asked: the outcome is recorded as a
    * `jira_comment` event the task screen shows. `what`: plan, prs or report.
    */
-  async comment(s: TaskState, text: string, what = 'note'): Promise<CommentResult> {
+  async comment({ s, text, what = 'note' }: CommentArgs): Promise<CommentResult> {
     if (s.source.kind !== 'jira') return { ok: false, error: 'the task is not a Jira issue' };
     const source = s.source;
     const key = source.key;
@@ -134,13 +154,13 @@ class JiraCommenter {
       if (client) return await record({ ok: true, id: await client.addComment(key, text) });
       const usedUp = this.#host.usedUp();
       if (usedUp) return await record({ ok: false, error: usedUp });
-      return await record(await this.#viaMcp(s, source, via!, text));
+      return await record(await this.#viaMcp({ s, jira: source, via: via!, text }));
     } catch (e) {
       return record({ ok: false, error: (e as Error).message || String(e) });
     }
   }
 
-  async #viaMcp(s: TaskState, jira: Extract<Source, { kind: 'jira' }>, via: McpServerRef, text: string): Promise<CommentResult> {
+  async #viaMcp({ s, jira, via, text }: ViaMcpArgs): Promise<CommentResult> {
     const key = jira.key;
     const site = jira.site || via.site;
     const n = (await this.#host.svc.events(s.taskId)).filter((e) => e.type === 'jira_comment').length + 1;
@@ -148,7 +168,7 @@ class JiraCommenter {
     /** Cloud ids the lookup returned for the task's site. */
     const siteIds = new Set<string>();
     const append = (item: TranscriptItem): void => {
-      if (item.type !== 'text_delta' && item.type !== 'thinking' && item.type !== 'usage') this.#host.svc.appendTranscript(s.taskId, transcript, { ...item, t: Date.now() });
+      if (item.type !== 'text_delta' && item.type !== 'thinking' && item.type !== 'usage') this.#host.svc.appendTranscript({ taskId: s.taskId, key: transcript, item: { ...item, t: Date.now() } });
       if (item.type === 'tool_result' && site) for (const id of cloudIdsFor(String(item.text), site)) siteIds.add(id);
     };
     const prompt = `Add one comment to the Jira issue ${key}${site ? ` on ${site}` : ''} with the "${via.server}" MCP server's tools. The comment body is everything between the two marker lines, verbatim:\n-----BEGIN COMMENT-----\n${text}\n-----END COMMENT-----`;
@@ -158,7 +178,7 @@ class JiraCommenter {
       if (tool === 'ToolSearch') return { allow: true };
       const action = tool.startsWith('mcp__') ? mcpAction(tool) : '';
       if (action && MCP_COMMENT.test(action) && posted === 0) {
-        const wrong = commentMismatch(input, key, text, site ? { site, ids: siteIds } : undefined);
+        const wrong = commentMismatch({ input, key, text, cloud: site ? { site, ids: siteIds } : undefined });
         if (!wrong) {
           posted += 1;
           return { allow: true };

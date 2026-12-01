@@ -103,11 +103,17 @@ function sandboxLauncher(policy: SandboxPolicy): Launcher {
   };
 }
 
+interface ProbeSandboxArgs {
+  launch: Launcher;
+  env: NodeJS.ProcessEnv;
+  timeoutMs?: number | undefined;
+}
+
 /**
  * Whether srt starts on this machine with this policy: on Linux it needs bubblewrap, socat and ripgrep, and a
  * missing one shows only when a command runs. Null when it does, else what it said.
  */
-async function probeSandbox(launch: Launcher, env: NodeJS.ProcessEnv, timeoutMs = 30000): Promise<string | null> {
+async function probeSandbox({ launch, env, timeoutMs = 30000 }: ProbeSandboxArgs): Promise<string | null> {
   const l = await launch('true', env);
   try {
     return await new Promise<string | null>((resolve) => {

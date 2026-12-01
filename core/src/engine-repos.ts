@@ -23,6 +23,12 @@ export interface ReposContext {
   config(): Promise<Config>;
 }
 
+interface RemoteOfArgs {
+  name: string;
+  dir: string;
+  config: Config;
+}
+
 export class Repos {
   constructor(private readonly ctx: ReposContext) {}
 
@@ -30,7 +36,7 @@ export class Repos {
   async remotes(config: Config): Promise<{ repo: string; remote: Remote }[]> {
     const found = await Promise.all(
       Object.values(config.repos).map(async (r) => {
-        const remote = await this.remoteOf(r.name, path.resolve(this.ctx.workspace, r.path), config);
+        const remote = await this.remoteOf({ name: r.name, dir: path.resolve(this.ctx.workspace, r.path), config });
         return remote ? [{ repo: r.name, remote }] : [];
       })
     );
@@ -79,7 +85,7 @@ export class Repos {
 
   /** Whether `branch` is there already, here or on origin, in any of these repos of a task: the repos it is in. */
   async branchTaken(state: TaskState, config: Config, branch: string, names: string[]): Promise<string[]> {
-    const repos = await filterAsync(taskRepos(this.ctx.workspace, state, config, names), async (x) => {
+    const repos = await filterAsync(taskRepos({ workspace: this.ctx.workspace, state, config, names }), async (x) => {
       const git = new GitRepo(x.checkout);
       return (await git.hasBranch(branch)) || (await git.git('rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`)).code === 0;
     });
@@ -89,7 +95,7 @@ export class Repos {
   /** The plan's repos whose named base origin does not have; one origin could not be asked about is not refused. */
   async basesMissing(state: TaskState, config: Config, repos: PlanRepo[]): Promise<PlanRepo[]> {
     const named = repos.filter((r) => r.baseBranch);
-    return filterAsync(named, async (r) => (await new GitRepo(taskRepos(this.ctx.workspace, state, config, [r.name])[0]!.checkout).originHas(r.baseBranch!)) === false);
+    return filterAsync(named, async (r) => (await new GitRepo(taskRepos({ workspace: this.ctx.workspace, state, config, names: [r.name] })[0]!.checkout).originHas(r.baseBranch!)) === false);
   }
 
   /**
@@ -101,7 +107,7 @@ export class Repos {
     const chosen = state.baseBranch;
     const group = state.group && state.group.baseBranch;
     if (!chosen && !group) return repos;
-    const has = (name: string, branch: string): Promise<boolean> => new GitRepo(taskRepos(this.ctx.workspace, state, config, [name])[0]!.checkout).originHas(branch).then((x) => x === true);
+    const has = (name: string, branch: string): Promise<boolean> => new GitRepo(taskRepos({ workspace: this.ctx.workspace, state, config, names: [name] })[0]!.checkout).originHas(branch).then((x) => x === true);
     return Promise.all(
       repos.map(async (r) => {
         if (chosen && (await has(r.name, chosen))) return { ...r, baseBranch: chosen };
@@ -121,7 +127,7 @@ export class Repos {
     const out = new Map<string, { base: string; start: StartPoint | null }>();
     await Promise.all(
       planned.map(async (r) => {
-        const [repo] = taskRepos(this.ctx.workspace, { ...state, repos: planned }, config, [r.name]);
+        const [repo] = taskRepos({ workspace: this.ctx.workspace, state: { ...state, repos: planned }, config, names: [r.name] });
         out.set(r.name, { base: repo!.base, start: await new GitRepo(repo!.checkout).startPoint(repo!.base) });
       })
     );
@@ -165,7 +171,7 @@ export class Repos {
   }
 
   /** A repo's origin on a forge (`repos.<name>.forge` names it where the host does not), or null. */
-  async remoteOf(name: string, dir: string, config: Config): Promise<Remote | null> {
+  async remoteOf({ name, dir, config }: RemoteOfArgs): Promise<Remote | null> {
     const r = config.repos[name];
     const url = await new GitRepo(dir).originUrl();
     return url ? parseRemote(url, r && r.forge) : null;
@@ -178,7 +184,7 @@ export class Repos {
   async listPrs(taskId: string, key: string, repos: { name: string; dir: string }[], config: Config): Promise<string> {
     const sections = await Promise.all(
       repos.map(async (r) => {
-        const requests = changeRequests({ remote: await this.remoteOf(r.name, r.dir, config), dir: r.dir, run: this.ctx.cli, bitbucket: this.ctx.bitbucket() });
+        const requests = changeRequests({ remote: await this.remoteOf({ name: r.name, dir: r.dir, config }), dir: r.dir, run: this.ctx.cli, bitbucket: this.ctx.bitbucket() });
         const found = await requests.search(key);
         const where = { github: 'GitHub', gitlab: 'GitLab', bitbucket: 'Bitbucket' }[requests.forge];
         if (!found.ok) return `## ${r.name}\n\n${where} could not be asked: ${found.error}. Judge the branches and commits.`;

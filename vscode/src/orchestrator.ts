@@ -119,6 +119,12 @@ async function workspaceRoot(): Promise<string | null> {
   return folders[0] || null;
 }
 
+interface PermissionReplyArgs {
+  requestId: string;
+  allow: boolean;
+  message?: string | undefined;
+}
+
 class Orchestrator {
   context: vscode.ExtensionContext;
   hooks: HookServer;
@@ -307,7 +313,7 @@ class Orchestrator {
         answer: async (args) => (await ready(), ops.answer(args)),
         resume: async (taskId) => (await ready(), ops.resume(taskId)),
       },
-      permissionReply: (requestId, allow) => this.permissionReply(requestId, allow),
+      permissionReply: (requestId, allow) => this.permissionReply({ requestId, allow }),
     };
   }
 
@@ -582,7 +588,7 @@ class Orchestrator {
         if (pid === null) this.clearRemotePermissions();
         // Questions its agents asked before this window connected.
         else
-          void client.call('permissions', {}).then(
+          void client.call({ method: 'permissions', params: {} }).then(
             (list) => {
               for (const p of list) this.remotePermissions.set(p.requestId, p);
               this.fire();
@@ -700,14 +706,14 @@ class Orchestrator {
   async sendMessage(taskId: string, text: string): Promise<void> {
     const here = this.engines().find((e) => e.running.has(taskId));
     if (here || !this.background) return (here ?? this.engine!).sendMessage(taskId, text);
-    await this.background.call('message', { taskId, text });
+    await this.background.call({ method: 'message', params: { taskId, text } });
   }
 
   /** Keeps the computer awake while the task runs (null: none), here and in the background engine. */
   setAwake(taskId: string, awake: { minutes: number | null } | null): void {
     if (awake) this.keepAwake.want(taskId, awake.minutes);
     else this.keepAwake.drop(taskId);
-    if (this.background) this.background.call('awake', { taskId, minutes: awake ? awake.minutes : 0 }).catch((e: Error) => this._onEngine.fire({ name: 'log', data: { level: 'warn', message: `[background] the computer may sleep while ${taskId} runs: ${e.message}`, taskId } }));
+    if (this.background) this.background.call({ method: 'awake', params: { taskId, minutes: awake ? awake.minutes : 0 } }).catch((e: Error) => this._onEngine.fire({ name: 'log', data: { level: 'warn', message: `[background] the computer may sleep while ${taskId} runs: ${e.message}`, taskId } }));
   }
 
   watch(root: string): void {
@@ -1274,12 +1280,12 @@ class Orchestrator {
    * engine confirms it); false when none waits for it any more; an error when the background engine cannot be reached
    * or does not answer in time, and the question stays listed for another try.
    */
-  async permissionReply(requestId: string, allow: boolean, message?: string): Promise<boolean> {
-    if (this.engines().some((e) => e.permissionReply(requestId, allow, message))) return true;
+  async permissionReply({ requestId, allow, message }: PermissionReplyArgs): Promise<boolean> {
+    if (this.engines().some((e) => e.permissionReply({ requestId, allow, message }))) return true;
     if (!this.background || !this.remotePermissions.has(requestId)) return false;
     let applied: boolean;
     try {
-      applied = await this.background.call('permissionReply', { requestId, allow, ...(message !== undefined && { message }) }, { timeoutMs: PERMISSION_REPLY_MS });
+      applied = await this.background.call({ method: 'permissionReply', params: { requestId, allow, ...(message !== undefined && { message }) }, opts: { timeoutMs: PERMISSION_REPLY_MS } });
     } catch (e) {
       const why = (e as Error).message;
       this._onEngine.fire({ name: 'log', data: { level: 'warn', message: `[background] your answer did not reach the engine: ${why}` } });

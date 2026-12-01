@@ -112,8 +112,8 @@ test('scenario steps: a task keeps the instructions it started with, after the a
   fs.writeFileSync(path.join(ws, config.CONFIG_DIR, 'prompts/ship/reviewer.md'), 'Changed later.\n');
   assert.equal((await engine.svc.state(taskId)).stepInstructions.reviewer, 'Look at the auth code.', 'a running task does not change');
 
-  assert.equal(withStepInstructions('You write code.', 'Keep it small.', 'Ship'), 'You write code.\n\n## In this scenario (Ship)\n\nKeep it small.');
-  assert.equal(withStepInstructions('', 'Keep it small.', undefined), '## In this scenario\n\nKeep it small.');
+  assert.equal(withStepInstructions({ own: 'You write code.', step: 'Keep it small.', scenario: 'Ship' }), 'You write code.\n\n## In this scenario (Ship)\n\nKeep it small.');
+  assert.equal(withStepInstructions({ own: '', step: 'Keep it small.', scenario: undefined }), '## In this scenario\n\nKeep it small.');
 });
 
 test('scenario steps: backups and libraries carry the text of a step file', async () => {
@@ -172,14 +172,14 @@ scenarios:
 `);
   const cfg = await resolved(ws, home);
   const steps = [{ name: 'planner' }, { name: 'developer' }, { name: 'tester' }, { name: 'reviewer' }];
-  const p = scenarioPipeline(cfg, steps);
+  const p = scenarioPipeline({ config: cfg, steps });
   assert.deepEqual(p, buildPipeline(cfg, { scenario: 'ship' }), 'the same as the saved scenario runs');
   assert.deepEqual(p.stages.map((s) => [s.agent, s.approval]), [['planner', true], ['developer', false], ['reviewer', false]], 'a turned-off agent is left out; the plan waits for you');
   assert.ok(p.reviewLoop);
-  assert.equal(scenarioPipeline(cfg, steps, { auto: true }).stages[0]!.approval, false);
-  assert.deepEqual(scenarioPipeline(cfg, [{ name: 'developer' }]).warnings.map((w) => w.code), ['no_plan']);
-  assert.equal(scenarioPipeline(cfg, [{ name: 'auditor' }]).mode, 'audit', 'report agents make it a report');
-  assert.equal(scenarioPipeline(cfg, []).mode, 'intake_only');
+  assert.equal(scenarioPipeline({ config: cfg, steps, opts: { auto: true } }).stages[0]!.approval, false);
+  assert.deepEqual(scenarioPipeline({ config: cfg, steps: [{ name: 'developer' }] }).warnings.map((w) => w.code), ['no_plan']);
+  assert.equal(scenarioPipeline({ config: cfg, steps: [{ name: 'auditor' }] }).mode, 'audit', 'report agents make it a report');
+  assert.equal(scenarioPipeline({ config: cfg, steps: [] }).mode, 'intake_only');
 });
 
 test('scenario steps: a save, Open in editor and a restore keep the scenario\'s reading settings', async () => {

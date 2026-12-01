@@ -95,12 +95,12 @@ test("engine: a question of one member of a group is on that member's line, whic
   const engine = bare('repos:\n  api: {}\n', { askPermissions: () => true });
   const config = await engine.config();
   const ws = engine.workspace;
-  engine.tracker.setMember('T-1', 'developer @ api', { phase: 'agent', text: 'developer @ api is working' });
-  engine.tracker.setMember('T-1', 'other', { phase: 'agent', text: 'other is working' });
+  engine.tracker.setMember({ taskId: 'T-1', member: 'developer @ api', live: { phase: 'agent', text: 'developer @ api is working' } });
+  engine.tracker.setMember({ taskId: 'T-1', member: 'other', live: { phase: 'agent', text: 'other is working' } });
   let seen = '';
   engine.on('permission', (req: PermissionRequest) => {
     seen = engine.live('T-1')!.text;
-    engine.permissionReply(req.requestId, true);
+    engine.permissionReply({ requestId: req.requestId, allow: true });
   });
   const d = await engine.decide({ taskId: 'T-1', step: { stage: 0, agent: 'developer', repo: 'api' }, writeRoots: [path.join(ws, 'api')], config, call: { tool: 'Bash', input: { command: 'ls' }, cwd: path.join(ws, 'api') }, emitItem: () => {} });
   assert.equal(d.allow, true);
@@ -123,7 +123,7 @@ test('engine: an answer given while the run is still letting go of its lease is 
     h.engine.runHere(taskId);
     await waitFor(async () => ((await h.engine.svc.state(taskId)).checkpoint ? true : null));
     assert.ok(h.engine.isRunning(taskId), 'the run has seen the question and is letting go');
-    await h.engine.answer(taskId, 'approve-plan', 'approve');
+    await h.engine.answer({ taskId, checkpointId: 'approve-plan', option: 'approve' });
     const s = await waitFor(async () => {
       const st = await h.engine.svc.state(taskId);
       return !h.engine.isRunning(taskId) && st.checkpoint && st.checkpoint.id === 'confirm-push' ? st : null;
@@ -141,11 +141,11 @@ test('engine: an answer that sends something out is refused unless the user conf
     const { taskId } = await h.engine.start({ text: 'Add the feature', auto: true });
     const s = await runTask(h.engine, taskId);
     assert.equal(s.checkpoint && s.checkpoint.id, 'confirm-push', JSON.stringify(h.engine.lastError(taskId)));
-    await assert.rejects(() => h.engine.answer(taskId, 'confirm-push', 'push'), (e: { code?: string }) => e.code === 'push_not_confirmed');
-    await assert.rejects(() => h.engine.answer(taskId, 'confirm-push', 'push-comment', { confirmed: false }), (e: { code?: string }) => e.code === 'push_not_confirmed');
+    await assert.rejects(() => h.engine.answer({ taskId, checkpointId: 'confirm-push', option: 'push' }), (e: { code?: string }) => e.code === 'push_not_confirmed');
+    await assert.rejects(() => h.engine.answer({ taskId, checkpointId: 'confirm-push', option: 'push-comment', args: { confirmed: false } }), (e: { code?: string }) => e.code === 'push_not_confirmed');
     assert.equal((await h.engine.svc.state(taskId)).checkpoint!.id, 'confirm-push', 'the question is still open');
     // Keeping it local sends nothing out: no confirmation needed.
-    await h.engine.answer(taskId, 'confirm-push', 'local');
+    await h.engine.answer({ taskId, checkpointId: 'confirm-push', option: 'local' });
     assert.equal((await waitFor(async () => (h.engine.isRunning(taskId) ? null : await h.engine.svc.state(taskId)))).outcome, 'local');
   } finally {
     h.hooks.dispose();

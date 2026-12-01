@@ -37,8 +37,14 @@ export function launcherText({ platform, node, script, host, version, workspace 
   return ['#!/bin/sh', `# ${MARK}: written by Claudestrator, and rewritten as it updates.`, `CLAUDESTRATOR_CLI_HOST=${host} CLAUDESTRATOR_CLI_VERSION=${sq(version)}${workspace ? ` CLAUDESTRATOR_CLI_WORKSPACE=${sq(workspace)}` : ''} ELECTRON_RUN_AS_NODE=1 exec ${sq(node)} ${sq(script)} "$@"`, ''].join('\n');
 }
 
+interface OnPathArgs {
+  dir: string;
+  PATH: string;
+  platform: NodeJS.Platform;
+}
+
 /** Whether the folder is on the PATH, as a shell would find the command there. */
-export function onPath(dir: string, PATH: string, platform: NodeJS.Platform): boolean {
+export function onPath({ dir, PATH, platform }: OnPathArgs): boolean {
   const norm = (p: string): string => (platform === 'win32' ? p.replace(/[\\/]+$/, '').toLowerCase() : p.replace(/\/+$/, ''));
   return PATH.split(platform === 'win32' ? ';' : ':').some((p) => norm(p) === norm(dir));
 }
@@ -56,7 +62,7 @@ export async function installLauncher(args: LauncherArgs): Promise<{ file: strin
   const before = await fs.promises.readFile(file, 'utf8').catch(() => null);
   if (before !== null && !before.includes(MARK)) throw new Error(`${file} is there already, and Claudestrator did not write it: move it, then install again`);
   await write(file, launcherText(args));
-  return { file, onPath: onPath(path.dirname(file), process.env.PATH || '', args.platform) };
+  return { file, onPath: onPath({ dir: path.dirname(file), PATH: process.env.PATH || '', platform: args.platform }) };
 }
 
 /**

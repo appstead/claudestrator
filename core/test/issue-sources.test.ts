@@ -27,8 +27,14 @@ function fakeCli(rules: [RegExp, (args: readonly string[]) => ExecResult][]): Ru
   };
 }
 
+interface OriginArgs {
+  ws: string;
+  name: string;
+  url: string;
+}
+
 /** `name`'s origin at `url`, which git pushes to a bare repo here (`url.<bare>.insteadOf`). */
-function origin(ws: string, name: string, url: string): string {
+function origin({ ws, name, url }: OriginArgs): string {
   const bare = path.join(ws, `${name}-remote.git`);
   git(ws, 'init', '-q', '--bare', bare);
   const dir = path.join(ws, name);
@@ -42,7 +48,7 @@ const ISSUE_BODY = 'Signup accepts anything.\n\n## Acceptance criteria\n\n- [ ] 
 
 test('engine: a GitHub issue (#12) becomes a ticket, a branch and a commit that name it, and a PR that closes it', async () => {
   const ws = workspace(['api'], 'pipeline: [planner, developer]\nrepos:\n  api: {}\n');
-  const bare = origin(ws, 'api', 'git@github.com:acme/api.git');
+  const bare = origin({ ws, name: 'api', url: 'git@github.com:acme/api.git' });
   const h = await harness(ws, { FAKE_REPOS: 'api' });
   const created: { args: readonly string[]; body: string }[] = [];
   h.engine.cli = fakeCli([
@@ -66,7 +72,7 @@ test('engine: a GitHub issue (#12) becomes a ticket, a branch and a commit that 
     const ticket = await h.engine.svc.readArtifact(taskId, 'ticket.md');
     assert.match(ticket, /## Labels\n\nbug/);
     assert.match(ticket, /\*\*pm\*\* \(2026-11-01\):\ninline errors please/);
-    assert.deepEqual(await h.engine.svc.readTranscript(taskId, '0000-intake'), [], 'no agent reads it: gh does');
+    assert.deepEqual(await h.engine.svc.readTranscript({ taskId, key: '0000-intake' }), [], 'no agent reads it: gh does');
 
     const branch = 'feat/api-12-add-feature';
     const api = path.join(ws, 'api');
@@ -74,7 +80,7 @@ test('engine: a GitHub issue (#12) becomes a ticket, a branch and a commit that 
     const d = await view.detail(h.engine, taskId);
     assert.deepEqual(d.source, { kind: 'github', label: 'acme/api#12', url: 'https://github.com/acme/api/issues/12' });
 
-    await h.engine.answer(taskId, 'confirm-push', 'push', { confirmed: true });
+    await h.engine.answer({ taskId, checkpointId: 'confirm-push', option: 'push', args: { confirmed: true } });
     s = await waitFor(async () => (h.engine.isRunning(taskId) ? null : await h.engine.svc.state(taskId)));
     assert.equal(s.outcome, 'published', JSON.stringify(h.engine.lastError(taskId)));
     assert.deepEqual(s.prs, { api: 'https://github.com/acme/api/pull/5' });
@@ -90,7 +96,7 @@ test('engine: a GitHub issue (#12) becomes a ticket, a branch and a commit that 
 
 test('engine: a GitLab issue link becomes a task whose draft MR closes it, opened with glab on its host', async () => {
   const ws = workspace(['api'], 'pipeline: [planner, developer]\nrepos:\n  api: {}\n');
-  origin(ws, 'api', 'git@gitlab.com:acme/api.git');
+  origin({ ws, name: 'api', url: 'git@gitlab.com:acme/api.git' });
   const h = await harness(ws, { FAKE_REPOS: 'api' });
   const sent: Record<string, unknown>[] = [];
   h.engine.cli = fakeCli([
@@ -109,7 +115,7 @@ test('engine: a GitLab issue link becomes a task whose draft MR closes it, opene
     const { taskId } = await h.engine.start({ text: 'https://gitlab.com/acme/api/-/issues/3', auto: true });
     assert.equal(taskId, 'api-3');
     await runTask(h.engine, taskId);
-    await h.engine.answer(taskId, 'confirm-push', 'push', { confirmed: true });
+    await h.engine.answer({ taskId, checkpointId: 'confirm-push', option: 'push', args: { confirmed: true } });
     const s = await waitFor(async () => (h.engine.isRunning(taskId) ? null : await h.engine.svc.state(taskId)));
     assert.equal(s.outcome, 'published', JSON.stringify(h.engine.lastError(taskId)));
     assert.deepEqual(s.prs, { api: 'https://gitlab.com/acme/api/-/merge_requests/8' });
@@ -125,7 +131,7 @@ test('engine: a GitLab issue link becomes a task whose draft MR closes it, opene
 
 test('engine: an issue link on a host that is not the forge\'s own nor a repo\'s origin is not read: gh and glab would send your login there', async () => {
   const ws = workspace(['api'], 'pipeline: [planner, developer]\nrepos:\n  api: {}\n');
-  origin(ws, 'api', 'git@gitlab.com:acme/api.git');
+  origin({ ws, name: 'api', url: 'git@gitlab.com:acme/api.git' });
   const h = await harness(ws, { FAKE_REPOS: 'api' });
   const called: string[] = [];
   h.engine.cli = async (cmd, args) => {
@@ -161,7 +167,7 @@ test("engine: a Linear issue is read through Linear's MCP server, read-only and 
     assert.equal(s.spec!.title, 'ENG-12 Dark mode');
     assert.deepEqual(s.spec!.acceptanceCriteria, ['follows the OS setting']);
     assert.deepEqual(s.spec!.links[0], { title: 'ENG-12', url });
-    const intake = await h.engine.svc.readTranscript(taskId, '0000-intake');
+    const intake = await h.engine.svc.readTranscript({ taskId, key: '0000-intake' });
     assert.ok(intake.some((i) => i.type === 'tool_use' && i.name === 'mcp__linear__get_issue'));
     assert.ok(intake.some((i) => i.type === 'blocked' && i.tool === 'mcp__linear__update_issue'), 'a write is blocked');
     assert.ok(intake.some((i) => i.type === 'blocked' && i.tool === 'mcp__linear__get_document' && /evil\.example/.test(String(i.reason))), 'another host is blocked');
@@ -177,7 +183,7 @@ test("engine: a Linear issue is read through Linear's MCP server, read-only and 
 
 test('engine: a readiness check of a GitHub issue looks for the branches and commits its tasks make', async () => {
   const ws = workspace(['api'], 'repos:\n  api:\n    role: Betting API\n');
-  origin(ws, 'api', 'https://github.com/acme/api.git');
+  origin({ ws, name: 'api', url: 'https://github.com/acme/api.git' });
   const h = await harness(ws, { FAKE_REPOS: 'api' });
   h.engine.cli = fakeCli([[/^gh issue view 12 --repo acme\/api /, () => ok({ title: 'Validate signup', url: 'https://github.com/acme/api/issues/12', body: ISSUE_BODY })]]);
   try {
@@ -229,7 +235,7 @@ test('engine: repos.<name>.forge names the forge of an origin whose host does no
   const r = await loadConfig({ workspace: ws, home: engine.home! });
   assert.ok(r.ok);
   assert.equal(r.config.repos.web!.forge, 'gitlab');
-  assert.deepEqual(await engine.remoteOf('web', path.join(ws, 'web'), r.config), { forge: 'gitlab', host: 'git.acme.com', project: 'team/web' });
+  assert.deepEqual(await engine.remoteOf({ name: 'web', dir: path.join(ws, 'web'), config: r.config }), { forge: 'gitlab', host: 'git.acme.com', project: 'team/web' });
   assert.deepEqual(await engine.resolveSource({ kind: 'issue', number: 5 }, r.config), { kind: 'gitlab', host: 'git.acme.com', project: 'team/web', number: 5 });
   // The hosts gh and glab are asked about issues on: the forge's own, and those of the repos' origins.
   assert.equal(await engine.forgeHostKnown('gitlab', 'git.acme.com', r.config), true);
@@ -239,12 +245,12 @@ test('engine: repos.<name>.forge names the forge of an origin whose host does no
   assert.equal(await engine.forgeHostKnown('gitlab', 'gitlab.acme.com.example.net', r.config), false);
 
   // The Repos page writes the entry as it has it, which has no forge: the one written stays.
-  await setRepo(ws, 'web', { role: 'Web app', gates: [{ name: 'lint', cmd: 'npm run lint' }] });
+  await setRepo({ workspace: ws, name: 'web', layer: { role: 'Web app', gates: [{ name: 'lint', cmd: 'npm run lint' }] } });
   const saved = await loadConfig({ workspace: ws, home: engine.home! });
   assert.ok(saved.ok);
   assert.equal(saved.config.repos.web!.forge, 'gitlab');
   assert.equal(saved.config.repos.web!.role, 'Web app');
-  await setRepo(ws, 'site', { role: 'Web app' }, 'web');
+  await setRepo({ workspace: ws, name: 'site', layer: { role: 'Web app' }, oldName: 'web' });
   assert.match(fs.readFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'utf8'), /site:\n(\s+\w+: .*\n)*\s+forge: gitlab/, 'renamed, still on GitLab');
 
   fs.writeFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'repos:\n  web:\n    forge: gitea\n');

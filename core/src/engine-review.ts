@@ -44,7 +44,7 @@ export class ReviewInputs {
     const running = this.ctx.reviewDiffs.get(key);
     if (running) return running;
     const collect = (async () => {
-      const diff = s.spec && s.spec.pr ? await this.prDiff(s, config) : await taskDiff(taskRepos(this.ctx.workspace, s, config, s.repos.map((r) => r.name)));
+      const diff = s.spec && s.spec.pr ? await this.prDiff(s, config) : await taskDiff(taskRepos({ workspace: this.ctx.workspace, state: s, config, names: s.repos.map((r) => r.name) }));
       return { path: await this.ctx.svc.writeArtifact(s.taskId, rel, diff.text), empty: diff.empty };
     })();
     this.ctx.reviewDiffs.set(key, collect);
@@ -68,7 +68,7 @@ export class ReviewInputs {
     const r = config.repos[pr.repo];
     if (!r) throw new EngineError('pr_repo_unknown', `${pr.repo}, the repo of ${prRef(src)}, is not in the config any more`);
     const main = new GitRepo(path.resolve(this.ctx.workspace, r.path));
-    const dir = worktreeDir(this.ctx.workspace, s.taskId, pr.repo);
+    const dir = worktreeDir({ workspace: this.ctx.workspace, taskId: s.taskId, repo: pr.repo });
     const fetch = async (ref: string): Promise<string> => {
       const f = await main.gitWith({ timeoutMs: SLOW_GIT_MS }, 'fetch', '--no-tags', 'origin', ref);
       if (f.code !== 0) throw new EngineError('pr_fetch_failed', `${pr.repo}: git fetch origin ${ref} failed: ${(f.stderr || f.stdout).trim().split('\n').slice(-3).join(' ')}`);
@@ -108,6 +108,6 @@ export class ReviewInputs {
       })
     );
     const diff = await this.ctx.svc.readArtifact(s.taskId, `reviews/r${s.review.round}/diff.patch`).catch(() => '');
-    return reviewPost({ verdicts, summaries, diff, repo: pr.repo, dir: worktreeDir(this.ctx.workspace, s.taskId, pr.repo), forbidAttribution: config.policy.forbidAiAttribution, omit: s.reviewOmit ?? [] });
+    return reviewPost({ verdicts, summaries, diff, repo: pr.repo, dir: worktreeDir({ workspace: this.ctx.workspace, taskId: s.taskId, repo: pr.repo }), forbidAttribution: config.policy.forbidAiAttribution, omit: s.reviewOmit ?? [] });
   }
 }

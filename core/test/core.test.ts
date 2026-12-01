@@ -44,7 +44,7 @@ const loadCfg = async (a: Parameters<typeof config.loadConfig>[0]) => {
   await config.approveProjectConfig({ workspace: a.workspace, home: a.home });
   return config.loadConfig(a);
 };
-const report = (output: Output, text: string) => parseStageReport(output, text);
+const report = (output: Output, text: string) => parseStageReport({ output, text });
 
 test('stages only agents read report in English, the rest in the task language', async () => {
   for (const output of ['code', 'tests', 'verdict'] as Output[]) assert.equal(reportLanguage(output, 'Ukrainian'), 'English');
@@ -391,18 +391,18 @@ test('prompt: a code stage hands its report over with its status, in the structu
   // The one place that says it, for every agent, built in or not: their instructions do not repeat it.
   assert.match(prompt, /Do not commit, push, stash, reset, rebase or switch branches: Claudestrator owns git\./);
   // A status alone (what agents sent before the report was part of it) goes back, saying where the report goes.
-  assert.match(failed(parseStageReport('code', '', { status: 'done' })).error, /only its status: hand over the status again with the whole report in its `report` field/);
+  assert.match(failed(parseStageReport({ output: 'code', text: '', structured: { status: 'done' } })).error, /only its status: hand over the status again with the whole report in its `report` field/);
 });
 
 test('prompt: the report a code or tests stage hands over in its status is its report, and the data keeps the status', () => {
   const only = workTurn('code', { report: '', structured: { status: 'done', report: '## Report\nAdded a migration.' } });
   assert.deepEqual([only.report, only.structured], ['## Report\nAdded a migration.', { status: 'done' }]);
-  assert.ok(parseStageReport('code', only.report, only.structured).ok);
+  assert.ok(parseStageReport({ output: 'code', text: only.report, structured: only.structured }).ok);
   assert.deepEqual(workReport(only.report, only.structured), { status: 'done', blockers: [] });
   const both = workTurn('tests', { report: 'Wrote the tests.', structured: { status: 'blocked', blockers: ['a bug'], report: 'Same, shorter.' } });
   assert.deepEqual([both.report, both.structured], ['Wrote the tests.', { status: 'blocked', blockers: ['a bug'] }], 'the text it wrote comes first');
   const none = workTurn('code', { report: '', structured: { status: 'done' } });
-  assert.ok(!parseStageReport('code', none.report, none.structured).ok, 'still no report: sent back');
+  assert.ok(!parseStageReport({ output: 'code', text: none.report, structured: none.structured }).ok, 'still no report: sent back');
   const plan = { report: 'The plan.', structured: { type: 'feat', report: 'x' } };
   assert.equal(workTurn('plan', plan), plan, "another stage's turn is as it was");
   const old = { report: 'Done.\n```json\n{"status": "done"}\n```' };
@@ -534,8 +534,8 @@ repos:
   const flagged = await loadCfg({ workspace: ws, home, flags: { no: ['nope'] } });
   assert.equal(flagged.ok, false);
 
-  await config.updateAgentConfig(ws, 'planner', { model: 'sonnet' });
-  await config.setProjectValue(ws, ['limits', 'reviewRounds'], 3);
+  await config.updateAgentConfig({ workspace: ws, agent: 'planner', patch: { model: 'sonnet' } });
+  await config.setProjectValue({ workspace: ws, keyPath: ['limits', 'reviewRounds'], value: 3 });
   await config.setPipeline(ws, ['planner', 'developer', 'reviewer']);
   const text = fs.readFileSync(config.projectConfigFile(ws), 'utf8');
   assert.match(text, /# team config/);
@@ -543,24 +543,24 @@ repos:
   const again = passed(await loadCfg({ workspace: ws, home }));
   assert.equal(again.config.agents.planner!.model, 'sonnet');
   assert.equal(again.config.limits.reviewRounds, 3);
-  await assert.rejects(() => config.setProjectValue(ws, ['limits', 'reviewRounds'], 99), /invalid/);
-  await config.setProjectValue(ws, ['limits', 'reviewRounds'], undefined);
+  await assert.rejects(() => config.setProjectValue({ workspace: ws, keyPath: ['limits', 'reviewRounds'], value: 99 }), /invalid/);
+  await config.setProjectValue({ workspace: ws, keyPath: ['limits', 'reviewRounds'], value: undefined });
   assert.doesNotMatch(fs.readFileSync(config.projectConfigFile(ws), 'utf8'), /limits/);
 
   // Edits from the dashboard can overlap; each one reads the file the one before it wrote, so none is lost, and a
   // refused edit does not hold up the next one.
   await Promise.all([
-    config.updateAgentConfig(ws, 'developer', { model: 'opus' }),
-    config.setProjectValue(ws, ['limits', 'budgetUsd'], 7),
-    assert.rejects(() => config.setProjectValue(ws, ['limits', 'reviewRounds'], 99), /invalid/),
-    config.setScenario(ws, 'audit', ['auditor']),
-    config.setRepo(ws, 'web', { path: './web' }),
+    config.updateAgentConfig({ workspace: ws, agent: 'developer', patch: { model: 'opus' } }),
+    config.setProjectValue({ workspace: ws, keyPath: ['limits', 'budgetUsd'], value: 7 }),
+    assert.rejects(() => config.setProjectValue({ workspace: ws, keyPath: ['limits', 'reviewRounds'], value: 99 }), /invalid/),
+    config.setScenario({ workspace: ws, scenario: 'audit', agents: ['auditor'] }),
+    config.setRepo({ workspace: ws, name: 'web', layer: { path: './web' } }),
   ]);
   const overlapped = await config.readProjectLayer(ws);
   assert.deepEqual([overlapped.agents!.planner!.model, overlapped.agents!.developer!.model, overlapped.limits, overlapped.scenarios!.audit, overlapped.repos!.web], ['sonnet', 'opus', { budgetUsd: 7 }, ['auditor'], { path: './web' }]);
-  await config.setProjectValue(ws, ['limits'], undefined);
+  await config.setProjectValue({ workspace: ws, keyPath: ['limits'], value: undefined });
 
-  const file = await config.ensureInstructionsFile(ws, 'developer', again.config.agents.developer);
+  const file = await config.ensureInstructionsFile({ workspace: ws, agentName: 'developer', resolved: again.config.agents.developer });
   assert.equal(file, path.join(ws, '.claudestrator', 'prompts', 'developer.md'));
   assert.match(fs.readFileSync(file, 'utf8'), /You implement one repository/);
   assert.deepEqual((await config.readProjectLayer(ws)).agents!.developer!.instructions, { mode: 'replace', file: './prompts/developer.md' });
@@ -575,12 +575,12 @@ test('reports: plan and verdict blocks are validated, nulls tolerated', async ()
   assert.deepEqual(plan.plan!.repos, [{ name: 'api', mode: 'full' }]);
   // A plan is its text: one handed over as data alone, or with no section for a repo it plans for, goes back.
   const data = { type: 'feat', slug: 'a-b', repos: [{ name: 'api' }, { name: 'game-client' }], openQuestions: [] };
-  assert.match(failed(parseStageReport('plan', '', data)).error, /the report has no text, only its data/);
-  assert.match(failed(parseStageReport('plan', '## Summary\nCap bets.\n\n### `api`\n- cap', data)).error, /no section for game-client: .*\(### game-client\)/);
-  assert.ok(parseStageReport('plan', '## Summary\nCap bets.\n\n### `api`\n- cap\n\n## game-client (UI)\n- show it', data).ok, 'any heading that names the repo');
-  assert.match(failed(parseStageReport('plan', '## Summary\nThe api and game-client change.\n### api.v2\n- x', data)).error, /no section for api, game-client/, 'a name in passing, or inside another, is no section');
+  assert.match(failed(parseStageReport({ output: 'plan', text: '', structured: data })).error, /the report has no text, only its data/);
+  assert.match(failed(parseStageReport({ output: 'plan', text: '## Summary\nCap bets.\n\n### `api`\n- cap', structured: data })).error, /no section for game-client: .*\(### game-client\)/);
+  assert.ok(parseStageReport({ output: 'plan', text: '## Summary\nCap bets.\n\n### `api`\n- cap\n\n## game-client (UI)\n- show it', structured: data }).ok, 'any heading that names the repo');
+  assert.match(failed(parseStageReport({ output: 'plan', text: '## Summary\nThe api and game-client change.\n### api.v2\n- x', structured: data })).error, /no section for api, game-client/, 'a name in passing, or inside another, is no section');
   assert.match(failed(report('code', '')).error, /no text/, 'a developer that wrote nothing');
-  assert.ok(parseStageReport('verdict', '', { status: 'approved', summary: 'fine', findings: [] }).ok, "a verdict's data is its report");
+  assert.ok(parseStageReport({ output: 'verdict', text: '', structured: { status: 'approved', summary: 'fine', findings: [] } }).ok, "a verdict's data is its report");
   assert.match(failed(report('plan', 'no block')).error, /no ```json block/);
   assert.match(failed(report('plan', '```json\n{"type":"feat","slug":"Bad Slug","repos":[]}\n```')).error, /^the report has no text[\s\S]*; also, the plan json block does not match the schema: .*slug must be kebab-case[\s\S]*repos: needs at least 1/, 'every problem in one message');
   const v = failed(report('verdict', '```json\n{"status":"approved","summary":"s","findings":[{"severity":"major","problem":"p","line":null}]}\n```'));
@@ -669,47 +669,53 @@ test('guard: a command is recognised behind paths, shell keywords, wrappers, eva
   for (const command of allowed) assert.equal((await guard(command, ctx)).allow, true, `should be allowed: ${command}`);
 });
 
+interface CheckArgs {
+  ctx: GuardContext;
+  list: string[];
+  allowed: boolean;
+}
+
 test('guard: an agent writes files only where its stage works or in a temp folder, never into .git', async () => {
   const policy = { protectedBranches: ['main'], draftPrsOnly: true, forbidAiAttribution: false, allowNoVerify: false, sandbox: true, localPorts: false, network: [], writable: [], checkEnv: [], protectedChanges: 'ask' as const };
   const base: GuardContext = { policy, cwd: '/ws/api', workspace: '/ws', home: '/home/u', agent: true, task: { taskId: 'T', canPush: false }, branchOf: async () => 'feat/x', isRepoRoot: async (d) => d === '/ws/api' || d === '/ws/web', readFile: async () => null };
   const developer = { ...base, writeRoots: ['/ws/api'] };
   const reviewer = { ...base, writeRoots: [] };
-  const check = async (ctx: GuardContext, list: string[], allowed: boolean): Promise<void> => {
+  const check = async ({ ctx, list, allowed }: CheckArgs): Promise<void> => {
     for (const command of list) assert.equal((await guard(command, ctx)).allow, allowed, `${allowed ? 'should be allowed' : 'should be refused'} (${ctx.writeRoots!.length ? 'developer' : 'reviewer'}): ${command}`);
   };
-  await check(developer, [
-    'echo x >> /home/u/.zshrc',
-    'echo x>/ws/web/a.ts',
-    'sed -i "s/a/b/" /ws/web/x.ts',
-    'perl -pi -e "s/a/b/" /ws/web/x.ts',
-    'cp a.ts /ws/web/a.ts',
-    'cp -t /ws/web a.ts',
-    'mv /ws/api/a.ts /home/u/a.ts',
-    'touch /ws/web/x',
-    'mkdir -p /home/u/bin',
-    'ls | tee /home/u/list.txt',
-    'echo x > "$OUT"',
-    'dd if=/dev/zero of=/home/u/big bs=1 count=1',
-    'cat > .git/hooks/pre-push',
-    'echo x > /ws/api/.git/config',
-    'bash -c "echo x >> ~/.profile"',
-  ], false);
-  await check(developer, [
-    'echo x > out.txt',
-    'echo x > /ws/api/src/new.ts',
-    'npm test > /tmp/log.txt 2>&1',
-    'npm test 2>/dev/null',
-    'npm test >&2',
-    'sed -i "s/a/b/" src/x.ts',
-    'sed -i.bak -e "s/a/b/" src/x.ts',
-    'cp src/a.ts src/b.ts',
-    'mkdir -p src/new && touch src/new/index.ts',
-    'ls 2>&1 | tee /tmp/x',
-    'echo "a > b"',
-    'git diff > /tmp/patch.diff',
-  ], true);
-  await check(reviewer, ['sed -i "s/a/b/" src/x.ts', 'echo x > notes.md', 'cp a.ts b.ts', 'rm src/x.ts'], false);
-  await check(reviewer, ['npm test', 'cat src/x.ts | grep foo', 'echo x > /tmp/notes.md', 'git log > /tmp/log'], true);
+  await check({ ctx: developer, list: [
+      'echo x >> /home/u/.zshrc',
+      'echo x>/ws/web/a.ts',
+      'sed -i "s/a/b/" /ws/web/x.ts',
+      'perl -pi -e "s/a/b/" /ws/web/x.ts',
+      'cp a.ts /ws/web/a.ts',
+      'cp -t /ws/web a.ts',
+      'mv /ws/api/a.ts /home/u/a.ts',
+      'touch /ws/web/x',
+      'mkdir -p /home/u/bin',
+      'ls | tee /home/u/list.txt',
+      'echo x > "$OUT"',
+      'dd if=/dev/zero of=/home/u/big bs=1 count=1',
+      'cat > .git/hooks/pre-push',
+      'echo x > /ws/api/.git/config',
+      'bash -c "echo x >> ~/.profile"',
+    ], allowed: false });
+  await check({ ctx: developer, list: [
+      'echo x > out.txt',
+      'echo x > /ws/api/src/new.ts',
+      'npm test > /tmp/log.txt 2>&1',
+      'npm test 2>/dev/null',
+      'npm test >&2',
+      'sed -i "s/a/b/" src/x.ts',
+      'sed -i.bak -e "s/a/b/" src/x.ts',
+      'cp src/a.ts src/b.ts',
+      'mkdir -p src/new && touch src/new/index.ts',
+      'ls 2>&1 | tee /tmp/x',
+      'echo "a > b"',
+      'git diff > /tmp/patch.diff',
+    ], allowed: true });
+  await check({ ctx: reviewer, list: ['sed -i "s/a/b/" src/x.ts', 'echo x > notes.md', 'cp a.ts b.ts', 'rm src/x.ts'], allowed: false });
+  await check({ ctx: reviewer, list: ['npm test', 'cat src/x.ts | grep foo', 'echo x > /tmp/notes.md', 'git log > /tmp/log'], allowed: true });
 });
 
 test('guard: an agent makes no link to git metadata or to Claudestrator\'s config, and .git is .git in any case', async () => {
@@ -898,14 +904,14 @@ test('config: effort is validated and inherited along extends', async () => {
   assert.deepEqual(['verifier', 'auditor'].map((n) => r.config.agents[n]!.effort), ['high', 'high'], 'the report agents dig as deep as the reviewer');
   assert.deepEqual(['planner', 'developer', 'tester', 'reviewer'].map((n) => r.config.agents[n]!.mcp), [undefined, false, false, false], 'only agents that work on the repo run without MCP');
   assert.equal(r.config.agents.security!.mcp, false, 'an agent that extends the reviewer inherits it');
-  await config.updateAgentConfig(ws, 'developer', { mcp: true });
+  await config.updateAgentConfig({ workspace: ws, agent: 'developer', patch: { mcp: true } });
   assert.equal(passed(await loadCfg({ workspace: ws })).config.agents.developer!.mcp, true, 'a project can give an agent its MCP servers back');
-  await assert.rejects(() => config.updateAgentConfig(ws, 'developer', { mcp: 'no' }), /mcp/);
-  await config.updateAgentConfig(ws, 'planner', { effort: 'xhigh' });
+  await assert.rejects(() => config.updateAgentConfig({ workspace: ws, agent: 'developer', patch: { mcp: 'no' } }), /mcp/);
+  await config.updateAgentConfig({ workspace: ws, agent: 'planner', patch: { effort: 'xhigh' } });
   assert.equal(passed(await loadCfg({ workspace: ws })).config.agents.planner!.effort, 'xhigh');
-  await config.updateAgentConfig(ws, 'planner', { effort: null });
+  await config.updateAgentConfig({ workspace: ws, agent: 'planner', patch: { effort: null } });
   assert.equal(passed(await loadCfg({ workspace: ws })).config.agents.planner!.effort, 'high', 'clearing the setting falls back to the built-in effort');
-  await assert.rejects(() => config.updateAgentConfig(ws, 'planner', { effort: 'huge' }), /effort: expected one of low, medium, high, xhigh, max/);
+  await assert.rejects(() => config.updateAgentConfig({ workspace: ws, agent: 'planner', patch: { effort: 'huge' } }), /effort: expected one of low, medium, high, xhigh, max/);
   const args = buildArgs({ agent: { model: 'opus', effort: 'low', instructions: 'x' } as Agent, settings: {} }, { flags: () => new Set(['--effort']), settingSources: () => null } as Partial<RunnerOptions> as RunnerOptions);
   assert.equal(args[args.indexOf('--effort') + 1], 'low');
   assert.ok(!buildArgs({ agent: { effort: 'low' } as Agent, settings: {} }, { flags: () => new Set(), settingSources: () => null } as Partial<RunnerOptions> as RunnerOptions).includes('--effort'), 'old CLIs without --effort still run');
@@ -940,11 +946,11 @@ test('defaults: what "default" really means is asked from the CLI, and shown per
   const fake = path.join(__dirname, 'fixtures', 'fake-claude.js');
   const d = await resolveDefaults({ command: fake, cwd: os.tmpdir(), env: { ...process.env, FAKE_DEFAULT_EFFORT: 'high' }, aliases: ['inherit', 'sonnet'] });
   assert.deepEqual(d!.byModel, { inherit: { model: 'claude-opus-5-5', effort: 'high' }, sonnet: { model: 'claude-sonnet-5-5', effort: 'high' } });
-  assert.deepEqual(effectiveFor({ model: 'inherit' }, d), { model: 'claude-opus-5-5', modelName: 'Opus 5.5', modelIsDefault: true, effort: 'high', effortIsDefault: true, defaultEffort: 'high' });
-  assert.equal(effectiveFor({ model: 'sonnet', effort: 'low' }, d).effort, 'low');
-  assert.equal(effectiveFor({ model: 'sonnet', effort: 'low' }, d, 'max').effort, 'max', 'the task override wins');
-  assert.equal(effectiveFor({ model: 'haiku' }, d).modelName, 'Haiku 5.5', 'names come from the CLI model list');
-  assert.equal(effectiveFor({ model: 'claude-custom-9' }, d).modelName, 'Custom 9', 'unknown ids fall back to a readable name');
+  assert.deepEqual(effectiveFor({ agent: { model: 'inherit' }, defaults: d }), { model: 'claude-opus-5-5', modelName: 'Opus 5.5', modelIsDefault: true, effort: 'high', effortIsDefault: true, defaultEffort: 'high' });
+  assert.equal(effectiveFor({ agent: { model: 'sonnet', effort: 'low' }, defaults: d }).effort, 'low');
+  assert.equal(effectiveFor({ agent: { model: 'sonnet', effort: 'low' }, defaults: d, taskEffort: 'max' }).effort, 'max', 'the task override wins');
+  assert.equal(effectiveFor({ agent: { model: 'haiku' }, defaults: d }).modelName, 'Haiku 5.5', 'names come from the CLI model list');
+  assert.equal(effectiveFor({ agent: { model: 'claude-custom-9' }, defaults: d }).modelName, 'Custom 9', 'unknown ids fall back to a readable name');
   assert.equal(modelName('claude-opus-4-8'), 'Opus 4.8');
   assert.equal(await resolveDefaults({ command: '/nonexistent/claude', cwd: os.tmpdir(), env: process.env }), null);
 });
@@ -984,10 +990,10 @@ shadcn: npx shadcn mcp - ⏸ Pending approval
   const configured = await mcp.configuredMcpServers(ws, cfg);
   assert.deepEqual(configured.map((s) => [s.name, s.scope, s.transport, Boolean(s.disabled)]), [['Grafana', 'user', 'http', false], ['db', 'local', 'stdio', true], ['sentry', 'project', 'sse', false]]);
   assert.ok(!JSON.stringify(configured).includes('secret'), 'server configs carry secrets; only names leave the file');
-  const merged = mcp.mergeMcp(configured, list);
+  const merged = mcp.mergeMcp({ configured, checked: list });
   assert.equal(merged.find((s) => s.name === 'Grafana')!.scope, 'user');
   assert.equal(merged.find((s) => s.name === 'db')!.state, 'installed', 'configured but not in the check still shows');
-  const afterOkCheck = mcp.mergeMcp(configured, list, true);
+  const afterOkCheck = mcp.mergeMcp({ configured, checked: list, checkOk: true });
   const sentry = afterOkCheck.find((s) => s.name === 'sentry');
   assert.ok(sentry!.missing, 'in a file but not loaded by Claude Code');
   assert.equal(mcp.canLogin(sentry!), false, 'no sign-in for a server the CLI does not know');
@@ -1066,12 +1072,12 @@ test('repos outside the workspace: picked folders, paths and the guard', async (
   }
   fs.writeFileSync(path.join(outer, 'billing', 'go.mod'), 'module billing\n');
   fs.mkdirSync(path.join(outer, 'plain'));
-  const r = await reposFromFolders(ws, [path.join(ws, 'inner'), outer, path.join(outer, 'plain')], { names: ['inner'], dirs: [] });
+  const r = await reposFromFolders({ root: ws, folders: [path.join(ws, 'inner'), outer, path.join(outer, 'plain')], taken: { names: ['inner'], dirs: [] } });
   assert.deepEqual(r.repos.map((x) => [x.name, x.outside, path.isAbsolute(x.path)]), [['inner-2', false, false], ['billing', true, true], ['auth', true, true]]);
   assert.equal(r.repos[0]!.path, 'inner');
   assert.deepEqual(r.repos[1]!.gates.map((g) => g.name), ['vet', 'test']);
   assert.deepEqual(r.notRepos, [path.join(outer, 'plain')]);
-  assert.equal((await reposFromFolders(ws, [outer], { names: [], dirs: [path.join(outer, 'billing'), path.join(outer, 'group', 'auth')] })).repos.length, 0, 'already configured repos are skipped');
+  assert.equal((await reposFromFolders({ root: ws, folders: [outer], taken: { names: [], dirs: [path.join(outer, 'billing'), path.join(outer, 'group', 'auth')] } })).repos.length, 0, 'already configured repos are skipped');
 
   const policy = { protectedBranches: ['main'], draftPrsOnly: true, forbidAiAttribution: false, allowNoVerify: false, sandbox: true, localPorts: false, network: [], writable: [], checkEnv: [], protectedChanges: 'ask' as const };
   const ctx = { policy, cwd: path.join(outer, 'billing'), workspace: ws, repoDirs: [path.join(outer, 'billing')], agent: true, branchOf: async () => 'feat/x', isRepoRoot: async (d: string) => d === path.join(outer, 'billing'), readFile: async () => null };
@@ -1119,8 +1125,8 @@ test('scenarios: readiness verdicts come from the criteria, audit findings are s
 
   const state = { taskId: 'PROJ-1-check', scenario: 'readiness', spec: { title: 'PROJ-1 Cap bets' }, reports: [{ agent: 'verifier', value: passed(pr({ summary: 'Close.', criteria: [crit('met'), crit('not_met')] })).value }] };
   assert.match(renderReport(asState(state), 'Ukrainian'), /^# Перевірка готовності: PROJ-1 Cap bets\n\n\*\*❌ Не готово\*\* · 1\/2 виконано/);
-  assert.match(jiraText(asState(state), 'English'), /❌ c-not_met — e/);
-  assert.equal(jiraText(asState(state), 'English', 40).length, 40, 'a comment stays within the limit');
+  assert.match(jiraText({ state: asState(state), language: 'English' }), /❌ c-not_met — e/);
+  assert.equal(jiraText({ state: asState(state), language: 'English', max: 40 }).length, 40, 'a comment stays within the limit');
 });
 
 test('scenarios: the state machine finishes a report scenario without git; intake reads issues named in a sentence', async () => {
@@ -1251,7 +1257,7 @@ test('pipeline: runs switches a code or tests agent between once per repo and on
   r = await load('agents:\n  reviewer: { runs: per-repo }\n');
   assert.ok(r.warnings.some((w) => w.code === 'runs_ignored'));
   assert.equal(bp(r.config).stages.find((st) => st.agent === 'reviewer')!.scope, 'task');
-  await assert.rejects(() => config.updateAgentConfig(ws, 'tester', { runs: 'sometimes' }), /runs: expected one of per-repo, all-repos/);
+  await assert.rejects(() => config.updateAgentConfig({ workspace: ws, agent: 'tester', patch: { runs: 'sometimes' } }), /runs: expected one of per-repo, all-repos/);
 });
 
 test('scenarios: custom scenarios with their own agents, models and effort; built-in ones can be removed', async () => {
@@ -1273,7 +1279,7 @@ test('scenarios: custom scenarios with their own agents, models and effort; buil
 
   // Written to the project file and run by the engine with the scenario's model and effort.
   const ws = tmp('cs-custom-');
-  await config.setCustomScenario(ws, 'hotfix', { label: 'Hotfix', agents: [{ name: 'developer' }, { name: 'reviewer', model: 'sonnet', effort: 'low' }] });
+  await config.setCustomScenario({ workspace: ws, id: 'hotfix', def: { label: 'Hotfix', agents: [{ name: 'developer' }, { name: 'reviewer', model: 'sonnet', effort: 'low' }] } });
   await config.removeScenario(ws, 'audit');
   const yaml = fs.readFileSync(config.projectConfigFile(ws), 'utf8');
   assert.match(yaml, /hotfix:\n\s+label: Hotfix\n\s+agents:\n\s+- developer\n\s+- agent: reviewer\n\s+model: sonnet\n\s+effort: low/);
@@ -1292,7 +1298,7 @@ test('scenarios: custom scenarios with their own agents, models and effort; buil
   assert.deepEqual(s.model, { reviewer: 'sonnet' });
   assert.deepEqual(s.effort, { reviewer: 'low', developer: 'high' }, 'the composer adds to the scenario effort');
 
-  await config.setCustomScenario(ws, 'quick-fix', { label: 'Quick fix', agents: [{ name: 'developer' }] }, 'hotfix');
+  await config.setCustomScenario({ workspace: ws, id: 'quick-fix', def: { label: 'Quick fix', agents: [{ name: 'developer' }] }, oldId: 'hotfix' });
   await config.restoreScenario(ws, 'audit');
   const after = passed(await loadCfg({ workspace: ws, home: tmp('cs-h-') }));
   assert.deepEqual(Object.values(after.config.custom).filter((sc) => sc.source !== 'built-in').map((sc) => sc.id), ['quick-fix'], 'renamed');
@@ -1410,11 +1416,11 @@ test('groups and instructions: written in the composer, frozen into a task, and 
   fs.mkdirSync(path.join(home, config.CONFIG_DIR), { recursive: true });
   fs.writeFileSync(config.userConfigFile(home), 'instructions:\n  mine: { label: Mine, text: Keep it short }\n');
   assert.equal((await resolved()).instructions.mine!.label, 'Mine');
-  await assert.rejects(() => config.removeEntry(ws, 'instructions', 'mine'), /not in this project's config\.yaml/);
-  await config.removeEntry(ws, 'groups', 'checkout-revamp-2');
+  await assert.rejects(() => config.removeEntry({ workspace: ws, section: 'instructions', id: 'mine' }), /not in this project's config\.yaml/);
+  await config.removeEntry({ workspace: ws, section: 'groups', id: 'checkout-revamp-2' });
   assert.deepEqual(Object.keys((await resolved()).groups), ['checkout-revamp']);
   assert.match(fs.readFileSync(config.projectConfigFile(ws), 'utf8'), /^groups:/m);
-  await config.removeEntry(ws, 'groups', 'checkout-revamp');
+  await config.removeEntry({ workspace: ws, section: 'groups', id: 'checkout-revamp' });
   assert.doesNotMatch(fs.readFileSync(config.projectConfigFile(ws), 'utf8'), /^groups:/m, 'no empty section is left');
 
   // A task keeps them as they were when it started.
@@ -1439,10 +1445,10 @@ test('groups and instructions: written in the composer, frozen into a task, and 
   await assert.rejects(() => config.saveGroup({ workspace: ws, home, id: 'payments', type: 'epic', label: 'Payments', defaultInstructions: ['nope'] }), /no instruction "nope"/);
   await config.saveGroup({ workspace: ws, home, id: 'payments', type: 'epic', label: 'Payments', instructions: 'x', defaultInstructions: ['no-new-deps', 'mine', 'no-new-deps'] });
   assert.deepEqual((await resolved()).groups.payments!.defaultInstructions, ['no-new-deps', 'mine']);
-  await config.removeEntry(ws, 'instructions', 'no-new-deps');
+  await config.removeEntry({ workspace: ws, section: 'instructions', id: 'no-new-deps' });
   assert.deepEqual((await resolved()).groups.payments!.defaultInstructions, ['mine']);
   // One named in a hand-written config that does not exist is left out with a warning, not an error.
-  await config.setProjectValue(ws, ['groups', 'payments', 'defaultInstructions'], ['mine', 'ghost']);
+  await config.setProjectValue({ workspace: ws, keyPath: ['groups', 'payments', 'defaultInstructions'], value: ['mine', 'ghost'] });
   const loaded = passed(await loadCfg({ workspace: ws, home }));
   assert.deepEqual(loaded.config.groups.payments!.defaultInstructions, ['mine']);
   assert.ok(loaded.warnings.some((w) => w.code === 'unknown_instruction' && w.message.includes('"ghost"')));
@@ -1511,7 +1517,7 @@ test('libraries: agents and scenarios from a folder of their own merge in, a pro
 
   // The project changes the library's agent; the library file stays as it was.
   const before = fs.readFileSync(path.join(lib, 'library.yaml'), 'utf8');
-  await config.updateAgentConfig(ws, 'security-reviewer', { model: 'opus' });
+  await config.updateAgentConfig({ workspace: ws, agent: 'security-reviewer', patch: { model: 'opus' } });
   const changed = passed(await loadCfg({ workspace: ws, home })).config.agents['security-reviewer']!;
   assert.equal(changed.model, 'opus');
   assert.deepEqual(changed.layers.filter((l) => l !== 'builtin'), [`library:${label}`, 'project']);
@@ -1583,14 +1589,14 @@ async function projectWithAgents(): Promise<string> {
   const dir = path.join(ws, config.CONFIG_DIR);
   fs.mkdirSync(path.join(dir, config.PROMPTS_DIR), { recursive: true });
   fs.writeFileSync(path.join(dir, config.PROMPTS_DIR, 'security-reviewer.md'), 'Look for injection first.\n');
-  await config.createProjectConfig(ws, {
-    agents: {
-      'security-reviewer': { extends: 'reviewer', description: 'Reviews for security', instructions: { mode: 'append', file: './prompts/security-reviewer.md' } },
-      developer: { model: 'opus', maxTurns: 40 },
-    },
-    pipeline: ['planner', 'developer', 'tester', 'security-reviewer'],
-    scenarios: { audit: false, hotfix: { label: 'Hotfix', agents: ['developer', { agent: 'security-reviewer', effort: 'low' }] } },
-  });
+  await config.createProjectConfig({ workspace: ws, layer: {
+      agents: {
+        'security-reviewer': { extends: 'reviewer', description: 'Reviews for security', instructions: { mode: 'append', file: './prompts/security-reviewer.md' } },
+        developer: { model: 'opus', maxTurns: 40 },
+      },
+      pipeline: ['planner', 'developer', 'tester', 'security-reviewer'],
+      scenarios: { audit: false, hotfix: { label: 'Hotfix', agents: ['developer', { agent: 'security-reviewer', effort: 'low' }] } },
+    } });
   return ws;
 }
 
@@ -1646,7 +1652,7 @@ test('backup: restore into another project writes the agents with their instruct
   assert.ok(parsed.ok);
   const to = tmp('cs-backup-');
   const home = tmp('cs-backup-h-');
-  await config.setCustomScenario(to, 'mine', { label: 'Mine', agents: [{ name: 'developer' }] });
+  await config.setCustomScenario({ workspace: to, id: 'mine', def: { label: 'Mine', agents: [{ name: 'developer' }] } });
 
   const plan = await backups.previewRestore({ workspace: to, backup: parsed.backup, home });
   assert.deepEqual(plan.agents, { add: ['security-reviewer', 'developer'], replace: [] });
@@ -1665,7 +1671,7 @@ test('backup: restore into another project writes the agents with their instruct
   assert.deepEqual(after.config.removedScenarios, ['audit']);
 
   // The same backup again replaces what is there, an agent entirely, instruction file included.
-  await config.updateAgentConfig(to, 'security-reviewer', { description: 'Edited by hand' });
+  await config.updateAgentConfig({ workspace: to, agent: 'security-reviewer', patch: { description: 'Edited by hand' } });
   fs.writeFileSync(path.join(to, config.CONFIG_DIR, config.PROMPTS_DIR, 'security-reviewer.md'), 'Edited too.\n');
   assert.deepEqual((await backups.previewRestore({ workspace: to, backup: parsed.backup, home })).agents.replace, ['security-reviewer', 'developer']);
   await backups.restoreBackup({ workspace: to, backup: parsed.backup, home });
@@ -1719,12 +1725,12 @@ test('backup: file paths mean the same on Windows and on macOS/Linux', async () 
 
   // The real folder check, with Windows paths (drive letters, `\`, another drive).
   const dir = 'C:\\Users\\me\\ws\\.claudestrator';
-  assert.equal(backups.inside(dir, 'prompts/a.md', path.win32), 'C:\\Users\\me\\ws\\.claudestrator\\prompts\\a.md');
-  assert.equal(backups.inside(dir, '..\\evil.md', path.win32), null);
-  assert.equal(backups.inside(dir, 'D:\\evil.md', path.win32), null);
-  assert.equal(backups.inside(dir, '.', path.win32), null);
-  assert.equal(backups.inside('/ws/.claudestrator', 'prompts/a.md', path.posix), '/ws/.claudestrator/prompts/a.md');
-  assert.equal(backups.inside('/ws/.claudestrator', '../.claudestrator-other/x', path.posix), null, 'a sibling folder with the same prefix is outside');
+  assert.equal(backups.inside({ dir, target: 'prompts/a.md', p: path.win32 }), 'C:\\Users\\me\\ws\\.claudestrator\\prompts\\a.md');
+  assert.equal(backups.inside({ dir, target: '..\\evil.md', p: path.win32 }), null);
+  assert.equal(backups.inside({ dir, target: 'D:\\evil.md', p: path.win32 }), null);
+  assert.equal(backups.inside({ dir, target: '.', p: path.win32 }), null);
+  assert.equal(backups.inside({ dir: '/ws/.claudestrator', target: 'prompts/a.md', p: path.posix }), '/ws/.claudestrator/prompts/a.md');
+  assert.equal(backups.inside({ dir: '/ws/.claudestrator', target: '../.claudestrator-other/x', p: path.posix }), null, 'a sibling folder with the same prefix is outside');
 
   // End to end: a Windows-made backup restores here, its agent finding its instruction file.
   const text = `${backups.MARKER}: 1\nagents:\n  a:\n    extends: reviewer\n    instructions:\n      mode: append\n      file: .\\prompts\\a.md\nfiles:\n  .\\prompts\\a.md: A\n`;
@@ -1783,13 +1789,19 @@ test('view: a task whose log does not replay gets a whole card, so the list and 
   assert.ok(!Number.isNaN(Date.parse(card.updatedAt)));
 });
 
+interface CardArgs {
+  taskId: string;
+  status: string;
+  g?: TaskGroup | undefined;
+}
+
 test('view: the sidebar sections tasks by epic, story, group, then the ungrouped ones, with the tasks that need you first', () => {
   const epic: TaskGroup = { id: 'e1', type: 'epic', label: 'Ante Bet', jira: 'CP-1122' };
   const story: TaskGroup = { id: 's1', type: 'story', label: 'Round state' };
   const group: TaskGroup = { id: 'g1', type: 'group', label: 'Docs' };
-  const card = (taskId: string, status: string, g?: TaskGroup): Card => ({ taskId, status: { group: status }, ...(g && { group: g }) }) as unknown as Card;
+  const card = ({ taskId, status, g }: CardArgs): Card => ({ taskId, status: { group: status }, ...(g && { group: g }) }) as unknown as Card;
   // newest first, as the store lists them
-  const cards = [card('T1', 'done'), card('T2', 'done', group), card('T3', 'done', story), card('T4', 'attention', epic), card('T5', 'done', epic), card('T6', 'running', epic), card('T7', 'running')];
+  const cards = [card({ taskId: 'T1', status: 'done' }), card({ taskId: 'T2', status: 'done', g: group }), card({ taskId: 'T3', status: 'done', g: story }), card({ taskId: 'T4', status: 'attention', g: epic }), card({ taskId: 'T5', status: 'done', g: epic }), card({ taskId: 'T6', status: 'running', g: epic }), card({ taskId: 'T7', status: 'running' })];
   const sections = sectionsOf(cards);
   assert.deepEqual(
     sections.map((s) => [s.kind, s.label, s.jira, s.cards.map((c) => c.taskId)]),
@@ -2023,10 +2035,10 @@ test('store: an append keeps the cached state and events current, and a write by
 
 test('config: a repo with nothing but its name stays configured when the config is edited', async () => {
   const ws = tmp('cs-repo-');
-  await config.createProjectConfig(ws, { repos: { api: {}, web: { gates: [{ name: 'lint', cmd: 'npm run lint' }] } } });
-  await config.setProjectValue(ws, ['language'], 'German');
-  await config.setRepo(ws, 'web', {});
-  await config.updateAgentConfig(ws, 'planner', { effort: 'max' });
+  await config.createProjectConfig({ workspace: ws, layer: { repos: { api: {}, web: { gates: [{ name: 'lint', cmd: 'npm run lint' }] } } } });
+  await config.setProjectValue({ workspace: ws, keyPath: ['language'], value: 'German' });
+  await config.setRepo({ workspace: ws, name: 'web', layer: {} });
+  await config.updateAgentConfig({ workspace: ws, agent: 'planner', patch: { effort: 'max' } });
   const r = passed(await config.loadConfig({ workspace: ws, home: tmp('cs-home-') }));
   assert.deepEqual(Object.keys(r.config.repos).sort(), ['api', 'web']);
   assert.deepEqual(r.config.repos.web!.gates, [], 'its gates removed, the repo kept');
@@ -2048,7 +2060,7 @@ test("config: a library agent nothing runs does not break the config with a miss
   assert.ok(!used.ok && used.errors.some((e) => e.agent === 'perf'), 'an agent the pipeline runs needs its instructions');
 
   fs.writeFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'agents:\n  developer: { instructions: { file: ../../outside-prompt.md } }\n');
-  await assert.rejects(() => config.ensureInstructionsFile(ws, 'developer', { instructions: 'x' }), /outside \.claudestrator\/; create it yourself/);
+  await assert.rejects(() => config.ensureInstructionsFile({ workspace: ws, agentName: 'developer', resolved: { instructions: 'x' } }), /outside \.claudestrator\/; create it yourself/);
   assert.ok(!fs.existsSync(path.resolve(ws, '.claudestrator', '../../outside-prompt.md')), 'nothing was created out there');
 });
 

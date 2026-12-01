@@ -87,6 +87,31 @@ interface Views {
   mcp: McpView;
 }
 
+interface EffortOptionsArgs {
+  current: string | undefined;
+  actual: Effective;
+  supported: string[] | null;
+}
+
+interface SaveArgs<M extends keyof Rpc> {
+  method: M;
+  params: Rpc[M]['params'];
+  ok?: string | null | undefined;
+}
+
+interface ServerPatchArgs {
+  a: AgentView;
+  server: string;
+  on: boolean;
+  all: string[];
+}
+
+interface IntegrationHeadArgs {
+  key: string;
+  glyph: string;
+  name: string;
+}
+
 (function () {
   const { call, attempt, toast, icon, esc, $, $$, plural, warnTip, OUTPUT_INFO, SCENARIO_INFO, agentColor, views, patch, outlineHtml, dur, ago, EFFORT_LABEL, modelChoices, libraryMove, S, persist, servicesWaitHtml } = window.CS;
   const REPORT_SCENARIOS = ['readiness', 'audit'];
@@ -107,7 +132,7 @@ interface Views {
    * Effort choices with the real default spelled out ("Default — medium"), limited to what the model supports.
    * `actual` is what the agent runs with today, as the CLI reported it.
    */
-  function effortOptions(current: string | undefined, actual: Effective, supported: string[] | null) {
+  function effortOptions({ current, actual, supported }: EffortOptionsArgs) {
     const levels = supported && supported.length ? ALL_EFFORTS.filter((e) => supported.includes(e) || e === current) : ALL_EFFORTS;
     const def = actual.defaultEffort;
     return [
@@ -122,7 +147,7 @@ interface Views {
   const warningsHtml = (warnings: readonly string[] | undefined) => (warnings && warnings.length ? `<div class="page-warn">${warnTip(warnings)}</div>` : '');
 
   /** Sends a change; `ok` is the toast on success, `null` for none. Resolves to whether it went through. */
-  async function save<M extends keyof Rpc>(method: M, params: Rpc[M]['params'], ok: string | null = 'Saved') {
+  async function save<M extends keyof Rpc>({ method, params, ok = 'Saved' }: SaveArgs<M>) {
     const r = await attempt(method, params, ok);
     return r !== undefined;
   }
@@ -229,7 +254,7 @@ interface Views {
       if (a === undefined || b === undefined) return;
       list[i] = b;
       list[j] = a;
-      if (await save('setPipeline', { pipeline: list }, null)) this.load();
+      if (await save({ method: 'setPipeline', params: { pipeline: list }, ok: null })) this.load();
     },
     actions: {
       'agent-toggle-open': (el) => {
@@ -246,21 +271,21 @@ interface Views {
       },
       'agent-remove': async (el) => {
         const list = views.agents.pipeline().filter((n) => n !== el.dataset.name);
-        if (await save('setPipeline', { pipeline: list }, `${el.dataset.name} removed from the pipeline`)) views.agents.load();
+        if (await save({ method: 'setPipeline', params: { pipeline: list }, ok: `${el.dataset.name} removed from the pipeline` })) views.agents.load();
       },
       'agent-add': async (el) => {
         const list = [...views.agents.pipeline(), el.dataset.name];
-        if (await save('setPipeline', { pipeline: list }, `${el.dataset.name} added at the end`)) views.agents.load();
+        if (await save({ method: 'setPipeline', params: { pipeline: list }, ok: `${el.dataset.name} added at the end` })) views.agents.load();
       },
       'agent-add-scenario': async (el) => {
         const sc = el.dataset.scenario;
         const list = [...views.agents.scenarioAgents(sc), el.dataset.name];
-        if (await save('setScenario', { scenario: sc, agents: list }, `${el.dataset.name} added to ${SCENARIO_INFO[sc]!.label}`)) views.agents.load();
+        if (await save({ method: 'setScenario', params: { scenario: sc, agents: list }, ok: `${el.dataset.name} added to ${SCENARIO_INFO[sc]!.label}` })) views.agents.load();
       },
       'agent-remove-scenario': async (el) => {
         const sc = el.dataset.scenario;
         const list = views.agents.scenarioAgents(sc).filter((n) => n !== el.dataset.name);
-        if (await save('setScenario', { scenario: sc, agents: list }, `${el.dataset.name} removed from ${SCENARIO_INFO[sc]!.label}`)) views.agents.load();
+        if (await save({ method: 'setScenario', params: { scenario: sc, agents: list }, ok: `${el.dataset.name} removed from ${SCENARIO_INFO[sc]!.label}` })) views.agents.load();
       },
       'agent-new-open': () => {
         views.agents.newOpen = !views.agents.newOpen;
@@ -270,11 +295,7 @@ interface Views {
       },
       'agent-create': async () => {
         const v = (id: string) => $<HTMLInputElement | HTMLSelectElement>(`#${id}`)?.value.trim() ?? '';
-        const ok = await save(
-          'newAgent',
-          { name: v('na-name'), base: v('na-base') || undefined, description: v('na-desc') || undefined, output: asOutput(v('na-output')), model: v('na-model') || undefined, effort: asEffort(v('na-effort')) },
-          'Agent created. Write its instructions in the file that opened.'
-        );
+        const ok = await save({ method: 'newAgent', params: { name: v('na-name'), base: v('na-base') || undefined, description: v('na-desc') || undefined, output: asOutput(v('na-output')), model: v('na-model') || undefined, effort: asEffort(v('na-effort')) }, ok: 'Agent created. Write its instructions in the file that opened.' });
         if (ok) {
           views.agents.newOpen = false;
           views.agents.load();
@@ -283,7 +304,7 @@ interface Views {
     },
     changes: {
       'agent-enabled': async (el) => {
-        if (await save('updateAgent', { name: el.dataset.name, patch: { enabled: el.checked } }, `${el.dataset.name} ${el.checked ? 'on' : 'off'}`)) views.agents.load();
+        if (await save({ method: 'updateAgent', params: { name: el.dataset.name, patch: { enabled: el.checked } }, ok: `${el.dataset.name} ${el.checked ? 'on' : 'off'}` })) views.agents.load();
       },
       'agent-model': async (el) => {
         const model = el.value;
@@ -293,24 +314,24 @@ interface Views {
           input.focus();
           return;
         }
-        if (await save('updateAgent', { name: el.dataset.name, patch: { model } }, `${el.dataset.name} uses ${model}`)) views.agents.load();
+        if (await save({ method: 'updateAgent', params: { name: el.dataset.name, patch: { model } }, ok: `${el.dataset.name} uses ${model}` })) views.agents.load();
       },
       'agent-model-custom': async (el) => {
-        if (el.value.trim() && (await save('updateAgent', { name: el.dataset.name, patch: { model: el.value.trim() } }))) views.agents.load();
+        if (el.value.trim() && (await save({ method: 'updateAgent', params: { name: el.dataset.name, patch: { model: el.value.trim() } } }))) views.agents.load();
       },
       'agent-runs': async (el) => {
         const runs = el.value || null;
-        if (await save('updateAgent', { name: el.dataset.name, patch: { runs } }, `${el.dataset.name}: ${el.selectedOptions[0]?.textContent}`)) views.agents.load();
+        if (await save({ method: 'updateAgent', params: { name: el.dataset.name, patch: { runs } }, ok: `${el.dataset.name}: ${el.selectedOptions[0]?.textContent}` })) views.agents.load();
       },
       'agent-effort': async (el) => {
         const effort = el.value || null;
-        if (await save('updateAgent', { name: el.dataset.name, patch: { effort } }, `${el.dataset.name}: ${effort ? `effort ${effort}` : 'default effort'}`)) views.agents.load();
+        if (await save({ method: 'updateAgent', params: { name: el.dataset.name, patch: { effort } }, ok: `${el.dataset.name}: ${effort ? `effort ${effort}` : 'default effort'}` })) views.agents.load();
       },
       'agent-mcp': async (el) => {
-        if (await save('updateAgent', { name: el.dataset.name, patch: { mcp: el.checked } }, `${el.dataset.name}: ${el.checked ? 'MCP servers on' : 'no MCP servers'}`)) views.agents.load();
+        if (await save({ method: 'updateAgent', params: { name: el.dataset.name, patch: { mcp: el.checked } }, ok: `${el.dataset.name}: ${el.checked ? 'MCP servers on' : 'no MCP servers'}` })) views.agents.load();
       },
       'agent-color': async (el) => {
-        if (await save('updateAgent', { name: el.dataset.name, patch: { color: el.value } }, null)) views.agents.load();
+        if (await save({ method: 'updateAgent', params: { name: el.dataset.name, patch: { color: el.value } }, ok: null })) views.agents.load();
       },
       'agent-field': async (el) => {
         const field = el.dataset.field;
@@ -319,7 +340,7 @@ interface Views {
         // A server's name may have spaces ("claude.ai Slack"): its list is split at commas only.
         const items = field === 'mcpServers' ? text.split(',').map((x) => x.trim()) : text.split(/[\s,]+/);
         const value = field === 'tools' || field === 'disallowedTools' || field === 'mcpServers' ? (text ? items.filter(Boolean) : null) : text;
-        if (await save('updateAgent', { name: el.dataset.name, patch: { [field]: value } })) views.agents.load();
+        if (await save({ method: 'updateAgent', params: { name: el.dataset.name, patch: { [field]: value } } })) views.agents.load();
       },
       'na-base': (el) => {
         $('#na-output-row')!.hidden = Boolean(el.value);
@@ -362,7 +383,7 @@ interface Views {
     if (!before) i += 1;
     list.splice(i, 0, moved);
     dragName = null;
-    if (await save('setPipeline', { pipeline: list }, null)) views.agents.load();
+    if (await save({ method: 'setPipeline', params: { pipeline: list }, ok: null })) views.agents.load();
   });
 
   interface AgentCardOptions {
@@ -406,7 +427,7 @@ interface Views {
       </div>
       <div class="ac-controls">
         <label class="mini-field" title="Model">${icon('zap')}<select class="input sm" data-change="agent-model" data-name="${esc(a.name)}" aria-label="Model">${models}<option value="__custom">Other model id…</option></select><input class="input sm custom-model" hidden placeholder="claude-…" data-change="agent-model-custom" data-name="${esc(a.name)}"></label>
-        <label class="mini-field effort-field eff-${act.effort || 'none'} ${a.effort ? '' : 'is-default'}" title="${esc(`Reasoning effort (claude --effort). Runs at ${act.effort || 'the model default'}${a.effort ? '' : ', the default for this model and account'}.`)}">${icon('gauge')}<select class="input sm" data-change="agent-effort" data-name="${esc(a.name)}" aria-label="Effort">${effortOptions(a.effort, act, supported)}</select></label>
+        <label class="mini-field effort-field eff-${act.effort || 'none'} ${a.effort ? '' : 'is-default'}" title="${esc(`Reasoning effort (claude --effort). Runs at ${act.effort || 'the model default'}${a.effort ? '' : ', the default for this model and account'}.`)}">${icon('gauge')}<select class="input sm" data-change="agent-effort" data-name="${esc(a.name)}" aria-label="Effort">${effortOptions({ current: a.effort, actual: act, supported })}</select></label>
         ${a.output === 'code' || a.output === 'tests' ? runsField(a) : ''}
         <button class="btn sm" data-action="agent-instructions" data-name="${esc(a.name)}">${icon('edit')}Instructions</button>
       </div>
@@ -626,7 +647,7 @@ interface Views {
         const v = views.repos;
         const d = v.drafts[el.dataset.repo];
         if (!d) return;
-        if (await save('saveRepo', { name: d.name, oldName: el.dataset.repo, layer: d })) {
+        if (await save({ method: 'saveRepo', params: { name: d.name, oldName: el.dataset.repo, layer: d } })) {
           delete v.drafts[el.dataset.repo];
           v.load();
         }
@@ -672,7 +693,7 @@ interface Views {
         const v = views.repos;
         const chosen = ticked('.pick-check', v.picked ? v.picked.repos : []);
         if (!chosen.length) return;
-        if (await save('addDetected', { repos: chosen }, `${plural(chosen.length, 'repo')} added`)) {
+        if (await save({ method: 'addDetected', params: { repos: chosen }, ok: `${plural(chosen.length, 'repo')} added` })) {
           v.picked = null;
           v.load();
         }
@@ -685,11 +706,11 @@ interface Views {
         const v = views.repos;
         const picked = ticked('.det-check', v.r ? v.r.detected : []);
         if (!picked.length) return;
-        if (await save('addDetected', { repos: picked }, `${plural(picked.length, 'repo')} added`)) v.load();
+        if (await save({ method: 'addDetected', params: { repos: picked }, ok: `${plural(picked.length, 'repo')} added` })) v.load();
       },
       'ctx-open': (el) => attempt('openFile', { file: el.dataset.path }),
       'ctx-remove': async (el) => {
-        if (await save('removeContext', { file: el.dataset.file }, null)) views.repos.load();
+        if (await save({ method: 'removeContext', params: { file: el.dataset.file }, ok: null })) views.repos.load();
       },
       'ctx-add': async () => {
         await attempt('addContext');
@@ -746,7 +767,7 @@ interface Views {
    * The change to an agent that gives it a server (`on`) or takes it away. Taken from an agent that sees every one, it
    * keeps the others there are (`all`); the last one taken leaves it with no MCP servers.
    */
-  function serverPatch(a: AgentView, server: string, on: boolean, all: string[]): Record<string, unknown> {
+  function serverPatch({ a, server, on, all }: ServerPatchArgs): Record<string, unknown> {
     if (on) return a.mcp === false ? { mcp: true, mcpServers: [server] } : { mcpServers: [...(a.mcpServers || []), server] };
     const rest = (a.mcpServers || all).filter((x) => x !== server);
     return rest.length ? { mcpServers: rest } : { mcp: false, mcpServers: null };
@@ -756,7 +777,7 @@ interface Views {
   const integrationOpen = (key: string): boolean => Boolean(S.ui.integrationsOpen && S.ui.integrationsOpen[key]);
 
   /** A card's name on the Integrations page, as the button that opens or folds the card. */
-  function integrationHead(key: string, glyph: string, name: string) {
+  function integrationHead({ key, glyph, name }: IntegrationHeadArgs) {
     const open = integrationOpen(key);
     return `<h3><button class="integ-fold" data-action="integ-fold" data-key="${key}" aria-expanded="${open}" title="${open ? 'Fold' : 'Open its settings'}">${icon('chevron', 'chev')}${icon(glyph)}${esc(name)}</button></h3>`;
   }
@@ -765,7 +786,7 @@ interface Views {
   function bitbucketSection(s: SettingsData) {
     const b = s.bitbucket;
     const open = integrationOpen('bitbucket');
-    return `<section class="card settings-card integ-card" id="sec-bitbucket">${integrationHead('bitbucket', 'pr', 'Bitbucket Cloud')}
+    return `<section class="card settings-card integ-card" id="sec-bitbucket">${integrationHead({ key: 'bitbucket', glyph: 'pr', name: 'Bitbucket Cloud' })}
       ${b.connected ? `<div class="tool-check ok">${icon('check')}<b>Opening pull requests</b><span>with the API token ${open ? 'below' : 'saved here'}, for repos whose origin is on bitbucket.org</span></div>` : `<div class="tool-check">${icon('info')}<b>Opening pull requests</b><span>not set up: needed only for repos on bitbucket.org (GitHub uses gh, GitLab glab)</span></div>`}
       ${open ? `<p class="muted small">Bitbucket has no CLI like gh, so Claudestrator opens its pull requests over Bitbucket's API, with an Atlassian API token with Bitbucket's scopes (pull requests: read and write; repositories and your account: read). It is kept in ${SECRET_STORE}, and no agent gets it. Create one at <a data-href="https://id.atlassian.com/manage-profile/security/api-tokens">id.atlassian.com</a>.</p>
       <div class="field-row">
@@ -835,7 +856,7 @@ interface Views {
       : t.code
         ? `<div class="banner info">${icon('send')}<div class="grow">Send ${esc(bot)} <code>/start ${esc(t.code.code)}</code> in Telegram, until ${esc(until)}${t.bot ? `, or <a data-href="https://t.me/${esc(t.bot)}?start=${esc(t.code.code)}">open it on this computer</a>` : ''}. Whoever sends it first is the one the bot answers.</div><div class="banner-actions"><button class="btn sm" data-action="tg-refresh">${icon('refresh')}Sent it</button></div></div>`
         : `<div class="row"><button class="btn sm" data-action="tg-pair">${icon('send')}${t.paired ? 'Pair another phone' : 'Pair your phone'}</button>${t.paired ? `<button class="btn ghost sm danger" data-action="tg-unpair">Unpair ${esc(t.paired)}</button>` : ''}</div>`;
-    return `<section class="card settings-card integ-card" id="sec-telegram">${integrationHead('telegram', 'send', 'Telegram')}
+    return `<section class="card settings-card integ-card" id="sec-telegram">${integrationHead({ key: 'telegram', glyph: 'send', name: 'Telegram' })}
       ${status}${app}
       ${open ? `<p class="muted small">In Telegram, send <code>/newbot</code> to <a data-href="https://t.me/BotFather">@BotFather</a> and paste the token it gives below; it is kept in ${SECRET_STORE}. Then pair your phone: the bot answers you alone. Its messages carry a task's title, its question and the agent's tool, never a plan, a diff or a command: they pass through Telegram's servers. The dashboard on the phone comes from this computer through the tunnel you choose below, and only you can sign in to it. Both run while Claudestrator does, here or in the background engine.</p>
       <div class="field-row">
@@ -857,7 +878,7 @@ interface Views {
     const cfg = c.ok ? c.config : null;
     const tag = projectTag(c);
     const open = integrationOpen('atlassian');
-    return `<section class="card settings-card integ-card" id="sec-atlassian">${integrationHead('atlassian', 'jira', 'Jira & Confluence')}
+    return `<section class="card settings-card integ-card" id="sec-atlassian">${integrationHead({ key: 'atlassian', glyph: 'jira', name: 'Jira & Confluence' })}
       ${s.atlassian.connected ? `<div class="tool-check ok">${icon('check')}<b>Reading tickets</b><span>with the API token ${open ? 'below' : 'saved here'} (Jira REST)</span></div>` : s.atlassian.mcp ? `<div class="tool-check ok">${icon('check')}<b>Reading tickets</b><span>through the MCP server “${esc(s.atlassian.mcp.server)}”, signed in with Claude Code. No token needed; a short read-only agent reads each issue (a few cents).</span></div>` : `<div class="tool-check bad">${icon('alert')}<b>Reading tickets</b><span>not set up: sign in to an Atlassian MCP server below, or add an API token</span></div>`}
       ${open ? `<p class="muted small">An API token (optional with MCP) makes reading instant and free, and lets Claudestrator post Jira comments. It is kept in ${SECRET_STORE}. Create one at <a data-href="https://id.atlassian.com/manage-profile/security/api-tokens">id.atlassian.com</a>.</p>
       <div class="field-row three">
@@ -1110,41 +1131,41 @@ interface Views {
           if (input instanceof HTMLElement) input.focus();
           return;
         }
-        if (await save('setValue', { keyPath: ['language'], value: value === 'English' ? undefined : value })) views.settings.load();
+        if (await save({ method: 'setValue', params: { keyPath: ['language'], value: value === 'English' ? undefined : value } })) views.settings.load();
       },
       'set-value': async (el) => {
         const keyPath = el.dataset.path.split('.');
-        if (await save('setValue', { keyPath, value: el.value.trim() || undefined })) views.settings.load();
+        if (await save({ method: 'setValue', params: { keyPath, value: el.value.trim() || undefined } })) views.settings.load();
       },
       'set-number': async (el) => {
         const keyPath = el.dataset.path.split('.');
         const raw = el.value.trim();
         const value = raw === '' ? undefined : Number(raw);
         if (value !== undefined && Number.isNaN(value)) return toast('Enter a number', 'warn');
-        if (await save('setValue', { keyPath, value })) views.settings.load();
+        if (await save({ method: 'setValue', params: { keyPath, value } })) views.settings.load();
       },
       'set-bool': async (el) => {
-        if (await save('setValue', { keyPath: el.dataset.path.split('.'), value: el.checked })) views.settings.load();
+        if (await save({ method: 'setValue', params: { keyPath: el.dataset.path.split('.'), value: el.checked } })) views.settings.load();
       },
       'set-list': async (el) => {
         const value = el.value.split(/[\s,]+/).filter(Boolean);
-        if (await save('setValue', { keyPath: el.dataset.path.split('.'), value: value.length ? value : undefined })) views.settings.load();
+        if (await save({ method: 'setValue', params: { keyPath: el.dataset.path.split('.'), value: value.length ? value : undefined } })) views.settings.load();
       },
       'set-paths': async (el) => {
         // Paths may hold spaces, so only commas separate them.
         const value = el.value.split(',').map((p) => p.trim()).filter(Boolean);
-        if (await save('setValue', { keyPath: el.dataset.path.split('.'), value: value.length ? value : undefined })) views.settings.load();
+        if (await save({ method: 'setValue', params: { keyPath: el.dataset.path.split('.'), value: value.length ? value : undefined } })) views.settings.load();
       },
       'set-git': async (el) => {
-        if (await save('setValue', { keyPath: ['git', 'mode'], value: el.value === 'branch' ? undefined : el.value }, `New tasks use ${el.value === 'branch' ? 'branches in your checkouts' : 'worktrees'}`)) views.settings.load();
+        if (await save({ method: 'setValue', params: { keyPath: ['git', 'mode'], value: el.value === 'branch' ? undefined : el.value }, ok: `New tasks use ${el.value === 'branch' ? 'branches in your checkouts' : 'worktrees'}` })) views.settings.load();
       },
       'set-setting': async (el) => {
         const value = el.type === 'checkbox' ? el.checked : el.value.trim();
-        if (await save('updateSetting', { key: el.dataset.key, value })) views.settings.load();
+        if (await save({ method: 'updateSetting', params: { key: el.dataset.key, value } })) views.settings.load();
       },
       'set-sources': async () => {
         const value = $$<HTMLInputElement>('[data-change="set-sources"]').filter((c) => c.checked).map((c) => c.value);
-        if (await save('updateSetting', { key: 'settingSources', value })) views.settings.load();
+        if (await save({ method: 'updateSetting', params: { key: 'settingSources', value } })) views.settings.load();
       },
     },
   };
@@ -1268,45 +1289,45 @@ interface Views {
     changes: {
       'set-list': async (el) => {
         const value = el.value.split(/[\s,]+/).filter(Boolean);
-        if (await save('setValue', { keyPath: el.dataset.path.split('.'), value: value.length ? value : undefined })) views.mcp.load();
+        if (await save({ method: 'setValue', params: { keyPath: el.dataset.path.split('.'), value: value.length ? value : undefined } })) views.mcp.load();
       },
       'tg-tunnel': async (el) => {
         const via = el.value === 'ssh' ? 'your server' : el.value === 'ngrok' ? 'ngrok' : 'cloudflared';
-        if (await save('updateSetting', { key: 'telegramTunnel', value: el.value }, `The dashboard reaches your phone through ${via} now`)) views.mcp.load();
+        if (await save({ method: 'updateSetting', params: { key: 'telegramTunnel', value: el.value }, ok: `The dashboard reaches your phone through ${via} now` })) views.mcp.load();
       },
       // The default (in data-key) is written as no setting at all.
       'set-intake': async (el) => {
-        if (await save('setValue', { keyPath: el.dataset.path.split('.'), value: el.value === el.dataset.key ? undefined : el.value }, 'Tickets read over MCP use it from the next task')) views.mcp.load();
+        if (await save({ method: 'setValue', params: { keyPath: el.dataset.path.split('.'), value: el.value === el.dataset.key ? undefined : el.value }, ok: 'Tickets read over MCP use it from the next task' })) views.mcp.load();
       },
     },
     actions: {
       'at-save': async () => {
         const token = $<HTMLInputElement>('#at-token')!.value.trim();
-        if (await save('saveAtlassian', { site: $<HTMLInputElement>('#at-site')!.value, email: $<HTMLInputElement>('#at-email')!.value, ...(token && { token }) })) views.mcp.load();
+        if (await save({ method: 'saveAtlassian', params: { site: $<HTMLInputElement>('#at-site')!.value, email: $<HTMLInputElement>('#at-email')!.value, ...(token && { token }) } })) views.mcp.load();
       },
       'at-forget': async () => {
-        if (await save('saveAtlassian', { site: $<HTMLInputElement>('#at-site')!.value, email: $<HTMLInputElement>('#at-email')!.value, token: '' }, 'Token removed')) views.mcp.load();
+        if (await save({ method: 'saveAtlassian', params: { site: $<HTMLInputElement>('#at-site')!.value, email: $<HTMLInputElement>('#at-email')!.value, token: '' }, ok: 'Token removed' })) views.mcp.load();
       },
       'bb-save': async () => {
         const token = $<HTMLInputElement>('#bb-token')!.value.trim();
-        if (await save('saveBitbucket', { email: $<HTMLInputElement>('#bb-email')!.value, ...(token && { token }) })) views.mcp.load();
+        if (await save({ method: 'saveBitbucket', params: { email: $<HTMLInputElement>('#bb-email')!.value, ...(token && { token }) } })) views.mcp.load();
       },
       'bb-forget': async () => {
-        if (await save('saveBitbucket', { email: $<HTMLInputElement>('#bb-email')!.value, token: '' }, 'Token removed')) views.mcp.load();
+        if (await save({ method: 'saveBitbucket', params: { email: $<HTMLInputElement>('#bb-email')!.value, token: '' }, ok: 'Token removed' })) views.mcp.load();
       },
       'tg-save': async () => {
         const token = $<HTMLInputElement>('#tg-token')!.value.trim();
         if (!token) return toast('Paste the token @BotFather gave you', 'warn');
-        if (await save('saveTelegram', { token })) views.mcp.load();
+        if (await save({ method: 'saveTelegram', params: { token } })) views.mcp.load();
       },
       'tg-forget': async () => {
-        if (await save('saveTelegram', { token: '' }, 'Token removed: the bot stops')) views.mcp.load();
+        if (await save({ method: 'saveTelegram', params: { token: '' }, ok: 'Token removed: the bot stops' })) views.mcp.load();
       },
       'tg-pair': async () => {
-        if (await save('telegramPair', undefined, null)) views.mcp.load();
+        if (await save({ method: 'telegramPair', params: undefined, ok: null })) views.mcp.load();
       },
       'tg-unpair': async () => {
-        if (await save('telegramUnpair', undefined, 'The bot answers no one now')) views.mcp.load();
+        if (await save({ method: 'telegramUnpair', params: undefined, ok: 'The bot answers no one now' })) views.mcp.load();
       },
       'tg-refresh': async () => {
         await views.mcp.load();
@@ -1316,7 +1337,7 @@ interface Views {
         const url = $<HTMLInputElement>('#tg-ssh-url')!.value.trim();
         const port = Number($<HTMLInputElement>('#tg-ssh-port')!.value);
         for (const [key, value] of [['telegramTunnelHost', host], ['telegramTunnelUrl', url], ['telegramTunnelPort', port]] as const) {
-          if (!(await save('updateSetting', { key, value }, null))) return;
+          if (!(await save({ method: 'updateSetting', params: { key, value }, ok: null }))) return;
         }
         toast('Saved: the tunnel to your server starts', 'ok');
         views.mcp.load();
@@ -1354,8 +1375,8 @@ interface Views {
         const server = el.dataset.server ?? '';
         if (!a || !server) return;
         const on = !seesServer(a, server);
-        const change = serverPatch(a, server, on, (views.mcp.m ? views.mcp.m.servers : []).map((x) => x.name));
-        if (!(await save('updateAgent', { name: a.name, patch: change }, `${a.name} ${on ? 'uses' : 'no longer uses'} ${server}`))) return;
+        const change = serverPatch({ a, server, on, all: (views.mcp.m ? views.mcp.m.servers : []).map((x) => x.name) });
+        if (!(await save({ method: 'updateAgent', params: { name: a.name, patch: change }, ok: `${a.name} ${on ? 'uses' : 'no longer uses'} ${server}` }))) return;
         await views.mcp.load();
         // The menu stays open, for the next agent.
         $$('.mcp-agents').find((w) => w.dataset.server === server)?.classList.add('open');

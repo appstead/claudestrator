@@ -56,7 +56,7 @@ async function listLibraries(where: Where): Promise<LibraryInfo[]> {
   for (const scope of ['user', 'project'] as const) {
     const config = configOf(scope, where);
     for (const entry of await entriesOf(config)) {
-      const file = libraryFile(entry, path.dirname(config), homeOf(where.home));
+      const file = libraryFile({ entry, baseDir: path.dirname(config), home: homeOf(where.home) });
       if (out.some((l) => l.file === file)) continue;
       const info: LibraryInfo = { file, label: libraryLabel(file), scope, entry, exists: await exists(file), agents: [], scenarios: [] };
       if (info.exists) {
@@ -74,11 +74,17 @@ async function listLibraries(where: Where): Promise<LibraryInfo[]> {
   return out;
 }
 
+interface EntryForArgs {
+  dir: string;
+  scope: Scope;
+  where: Where;
+}
+
 /**
  * How a config should name a library folder: relative to the project's .claudestrator/ when the library lives inside
  * the workspace (so it works in every clone), `~/…` when it is under the home folder, else absolute.
  */
-function entryFor(dir: string, scope: Scope, where: Where): string {
+function entryFor({ dir, scope, where }: EntryForArgs): string {
   const abs = path.resolve(dir);
   const home = homeOf(where.home);
   const inside = (root: string): boolean => abs === root || abs.startsWith(root + path.sep);
@@ -102,11 +108,11 @@ scenarios: {}
  * one; otherwise that is an error. Undone if the config no longer resolves with it (a broken library.yaml).
  */
 async function addLibrary({ dir, scope, create = false, ...where }: Where & { dir: string; scope: Scope; create?: boolean }): Promise<LibraryInfo> {
-  const file = libraryFile(dir, process.cwd(), homeOf(where.home));
+  const file = libraryFile({ entry: dir, baseDir: process.cwd(), home: homeOf(where.home) });
   if ((await listLibraries(where)).some((l) => l.file === file)) throw new Error(`${libraryLabel(file)} is already one of this project's libraries`);
   if (!(await exists(file)) && !create) throw new Error(`There is no ${LIBRARY_FILE} in ${path.dirname(file)}`);
   const config = configOf(scope, where);
-  const entry = entryFor(path.dirname(file), scope, where);
+  const entry = entryFor({ dir: path.dirname(file), scope, where });
   await withConfigRollback(where, async (remember) => {
     await remember(config);
     if (!(await exists(file))) {
@@ -115,7 +121,7 @@ async function addLibrary({ dir, scope, create = false, ...where }: Where & { di
       await writeAtomic(file, LIBRARY_TEMPLATE);
     }
     const entries = await entriesOf(config);
-    await editYamlFile(config, (doc) => writeIn(doc, ['libraries'], [...entries, entry]), { validate: validateConfigLayer, what: config, snapshots: snapshotsOf(scope, where) });
+    await editYamlFile(config, (doc) => writeIn({ doc, at: ['libraries'], value: [...entries, entry] }), { validate: validateConfigLayer, what: config, snapshots: snapshotsOf(scope, where) });
   });
   return (await listLibraries(where)).find((l) => l.file === file)!;
 }
@@ -123,10 +129,10 @@ async function addLibrary({ dir, scope, create = false, ...where }: Where & { di
 /** Stops listing a library. Undone, with the reason, when the project needs it (a scenario names its agents). */
 async function removeLibrary({ file, scope, ...where }: Where & { file: string; scope: Scope }): Promise<void> {
   const config = configOf(scope, where);
-  const rest = (await entriesOf(config)).filter((e) => libraryFile(e, path.dirname(config), homeOf(where.home)) !== file);
+  const rest = (await entriesOf(config)).filter((e) => libraryFile({ entry: e, baseDir: path.dirname(config), home: homeOf(where.home) }) !== file);
   await withConfigRollback(where, async (remember) => {
     await remember(config);
-    await editYamlFile(config, (doc) => writeIn(doc, ['libraries'], rest.length ? rest : undefined), { validate: validateConfigLayer, what: config, snapshots: snapshotsOf(scope, where) });
+    await editYamlFile(config, (doc) => writeIn({ doc, at: ['libraries'], value: rest.length ? rest : undefined }), { validate: validateConfigLayer, what: config, snapshots: snapshotsOf(scope, where) });
   });
 }
 
@@ -193,8 +199,8 @@ async function moveToLibrary({ library, agents = [], scenarios = [], ...where }:
           if (YAML.isMap(node)) node.flow = false;
         }
         // Into what the library has there already, so its comments stay.
-        for (const [name, def] of Object.entries(moved)) writeIn(doc, ['agents', name], defined(def));
-        for (const [id, entry] of movedScenarios) writeIn(doc, ['scenarios', id], entry);
+        for (const [name, def] of Object.entries(moved)) writeIn({ doc, at: ['agents', name], value: defined(def) });
+        for (const [id, entry] of movedScenarios) writeIn({ doc, at: ['scenarios', id], value: entry });
       },
       { validate: validateLibraryLayer, what: `library ${target.label}` }
     );

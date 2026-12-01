@@ -55,6 +55,12 @@ scenarios:
 
 const TASK = 'Create greet.js exporting greet(name) that returns "Hello, <name>!", with a node:test test in greet.test.js. Keep it tiny. --repos app';
 
+interface CheckArgs {
+  name: string;
+  ok: boolean;
+  detail?: string | undefined;
+}
+
 async function main(): Promise<void> {
   const claude = process.env.CLAUDE_PATH || 'claude';
   const version = execFileSync(claude, ['--version'], { encoding: 'utf8' }).trim();
@@ -72,43 +78,43 @@ async function main(): Promise<void> {
   engine.on('log', (l: { level: string; message: string }) => console.log(`  [${l.level}] ${l.message}`));
 
   const results: [string, boolean, string][] = [];
-  const check = (name: string, ok: boolean, detail = ''): void => void results.push([name, ok, detail]);
+  const check = ({ name, ok, detail = '' }: CheckArgs): void => void results.push([name, ok, detail]);
   try {
     const { taskId } = await engine.start({ text: TASK, scenario: 'ship-secure' });
     let s = await engine.run(taskId);
     const err = engine.lastError(taskId);
-    check('the task waits for you after the reviewers', Boolean(s && s.checkpoint && s.checkpoint.id === 'approve-step'), err ? `${err.code}: ${err.message}` : s && s.checkpoint ? `${s.checkpoint.id}: ${s.checkpoint.reason ?? ''}` : String(s && s.status));
+    check({ name: 'the task waits for you after the reviewers', ok: Boolean(s && s.checkpoint && s.checkpoint.id === 'approve-step'), detail: err ? `${err.code}: ${err.message}` : s && s.checkpoint ? `${s.checkpoint.id}: ${s.checkpoint.reason ?? ''}` : String(s && s.status) });
     const events = await engine.svc.events(taskId);
     const order = events.flatMap((e) => (e.type === 'stage_started' || e.type === 'stage_completed' ? [`${e.type === 'stage_started' ? '>' : '<'}${e.agent}`] : []));
     const firstEnd = order.findIndex((x) => x === '<reviewer' || x === '<security-reviewer');
-    check('both reviewers started before either ended (two sessions at once)', firstEnd > 0 && order.slice(0, firstEnd).includes('>reviewer') && order.slice(0, firstEnd).includes('>security-reviewer'), order.join(' '));
+    check({ name: 'both reviewers started before either ended (two sessions at once)', ok: firstEnd > 0 && order.slice(0, firstEnd).includes('>reviewer') && order.slice(0, firstEnd).includes('>security-reviewer'), detail: order.join(' ') });
     if (!s || !s.checkpoint || s.checkpoint.id !== 'approve-step') throw new Error('stopped before the approval');
 
     const ctx = await engine.checkpointContext(s, s.checkpoint);
-    check('the approval shows what to look at and both reports', ctx.text.startsWith('**Read both reviews**') && ctx.text.split('\n\n---\n\n').length === 2, `${ctx.text.length} chars`);
+    check({ name: 'the approval shows what to look at and both reports', ok: ctx.text.startsWith('**Read both reviews**') && ctx.text.split('\n\n---\n\n').length === 2, detail: `${ctx.text.length} chars` });
     const verdict = s.review.verdicts.find((v) => v.agent === 'security-reviewer') ?? s.review.lastVerdicts.find((v) => v.agent === 'security-reviewer');
-    check('security-reviewer gave a verdict', Boolean(verdict), verdict ? verdict.status : 'none');
+    check({ name: 'security-reviewer gave a verdict', ok: Boolean(verdict), detail: verdict ? verdict.status : 'none' });
 
-    await engine.answer(taskId, 'approve-step', 'approve');
+    await engine.answer({ taskId, checkpointId: 'approve-step', option: 'approve' });
     for (let i = 0; i < 3000 && engine.isRunning(taskId); i++) await new Promise((r) => setTimeout(r, 100));
     s = await engine.svc.state(taskId);
     const testerRan = (await engine.svc.events(taskId)).some((e) => e.type === 'stage_started' && e.agent === 'tester');
-    check('the branch followed the verdict: tester ran only if security-reviewer approved', testerRan === (verdict?.status === 'approved'), `verdict ${verdict?.status}, tester ${testerRan ? 'ran' : 'skipped'}`);
-    check('the task reaches the push question', Boolean(s.checkpoint && s.checkpoint.id === 'confirm-push'), s.checkpoint ? `${s.checkpoint.id}: ${s.checkpoint.reason ?? ''}` : `${s.status} ${engine.lastError(taskId)?.message ?? ''}`);
+    check({ name: 'the branch followed the verdict: tester ran only if security-reviewer approved', ok: testerRan === (verdict?.status === 'approved'), detail: `verdict ${verdict?.status}, tester ${testerRan ? 'ran' : 'skipped'}` });
+    check({ name: 'the task reaches the push question', ok: Boolean(s.checkpoint && s.checkpoint.id === 'confirm-push'), detail: s.checkpoint ? `${s.checkpoint.id}: ${s.checkpoint.reason ?? ''}` : `${s.status} ${engine.lastError(taskId)?.message ?? ''}` });
 
     const flow = flowOf(s);
     const parallel = flow.find((x): x is Extract<FlowItem, { kind: 'parallel' }> => x.kind === 'parallel') ?? flow.flatMap((x) => (x.kind === 'loop' ? x.items : [])).find((x): x is Extract<FlowItem, { kind: 'parallel' }> => x.kind === 'parallel');
     const branch = flow.find((x): x is Extract<FlowItem, { kind: 'branch' }> => x.kind === 'branch');
     const approve = flow.find((x): x is Extract<FlowItem, { kind: 'approve' }> => x.kind === 'approve');
-    check('the Flow tab says the same', Boolean(parallel && parallel.nodes.every((n) => n.status === 'done') && approve && approve.status === 'done' && branch && branch.taken === (verdict?.status === 'approved' ? 'then' : 'else')), JSON.stringify({ parallel: parallel?.nodes.map((n) => n.status), approve: approve?.status, taken: branch?.taken }));
+    check({ name: 'the Flow tab says the same', ok: Boolean(parallel && parallel.nodes.every((n) => n.status === 'done') && approve && approve.status === 'done' && branch && branch.taken === (verdict?.status === 'approved' ? 'then' : 'else')), detail: JSON.stringify({ parallel: parallel?.nodes.map((n) => n.status), approve: approve?.status, taken: branch?.taken }) });
 
     if (s.checkpoint && s.checkpoint.id === 'confirm-push') {
-      await engine.answer(taskId, 'confirm-push', 'local');
+      await engine.answer({ taskId, checkpointId: 'confirm-push', option: 'local' });
       for (let i = 0; i < 100 && engine.isRunning(taskId); i++) await new Promise((r) => setTimeout(r, 100));
-      check('greet.js was committed on the task branch', git(ws, 'ls-files', 'greet.js').length > 0, git(ws, 'log', '--oneline', '-1'));
+      check({ name: 'greet.js was committed on the task branch', ok: git(ws, 'ls-files', 'greet.js').length > 0, detail: git(ws, 'log', '--oneline', '-1') });
     }
     const spent = await engine.spentUsd(taskId);
-    check('cost is reported', spent > 0, `$${spent.toFixed(3)}`);
+    check({ name: 'cost is reported', ok: spent > 0, detail: `$${spent.toFixed(3)}` });
   } finally {
     hooks.dispose();
   }

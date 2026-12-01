@@ -23,11 +23,17 @@ export function defaultsFrom(manifest: unknown): Settings {
   return out;
 }
 
+interface SettingProblemArgs {
+  defaults: Settings;
+  key: string;
+  value: unknown;
+}
+
 /**
  * Why a value cannot be stored under a key, or null: the key is one the extension declares, the value has its
  * default's shape, and the engine's own check (the one the dashboard's writes go through) passes.
  */
-export function settingProblem(defaults: Settings, key: string, value: unknown): string | null {
+export function settingProblem({ defaults, key, value }: SettingProblemArgs): string | null {
   if (!Object.prototype.hasOwnProperty.call(defaults, key)) return `unknown setting ${key}`;
   const def = defaults[key];
   const sameShape = Array.isArray(def) ? Array.isArray(value) && value.every((v) => typeof v === 'string') : typeof value === typeof def;
@@ -49,7 +55,7 @@ export async function openSettings({ file, defaults }: { file: string; defaults:
   let stored: Settings = {};
   try {
     const raw: unknown = JSON.parse(await fs.readFile(file, 'utf8'));
-    if (isRecord(raw)) stored = Object.fromEntries(Object.entries(raw).filter(([k, v]) => settingProblem(defaults, k, v) === null));
+    if (isRecord(raw)) stored = Object.fromEntries(Object.entries(raw).filter(([k, v]) => settingProblem({ defaults, key: k, value: v }) === null));
   } catch {
     // first run, or a file someone broke: the defaults
   }
@@ -58,7 +64,7 @@ export async function openSettings({ file, defaults }: { file: string; defaults:
   return {
     all: () => ({ ...defaults, ...stored }),
     async set(key, value) {
-      const problem = settingProblem(defaults, key, value);
+      const problem = settingProblem({ defaults, key, value });
       if (problem) throw new Error(problem);
       stored = { ...stored, [key]: value };
       const snapshot = JSON.stringify(stored, null, 2);

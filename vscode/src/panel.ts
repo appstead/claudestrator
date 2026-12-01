@@ -66,6 +66,12 @@ interface PageView {
   post(msg: HostMessage): Thenable<boolean>;
 }
 
+interface DeleteEntryArgs {
+  section: cfg.EntrySection;
+  id: string;
+  detail: string;
+}
+
 /**
  * One page's session: its requests, answered over the orchestrator, and what it hears of the engine. The webview panel
  * is one (DashboardPanel); the preview harness and the phone's page (remote-page.ts) are others.
@@ -267,7 +273,7 @@ class PageSession implements RpcHandlers {
         .filter(([n]) => c.agents[n])
         .map(([n, scenario, st = {}]) => {
           const a: Agent = { ...c.agents[n]!, ...(st.model && { model: st.model }), ...(st.effort && { effort: st.effort }) };
-          return { name: n, scenario, color: a.color, output: a.output, runs: a.runs, enabled: a.enabled, description: a.description, model: a.model, effort: a.effort, ...(st.model && { ownModel: true }), ...(st.effort && { ownEffort: true }), ...(st.instructions && { instructions: st.instructions }), ...(st.instructionsFile && { instructionsFile: st.instructionsFile }), actual: effectiveFor(a, this.orch.defaults) };
+          return { name: n, scenario, color: a.color, output: a.output, runs: a.runs, enabled: a.enabled, description: a.description, model: a.model, effort: a.effort, ...(st.model && { ownModel: true }), ...(st.effort && { ownEffort: true }), ...(st.instructions && { instructions: st.instructions }), ...(st.instructionsFile && { instructionsFile: st.instructionsFile }), actual: effectiveFor({ agent: a, defaults: this.orch.defaults }) };
         }),
       // Custom scenarios for the composer's menu and the Scenarios page, and the built-in ones that were removed.
       custom: Object.values(c.custom).map((sc) => ({ id: sc.id, label: sc.label, description: sc.description, kind: sc.kind, ...(sc.source && { source: sc.source }), ...(sc.intake && { intake: sc.intake }) })),
@@ -480,7 +486,7 @@ class PageSession implements RpcHandlers {
   }
 
   async $transcript({ taskId, key }: { taskId: string; key: string }) {
-    return await this.engine.svc.readTranscript(taskId, key);
+    return await this.engine.svc.readTranscript({ taskId, key });
   }
 
   async $run({ taskId }: { taskId: string }) {
@@ -497,7 +503,7 @@ class PageSession implements RpcHandlers {
     await this.orch.ensureReady();
     // The page is the person's own: its button is the yes. The phone's page reaches this only after the server asked
     // for `confirmed` (core/src/remote/server.ts), and the engine refuses a publishing answer without it for every other caller.
-    await this.engine.answer(taskId, checkpointId, option, { feedback, at, omit, confirmed: true });
+    await this.engine.answer({ taskId, checkpointId, option, args: { feedback, at, omit, confirmed: true } });
   }
 
   async $postReport({ taskId }: { taskId: string }) {
@@ -515,7 +521,7 @@ class PageSession implements RpcHandlers {
   }
 
   async $permission({ requestId, allow, message }: Rpc['permission']['params']) {
-    if (!(await this.orch.permissionReply(requestId, allow, message))) throw new Error('That request is no longer waiting');
+    if (!(await this.orch.permissionReply({ requestId, allow, message }))) throw new Error('That request is no longer waiting');
   }
 
   async $openFile({ taskId, file, preview }: { taskId?: string; file: string; preview?: boolean }): Promise<unknown> {
@@ -547,7 +553,7 @@ class PageSession implements RpcHandlers {
     const state = await engine.svc.state(taskId);
     if (!state.repos.length) throw new Error('No repos have changes yet');
     const r = await this.orch.config();
-    const diff = await taskDiff(taskRepos(this.root, state, r.ok ? r.config : null, state.repos.map((x) => x.name)));
+    const diff = await taskDiff(taskRepos({ workspace: this.root, state, config: r.ok ? r.config : null, names: state.repos.map((x) => x.name) }));
     await engine.svc.writeArtifact(taskId, 'diff.patch', diff.text);
     await this.$openFile({ taskId, file: 'diff.patch' });
   }
@@ -555,7 +561,7 @@ class PageSession implements RpcHandlers {
   async $openRepo({ taskId, repo }: { taskId: string; repo: string }) {
     const state = await this.engine.svc.state(taskId);
     const r = await this.orch.config();
-    const [tr] = taskRepos(this.root, state, r.ok ? r.config : null, [repo]);
+    const [tr] = taskRepos({ workspace: this.root, state, config: r.ok ? r.config : null, names: [repo] });
     await vscode.commands.executeCommand('revealInExplorer', vscode.Uri.file(tr!.dir));
   }
 
@@ -619,7 +625,7 @@ class PageSession implements RpcHandlers {
     const problem = fixProblem({ status: detail.status.key, error: detail.error, checkpoint: state.checkpoint, checkpointText: context ? context.text : '' });
     if (!problem) throw new Error(`${taskId} has no failure to fix right now`);
     const r = await this.orch.config();
-    const repos = taskRepos(this.root, state, r.ok ? r.config : null, state.repos.map((x) => x.name)).map((x) => ({ name: x.name, dir: x.dir }));
+    const repos = taskRepos({ workspace: this.root, state, config: r.ok ? r.config : null, names: state.repos.map((x) => x.name) }).map((x) => ({ name: x.name, dir: x.dir }));
     const { cwd, addDirs } = fixDirs({ root: this.root, repos, problem });
     const prompt = fixPrompt({ taskId, title: detail.title, branch: detail.branch, repos, taskDir: detail.taskDir, problem });
     // Claude runs in the terminal itself, as for Continue in terminal: the prompt is an argument, never shell text.
@@ -766,7 +772,7 @@ class PageSession implements RpcHandlers {
       instructionsPreview: a.instructions.slice(0, 600),
       instructionsLength: a.instructions.length,
       overridden: Boolean(layer.agents && layer.agents[a.name]),
-      actual: effectiveFor(a, this.orch.defaults),
+      actual: effectiveFor({ agent: a, defaults: this.orch.defaults }),
       builtin: cfg.builtinAgentNames().includes(a.name),
     }));
     const defaults = this.orch.defaults ? { models: this.orch.defaults.models, byModel: this.orch.defaults.byModel } : null;
@@ -774,7 +780,7 @@ class PageSession implements RpcHandlers {
   }
 
   async $updateAgent({ name, patch }: { name: string; patch: Record<string, unknown> }) {
-    await cfg.updateAgentConfig(this.root, name, patch);
+    await cfg.updateAgentConfig({ workspace: this.root, agent: name, patch });
   }
 
   async $resetAgent({ name }: { name: string }) {
@@ -787,7 +793,7 @@ class PageSession implements RpcHandlers {
   }
 
   async $setScenario({ scenario, agents }: { scenario: string; agents: string[] }) {
-    await cfg.setScenario(this.root, scenario, agents);
+    await cfg.setScenario({ workspace: this.root, scenario, agents });
   }
 
   /**
@@ -819,7 +825,7 @@ class PageSession implements RpcHandlers {
   }
 
   async $deleteGroup({ id }: { id: string }) {
-    return { deleted: await this.deleteEntry('groups', id, 'Tasks already in it keep showing it.') };
+    return { deleted: await this.deleteEntry({ section: 'groups', id, detail: 'Tasks already in it keep showing it.' }) };
   }
 
   async $saveInstruction({ id, label, text }: SaveInstructionParams) {
@@ -827,15 +833,15 @@ class PageSession implements RpcHandlers {
   }
 
   async $deleteInstruction({ id }: { id: string }) {
-    return { deleted: await this.deleteEntry('instructions', id, 'Tasks that picked it keep following it.') };
+    return { deleted: await this.deleteEntry({ section: 'instructions', id, detail: 'Tasks that picked it keep following it.' }) };
   }
 
-  private async deleteEntry(section: cfg.EntrySection, id: string, detail: string): Promise<boolean> {
+  private async deleteEntry({ section, id, detail }: DeleteEntryArgs): Promise<boolean> {
     const r = await this.orch.config();
     const label = (r.ok && r.config[section][id] && r.config[section][id]!.label) || id;
     const ok = await vscode.window.showWarningMessage(`Delete the ${section === 'groups' ? 'group' : 'instruction'} "${label}"?`, { modal: true, detail: `It is removed from config.yaml. ${detail}` }, 'Delete');
     if (!ok) return false;
-    await cfg.removeEntry(this.root, section, id);
+    await cfg.removeEntry({ workspace: this.root, section, id });
     return true;
   }
 
@@ -943,7 +949,7 @@ class PageSession implements RpcHandlers {
   async $editInstructions({ name }: { name: string }) {
     const r = await this.orch.config();
     if (!r.ok) throw new Error(r.errors[0]!.message);
-    const file = await cfg.ensureInstructionsFile(this.root, name, r.config.agents[name]);
+    const file = await cfg.ensureInstructionsFile({ workspace: this.root, agentName: name, resolved: r.config.agents[name] });
     await vscode.window.showTextDocument(vscode.Uri.file(file), { viewColumn: vscode.ViewColumn.Beside });
   }
 
@@ -951,7 +957,7 @@ class PageSession implements RpcHandlers {
   async $previewScenario({ agents, auto }: Rpc['previewScenario']['params']) {
     const r = await this.orch.config();
     if (!r.ok) throw new Error(r.errors[0]!.message);
-    const pipeline = scenarioPipeline(r.config, agents, { auto });
+    const pipeline = scenarioPipeline({ config: r.config, steps: agents, opts: { auto } });
     return { pipeline, outline: outline(pipeline) };
   }
 
@@ -966,7 +972,7 @@ class PageSession implements RpcHandlers {
     if (!Array.isArray(keyPath) || !keyPath.length || !keyPath.every((k) => typeof k === 'string' && k.length > 0)) throw new Error('invalid config path');
     const what = runsWhat(keyPath);
     if (what) await this.confirmRun({ message: `Change ${what}?`, detail: `${keyPath.join('.')}\n\nThis decides what agents and checks may do on your machine.` });
-    await cfg.setProjectValue(this.root, keyPath, value);
+    await cfg.setProjectValue({ workspace: this.root, keyPath, value });
   }
 
   async $openConfig({ which }: { which: string }) {
@@ -1041,7 +1047,7 @@ class PageSession implements RpcHandlers {
     const taskUnfinished = this.taskUnfinished();
     for (const repo of run.repos) {
       const chosen = repo.merged.filter((b) => ids.includes(b.id));
-      if (chosen.length) out.push(...(await deleteMerged(repo.dir, chosen, { taskUnfinished })));
+      if (chosen.length) out.push(...(await deleteMerged({ dir: repo.dir, branches: chosen, opts: { taskUnfinished } })));
     }
     // What is gone is not offered again.
     const gone = new Set(out.filter((d) => d.ok).map((d) => d.id));
@@ -1080,12 +1086,12 @@ class PageSession implements RpcHandlers {
     if (added.length) {
       await this.confirmRun({ message: `Run ${added.length === 1 ? 'this check' : 'these checks'} in ${name}?`, detail: `${added.join('\n')}\n\nThe checks run on your machine when an agent finishes.` });
     }
-    await cfg.setRepo(this.root, name, clean, oldName);
+    await cfg.setRepo({ workspace: this.root, name, layer: clean, oldName });
   }
 
   async $removeRepo({ name }: { name: string }) {
     const ok = await vscode.window.showWarningMessage(`Remove "${name}" from Claudestrator?`, { modal: true, detail: 'Only the config entry is removed; the folder and its git history stay as they are.' }, 'Remove');
-    if (ok) await cfg.setRepo(this.root, name, undefined);
+    if (ok) await cfg.setRepo({ workspace: this.root, name, layer: undefined });
   }
 
   /** Folder picker anywhere on disk: picked repos, or the repos inside picked folders, ready to confirm. */
@@ -1101,7 +1107,7 @@ class PageSession implements RpcHandlers {
     if (!picked || !picked.length) return null;
     const r = await this.orch.config();
     const existing = !forSetup && r.ok ? Object.values(r.config.repos) : [];
-    return reposFromFolders(this.root, picked.map((u) => u.fsPath), { names: existing.map((x) => x.name), dirs: existing.map((x) => path.resolve(this.root, x.path)) });
+    return reposFromFolders({ root: this.root, folders: picked.map((u) => u.fsPath), taken: { names: existing.map((x) => x.name), dirs: existing.map((x) => path.resolve(this.root, x.path)) } });
   }
 
   async $pickWorkspace() {
@@ -1113,7 +1119,7 @@ class PageSession implements RpcHandlers {
   }
 
   async $addDetected({ repos }: { repos: PickedRepo[] }) {
-    for (const d of repos) await cfg.setRepo(this.root, safeName(d.name), repoLayerOf(d));
+    for (const d of repos) await cfg.setRepo({ workspace: this.root, name: safeName(d.name), layer: repoLayerOf(d) });
   }
 
   async $runGates({ name, force }: { name: string; force?: boolean }) {
@@ -1126,13 +1132,13 @@ class PageSession implements RpcHandlers {
     const r = await this.orch.config();
     const current = r.ok ? r.config.context : [];
     const all = [...new Set([...current, ...picked.map((u) => u.fsPath)])].map((f) => cfg.configRelative(this.root, f));
-    await cfg.setProjectValue(this.root, ['context'], all);
+    await cfg.setProjectValue({ workspace: this.root, keyPath: ['context'], value: all });
   }
 
   async $removeContext({ file }: { file: string }) {
     const r = await this.orch.config();
     const rest = (r.ok ? r.config.context : []).filter((f) => f !== file).map((f) => cfg.configRelative(this.root, f));
-    await cfg.setProjectValue(this.root, ['context'], rest.length ? rest : undefined);
+    await cfg.setProjectValue({ workspace: this.root, keyPath: ['context'], value: rest.length ? rest : undefined });
   }
 
   async $createWorkspaceMap() {
@@ -1145,7 +1151,7 @@ class PageSession implements RpcHandlers {
     }
     const current = r.ok ? r.config.context : [];
     if (!current.includes(file)) {
-      await cfg.setProjectValue(this.root, ['context'], [...current, file].map((f) => cfg.configRelative(this.root, f)));
+      await cfg.setProjectValue({ workspace: this.root, keyPath: ['context'], value: [...current, file].map((f) => cfg.configRelative(this.root, f)) });
     }
     await vscode.window.showTextDocument(vscode.Uri.file(file));
   }
@@ -1166,7 +1172,7 @@ class PageSession implements RpcHandlers {
       ...(map && { context: ['./workspace.md'] }),
     };
     if (!Object.keys(layer.repos!).length) delete layer.repos;
-    const file = await cfg.createProjectConfig(this.root, layer, ' Claudestrator workspace config. Edit it here or in the Claudestrator dashboard.\n Layers: built-in defaults → ~/.claudestrator/config.yaml → this file.');
+    const file = await cfg.createProjectConfig({ workspace: this.root, layer, header: ' Claudestrator workspace config. Edit it here or in the Claudestrator dashboard.\n Layers: built-in defaults → ~/.claudestrator/config.yaml → this file.' });
     if (map) {
       const mapFile = path.join(this.root, cfg.CONFIG_DIR, 'workspace.md');
       if (!(await exists(mapFile))) await fs.promises.writeFile(mapFile, WORKSPACE_MAP(repos || []));
@@ -1258,12 +1264,18 @@ class PageSession implements RpcHandlers {
   }
 }
 
+interface ShowArgs {
+  context: vscode.ExtensionContext;
+  orch: Orchestrator;
+  route?: Route | undefined;
+}
+
 /** The dashboard in a VS Code webview panel: one, shown again rather than opened twice. */
 class DashboardPanel extends PageSession {
   static current: DashboardPanel | undefined;
   panel: vscode.WebviewPanel;
 
-  static show(context: vscode.ExtensionContext, orch: Orchestrator, route?: Route): DashboardPanel {
+  static show({ context, orch, route }: ShowArgs): DashboardPanel {
     if (DashboardPanel.current) {
       DashboardPanel.current.panel.reveal(DashboardPanel.current.panel.viewColumn);
       if (route) DashboardPanel.current.navigate(route);

@@ -88,6 +88,76 @@ export interface TaskLauncher {
   launch(taskId: string): void;
 }
 
+interface ResolveScenarioArgs {
+  inv: { input: string; key?: string | undefined; scenario?: string | undefined };
+  scenario: string | undefined;
+  config: Config;
+}
+
+interface PrProblemArgs {
+  source: Source;
+  pipeline: Pick<Pipeline, 'stages'>;
+  scenario: string;
+  config: Config;
+}
+
+interface ReposWithoutPlanArgs {
+  named: string[] | undefined;
+  config: Config;
+  pipeline: Pick<Pipeline, 'stages'>;
+}
+
+interface EffortForArgs {
+  config: Config;
+  pipeline: Pick<Pipeline, 'stages'>;
+  fromText?: Record<string, string> | undefined;
+  fromUi?: Record<string, string> | undefined;
+  defaults?: Record<string, string> | undefined;
+}
+
+interface ExtrasArgs {
+  config: Config;
+  group: string | undefined;
+  instructions: string[];
+}
+
+interface WatchTurnArgs {
+  taskId: string;
+  session: Pick<ClaudeSession, 'turn' | 'interrupt'>;
+  by: TurnWatch;
+}
+
+interface RemoteOfArgs {
+  name: string;
+  dir: string;
+  config: Config;
+}
+
+interface AskArgs {
+  taskId: string;
+  step: Step;
+  call: ToolCall;
+}
+
+interface PermissionReplyArgs {
+  requestId: string;
+  allow: boolean;
+  message?: string | undefined;
+}
+
+interface WriteProtectedArgs {
+  dir: string;
+  file: string;
+  content: string;
+}
+
+interface EngineAnswerArgs {
+  taskId: string;
+  checkpointId: string;
+  option: string;
+  args?: AnswerArgs | undefined;
+}
+
 /**
  * Events: 'changed' (taskId), 'output' ({ taskId, key, item }), 'live' ({ taskId, live }),
  * 'log' ({ level, message, taskId }), 'checkpoint' ({ taskId, checkpoint, title }), 'finished' ({ taskId, state }),
@@ -213,7 +283,7 @@ class Engine extends EventEmitter {
       ensureSandbox: (config) => this.ensureSandbox(config),
       sandboxFor: (config, allowWrite, o) => this.sandboxFor(config, allowWrite, o),
       runsOutside: (dirs) => this.runsOutside(dirs),
-      remoteOf: (name, dir, config) => this.remoteOf(name, dir, config),
+      remoteOf: (name, dir, config) => this.remoteOf({ name, dir, config }),
       bitbucket: () => this.bitbucket(),
       setLive: (taskId, live) => this.tracker.set(taskId, live),
       log: (level, message, taskId) => this.log(level, message, taskId),
@@ -271,8 +341,8 @@ class Engine extends EventEmitter {
 
   // ---------- starting ----------
 
-  resolveScenario(inv: { input: string; key?: string | undefined; scenario?: string | undefined }, scenario: string | undefined, config: Config): ScenarioChoice {
-    return this.#composer.resolveScenario(inv, scenario, config);
+  resolveScenario({ inv, scenario, config }: ResolveScenarioArgs): ScenarioChoice {
+    return this.#composer.resolveScenario({ inv, scenario, config });
   }
 
   remotes(config: Config): Promise<{ repo: string; remote: Remote }[]> {
@@ -291,16 +361,16 @@ class Engine extends EventEmitter {
     return this.#repos.forgeHostKnown(forge, host, config);
   }
 
-  prProblem(source: Source, pipeline: Pick<Pipeline, 'stages'>, scenario: string, config: Config): Promise<string | null> {
-    return this.#composer.prProblem(source, pipeline, scenario, config);
+  prProblem({ source, pipeline, scenario, config }: PrProblemArgs): Promise<string | null> {
+    return this.#composer.prProblem({ source, pipeline, scenario, config });
   }
 
   scenarioDefaults(config: Config, name: string): ScenarioDefaults {
     return this.#composer.scenarioDefaults(config, name);
   }
 
-  reposWithoutPlan(named: string[] | undefined, config: Config, pipeline: Pick<Pipeline, 'stages'>): { ok: true; repos: string[] } | { ok: false; error: string } {
-    return this.#composer.reposWithoutPlan(named, config, pipeline);
+  reposWithoutPlan({ named, config, pipeline }: ReposWithoutPlanArgs): { ok: true; repos: string[] } | { ok: false; error: string } {
+    return this.#composer.reposWithoutPlan({ named, config, pipeline });
   }
 
   branchTaken(state: TaskState, config: Config, branch: string, names: string[]): Promise<string[]> {
@@ -340,12 +410,12 @@ class Engine extends EventEmitter {
     return this.#composer.preview(args);
   }
 
-  effortFor(config: Config, pipeline: Pick<Pipeline, 'stages'>, fromText?: Record<string, string>, fromUi?: Record<string, string>, defaults?: Record<string, string>): Record<string, string> {
-    return this.#composer.effortFor(config, pipeline, fromText, fromUi, defaults);
+  effortFor({ config, pipeline, fromText, fromUi, defaults }: EffortForArgs): Record<string, string> {
+    return this.#composer.effortFor({ config, pipeline, fromText, fromUi, defaults });
   }
 
-  extras(config: Config, group: string | undefined, instructions: string[]): { group?: TaskGroup; instructions: TaskInstruction[] } {
-    return this.#composer.extras(config, group, instructions);
+  extras({ config, group, instructions }: ExtrasArgs): { group?: TaskGroup; instructions: TaskInstruction[] } {
+    return this.#composer.extras({ config, group, instructions });
   }
 
   start(args: ComposerArgs = {}): Promise<{ taskId: string; created: boolean }> {
@@ -450,11 +520,11 @@ class Engine extends EventEmitter {
   }
 
   turnOf(taskId: string, session: Pick<ClaudeSession, 'turn' | 'interrupt'>, by: TurnWatch): Promise<TurnResult> {
-    return this.#turns.turnOf(taskId, session, by);
+    return this.#turns.turnOf({ taskId, session, by });
   }
 
-  watchTurn(taskId: string, session: Pick<ClaudeSession, 'turn' | 'interrupt'>, by: TurnWatch): Promise<TurnResult> {
-    return this.#turns.watchTurn(taskId, session, by);
+  watchTurn({ taskId, session, by }: WatchTurnArgs): Promise<TurnResult> {
+    return this.#turns.watchTurn({ taskId, session, by });
   }
 
   readTicket(s: TaskState): Promise<Spec> {
@@ -502,7 +572,7 @@ class Engine extends EventEmitter {
   }
 
   agentEnv(hookEnv: Record<string, string>, config: Config, sandbox?: boolean): Record<string, string> {
-    return this.#sandbox.agentEnv(hookEnv, config, sandbox);
+    return this.#sandbox.agentEnv({ hookEnv, config, sandbox });
   }
 
   lastFailure(taskId: string, step: Step): Promise<string | null> {
@@ -543,7 +613,7 @@ class Engine extends EventEmitter {
   }
 
   stepAgent(s: TaskState, step: Step, config: Config): StepAgent | undefined {
-    return this.#sessions.stepAgent(s, step, config);
+    return this.#sessions.stepAgent({ s, step, config });
   }
 
   stepRepos(s: TaskState, args: StepReposArgs): Promise<StepWorkRepos> {
@@ -574,8 +644,8 @@ class Engine extends EventEmitter {
     return this.#stepEnd.completeStep(run, t, args);
   }
 
-  remoteOf(name: string, dir: string, config: Config): Promise<Remote | null> {
-    return this.#repos.remoteOf(name, dir, config);
+  remoteOf({ name, dir, config }: RemoteOfArgs): Promise<Remote | null> {
+    return this.#repos.remoteOf({ name, dir, config });
   }
 
   listPrs(taskId: string, key: string, repos: { name: string; dir: string }[], config: Config): Promise<string> {
@@ -587,7 +657,7 @@ class Engine extends EventEmitter {
     return this.#policy.decide(args);
   }
 
-  ask(taskId: string, step: Step, call: ToolCall): Promise<PermissionAnswer> {
+  ask({ taskId, step, call }: AskArgs): Promise<PermissionAnswer> {
     return this.#policy.ask(taskId, step, call);
   }
 
@@ -595,12 +665,12 @@ class Engine extends EventEmitter {
     return this.#policy.pending(taskId);
   }
 
-  permissionReply(requestId: string, allow: boolean, message?: string): boolean {
-    return this.#policy.reply(requestId, allow, message);
+  permissionReply({ requestId, allow, message }: PermissionReplyArgs): boolean {
+    return this.#policy.reply({ requestId, allow, message });
   }
 
   denyPermissions(taskId: string, message: string, step?: StepRef): void {
-    this.#policy.deny(taskId, message, step);
+    this.#policy.deny({ taskId, message, step });
   }
 
   addSession(taskId: string, session: ClaudeSession): void {
@@ -644,7 +714,7 @@ class Engine extends EventEmitter {
 
   /** Posts a comment on the task's Jira issue (jira-comment.ts). Never throws: the outcome is in the task's log. */
   comment(s: TaskState, text: string, what = 'note'): Promise<CommentResult> {
-    return this.#jira.comment(s, text, what);
+    return this.#jira.comment({ s, text, what });
   }
 
   /** Posts a finished readiness check or audit on the task's Jira issue. */
@@ -652,7 +722,7 @@ class Engine extends EventEmitter {
     const s = await this.svc.state(taskId);
     if (!(s.reports || []).length) throw new EngineError('no_report', 'There is no report to post yet');
     if (s.source.kind !== 'jira') throw new EngineError('not_jira', 'This task did not come from a Jira issue');
-    return this.comment(s, jiraText(s, (await this.config()).language), 'report');
+    return this.comment(s, jiraText({ state: s, language: (await this.config()).language }), 'report');
   }
 
   /** Posts a comment that failed again, with the same text. */
@@ -703,12 +773,12 @@ class Engine extends EventEmitter {
     return this.#protected.applyProposed(s);
   }
 
-  writeProtected(dir: string, file: string, content: string): Promise<void> {
-    return this.#protected.writeProtected(dir, file, content);
+  writeProtected({ dir, file, content }: WriteProtectedArgs): Promise<void> {
+    return this.#protected.writeProtected({ dir, file, content });
   }
 
   /** Answers the open question (engine-checkpoint.ts). */
-  answer(taskId: string, checkpointId: string, option: string, args?: AnswerArgs): Promise<void> {
+  answer({ taskId, checkpointId, option, args }: EngineAnswerArgs): Promise<void> {
     return this.#checkpoints.answer(taskId, checkpointId, option, args);
   }
 
@@ -737,7 +807,7 @@ class Engine extends EventEmitter {
   async cleanup(taskId: string, force?: boolean) {
     const s = await this.svc.state(taskId);
     const r = await loadConfig({ workspace: this.workspace, ...(this.home && { home: this.home }) });
-    return removeWorktrees(this.workspace, s, r.ok ? r.config : null, force);
+    return removeWorktrees({ workspace: this.workspace, state: s, config: r.ok ? r.config : null, force });
   }
 
   pause(taskId: string, ms: number): Promise<boolean> {

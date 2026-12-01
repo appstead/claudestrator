@@ -41,7 +41,7 @@ async function loadLayers({ workspace, home = os.homedir() }: { workspace: strin
   const seen = new Set<string>();
   for (const layer of own) {
     for (const entry of layer.config.libraries ?? []) {
-      const file = libraryFile(entry, layer.baseDir, home);
+      const file = libraryFile({ entry, baseDir: layer.baseDir, home });
       if (seen.has(file)) continue;
       seen.add(file);
       let label = libraryLabel(file);
@@ -60,8 +60,14 @@ const LIBRARY_FILE = 'library.yaml';
 const LIBRARY_PREFIX = 'library:';
 const isLibraryLayer = (name: string): boolean => name.startsWith(LIBRARY_PREFIX);
 
+interface LibraryFileArgs {
+  entry: string;
+  baseDir: string;
+  home?: string | undefined;
+}
+
 /** A library's file: the entry itself when it names a .yaml file, else library.yaml in that folder. `~` and relative paths resolve from the config that lists it. */
-function libraryFile(entry: string, baseDir: string, home: string = os.homedir()): string {
+function libraryFile({ entry, baseDir, home = os.homedir() }: LibraryFileArgs): string {
   const abs = path.resolve(baseDir, entry.replace(/^~(?=$|[\\/])/, home));
   return /\.ya?ml$/i.test(abs) ? abs : path.join(abs, LIBRARY_FILE);
 }
@@ -142,8 +148,14 @@ function mergeLayers(layers: Layer[]): Merged {
   return merged;
 }
 
+interface ApplyFlagsArgs {
+  merged: Merged;
+  flags: Flags;
+  diagnostics: Diagnostic[];
+}
+
 /** `only` enables exactly the named agents, `no` then disables names; both refer to known agents. */
-function applyFlags(merged: Merged, flags: Flags, diagnostics: Diagnostic[]): void {
+function applyFlags({ merged, flags, diagnostics }: ApplyFlagsArgs): void {
   const no = flags.no ?? [];
   const only = flags.only ?? [];
   for (const name of new Set([...no, ...only])) {

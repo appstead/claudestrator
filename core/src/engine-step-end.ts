@@ -69,7 +69,7 @@ export class StepEnd {
           // session makes again before its next command.
           await new GitRepo(r.dir).removeWriteStaging();
           // "Only if changed" compares with the base this task's branch started from; so do the services' files.
-          const repo = { ...config.repos[r.name]!, baseBranch: taskRepos(this.ctx.workspace, state, config, [r.name])[0]!.base };
+          const repo = { ...config.repos[r.name]!, baseBranch: taskRepos({ workspace: this.ctx.workspace, state, config, names: [r.name] })[0]!.base };
           if (repo.services.length) run.live({ phase: 'gates', step, key, text: `Starting the services of ${r.name}` });
           const services = await this.ctx.prepareServices({ taskId, repo, dir: r.dir, signal: stop.signal });
           if ('problem' in services) {
@@ -148,7 +148,7 @@ export class StepEnd {
    * PR would hold them.
    */
   async checkReport({ state, stage, config }: StepRun, t: TurnResult): Promise<StageReport> {
-    const r = parseStageReport(stage.output, t.report, t.structured);
+    const r = parseStageReport({ output: stage.output, text: t.report, structured: t.structured });
     if (!r.ok || !r.plan) return r;
     const unknown = unknownRepos(state, r.plan.repos);
     if (unknown.length) {
@@ -185,7 +185,7 @@ export class StepEnd {
   async completeStep(run: StepRun, t: TurnResult, { parsed, gates, emptyDiff }: CompleteStepArgs): Promise<void> {
     const { taskId, step, stage, config, state } = run;
     const protectedChanges = await run.kept();
-    const artifact = artifactPath(stage.output, step.agent, state.review.round, step.repo);
+    const artifact = artifactPath({ output: stage.output, agent: step.agent, round: state.review.round, repo: step.repo });
     // The artifact reads as before: the report, then its data as a json block (structured output comes apart).
     const text = t.structured !== undefined ? `${t.report}\n\n\`\`\`json\n${JSON.stringify(t.structured, null, 2)}\n\`\`\`` : t.report;
     await this.ctx.svc.writeArtifact(taskId, artifact, text.endsWith('\n') ? text : `${text}\n`);

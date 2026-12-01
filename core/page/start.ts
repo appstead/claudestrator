@@ -18,6 +18,12 @@ interface Views {
   start: StartView;
 }
 
+interface SwappedArgs {
+  keys: readonly string[];
+  a: string;
+  b: string;
+}
+
 (function () {
   const { call, attempt, icon, esc, $, $$, views, go, patch, LOGO, accountKey } = window.CS;
 
@@ -71,7 +77,7 @@ interface Views {
   }
 
   /** `keys` with the two named swapped. */
-  function swapped(keys: readonly string[], a: string, b: string): string[] {
+  function swapped({ keys, a, b }: SwappedArgs): string[] {
     const i = keys.indexOf(a);
     const j = keys.indexOf(b);
     if (i === -1 || j === -1 || i === j) return [...keys];
@@ -128,7 +134,7 @@ interface Views {
       const from = dragged;
       dragged = null;
       clear();
-      arrange(swapped(shown(d).map((x) => x.key), from, t.dataset.key!));
+      arrange(swapped({ keys: shown(d).map((x) => x.key), a: from, b: t.dataset.key! }));
     });
     region.addEventListener('dragend', () => {
       dragged = null;
@@ -150,7 +156,7 @@ interface Views {
       if (!other) return;
       e.preventDefault();
       // The tile keeps the focus as it moves: patch finds it again by its folder.
-      arrange(swapped(keys, t.dataset.key!, other));
+      arrange(swapped({ keys, a: t.dataset.key!, b: other }));
     });
   }
 

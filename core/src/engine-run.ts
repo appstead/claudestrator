@@ -257,7 +257,7 @@ export class Runs {
     // What is left of the budget is shared: each member spending all of it would spend it as many times over.
     const share = budget !== undefined ? (budget - spent) / runs.length : undefined;
     this.ctx.log('info', `${runs.map((r) => stepLabel(r.step)).join(', ')} work at once`, s.taskId);
-    const ended = await Promise.allSettled(runs.map((r) => this.ctx.runStep(s, r, { member: true, ...(share !== undefined && { budgetUsd: share }) }).finally(() => this.ctx.tracker.setMember(s.taskId, stepLabel(r.step), null))));
+    const ended = await Promise.allSettled(runs.map((r) => this.ctx.runStep(s, r, { member: true, ...(share !== undefined && { budgetUsd: share }) }).finally(() => this.ctx.tracker.setMember({ taskId: s.taskId, member: stepLabel(r.step), live: null }))));
     const failed = ended.find((r): r is PromiseRejectedResult => r.status === 'rejected');
     if (failed) throw failed.reason;
   }

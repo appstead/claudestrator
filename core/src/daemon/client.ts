@@ -37,6 +37,12 @@ interface Pending {
   timer: NodeJS.Timeout | undefined;
 }
 
+interface ConnArgs {
+  pid: number;
+  version: string;
+  protocol: number;
+}
+
 /** Connects, says hello, and resolves once welcomed; a wrong token or a deaf engine is an error with its code. */
 export function openConnection({ socket, token, client, host, onPush }: OpenArgs): Promise<Connection> {
   return new Promise((resolve, reject) => {
@@ -63,7 +69,7 @@ export function openConnection({ socket, token, client, host, onPush }: OpenArgs
       pending.clear();
       for (const fn of closers) fn();
     });
-    const conn = (pid: number, version: string, protocol: number): Connection => ({
+    const conn = ({ pid, version, protocol }: ConnArgs): Connection => ({
       pid,
       version,
       protocol,
@@ -95,7 +101,7 @@ export function openConnection({ socket, token, client, host, onPush }: OpenArgs
             if (msg.type !== 'welcome') return;
             welcomed = true;
             clearTimeout(timer);
-            return resolve(conn(msg.pid, msg.version, msg.protocol));
+            return resolve(conn({ pid: msg.pid, version: msg.version, protocol: msg.protocol }));
           }
           if (msg.type !== 'res') return onPush?.(msg);
           const p = pending.get(msg.id);

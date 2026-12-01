@@ -85,7 +85,7 @@ test('engine: a task on auto stops at a plan whose question only you can answer,
     assert.equal(s.checkpoint!.id, 'approve-plan', JSON.stringify(h.engine.lastError(taskId)));
     assert.deepEqual(s.checkpoint!.options, ['change', 'stop']);
     assert.ok(!(await h.engine.svc.events(taskId)).some((e) => e.type === 'stage_started' && e.agent === 'developer'), 'no developer ran');
-    await h.engine.answer(taskId, 'approve-plan', 'change', { feedback: 'Legal approved: "Ante doubles your chance".' });
+    await h.engine.answer({ taskId, checkpointId: 'approve-plan', option: 'change', args: { feedback: 'Legal approved: "Ante doubles your chance".' } });
     s = await waitFor(async () => {
       const st = await h.engine.svc.state(taskId);
       return !h.engine.isRunning(taskId) && st.checkpoint ? st : null;
@@ -133,7 +133,7 @@ test("plan: a plan's questions reach the screen with their other answers, and th
     assert.equal(s.checkpoint!.id, 'approve-plan', JSON.stringify(h.engine.lastError(taskId)));
     assert.deepEqual(s.plan!.openQuestions, questions);
     const answers = 'My answers to the open questions of the plan:\n1. Exact match or a /24 network?\n   → a /24 network (my pick)';
-    await h.engine.answer(taskId, 'approve-plan', 'change', { feedback: answers });
+    await h.engine.answer({ taskId, checkpointId: 'approve-plan', option: 'change', args: { feedback: answers } });
     s = await waitFor(async () => {
       const st = await h.engine.svc.state(taskId);
       return !h.engine.isRunning(taskId) && st.checkpoint ? st : null;

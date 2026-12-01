@@ -48,7 +48,7 @@ async function pushState({ force = false }: { force?: boolean } = {}): Promise<v
 /** The panel, created on first use as `extension.ts` does: `show` reveals it, or opens it on the given route. */
 function showDashboard(route?: Route): DashboardPanel {
   if (!orch || !context) throw new Error('Claudestrator is not started');
-  return DashboardPanel.show(toVscodeContext(context), orch, route);
+  return DashboardPanel.show({ context: toVscodeContext(context), orch, route });
 }
 
 /** What the plugin shows for an engine event; a checkpoint gets its title from the engine's table (describe.ts). */
@@ -99,7 +99,7 @@ const calls: Record<string, (params: CallParams) => Promise<unknown>> = {
   async permissionReply(params) {
     if (typeof params.requestId !== 'string') throw new Error('requestId is missing');
     // Also a question of the background engine's agents.
-    await orch!.permissionReply(params.requestId, params.allow === true);
+    await orch!.permissionReply({ requestId: params.requestId, allow: params.allow === true });
   },
   /** Writes the `claudestrator` launcher: this plugin's command line, with the Node the engine runs on. */
   async installCli() {

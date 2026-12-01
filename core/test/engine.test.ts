@@ -43,7 +43,7 @@ repos:
     const ctx = await h.engine.checkpointContext(s, s.checkpoint!);
     assert.match(ctx.text, /## Summary/);
 
-    await h.engine.answer(taskId, 'approve-plan', 'approve');
+    await h.engine.answer({ taskId, checkpointId: 'approve-plan', option: 'approve' });
     s = await waitFor(async () => {
       const st = await h.engine.svc.state(taskId);
       return !h.engine.isRunning(taskId) && st.checkpoint ? st : null;
@@ -69,7 +69,7 @@ repos:
     assert.deepEqual(testers.map((e) => e.repo), [undefined, undefined], 'one tester per round, across all repos');
     const order = only(events, 'stage_started').map((e) => `${e.agent}${e.repo ? `@${e.repo}` : ''}`);
     assert.deepEqual(order.slice(0, 5), ['planner', 'developer@api', 'developer@web', 'tester', 'reviewer']);
-    const testerPrompt = text((await h.engine.svc.readTranscript(taskId, (await view.detail(h.engine, taskId)).steps.find((st) => st.agent === 'tester')!.key!)).find((i) => i.type === 'prompt')!.text);
+    const testerPrompt = text((await h.engine.svc.readTranscript({ taskId, key: (await view.detail(h.engine, taskId)).steps.find((st) => st.agent === 'tester')!.key! })).find((i) => i.type === 'prompt')!.text);
     assert.match(testerPrompt, /Repositories of this task[^\n]*\n- api at .+\n- web at /);
 
     // The guard fed denials back into the transcript.
@@ -106,9 +106,9 @@ repos:
     const devStep = d.steps.find((st) => st.agent === 'developer');
     assert.equal(devStep!.effort, 'medium', 'an agent left at the default shows the effort it really ran with');
     assert.ok(plannerStep!.ctxPct! > 0 && plannerStep!.tokens! > 0);
-    const transcript = await h.engine.svc.readTranscript(taskId, d.steps.find((st) => st.agent === 'developer')!.key!);
+    const transcript = await h.engine.svc.readTranscript({ taskId, key: d.steps.find((st) => st.agent === 'developer')!.key! });
     assert.ok(transcript.some((i) => i.type === 'prompt'));
-    const web = await h.engine.svc.readTranscript(taskId, d.steps.filter((st) => st.agent === 'developer' && st.repo === 'web')[0]!.key!);
+    const web = await h.engine.svc.readTranscript({ taskId, key: d.steps.filter((st) => st.agent === 'developer' && st.repo === 'web')[0]!.key! });
     assert.ok(web.some((i) => i.type === 'gates' && i.status === 'fail'));
     assert.ok(web.some((i) => i.type === 'user' && i.from === 'orchestrator' && /Gates failed/.test(text(i.text))));
 
@@ -124,7 +124,7 @@ repos:
     assert.ok(commit, 'the commit ran sandboxed');
     assert.ok(!commit.denyWrite.includes(path.join(api, '.git')), 'git writes its objects and refs');
 
-    await h.engine.answer(taskId, 'confirm-push', 'local');
+    await h.engine.answer({ taskId, checkpointId: 'confirm-push', option: 'local' });
     s = await waitFor(async () => (h.engine.isRunning(taskId) ? null : await h.engine.svc.state(taskId)));
     assert.equal(s.status, 'done');
     assert.equal(s.outcome, 'local');
@@ -168,7 +168,7 @@ test('engine: dirty checkouts block branch mode, stop interrupts a hanging agent
     assert.equal(s.checkpoint!.id, 'confirm-push');
     assert.equal(only(await h.engine.svc.events(taskId), 'stage_started').filter((e) => e.agent === 'developer').length, 1, 'resume continued the same step');
     const devKey = (await view.detail(h.engine, taskId)).steps.find((st) => st.agent === 'developer')!.key!;
-    const prompts = (await h.engine.svc.readTranscript(taskId, devKey)).filter((i) => i.type === 'prompt').map((i) => text(i.text));
+    const prompts = (await h.engine.svc.readTranscript({ taskId, key: devKey })).filter((i) => i.type === 'prompt').map((i) => text(i.text));
     assert.equal(prompts.length, 2, 'the rerun shows in the transcript');
     assert.doesNotMatch(prompts[0]!, /was interrupted/);
     assert.match(prompts[1]!, /An earlier run of this step was interrupted[^\n]*git status and git diff first/, 'and tells the agent its repo may hold part of the work');
@@ -184,7 +184,7 @@ test('engine: ask-me mode routes tool calls to the user', async () => {
   const asked: PermissionRequest[] = [];
   h.engine.on('permission', (req: PermissionRequest) => {
     asked.push(req);
-    h.engine.permissionReply(req.requestId, req.tool !== 'Write' || !/feature\.txt$/.test(text((req.input as { file_path?: unknown }).file_path)), 'not this file');
+    h.engine.permissionReply({ requestId: req.requestId, allow: req.tool !== 'Write' || !/feature\.txt$/.test(text((req.input as { file_path?: unknown }).file_path)), message: 'not this file' });
   });
   try {
     const { taskId } = await h.engine.start({ text: 'Small thing', auto: true });
@@ -234,7 +234,7 @@ test('engine: a Jira task is read through an Atlassian MCP server when there is 
     assert.deepEqual(s.spec!.acceptanceCriteria, ['bets above the cap are rejected'], 'criteria fall back to the description');
     assert.equal(s.spec!.links[0]!.url, 'https://acme.atlassian.net/browse/PROJ-805');
     assert.match(await h.engine.svc.readArtifact(taskId, 'ticket.md'), /per operator, not global/);
-    const intake = await h.engine.svc.readTranscript(taskId, '0000-intake');
+    const intake = await h.engine.svc.readTranscript({ taskId, key: '0000-intake' });
     assert.ok(intake.some((i) => i.type === 'tool_use' && i.name === 'mcp__Atlassian__getJiraIssue'));
     assert.ok(intake.some((i) => i.type === 'blocked' && i.tool === 'mcp__Atlassian__addCommentToJiraIssue'), 'writes to Jira are blocked');
     const step = (await view.detail(h.engine, taskId)).steps[0];
@@ -330,7 +330,7 @@ test("engine: a Jira story's sub-tasks become tasks of their own in its group, n
     assert.equal((await cardOf(h.engine, 'PROJ-806')).title, 'PROJ-806 [BE] RNG: seeds per round', 'named before its ticket is read');
     assert.equal(await h.engine.svc.exists('PROJ-808'), false);
 
-    await h.engine.answer(taskId, 'split', 'close');
+    await h.engine.answer({ taskId, checkpointId: 'split', option: 'close' });
     const closed = await h.engine.svc.state(taskId);
     assert.equal(closed.status, 'done');
     assert.equal(closed.outcome, 'split');
@@ -403,7 +403,7 @@ test('engine: a split story can still be worked on as one task, and joins a grou
     assert.equal(s.group!.id, 'rng', "the config's group for PROJ-805");
     assert.equal((await h.engine.svc.state('PROJ-806')).group!.baseBranch, 'feat/rng');
 
-    await h.engine.answer(taskId, 'split', 'continue');
+    await h.engine.answer({ taskId, checkpointId: 'split', option: 'continue' });
     s = await waitFor(async () => {
       const st = await h.engine.svc.state(taskId);
       return !h.engine.isRunning(taskId) && st.status === 'done' ? st : null;
@@ -464,7 +464,7 @@ test('engine: "PROJ-805 перевір готовність…" runs a read-only
     assert.match(posted, /\[high\] no test for the cap/);
     const comments = (await view.detail(h.engine, taskId)).comments;
     assert.deepEqual(comments.map((c) => [c.what, c.ok, c.via]), [['report', true, 'mcp:Atlassian']]);
-    const commentLog = await h.engine.svc.readTranscript(taskId, 'comment-1');
+    const commentLog = await h.engine.svc.readTranscript({ taskId, key: 'comment-1' });
     assert.ok(commentLog.some((i) => i.type === 'blocked' && i.tool === 'mcp__Atlassian__editJiraIssue'), 'nothing but the comment is written');
     const refused = commentLog.flatMap((i) => (i.type === 'blocked' && i.tool === 'mcp__Atlassian__addCommentToJiraIssue' ? [text(i.reason)] : []));
     assert.equal(refused.length, 3, 'not on another issue, not with more than the text, and only once');
@@ -542,7 +542,7 @@ test('engine: checks and git hooks get no credential of yours, and the pre-push 
     const gates = only(await h.engine.svc.events(taskId), 'gates_ran');
     assert.ok(gates.length > 0 && gates.every((e) => e.status === 'pass'), `the gate saw no token, and the variable policy.checkEnv keeps: ${JSON.stringify(gates)}`);
 
-    await h.engine.answer(taskId, 'confirm-push', 'push', { confirmed: true });
+    await h.engine.answer({ taskId, checkpointId: 'confirm-push', option: 'push', args: { confirmed: true } });
     s = await waitFor(async () => (h.engine.isRunning(taskId) ? null : await h.engine.svc.state(taskId)));
     assert.equal(s.outcome, 'published', JSON.stringify(h.engine.lastError(taskId)));
     assert.deepEqual(s.prs, { api: 'https://github.com/acme/api/pull/7' });
@@ -564,7 +564,7 @@ test('engine: a repo on Bitbucket without a saved token stops the publish before
   try {
     const { taskId } = await h.engine.start({ text: 'Add the feature', auto: true });
     await runTask(h.engine, taskId);
-    await h.engine.answer(taskId, 'confirm-push', 'push', { confirmed: true });
+    await h.engine.answer({ taskId, checkpointId: 'confirm-push', option: 'push', args: { confirmed: true } });
     await waitFor(async () => !h.engine.isRunning(taskId));
     const err = h.engine.lastError(taskId);
     assert.equal(err && err.code, 'pr_failed');
@@ -582,7 +582,7 @@ test('engine: a failing pre-push hook stops the push and says why', async () => 
   try {
     const { taskId } = await h.engine.start({ text: 'Add the feature', auto: true });
     await runTask(h.engine, taskId);
-    await h.engine.answer(taskId, 'confirm-push', 'push', { confirmed: true });
+    await h.engine.answer({ taskId, checkpointId: 'confirm-push', option: 'push', args: { confirmed: true } });
     await waitFor(async () => !h.engine.isRunning(taskId));
     const err = h.engine.lastError(taskId);
     assert.equal(err && err.code, 'push_failed');
@@ -611,7 +611,7 @@ test('engine: an agent that cannot start is a failed step to retry, and one stop
     let starting!: () => void;
     const started = new Promise<void>((r) => (starting = r));
     h.engine.runner = { start: async (req) => { starting(); await new Promise((r) => setTimeout(r, 300)); return real.start(req); } };
-    await h.engine.answer(taskId, 'agent-failure', 'retry');
+    await h.engine.answer({ taskId, checkpointId: 'agent-failure', option: 'retry' });
     await started;
     await h.engine.stop(taskId);
     await waitFor(async () => !h.engine.isRunning(taskId));
@@ -635,7 +635,7 @@ test('engine: when a PR description cannot list the other PRs, the PRs stay open
   try {
     const { taskId } = await h.engine.start({ text: 'Add the feature', auto: true });
     await runTask(h.engine, taskId);
-    await h.engine.answer(taskId, 'confirm-push', 'push', { confirmed: true });
+    await h.engine.answer({ taskId, checkpointId: 'confirm-push', option: 'push', args: { confirmed: true } });
     const s = await waitFor(async () => (h.engine.isRunning(taskId) ? null : await h.engine.svc.state(taskId)));
     assert.equal(s.outcome, 'published', JSON.stringify(h.engine.lastError(taskId)));
     assert.deepEqual(Object.keys(s.prs).sort(), ['api', 'web']);
@@ -653,9 +653,9 @@ test('engine: an answer from a page that showed an earlier question does not ans
     const s = await runTask(h.engine, taskId);
     assert.equal(s.checkpoint && s.checkpoint.id, 'approve-plan');
     // The page still showed the plan before a re-plan: its question was asked at another time.
-    await assert.rejects(() => h.engine.answer(taskId, 'approve-plan', 'approve', { at: '2020-01-01T00:00:00.000Z' }), /question changed since this page showed it/);
+    await assert.rejects(() => h.engine.answer({ taskId, checkpointId: 'approve-plan', option: 'approve', args: { at: '2020-01-01T00:00:00.000Z' } }), /question changed since this page showed it/);
     assert.equal((await h.engine.svc.state(taskId)).checkpoint!.id, 'approve-plan', 'still asked');
-    await h.engine.answer(taskId, 'approve-plan', 'approve', { at: s.checkpoint!.at });
+    await h.engine.answer({ taskId, checkpointId: 'approve-plan', option: 'approve', args: { at: s.checkpoint!.at } });
     const after = await waitFor(async () => (h.engine.isRunning(taskId) ? null : await h.engine.svc.state(taskId)));
     assert.equal(after.checkpoint && after.checkpoint.id, 'confirm-push', 'the plan it was asked about was approved');
   } finally {
@@ -694,7 +694,7 @@ test("engine: a plan whose branch is there already goes back to the planner: the
     assert.equal(s.plan!.slug, 'add-feature-again');
     assert.equal(git(api, 'rev-parse', '--abbrev-ref', 'HEAD'), 'feat/add-feature-again');
     assert.equal(fs.existsSync(path.join(api, 'theirs.txt')), false, "the other task's commit is not on this branch");
-    const planner = await h.engine.svc.readTranscript(taskId, (await view.detail(h.engine, taskId)).steps.find((st) => st.agent === 'planner')!.key!);
+    const planner = await h.engine.svc.readTranscript({ taskId, key: (await view.detail(h.engine, taskId)).steps.find((st) => st.agent === 'planner')!.key! });
     assert.ok(planner.some((i) => i.type === 'user' && i.from === 'orchestrator' && /branch feat\/add-feature is there already in api/.test(text(i.text))));
   } finally {
     h.hooks.dispose();
@@ -709,7 +709,7 @@ test('engine: a plan for a repo the workspace does not have goes back to the pla
     const s = await runTask(h.engine, taskId);
     assert.equal(s.checkpoint && s.checkpoint.id, 'confirm-push', JSON.stringify(h.engine.lastError(taskId)));
     assert.deepEqual(s.repos.map((r) => r.name), ['api']);
-    const planner = await h.engine.svc.readTranscript(taskId, (await view.detail(h.engine, taskId)).steps.find((st) => st.agent === 'planner')!.key!);
+    const planner = await h.engine.svc.readTranscript({ taskId, key: (await view.detail(h.engine, taskId)).steps.find((st) => st.agent === 'planner')!.key! });
     const prompt = text(planner.find((i) => i.type === 'prompt')!.text);
     assert.match(prompt, /- api at .+ \(Betting API\): its task branch starts from main at [0-9a-f]{10} \(as last fetched: origin could not be asked now\), which is what is checked out there\nName the repos of your plan exactly as listed here\./);
     assert.doesNotMatch(prompt, /Plan against where each task branch starts/, 'a checkout that is the start needs no warning');
@@ -726,7 +726,7 @@ test('engine: a plan handed over as data alone goes back to the planner for its 
     const { taskId } = await h.engine.start({ text: 'Add the feature' });
     const s = await runTask(h.engine, taskId);
     assert.equal(s.checkpoint && s.checkpoint.id, 'approve-plan', JSON.stringify(h.engine.lastError(taskId)));
-    const planner = await h.engine.svc.readTranscript(taskId, (await view.detail(h.engine, taskId)).steps.find((st) => st.agent === 'planner')!.key!);
+    const planner = await h.engine.svc.readTranscript({ taskId, key: (await view.detail(h.engine, taskId)).steps.find((st) => st.agent === 'planner')!.key! });
     assert.ok(planner.some((i) => i.type === 'user' && i.from === 'orchestrator' && /the report has no text, only its data/.test(text(i.text))));
     const artifact = fs.readFileSync(path.join(h.engine.svc.dir(taskId), s.artifacts.find((a) => a.output === 'plan')!.path), 'utf8');
     assert.match(artifact, /^## Summary[\s\S]*### api\n/, 'the plan you approve is the text the planner wrote');
@@ -755,7 +755,7 @@ test('engine: a plan names the branch a repo starts from: the task branches from
     const { taskId } = await h.engine.start({ text: 'Read the Promo config from the server', auto: true });
     const s = await runTask(h.engine, taskId);
     assert.equal(s.checkpoint && s.checkpoint.id, 'confirm-push', JSON.stringify(h.engine.lastError(taskId)));
-    const planner = await h.engine.svc.readTranscript(taskId, (await view.detail(h.engine, taskId)).steps.find((st) => st.agent === 'planner')!.key!);
+    const planner = await h.engine.svc.readTranscript({ taskId, key: (await view.detail(h.engine, taskId)).steps.find((st) => st.agent === 'planner')!.key! });
     assert.ok(planner.some((i) => i.type === 'user' && i.from === 'orchestrator' && /origin has no branch promo-v2 \(in api\)/.test(text(i.text))));
     assert.equal(s.repos[0]!.baseBranch, 'promo');
     const branch = git(api, 'branch', '--show-current').trim();
@@ -768,10 +768,17 @@ test('engine: a plan names the branch a repo starts from: the task branches from
   }
 });
 
+interface CommitArgs {
+  dir: string;
+  file: string;
+  body: string;
+  msg: string;
+}
+
 test('engine: the branch you start a task from holds over the plan; the planner hears where it starts and that the checkout is elsewhere', async () => {
   const ws = workspace(['api'], 'pipeline: [planner, developer]\nrepos:\n  api: {}\n');
   const api = path.join(ws, 'api');
-  const commit = (dir: string, file: string, body: string, msg: string): void => {
+  const commit = ({ dir, file, body, msg }: CommitArgs): void => {
     fs.writeFileSync(path.join(dir, file), body);
     git(dir, 'add', '.');
     git(dir, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', msg);
@@ -782,12 +789,12 @@ test('engine: the branch you start a task from holds over the plan; the planner 
   git(api, 'remote', 'add', 'origin', origin);
   git(api, 'push', '-q', 'origin', 'main');
   git(api, 'switch', '-q', '-c', 'release/2.x');
-  commit(api, 'release.ts', 'export const v = 2;\n', 'release');
+  commit({ dir: api, file: 'release.ts', body: 'export const v = 2;\n', msg: 'release' });
   git(api, 'push', '-q', 'origin', 'release/2.x');
   git(api, 'switch', '-q', 'main');
   git(api, 'branch', '-q', '-D', 'release/2.x');
   git(api, 'switch', '-q', '-c', 'wip');
-  commit(api, 'wip.ts', 'export const wip = true;\n', 'wip');
+  commit({ dir: api, file: 'wip.ts', body: 'export const wip = true;\n', msg: 'wip' });
   // The planner names another base: the one you chose wins.
   const h = await harness(ws, { FAKE_REPOS: 'api', FAKE_PLAN_BASE: 'main' });
   try {
@@ -804,7 +811,7 @@ test('engine: the branch you start a task from holds over the plan; the planner 
     assert.equal(s.checkpoint && s.checkpoint.id, 'confirm-push', JSON.stringify(h.engine.lastError(taskId)));
     assert.equal(s.repos[0]!.baseBranch, 'release/2.x', 'over the main the plan named');
 
-    const planner = await h.engine.svc.readTranscript(taskId, (await view.detail(h.engine, taskId)).steps.find((st) => st.agent === 'planner')!.key!);
+    const planner = await h.engine.svc.readTranscript({ taskId, key: (await view.detail(h.engine, taskId)).steps.find((st) => st.agent === 'planner')!.key! });
     const prompt = text(planner.find((i) => i.type === 'prompt')!.text);
     const release = git(api, 'rev-parse', 'origin/release/2.x').trim().slice(0, 10);
     assert.match(prompt, new RegExp(`- api at .+: its task branch starts from origin/release/2\\.x at ${release}; the checkout there is NOT that: on wip, 1 commit the start does not have, 1 commit behind it\\. Read the start with git -C .+ show origin/release/2\\.x:<path>`));
@@ -831,7 +838,7 @@ test('engine: a plan that names a repo twice goes back to the planner, and its r
     assert.equal(s.checkpoint && s.checkpoint.id, 'confirm-push', JSON.stringify(h.engine.lastError(taskId)));
     const started = only(await h.engine.svc.events(taskId), 'stage_started').map((e) => `${e.agent}${e.repo ? `@${e.repo}` : ''}`);
     assert.deepEqual(started, ['planner', 'developer@api']);
-    const planner = await h.engine.svc.readTranscript(taskId, (await view.detail(h.engine, taskId)).steps.find((st) => st.agent === 'planner')!.key!);
+    const planner = await h.engine.svc.readTranscript({ taskId, key: (await view.detail(h.engine, taskId)).steps.find((st) => st.agent === 'planner')!.key! });
     assert.ok(planner.some((i) => i.type === 'user' && i.from === 'orchestrator' && /api is named more than once/.test(text(i.text))));
   } finally {
     h.hooks.dispose();
@@ -976,7 +983,7 @@ test('engine: Git LFS files are uploaded with your credentials before the push, 
   try {
     const { taskId } = await h.engine.start({ text: 'Add the feature', auto: true });
     await runTask(h.engine, taskId);
-    await h.engine.answer(taskId, 'confirm-push', 'push', { confirmed: true });
+    await h.engine.answer({ taskId, checkpointId: 'confirm-push', option: 'push', args: { confirmed: true } });
     const s = await waitFor(async () => (h.engine.isRunning(taskId) ? null : await h.engine.svc.state(taskId)), 60000);
     assert.equal(s.outcome, 'published', JSON.stringify(h.engine.lastError(taskId)));
     assert.equal(fs.readFileSync(path.join(h.state, 'pre-push.log'), 'utf8').trim(), 'skip=1');
@@ -994,10 +1001,10 @@ test('engine: a retried step is told why its attempt before failed', async () =>
     const { taskId } = await h.engine.start({ text: 'Add the feature', auto: true });
     let s = await runTask(h.engine, taskId);
     assert.equal(s.checkpoint && s.checkpoint.id, 'gate-failure');
-    await h.engine.answer(taskId, 'gate-failure', 'retry');
+    await h.engine.answer({ taskId, checkpointId: 'gate-failure', option: 'retry' });
     s = await waitFor(async () => (h.engine.isRunning(taskId) ? null : await h.engine.svc.state(taskId)), 60000);
     const steps = (await view.detail(h.engine, taskId)).steps.filter((st) => st.agent === 'developer' && st.key);
-    const prompt = text((await h.engine.svc.readTranscript(taskId, steps[steps.length - 1]!.key!)).find((i) => i.type === 'prompt')!.text);
+    const prompt = text((await h.engine.svc.readTranscript({ taskId, key: steps[steps.length - 1]!.key! })).find((i) => i.type === 'prompt')!.text);
     assert.match(prompt, /Mode: retry: the previous attempt failed; why is below/);
     assert.match(prompt, /Why the previous attempt failed[^\n]*:\nChecks were still red after 1 attempt:\n[\s\S]*lint: 1 error in src\/a\.ts/);
   } finally {
@@ -1031,10 +1038,10 @@ test('engine: a developer that cannot go on stops the step for you, and a blocke
     const testerGates = only(await h.engine.svc.events(taskId), 'gates_ran').filter((e) => e.agent === 'tester');
     assert.deepEqual(testerGates.map((e) => e.attempt), [1], 'red once, not sent back to fix code it may not change');
     // You go on: the reviewer is told the check is red, with its output.
-    await h.engine.answer(taskId, 'gate-failure', 'continue');
+    await h.engine.answer({ taskId, checkpointId: 'gate-failure', option: 'continue' });
     s = await waitFor(async () => (h.engine.isRunning(taskId) ? null : await h.engine.svc.state(taskId)), 60000);
     const reviewer = (await view.detail(h.engine, taskId)).steps.find((st) => st.agent === 'reviewer' && st.key);
-    const prompt = text((await h.engine.svc.readTranscript(taskId, reviewer!.key!)).find((i) => i.type === 'prompt')!.text);
+    const prompt = text((await h.engine.svc.readTranscript({ taskId, key: reviewer!.key! })).find((i) => i.type === 'prompt')!.text);
     assert.match(prompt, /Checks that are still red: the user chose to go on past them[\s\S]*1 failing: discount over 100%/);
   } finally {
     h.hooks.dispose();
@@ -1050,7 +1057,7 @@ test('engine: a turn that failed on an overloaded API goes on in the same sessio
     const s = await runTask(h.engine, taskId);
     assert.equal(s.checkpoint && s.checkpoint.id, 'confirm-push', JSON.stringify(h.engine.lastError(taskId)));
     const developer = (await view.detail(h.engine, taskId)).steps.find((st) => st.agent === 'developer' && st.key)!;
-    const items = await h.engine.svc.readTranscript(taskId, developer.key!);
+    const items = await h.engine.svc.readTranscript({ taskId, key: developer.key! });
     assert.ok(items.some((i) => i.type === 'user' && i.from === 'orchestrator' && /Continue where you left off/.test(text(i.text))), 'told to go on, in the same session');
     assert.equal(only(await h.engine.svc.events(taskId), 'stage_started').filter((e) => e.agent === 'developer').length, 1, 'one step, not a new one');
   } finally {
@@ -1069,7 +1076,7 @@ test('engine: an API error while fixing red checks goes on in the same session, 
     const s = await runTask(h.engine, taskId);
     assert.equal(s.checkpoint && s.checkpoint.id, 'confirm-push', JSON.stringify(h.engine.lastError(taskId)));
     const developer = (await view.detail(h.engine, taskId)).steps.find((st) => st.agent === 'developer' && st.key)!;
-    const items = await h.engine.svc.readTranscript(taskId, developer.key!);
+    const items = await h.engine.svc.readTranscript({ taskId, key: developer.key! });
     assert.ok(items.some((i) => i.type === 'user' && i.from === 'orchestrator' && /Continue where you left off/.test(text(i.text))), 'the fix turn went on after the pause');
     assert.equal(only(await h.engine.svc.events(taskId), 'stage_started').filter((e) => e.agent === 'developer').length, 1);
   } finally {
@@ -1136,7 +1143,7 @@ test('engine: a planner after the agents worked in the repos keeps the branch th
     const branch = git(path.join(ws, 'api'), 'branch', '--show-current');
     assert.equal(s.checkpoint && s.checkpoint.id, 'approve-plan', JSON.stringify(h.engine.lastError(taskId)));
     assert.equal(git(path.join(ws, 'api'), 'branch', '--show-current'), branch);
-    await h.engine.answer(taskId, 'approve-plan', 'approve');
+    await h.engine.answer({ taskId, checkpointId: 'approve-plan', option: 'approve' });
     s = await waitFor(async () => (h.engine.isRunning(taskId) ? null : await h.engine.svc.state(taskId)), 60000);
     assert.equal(s.checkpoint && s.checkpoint.id, 'confirm-push', JSON.stringify(h.engine.lastError(taskId)));
     assert.equal(git(path.join(ws, 'api'), 'branch', '--show-current'), branch, 'the work stayed on its branch');
@@ -1157,7 +1164,7 @@ test('engine: Stop during a push ends it, and no PR is opened after it; every PR
   try {
     const { taskId } = await h.engine.start({ text: 'Add the feature', auto: true });
     await runTask(h.engine, taskId);
-    await h.engine.answer(taskId, 'confirm-push', 'push', { confirmed: true });
+    await h.engine.answer({ taskId, checkpointId: 'confirm-push', option: 'push', args: { confirmed: true } });
     await waitFor(() => fs.existsSync(path.join(h.state, 'receiving')), 60000);
     const started = Date.now();
     await h.engine.stop(taskId);
@@ -1232,7 +1239,7 @@ test('engine: Git LFS files are not uploaded where a .lfsconfig the agents chang
     await runTask(h.engine, taskId);
     const ctx = await h.engine.checkpointContext(await h.engine.svc.state(taskId), (await h.engine.svc.state(taskId)).checkpoint);
     assert.deepEqual(ctx.hooks, [{ repo: 'api', file: '.lfsconfig' }], 'the push question names it');
-    await h.engine.answer(taskId, 'confirm-push', 'push', { confirmed: true });
+    await h.engine.answer({ taskId, checkpointId: 'confirm-push', option: 'push', args: { confirmed: true } });
     await waitFor(() => !h.engine.isRunning(taskId), 60000);
     assert.match(h.engine.lastError(taskId)!.message, /the agents changed \.lfsconfig, which says where Git LFS uploads the files/);
     assert.equal(fs.existsSync(path.join(h.state, 'lfs.log')), false, 'nothing uploaded');
@@ -1251,7 +1258,7 @@ test("engine: an answer and a resume go on where the engine's launcher says; the
     assert.equal(s.checkpoint && s.checkpoint.id, 'approve-plan');
     const launched: string[] = [];
     h.engine.launcher = { launch: (id) => launched.push(id) };
-    await h.engine.answer(taskId, 'approve-plan', 'approve');
+    await h.engine.answer({ taskId, checkpointId: 'approve-plan', option: 'approve' });
     await h.engine.stop(taskId);
     await h.engine.resume(taskId);
     assert.deepEqual(launched, [taskId, taskId], 'handed over, twice');

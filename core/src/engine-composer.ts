@@ -42,6 +42,39 @@ export interface ComposerContext extends Logs {
   branchTaken: Repos['branchTaken'];
 }
 
+interface ResolveScenarioArgs {
+  inv: { input: string; key?: string | undefined; scenario?: string | undefined };
+  scenario: string | undefined;
+  config: Config;
+}
+
+interface PrProblemArgs {
+  source: Source;
+  pipeline: Pick<Pipeline, 'stages'>;
+  scenario: string;
+  config: Config;
+}
+
+interface ReposWithoutPlanArgs {
+  named: string[] | undefined;
+  config: Config;
+  pipeline: Pick<Pipeline, 'stages'>;
+}
+
+interface EffortForArgs {
+  config: Config;
+  pipeline: Pick<Pipeline, 'stages'>;
+  fromText?: Record<string, string> | undefined;
+  fromUi?: Record<string, string> | undefined;
+  defaults?: Record<string, string> | undefined;
+}
+
+interface ExtrasArgs {
+  config: Config;
+  group: string | undefined;
+  instructions: string[];
+}
+
 export class Composer {
   constructor(private readonly ctx: ComposerContext) {}
 
@@ -50,7 +83,7 @@ export class Composer {
    * ("перевір готовність…" → readiness, "аудит…" → audit), else deliver. A readiness check takes the Jira issue a
    * sentence names as its source.
    */
-  resolveScenario(inv: { input: string; key?: string | undefined; scenario?: string | undefined }, scenario: string | undefined, config: Config) {
+  resolveScenario({ inv, scenario, config }: ResolveScenarioArgs) {
     const removed = config.removedScenarios || [];
     const custom = config.custom || {};
     const available = [...SCENARIOS.filter((id) => !removed.includes(id)), ...Object.keys(custom)];
@@ -70,7 +103,7 @@ export class Composer {
    * Why a task of this source cannot run this pipeline: a pull request is reviewed (its scenario runs reviewers only) on
    * a repo of this workspace, and the PR review scenario takes nothing but a pull request. Null when it can.
    */
-  async prProblem(source: Source, pipeline: Pick<Pipeline, 'stages'>, scenario: string, config: Config): Promise<string | null> {
+  async prProblem({ source, pipeline, scenario, config }: PrProblemArgs): Promise<string | null> {
     if (source.kind !== 'pr') return scenario === PR_REVIEW ? 'PR review takes a pull request: paste its link (or #12 for one of the repo the workspace has)' : null;
     if (!pipeline.stages.length || pipeline.stages.some((st) => st.output !== 'verdict')) return `${prRef(source)} is a pull request to review: choose PR review, or a scenario that runs reviewers only`;
     if (!(await this.ctx.repoOfPr(source, config))) return `no repo of this workspace has ${source.project} on ${source.host} as its origin: add it in Repos & checks to review its pull requests`;
@@ -94,7 +127,7 @@ export class Composer {
    * The repos of a pipeline whose agents change code before any plan stage names repos: those `--repos` names, else
    * every configured one. A pipeline with a planner takes no `--repos`: the planner names them.
    */
-  reposWithoutPlan(named: string[] | undefined, config: Config, pipeline: Pick<Pipeline, 'stages'>): { ok: true; repos: string[] } | { ok: false; error: string } {
+  reposWithoutPlan({ named, config, pipeline }: ReposWithoutPlanArgs): { ok: true; repos: string[] } | { ok: false; error: string } {
     const configured = Object.keys(config.repos);
     if (!reposBeforePlan(pipeline.stages)) return named ? { ok: false, error: '--repos is for a pipeline without a plan stage; here the planner names the repos' } : { ok: true, repos: [] };
     const repos = named ?? configured;
@@ -108,11 +141,11 @@ export class Composer {
   async planWithoutPlanner(s: TaskState, spec: Spec): Promise<PlanMeta | undefined> {
     if (!reposBeforePlan(s.pipeline.stages)) return undefined;
     const config = await this.ctx.config();
-    const r = this.reposWithoutPlan(parseInvocation(s.input).repos, config, s.pipeline);
+    const r = this.reposWithoutPlan({ named: parseInvocation(s.input).repos, config, pipeline: s.pipeline });
     if (!r.ok) throw new EngineError('repos_required', r.error);
-    const plan = planFromTicket(spec, s.source.kind === 'text' ? s.source.text : s.input, r.repos);
+    const plan = planFromTicket({ spec, input: s.source.kind === 'text' ? s.source.text : s.input, repos: r.repos });
     plan.repos = await this.ctx.withStartBase(s, config, plan.repos);
-    for (let n = 2; (await this.ctx.branchTaken(s, config, branchName({ ...s, plan })!, r.repos)).length; n++) plan.slug = `${planFromTicket(spec, '', []).slug}-${n}`;
+    for (let n = 2; (await this.ctx.branchTaken(s, config, branchName({ ...s, plan })!, r.repos)).length; n++) plan.slug = `${planFromTicket({ spec, input: '', repos: [] }).slug}-${n}`;
     return plan;
   }
 
@@ -131,7 +164,7 @@ export class Composer {
     if (!r.ok) return { ok: false, error: r.errors.map((e) => e.message).join('\n') };
     let sc: ScenarioChoice;
     try {
-      sc = this.resolveScenario({ ...inv, input: (input || key || inv.key) as string }, scenario, r.config);
+      sc = this.resolveScenario({ inv: { ...inv, input: (input || key || inv.key) as string }, scenario, config: r.config });
     } catch (e) {
       return { ok: false, error: (e as Error).message };
     }
@@ -144,7 +177,7 @@ export class Composer {
       problem = (e as Error).message;
     }
     const pipeline = buildPipeline(r.config, { auto: auto || inv.auto, scenario: sc.name });
-    problem = problem || (await this.prProblem(source, pipeline, sc.name, r.config)) || undefined;
+    problem = problem || (await this.prProblem({ source, pipeline, scenario: sc.name, config: r.config })) || undefined;
     const { taskId, exists } = await this.ctx.svc.idFor({ taskId: key || inv.key, source, scenario: sc.scenario });
     if (source.kind === 'jira') {
       const allowed = r.config.jira.allowedProjects;
@@ -152,7 +185,7 @@ export class Composer {
       if (!projectAllowed(source.key, allowed)) problem = `Jira project ${project} is not allowed here (allowed: ${allowed.join(', ')})`;
     }
     if (pipeline.stages.length === 0) problem = problem || (sc.name === 'deliver' ? 'every agent is switched off' : `no agent is on for the ${sc.label || sc.name} scenario`);
-    const repos = this.reposWithoutPlan(inv.repos, r.config, pipeline);
+    const repos = this.reposWithoutPlan({ named: inv.repos, config: r.config, pipeline });
     if (!repos.ok) problem = problem || repos.error;
     if (!problem && (base || inv.base)) {
       try {
@@ -165,7 +198,7 @@ export class Composer {
     }
     let taskEffort: Record<string, string> = {};
     try {
-      taskEffort = this.effortFor(r.config, pipeline, inv.effort, effort, this.scenarioDefaults(r.config, sc.name).effort);
+      taskEffort = this.effortFor({ config: r.config, pipeline, fromText: inv.effort, fromUi: effort, defaults: this.scenarioDefaults(r.config, sc.name).effort });
     } catch (e) {
       problem = problem || (e as Error).message;
     }
@@ -177,7 +210,7 @@ export class Composer {
    * enabled agents. `*` applies to every one of them; a named agent wins over `*`. `defaults` (a custom scenario's own
    * effort per agent) apply unless the task sets something else.
    */
-  effortFor(config: Config, pipeline: Pick<Pipeline, 'stages'>, fromText: Record<string, string> = {}, fromUi: Record<string, string> = {}, defaults: Record<string, string> = {}): Record<string, string> {
+  effortFor({ config, pipeline, fromText = {}, fromUi = {}, defaults = {} }: EffortForArgs): Record<string, string> {
     const merged = { ...fromText, ...fromUi };
     const agents = pipeline.stages.map((s) => s.agent);
     const out = Object.fromEntries(Object.entries(defaults).filter(([name]) => agents.includes(name)));
@@ -192,7 +225,7 @@ export class Composer {
   }
 
   /** The group and instructions a task picked, as the config has them now; an id that is gone is an error. */
-  extras(config: Config, group: string | undefined, instructions: string[]): { group?: TaskGroup; instructions: TaskInstruction[] } {
+  extras({ config, group, instructions }: ExtrasArgs): { group?: TaskGroup; instructions: TaskInstruction[] } {
     const g = group ? config.groups[group] : undefined;
     if (group && !g) throw new EngineError('bad_group', `there is no group "${group}" here any more; pick another`);
     const missing = instructions.filter((id) => !config.instructions[id]);
@@ -201,7 +234,7 @@ export class Composer {
   }
 
   async start(args: ComposerArgs = {}): Promise<{ taskId: string; created: boolean }> {
-    const r = await this.create(args, (config) => this.extras(config, args.group, args.instructions ?? []));
+    const r = await this.create(args, (config) => this.extras({ config, group: args.group, instructions: args.instructions ?? [] }));
     await this.ctx.svc.setCurrent(r.taskId);
     return r;
   }
@@ -215,7 +248,7 @@ export class Composer {
     if (!inv.input && !(key || inv.key)) throw new EngineError('no_input', 'Describe the task, or paste a Jira key, an issue (#12) or a link to an issue or a Confluence page');
     const flags = { no: [...new Set([...(inv.flags.no || []), ...no])], ...(inv.flags.only && { only: inv.flags.only }) };
     const config = await this.ctx.config(flags);
-    const sc = this.resolveScenario({ ...inv, input: (inv.input || key || inv.key) as string }, scenario, config);
+    const sc = this.resolveScenario({ inv: { ...inv, input: (inv.input || key || inv.key) as string }, scenario, config });
     const source = await this.ctx.resolveSource(sc.source, config, { pr: sc.name === PR_REVIEW });
     if (source.kind === 'jira') {
       const allowed = config.jira.allowedProjects;
@@ -224,15 +257,15 @@ export class Composer {
     }
     const isAuto = auto || inv.auto;
     const pipeline = buildPipeline(config, { auto: isAuto, scenario: sc.name });
-    const notPr = await this.prProblem(source, pipeline, sc.name, config);
+    const notPr = await this.prProblem({ source, pipeline, scenario: sc.name, config });
     if (notPr && pipeline.stages.length) throw new EngineError('pr_review', notPr);
     if (pipeline.stages.length === 0) throw new EngineError('empty_pipeline', sc.name === 'deliver' ? 'Every agent is switched off; turn at least one on' : `No agent is on for the ${sc.label || sc.name} scenario; add one or turn one on in Agents`);
-    const repos = this.reposWithoutPlan(inv.repos, config, pipeline);
+    const repos = this.reposWithoutPlan({ named: inv.repos, config, pipeline });
     if (!repos.ok) throw new EngineError('repos_required', repos.error);
     if ((base || inv.base) && source.kind === 'pr') throw new EngineError('bad_base', "a pull request's review reads its own branches; leave the start branch out");
     const baseBranch = await this.ctx.checkedBase(config, base || inv.base);
     const defaults = this.scenarioDefaults(config, sc.name);
-    const taskEffort = this.effortFor(config, pipeline, inv.effort, effort, defaults.effort);
+    const taskEffort = this.effortFor({ config, pipeline, fromText: inv.effort, fromUi: effort, defaults: defaults.effort });
     const inPipeline = ([name]: [string, string]): boolean => pipeline.stages.some((st) => st.agent === name);
     const taskModel: Record<string, string> = Object.fromEntries(Object.entries(defaults.model).filter(inPipeline));
     const stepInstructions: Record<string, string> = Object.fromEntries(Object.entries(defaults.instructions).filter(inPipeline));

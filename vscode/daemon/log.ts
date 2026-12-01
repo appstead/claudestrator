@@ -6,6 +6,12 @@ const ROTATE_BYTES = 5 * 1024 * 1024;
 
 export type LogLevel = 'info' | 'warn' | 'error';
 
+interface WriteArgs {
+  level: LogLevel;
+  message: string;
+  taskId?: string | undefined;
+}
+
 export class EngineLog {
   readonly #file: string;
   readonly #max: number;
@@ -16,7 +22,7 @@ export class EngineLog {
     this.#max = maxBytes;
   }
 
-  write(level: LogLevel, message: string, taskId?: string): void {
+  write({ level, message, taskId }: WriteArgs): void {
     const line = `${new Date().toISOString()} ${level.toUpperCase()}${taskId ? ` ${taskId}` : ''} ${message.replace(/\n/g, '\n    ')}\n`;
     this.#queue = this.#queue.then(() => this.#append(line)).catch(() => undefined);
   }

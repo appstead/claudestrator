@@ -149,12 +149,18 @@ ${repos.map((r) => `- **${r.name}** (\`${r.path}\`): ${r.role || 'what it is, wh
 - Which repo must be merged and deployed first when a change crosses repos.
 `;
 
+interface ReposFromFoldersArgs {
+  root: string;
+  folders: string[];
+  taken?: { names: string[]; dirs: string[] } | undefined;
+}
+
 /**
  * Repos from folders picked anywhere on disk, for a workspace at `root`: a picked git repo as is, else the repos
  * found inside it. Paths inside the workspace become relative, the rest stay absolute.
  * Returns `{ repos, notRepos }`; `taken` holds names and folders already configured.
  */
-async function reposFromFolders(root: string, folders: string[], taken: { names: string[]; dirs: string[] } = { names: [], dirs: [] }): Promise<{ repos: (FoundRepo & { outside: boolean })[]; notRepos: string[] }> {
+async function reposFromFolders({ root, folders, taken = { names: [], dirs: [] } }: ReposFromFoldersArgs): Promise<{ repos: (FoundRepo & { outside: boolean })[]; notRepos: string[] }> {
   const names = new Set(taken.names);
   const dirs = new Set(taken.dirs.map((d) => path.resolve(d)));
   const repos: (FoundRepo & { outside: boolean })[] = [];

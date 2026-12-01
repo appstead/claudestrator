@@ -70,7 +70,7 @@ export class Steps {
     const config = await this.ctx.config();
     const stage = s.pipeline.stages[step.stage]!;
     const label = stepLabel(step);
-    const live = (l: Live | null): void => (member ? this.ctx.tracker.setMember(taskId, label, l) : this.ctx.tracker.set(taskId, l));
+    const live = (l: Live | null): void => (member ? this.ctx.tracker.setMember({ taskId, member: label, live: l }) : this.ctx.tracker.set(taskId, l));
 
     const budget = config.limits.budgetUsd;
     const spent = budget !== undefined ? await this.ctx.spentUsd(taskId) : 0;
@@ -168,11 +168,11 @@ export class Steps {
     if (!onRepos(stage)) return { repoDir: undefined, workRepos: [] };
     if (!this.ctx.prepared.has(s.taskId)) {
       live({ phase: 'preparing', step, text: `Preparing branch ${branchName(s)}` });
-      const p = await prepareRepos(this.ctx.workspace, s, config);
+      const p = await prepareRepos({ workspace: this.ctx.workspace, state: s, config });
       if (!p.ok) throw new EngineError(p.code, `${p.error}${p.blocked ? `: ${p.blocked.map((b) => `${b.repo} (${b.problem})`).join(', ')}` : ''}`, { blocked: p.blocked });
       this.ctx.prepared.add(s.taskId);
     }
-    if (step.repo) return { repoDir: taskRepos(this.ctx.workspace, s, config, [step.repo])[0]!.dir, workRepos: [] };
-    return { repoDir: undefined, workRepos: taskRepos(this.ctx.workspace, s, config, stepRepos(s, step)).map((r) => ({ name: r.name, dir: r.dir })) };
+    if (step.repo) return { repoDir: taskRepos({ workspace: this.ctx.workspace, state: s, config, names: [step.repo] })[0]!.dir, workRepos: [] };
+    return { repoDir: undefined, workRepos: taskRepos({ workspace: this.ctx.workspace, state: s, config, names: stepRepos(s, step) }).map((r) => ({ name: r.name, dir: r.dir })) };
   }
 }

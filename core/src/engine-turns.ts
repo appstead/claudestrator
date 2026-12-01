@@ -53,6 +53,18 @@ export interface SessionsContext extends Logs, Emits {
   pendingPermissions(taskId?: string): PermissionRequest[];
 }
 
+interface TurnOfArgs {
+  taskId: string;
+  session: Pick<ClaudeSession, 'turn' | 'interrupt'>;
+  by: TurnWatch;
+}
+
+interface WatchTurnArgs {
+  taskId: string;
+  session: Pick<ClaudeSession, 'turn' | 'interrupt'>;
+  by: TurnWatch;
+}
+
 export class Turns {
   constructor(private readonly ctx: SessionsContext) {}
 
@@ -72,9 +84,9 @@ export class Turns {
   emitter(taskId: string, key: string): (item: TranscriptItem) => void {
     return (item) => {
       const t = Date.now();
-      this.ctx.tracker.output(taskId, key, item, t);
+      this.ctx.tracker.output({ taskId, key, item, at: t });
       const stamped = { ...item, t };
-      if (item.type !== 'usage' && item.type !== 'text_delta' && item.type !== 'thinking') this.ctx.svc.appendTranscript(taskId, key, stamped);
+      if (item.type !== 'usage' && item.type !== 'text_delta' && item.type !== 'thinking') this.ctx.svc.appendTranscript({ taskId, key, item: stamped });
       this.ctx.emit('output', { taskId, key, item: stamped });
     };
   }
@@ -109,11 +121,11 @@ export class Turns {
    * count) is interrupted, and the turn fails with that reason: a hung MCP server or network never keeps a task
    * "working" forever.
    */
-  async turnOf(taskId: string, session: Pick<ClaudeSession, 'turn' | 'interrupt'>, by: TurnWatch): Promise<TurnResult> {
-    this.ctx.tracker.touch(taskId, by.key);
+  async turnOf({ taskId, session, by }: TurnOfArgs): Promise<TurnResult> {
+    this.ctx.tracker.touch({ taskId, key: by.key });
     this.ctx.tracker.turnStarted(taskId);
     try {
-      return await this.watchTurn(taskId, session, by);
+      return await this.watchTurn({ taskId, session, by });
     } finally {
       this.ctx.tracker.turnEnded(taskId);
     }
@@ -123,12 +135,12 @@ export class Turns {
    * Only the session's own signs of work count (`by`): another member of its parallel group, or another task, working
    * meanwhile does not keep a hung one going. A question of its own step waiting for you counts as work.
    */
-  async watchTurn(taskId: string, session: Pick<ClaudeSession, 'turn' | 'interrupt'>, by: TurnWatch): Promise<TurnResult> {
+  async watchTurn({ taskId, session, by }: WatchTurnArgs): Promise<TurnResult> {
     let timer: NodeJS.Timeout | undefined;
     const every = Math.max(50, Math.min(30000, Math.floor(this.ctx.stallMs / 4)));
     const stalled = new Promise<true>((resolve) => {
       const check = (): void => {
-        if (this.ctx.pendingPermissions(taskId).some((p) => sameStep(p, by.step))) this.ctx.tracker.touch(taskId, by.key);
+        if (this.ctx.pendingPermissions(taskId).some((p) => sameStep(p, by.step))) this.ctx.tracker.touch({ taskId, key: by.key });
         if (Date.now() - (this.ctx.tracker.lastActivity(taskId, by.key) ?? 0) >= this.ctx.stallMs) return resolve(true);
         timer = setTimeout(check, every);
       };

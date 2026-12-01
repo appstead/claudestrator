@@ -13,7 +13,7 @@ import type { LiveTracker } from './live';
 import type { GroupType, OrchEvent, Source, StepRef, StepWhen, TaskState } from './types';
 
 /** A step of a branch whose condition is known already and keeps it out. */
-const skipped = (s: TaskState, when: StepWhen | undefined): boolean => Boolean(when) && evaluate(s, when!.on, when!.if) !== null && !stepRuns(s, when);
+const skipped = (s: TaskState, when: StepWhen | undefined): boolean => Boolean(when) && evaluate({ s, on: when!.on, c: when!.if }) !== null && !stepRuns(s, when);
 
 import type { Card, FeedEvent, Live, PermissionRequest, Status, StepItem, TaskDetail, TaskError, TaskPush, TaskSection, TaskSource } from './wire';
 /** The part of the engine the UI models read. */
@@ -268,7 +268,14 @@ interface Derived {
  */
 const derivedCache = new WeakMap<TaskState, Map<boolean, Derived>>();
 
-async function derive(engine: ViewEngine, taskId: string, state: TaskState, running: boolean): Promise<Derived> {
+interface DeriveArgs {
+  engine: ViewEngine;
+  taskId: string;
+  state: TaskState;
+  running: boolean;
+}
+
+async function derive({ engine, taskId, state, running }: DeriveArgs): Promise<Derived> {
   const byRunning = derivedCache.get(state) ?? new Map<boolean, Derived>();
   const hit = byRunning.get(running);
   if (hit) return hit;
@@ -284,8 +291,14 @@ async function derive(engine: ViewEngine, taskId: string, state: TaskState, runn
   return derived;
 }
 
+interface CorruptCardArgs {
+  taskId: string;
+  error: string | undefined;
+  at?: string | undefined;
+}
+
 /** The card of a task whose log does not replay: every field a card has, so a list shows it beside the others. */
-function corruptCard(taskId: string, error: string | undefined, at = new Date(0).toISOString()): Card {
+function corruptCard({ taskId, error, at = new Date(0).toISOString() }: CorruptCardArgs): Card {
   return {
     taskId,
     title: taskId,
@@ -315,13 +328,13 @@ function corruptCard(taskId: string, error: string | undefined, at = new Date(0)
 /** A compact card for lists and the tree. */
 async function summary(engine: ViewEngine, entry: TaskEntry): Promise<Card> {
   const taskId = entry.taskId;
-  if (entry.corrupt) return corruptCard(taskId, entry.error, entry.at);
+  if (entry.corrupt) return corruptCard({ taskId, error: entry.error, at: entry.at });
   const state = entry.state!;
   const running = engine.isRunning(taskId);
   const pid = !running && state.status === 'active' ? await engine.svc.runsElsewhere(taskId) : null;
   const elsewhere = pid === null ? undefined : pid === engine.backgroundPid ? 'background' : 'window';
   const error = engine.lastError(taskId);
-  const { steps, cost, lastStop } = await derive(engine, taskId, state, running);
+  const { steps, cost, lastStop } = await derive({ engine, taskId, state, running });
   const agentSteps = steps.filter((s) => s.kind !== 'human' || s.status !== 'pending');
   const result = resultOf(state);
   return {
@@ -389,7 +402,7 @@ async function detail(engine: ViewEngine, taskId: string): Promise<TaskDetail> {
     result: resultOf(state),
     comments: events.filter((e) => e.type === 'jira_comment').map((e) => ({ seq: e.seq, at: e.at, key: e.key, what: e.what, ok: e.ok, via: e.via, ...(e.error && { error: e.error }) })),
     answers: state.answers,
-    steps: (await derive(engine, taskId, state, running)).steps,
+    steps: (await derive({ engine, taskId, state, running })).steps,
     events: events.flatMap((e): FeedEvent[] => {
       const d = describeEvent(e);
       return d && d.text ? [{ seq: e.seq, at: e.at, type: e.type, ...d }] : [];

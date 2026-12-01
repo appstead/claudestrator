@@ -14,6 +14,37 @@ interface Views {
   task: TaskView;
 }
 
+interface ChoiceArgs {
+  value: string;
+  label: string;
+  extra?: string | undefined;
+}
+
+interface TabArgs {
+  id: string;
+  label: string;
+  ic: string;
+  count?: number | undefined;
+}
+
+interface FlowArmArgs {
+  nodes: FlowNode[];
+  label: string;
+  taken: boolean;
+}
+
+interface SideArgs {
+  text: unknown;
+  cls: string;
+  mark: string;
+}
+
+interface FixReviewTextArgs {
+  d: TaskScreen;
+  review: NonNullable<CheckpointContext['review']>;
+  items: ReviewItemView[];
+}
+
 (function () {
   const { allowed, call, attempt, toast, icon, esc, md, $, $$, ago, clock, dur, money, size, plural, stepName, agentColor, S, views, go, patch, persist, statusBadge, sourceChip, permissionCard, servicesWaitHtml, autosize, shake, fmtTokens, meter, level, effortTag, scenarioChip, groupChip, sevCounts, SCENARIO_INFO, pipeRowHtml, pipeEditors, pipeDragging, modelChoices, EFFORT_LABEL, awakeMenu, awakePick, awakeHours, closeMenus } = window.CS;
 
@@ -554,7 +585,7 @@ interface Views {
         const ticked = $$<HTMLInputElement>('.rv-pick').filter((c) => c.checked).map((c) => c.dataset.id ?? '');
         const items = review.items.filter((i) => ticked.includes(i.id));
         if (!items.length) return toast('Tick the findings the task should fix', 'warn');
-        go({ name: 'home', scenario: 'deliver', compose: fixReviewText(T.d!, review, items) });
+        go({ name: 'home', scenario: 'deliver', compose: fixReviewText({ d: T.d!, review, items }) });
       },
       'fix-finding': (el) => {
         const r = T.d!.result;
@@ -893,15 +924,15 @@ interface Views {
   function questionHtml(q: PlanQuestion, i: number): string {
     const a = T.answers.byQ[i];
     const pick = a ? a.pick : 'default';
-    const choice = (value: string, label: string, extra = '') =>
+    const choice = ({ value, label, extra = '' }: ChoiceArgs) =>
       `<label class="q-choice ${pick === value ? 'on' : ''}"><input type="radio" name="q-${i}" value="${value}" data-change="q-pick" data-q="${i}" ${pick === value ? 'checked' : ''}><span class="q-label">${label}</span>${extra}</label>`;
     return `<div class="q">
       ${q.blocking ? `<span class="chip warn">${icon('user')}needs your answer</span>` : ''}
       <div class="q-text">${esc(q.question)}</div>
       <div class="q-choices" role="radiogroup">
-        ${choice('default', `${esc(q.default)} <span class="muted small">${q.blocking ? "the planner's proposal" : "the planner's answer"}</span>`)}
-        ${(q.options || []).map((o, k) => choice(`o${k}`, esc(o))).join('')}
-        ${choice('own', 'Your answer', `<input class="input sm q-own" id="q-own-${i}" data-input="q-own" data-q="${i}" value="${esc((a && a.text) || '')}" placeholder="In your words" aria-label="Your answer">`)}
+        ${choice({ value: 'default', label: `${esc(q.default)} <span class="muted small">${q.blocking ? "the planner's proposal" : "the planner's answer"}</span>` })}
+        ${(q.options || []).map((o, k) => choice({ value: `o${k}`, label: esc(o) })).join('')}
+        ${choice({ value: 'own', label: 'Your answer', extra: `<input class="input sm q-own" id="q-own-${i}" data-input="q-own" data-q="${i}" value="${esc((a && a.text) || '')}" placeholder="In your words" aria-label="Your answer">` })}
       </div>
       ${q.followUp ? `<div class="q-follow">${icon('info')}<span class="muted small grow">Left for a task of its own: ${esc(q.followUp)}</span><button class="btn sm" data-action="q-new-task" data-q="${i}" title="A delivery task prefilled with this work">${icon('plus')}New task</button></div>` : ''}
     </div>`;
@@ -1032,8 +1063,8 @@ interface Views {
   }
 
   function tabsHtml(d: TaskScreen) {
-    const tab = (id: string, label: string, ic: string, count?: number) => `<button class="tab ${T.tab === id ? 'active' : ''}" data-action="tab" data-tab="${id}">${icon(ic)}${label}${count ? `<span class="count">${count}</span>` : ''}</button>`;
-    return `${tab('output', 'Agent output', 'bot')}${tab('activity', 'Activity', 'activity', d.events.length)}${tab('files', 'Files', 'file', d.files.length)}${tab('ticket', 'Ticket & plan', 'doc')}${d.flow.length ? tab('flow', 'Flow', 'branch') : ''}`;
+    const tab = ({ id, label, ic, count }: TabArgs) => `<button class="tab ${T.tab === id ? 'active' : ''}" data-action="tab" data-tab="${id}">${icon(ic)}${label}${count ? `<span class="count">${count}</span>` : ''}</button>`;
+    return `${tab({ id: 'output', label: 'Agent output', ic: 'bot' })}${tab({ id: 'activity', label: 'Activity', ic: 'activity', count: d.events.length })}${tab({ id: 'files', label: 'Files', ic: 'file', count: d.files.length })}${tab({ id: 'ticket', label: 'Ticket & plan', ic: 'doc' })}${d.flow.length ? tab({ id: 'flow', label: 'Flow', ic: 'branch' }) : ''}`;
   }
 
   // ---------- the pipeline as a diagram ----------
@@ -1076,8 +1107,8 @@ interface Views {
           if (it.kind === 'approve') return approve(it.text, it.status, it.after);
           if (it.kind === 'parallel') return `<div class="dg-parallel"><div class="dg-parallel-head">${icon('activity')}<b>Parallel</b><span class="muted small">they work at once</span></div><div class="dg-lanes">${it.nodes.map((n) => `<div class="dg-lane">${node(n)}</div>`).join('')}</div></div>`;
           if (it.kind === 'branch') {
-            const arm = (nodes: FlowNode[], label: string, taken: boolean) => `<div class="dg-arm ${it.taken && !taken ? 'fl-not-taken' : ''}"><span class="chip small ${taken ? 'dg-yes' : ''}">${esc(label)}${taken ? ' · taken' : ''}</span>${nodes.map((n) => node(n) + (n.approve ? approve(n.approve.text, n.approve.status, n.agent, { under: true }) : '')).join('<div class="dg-line short"></div>') || '<span class="muted small">nothing</span>'}</div>`;
-            return `<div class="dg-branch"><div class="dg-branch-head">${icon('branch')}<b>Branch</b><span class="muted small">on ${esc(it.on)}${it.taken ? '' : ' · decided when it reports'}</span></div><div class="dg-arms">${arm(it.then, it.condition, it.taken === 'then')}${arm(it.else, 'otherwise', it.taken === 'else')}</div></div>`;
+            const arm = ({ nodes, label, taken }: FlowArmArgs) => `<div class="dg-arm ${it.taken && !taken ? 'fl-not-taken' : ''}"><span class="chip small ${taken ? 'dg-yes' : ''}">${esc(label)}${taken ? ' · taken' : ''}</span>${nodes.map((n) => node(n) + (n.approve ? approve(n.approve.text, n.approve.status, n.agent, { under: true }) : '')).join('<div class="dg-line short"></div>') || '<span class="muted small">nothing</span>'}</div>`;
+            return `<div class="dg-branch"><div class="dg-branch-head">${icon('branch')}<b>Branch</b><span class="muted small">on ${esc(it.on)}${it.taken ? '' : ' · decided when it reports'}</span></div><div class="dg-arms">${arm({ nodes: it.then, label: it.condition, taken: it.taken === 'then' })}${arm({ nodes: it.else, label: 'otherwise', taken: it.taken === 'else' })}</div></div>`;
           }
           return `<div class="dg-loop ${it.explicit ? 'dg-own' : ''}"><div class="dg-loop-head">${icon('refresh')}<b>${it.explicit ? 'Loop' : 'Review loop'}</b><span class="muted small">round ${it.round} of ${it.maxRounds} · until the reviewers approve</span></div>${items(it.items)}<div class="dg-loop-foot">${icon('back')}changes requested → fix round</div></div>`;
         })
@@ -1203,12 +1234,12 @@ interface Views {
   /** Lines of an edit shown per side, as of a Write: the rest is in the file. */
   const DIFF_LINES = 60;
   function diffHtml(a: unknown, b: unknown) {
-    const side = (text: unknown, cls: string, mark: string) => {
+    const side = ({ text, cls, mark }: SideArgs) => {
       const lines = String(text || '').split('\n');
       const shown = lines.slice(0, DIFF_LINES).map((l) => `<div class="dl ${cls}">${mark} ${esc(l)}</div>`).join('');
       return lines.length > DIFF_LINES ? `${shown}<div class="dl muted">… ${lines.length - DIFF_LINES} more lines</div>` : shown;
     };
-    return `<div class="diff">${side(a, 'del', '-')}${side(b, 'add', '+')}</div>`;
+    return `<div class="diff">${side({ text: a, cls: 'del', mark: '-' })}${side({ text: b, cls: 'add', mark: '+' })}</div>`;
   }
 
   function toolHtml(item: Extract<TranscriptItem, { type: 'tool_use' }>, result: ToolResult | undefined) {
@@ -1451,7 +1482,7 @@ interface Views {
    * The text of a task that fixes a pull request's review findings: on the PR's branch (the planner makes it the plan's
    * base branch), so the fix goes into the pull request as a PR of its own.
    */
-  function fixReviewText(d: TaskScreen, review: NonNullable<CheckpointContext['review']>, items: ReviewItemView[]) {
+  function fixReviewText({ d, review, items }: FixReviewTextArgs) {
     const lines = [
       `Fix what the review of ${review.url} found${d.title ? ` (${d.title})` : ''}`,
       '',

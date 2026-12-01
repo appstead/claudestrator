@@ -75,8 +75,15 @@ function changedLines(diff: string): Map<string, DiffFile> {
   return out;
 }
 
+interface RepoPathArgs {
+  file: string;
+  repo: string;
+  dir: string | undefined;
+  known: ReadonlyMap<string, unknown>;
+}
+
 /** A finding's file as the repo has it: without the repo's name, a `./` or the checkout's path before it. */
-function repoPath(file: string, repo: string, dir: string | undefined, known: ReadonlyMap<string, unknown>): string {
+function repoPath({ file, repo, dir, known }: RepoPathArgs): string {
   let f = file.trim().replace(/\\/g, '/');
   if (dir && f.startsWith(`${dir.replace(/\\/g, '/')}/`)) f = f.slice(dir.length + 1);
   f = f.replace(/^\.\//, '');
@@ -95,8 +102,14 @@ function commentBody(f: Finding, forbid: boolean): string {
   return clean(`**${SEVERITY_LABEL[f.severity]}:** ${f.problem}${f.fix ? `\n\n**Fix:** ${f.fix}` : ''}`, forbid);
 }
 
+interface ListItemArgs {
+  f: Finding;
+  forbid: boolean;
+  path?: string | undefined;
+}
+
 /** A finding in the summary's list, with where it is. */
-function listItem(f: Finding, forbid: boolean, path?: string): string {
+function listItem({ f, forbid, path }: ListItemArgs): string {
   const where = path ? `\`${path}${f.line ? `:${f.line}` : ''}\` ` : '';
   return clean(`- **${SEVERITY_LABEL[f.severity]}** ${where}${f.problem.replace(/\s*\n+\s*/g, ' ')}${f.fix ? ` → ${f.fix.replace(/\s*\n+\s*/g, ' ')}` : ''}`, forbid);
 }
@@ -133,7 +146,7 @@ function placeFindings({ verdicts, diff, repo, dir }: PlaceArgs): ReviewItem[] {
   const items: ReviewItem[] = [];
   verdicts.forEach((v, vi) =>
     v.findings.forEach((f, fi) => {
-      const path = f.file ? repoPath(f.file, repo, dir, files) : undefined;
+      const path = f.file ? repoPath({ file: f.file, repo, dir, known: files }) : undefined;
       const file = path !== undefined ? files.get(path) : undefined;
       const inline = Boolean(file && f.line !== undefined && file.lines.has(f.line));
       const was = inline ? file!.lines.get(f.line!) : null;
@@ -179,7 +192,7 @@ function reviewPost({ summaries, forbidAttribution = false, omit = [], ...place 
   }
   const summary = (missed: InlineComment[]): string => {
     const head = summaries.map((s) => clean(`**${s.agent}** (${VERDICT[s.status]}): ${s.summary}`, forbidAttribution)).join('\n\n');
-    const listed = rest.map((i) => listItem(i.finding, forbidAttribution, i.path));
+    const listed = rest.map((i) => listItem({ f: i.finding, forbid: forbidAttribution, path: i.path }));
     const placed = inline.length - missed.length;
     const parts = [
       '## Review',

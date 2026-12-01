@@ -11,7 +11,13 @@ import type { EventBody, OrchEvent, Spec, Stage, StoredPipeline, TaskState } fro
 
 const at = (i: number): string => new Date(Date.UTC(2026, 10, 6, 12, 0, i)).toISOString();
 const spec: Spec = { id: 'T-1', source: { kind: 'text', text: 'x' }, title: 'x', description: 'x', acceptanceCriteria: [], links: [] };
-const st = (agent: string, output: Stage['output'], extra: Partial<Stage> = {}): Stage => ({ agent, output, scope: output === 'code' ? 'repo' : 'task', approval: false, ...extra });
+interface StArgs {
+  agent: string;
+  output: Stage['output'];
+  extra?: Partial<Stage> | undefined;
+}
+
+const st = ({ agent, output, extra = {} }: StArgs): Stage => ({ agent, output, scope: output === 'code' ? 'repo' : 'task', approval: false, ...extra });
 const approved = { status: 'approved' as const, summary: 'ok', findings: [] };
 const changes = { status: 'changes_requested' as const, summary: 'no', findings: [{ severity: 'major' as const, repo: 'api', problem: 'p' }] };
 
@@ -39,7 +45,7 @@ function task(pipeline: StoredPipeline, { repos = ['api'] }: { repos?: string[] 
 
 const REVIEWED: StoredPipeline = {
   mode: 'custom',
-  stages: [st('developer', 'code'), st('reviewer', 'verdict', { group: 1 }), st('security', 'verdict', { group: 1 })],
+  stages: [st({ agent: 'developer', output: 'code' }), st({ agent: 'reviewer', output: 'verdict', extra: { group: 1 } }), st({ agent: 'security', output: 'verdict', extra: { group: 1 } })],
   reviewLoop: { restartAt: 0, end: 2, fixers: ['developer'], reviewers: ['reviewer', 'security'], maxRounds: 2 },
 };
 
@@ -103,11 +109,11 @@ test('parallel: a member that never started (the task stopped first) runs when t
 const BRANCHED: StoredPipeline = {
   mode: 'custom',
   stages: [
-    st('developer', 'code'),
-    st('reviewer', 'verdict'),
-    st('fixer', 'code', { when: { on: 'reviewer', if: { severity: 'major' } } }),
-    st('notes', 'verdict', { when: { on: 'reviewer', if: { severity: 'major' }, else: true } }),
-    st('closing', 'verdict'),
+    st({ agent: 'developer', output: 'code' }),
+    st({ agent: 'reviewer', output: 'verdict' }),
+    st({ agent: 'fixer', output: 'code', extra: { when: { on: 'reviewer', if: { severity: 'major' } } } }),
+    st({ agent: 'notes', output: 'verdict', extra: { when: { on: 'reviewer', if: { severity: 'major' }, else: true } } }),
+    st({ agent: 'closing', output: 'verdict' }),
   ],
   reviewLoop: null,
 };
@@ -140,7 +146,7 @@ test('branch: checks left failing in one round do not hold in the next, where th
   const when = { on: 'developer', if: { gates: 'fail' as const } };
   const t = task({
     mode: 'custom',
-    stages: [st('developer', 'code'), st('fixer', 'code', { when }), st('reviewer', 'verdict')],
+    stages: [st({ agent: 'developer', output: 'code' }), st({ agent: 'fixer', output: 'code', extra: { when } }), st({ agent: 'reviewer', output: 'verdict' })],
     reviewLoop: { restartAt: 0, end: 2, fixers: ['developer', 'fixer'], reviewers: ['reviewer'], maxRounds: 3 },
   });
   t.apply({ type: 'stage_started', agent: 'developer', repo: 'api' });
@@ -154,8 +160,8 @@ test('branch: checks left failing in one round do not hold in the next, where th
   assert.equal(t.state().review.round, 2);
   t.apply({ type: 'stage_started', agent: 'developer', repo: 'api' });
   t.apply({ type: 'stage_completed', agent: 'developer', repo: 'api', artifact: 'd2', gates: 'pass' });
-  assert.equal(evaluate(t.state(), 'developer', { gates: 'fail' }), false);
-  assert.equal(evaluate(t.state(), 'developer', { gates: 'pass' }), true);
+  assert.equal(evaluate({ s: t.state(), on: 'developer', c: { gates: 'fail' } }), false);
+  assert.equal(evaluate({ s: t.state(), on: 'developer', c: { gates: 'pass' } }), true);
   assert.equal(t.state().next!.agent, 'reviewer', 'round 2: the checks pass, the fixer is skipped');
   assert.deepEqual(t.state().gateFailures, []);
   assert.deepEqual(replay(t.events), t.state());
@@ -163,7 +169,7 @@ test('branch: checks left failing in one round do not hold in the next, where th
 
 test('branch: conditions read the latest result of the step they name; nothing reported yet holds nothing', () => {
   const s = task(BRANCHED).state();
-  assert.equal(evaluate(s, 'reviewer', { verdict: 'approved' }), null);
+  assert.equal(evaluate({ s, on: 'reviewer', c: { verdict: 'approved' } }), null);
   const withReports = {
     ...s,
     review: { ...s.review, lastVerdicts: [{ agent: 'reviewer', artifact: 'r', status: 'approved' as const, findings: [{ severity: 'minor' as const, problem: 'p' }] }] },
@@ -174,13 +180,13 @@ test('branch: conditions read the latest result of the step they name; nothing r
     artifacts: [{ agent: 'developer', round: 1, output: 'code' as const, path: 'd', at: at(0) }],
     gateFailures: [{ stage: 0, agent: 'developer', repo: 'api' }],
   } as TaskState;
-  assert.equal(evaluate(withReports, 'reviewer', { verdict: 'approved' }), true);
-  assert.equal(evaluate(withReports, 'reviewer', { severity: 'minor' }), true);
-  assert.equal(evaluate(withReports, 'reviewer', { severity: 'major' }), false);
-  assert.equal(evaluate(withReports, 'verifier', { readiness: 'not_ready' }), true);
-  assert.equal(evaluate(withReports, 'auditor', { audit: 'medium' }), true);
-  assert.equal(evaluate(withReports, 'auditor', { audit: 'critical' }), false);
-  assert.equal(evaluate(withReports, 'developer', { gates: 'fail' }), true);
+  assert.equal(evaluate({ s: withReports, on: 'reviewer', c: { verdict: 'approved' } }), true);
+  assert.equal(evaluate({ s: withReports, on: 'reviewer', c: { severity: 'minor' } }), true);
+  assert.equal(evaluate({ s: withReports, on: 'reviewer', c: { severity: 'major' } }), false);
+  assert.equal(evaluate({ s: withReports, on: 'verifier', c: { readiness: 'not_ready' } }), true);
+  assert.equal(evaluate({ s: withReports, on: 'auditor', c: { audit: 'medium' } }), true);
+  assert.equal(evaluate({ s: withReports, on: 'auditor', c: { audit: 'critical' } }), false);
+  assert.equal(evaluate({ s: withReports, on: 'developer', c: { gates: 'fail' } }), true);
   assert.equal(describeCondition('reviewer', { severity: 'major' }), 'reviewer found major or worse');
 });
 
@@ -195,16 +201,16 @@ test('branch: checks joined with all, any and not, each on its own step; one not
   } as TaskState;
   const high = { audit: 'high' as const };
   const notReady = { on: 'verifier', readiness: 'not_ready' as const };
-  assert.equal(evaluate(withReports, 'auditor', { any: [high, notReady] }), true);
-  assert.equal(evaluate(withReports, 'auditor', { all: [high, notReady] }), false);
-  assert.equal(evaluate(withReports, 'auditor', { all: [high, { not: notReady }] }), true);
-  assert.equal(evaluate(withReports, 'auditor', { not: { any: [high, notReady] } }), false);
+  assert.equal(evaluate({ s: withReports, on: 'auditor', c: { any: [high, notReady] } }), true);
+  assert.equal(evaluate({ s: withReports, on: 'auditor', c: { all: [high, notReady] } }), false);
+  assert.equal(evaluate({ s: withReports, on: 'auditor', c: { all: [high, { not: notReady }] } }), true);
+  assert.equal(evaluate({ s: withReports, on: 'auditor', c: { not: { any: [high, notReady] } } }), false);
   // A step that reported nothing: unknown unless the others settle it.
   const silent = { on: 'reviewer', verdict: 'approved' as const };
-  assert.equal(evaluate(withReports, 'auditor', { any: [high, silent] }), true);
-  assert.equal(evaluate(withReports, 'auditor', { all: [high, silent] }), null);
-  assert.equal(evaluate(withReports, 'auditor', { all: [notReady, silent] }), false);
-  assert.equal(evaluate(withReports, 'auditor', { not: silent }), null);
+  assert.equal(evaluate({ s: withReports, on: 'auditor', c: { any: [high, silent] } }), true);
+  assert.equal(evaluate({ s: withReports, on: 'auditor', c: { all: [high, silent] } }), null);
+  assert.equal(evaluate({ s: withReports, on: 'auditor', c: { all: [notReady, silent] } }), false);
+  assert.equal(evaluate({ s: withReports, on: 'auditor', c: { not: silent } }), null);
   assert.equal(stepRuns(withReports, { on: 'auditor', if: { all: [high, silent] } }), false);
   assert.equal(stepRuns(withReports, { on: 'auditor', if: { all: [high, silent] }, else: true }), true);
   assert.equal(
@@ -220,7 +226,7 @@ test('loop: a scenario\'s own loop runs its rounds, the one outputs make runs th
 });
 
 test('you approve: the task waits after the step, goes on once you approve, and runs it again with your words', () => {
-  const t = task({ mode: 'custom', stages: [st('developer', 'code', { approve: { text: 'Look at the migration' } }), st('reviewer', 'verdict')], reviewLoop: null });
+  const t = task({ mode: 'custom', stages: [st({ agent: 'developer', output: 'code', extra: { approve: { text: 'Look at the migration' } } }), st({ agent: 'reviewer', output: 'verdict' })], reviewLoop: null });
   t.apply({ type: 'stage_started', agent: 'developer', repo: 'api' });
   t.apply({ type: 'stage_completed', agent: 'developer', repo: 'api', artifact: 'd', gates: 'pass' });
   assert.equal(t.state().checkpoint!.id, 'approve-step');
@@ -237,7 +243,7 @@ test('you approve: the task waits after the step, goes on once you approve, and 
 });
 
 test('you approve: run again after a per-repo step runs it in every repo, each with your words, then asks again', () => {
-  const t = task({ mode: 'custom', stages: [st('developer', 'code', { approve: {} }), st('reviewer', 'verdict')], reviewLoop: null }, { repos: ['api', 'web'] });
+  const t = task({ mode: 'custom', stages: [st({ agent: 'developer', output: 'code', extra: { approve: {} } }), st({ agent: 'reviewer', output: 'verdict' })], reviewLoop: null }, { repos: ['api', 'web'] });
   for (const repo of ['api', 'web']) {
     t.apply({ type: 'stage_started', agent: 'developer', repo });
     t.apply({ type: 'stage_completed', agent: 'developer', repo, artifact: `d-${repo}`, gates: 'pass' });
@@ -277,11 +283,11 @@ test('task diagram: where each step is, the branch taken, the loop\'s round and 
   const pipeline: StoredPipeline = {
     mode: 'custom',
     stages: [
-      st('developer', 'code'),
-      st('reviewer', 'verdict', { group: 1 }),
-      st('security', 'verdict', { group: 1, approve: { text: 'Check the auth code' } }),
-      st('fixer', 'code', { when: { on: 'security', if: { severity: 'major' } } }),
-      st('notes', 'verdict', { when: { on: 'security', if: { severity: 'major' }, else: true } }),
+      st({ agent: 'developer', output: 'code' }),
+      st({ agent: 'reviewer', output: 'verdict', extra: { group: 1 } }),
+      st({ agent: 'security', output: 'verdict', extra: { group: 1, approve: { text: 'Check the auth code' } } }),
+      st({ agent: 'fixer', output: 'code', extra: { when: { on: 'security', if: { severity: 'major' } } } }),
+      st({ agent: 'notes', output: 'verdict', extra: { when: { on: 'security', if: { severity: 'major' }, else: true } } }),
     ],
     reviewLoop: { restartAt: 0, end: 2, fixers: ['developer'], reviewers: ['reviewer', 'security'], maxRounds: 3, explicit: true },
   };

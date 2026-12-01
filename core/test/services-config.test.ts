@@ -58,8 +58,8 @@ test('services config: a repo saved from the dashboard keeps the services the pa
   fs.mkdirSync(path.join(ws, '.claudestrator'));
   const file = path.join(ws, '.claudestrator', 'config.yaml');
   fs.writeFileSync(file, 'repos:\n  api:\n    services:\n      db: { run: docker compose up, ready: { port: 5434 } }\n');
-  await config.setRepo(ws, 'api', { role: 'Backend', gates: [{ name: 'test', cmd: 'npm test' }] });
-  await config.setRepo(ws, 'api', { role: 'Backend API', gates: [] }, 'api');
+  await config.setRepo({ workspace: ws, name: 'api', layer: { role: 'Backend', gates: [{ name: 'test', cmd: 'npm test' }] } });
+  await config.setRepo({ workspace: ws, name: 'api', layer: { role: 'Backend API', gates: [] }, oldName: 'api' });
   const r = await config.loadConfig({ workspace: ws, home: tmp('cs-svc-save-home-') });
   assert.ok(r.ok);
   assert.equal(r.config.repos.api!.role, 'Backend API');

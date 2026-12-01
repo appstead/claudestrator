@@ -46,13 +46,13 @@ async function main(): Promise<void> {
   if (!(await takeLock(paths))) return;
 
   const log = new EngineLog(paths.log);
-  log.write('info', `started (pid ${process.pid}, build ${version}, Node ${process.versions.node})`);
-  process.on('unhandledRejection', (e) => log.write('error', `unhandled rejection: ${e instanceof Error ? e.stack || e.message : String(e)}`));
+  log.write({ level: 'info', message: `started (pid ${process.pid}, build ${version}, Node ${process.versions.node})` });
+  process.on('unhandledRejection', (e) => log.write({ level: 'error', message: `unhandled rejection: ${e instanceof Error ? e.stack || e.message : String(e)}` }));
   try {
     await serve({ workspace, host, version, extensionDir, paths, log });
   } catch (e) {
     // Started detached, its stderr goes nowhere: the log is where a window's "did not start" points.
-    log.write('error', `did not start: ${(e as Error).stack || (e as Error).message}`);
+    log.write({ level: 'error', message: `did not start: ${(e as Error).stack || (e as Error).message}` });
     await removeInfo(paths).catch(() => undefined);
     await log.flushed();
     process.exit(1);
@@ -81,13 +81,13 @@ async function serve({ workspace, host, version, extensionDir, paths, log }: Ser
     host,
     version,
     extensionDir,
-    log: (level, message, taskId) => log.write(level, message, taskId),
+    log: (level, message, taskId) => log.write({ level, message, taskId }),
     notify,
     push: (msg) => server.push(msg),
     clients: () => server.clients,
     changed: () => check(),
   });
-  server = new DaemonServer({ socket: paths.socket, token, version, target: engine, log: (level, message) => log.write(level, message) });
+  server = new DaemonServer({ socket: paths.socket, token, version, target: engine, log: (level, message) => log.write({ level, message }) });
   await server.listen();
   await writeInfo(paths, { pid: process.pid, socket: paths.socket, protocol: DAEMON_PROTOCOL, version, startedAt: new Date().toISOString() });
 
@@ -95,7 +95,7 @@ async function serve({ workspace, host, version, extensionDir, paths, log }: Ser
   const exit = async (why: string, stop: boolean): Promise<void> => {
     if (exiting) return;
     exiting = true;
-    log.write('info', `exits: ${why}`);
+    log.write({ level: 'info', message: `exits: ${why}` });
     await removeInfo(paths).catch(() => undefined);
     const timeout = new Promise<void>((resolve) => setTimeout(resolve, STOP_GRACE_MS).unref());
     if (stop) await Promise.race([engine.stop().catch(() => undefined), timeout]);
