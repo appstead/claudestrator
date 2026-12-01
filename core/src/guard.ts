@@ -8,7 +8,7 @@ import type { Policy } from './types';
 import { AI_CREDIT, checkGh, checkGit, checkGlab, gitEnvRefusal } from './guard-git';
 import { allow, deny, lost } from './guard-verdict';
 import type { Dir, Verdict } from './guard-verdict';
-import { INPUT, KEYWORDS, flagSet, optionValues, parseOptions, plainWords, redirectTargets, resolveIn, simpleCommands, splitPrefixes, stripPrefixes, unquoted, withoutRedirects, wordsOf } from './shell';
+import { INPUT, KEYWORDS, TOO_MANY_BRACES, flagSet, optionValues, parseOptions, plainWords, redirectTargets, resolveIn, simpleCommands, splitPrefixes, stripPrefixes, unquoted, withoutRedirects, wordsOf } from './shell';
 
 /**
  * A simple command as the shell runs it: its words without the redirections, the files those write, and the text a
@@ -46,6 +46,8 @@ interface GuardContext {
   branchOf(dir: string): Promise<string | null>;
   isRepoRoot(dir: string): Promise<boolean>;
   readFile(file: string): Promise<string | null>;
+  /** The whole command line, as guardBash got it: what else in it may write a script a command of it reads. */
+  line?: string | undefined;
 }
 
 /**
@@ -60,7 +62,7 @@ const inGitMetadata = (p: string): boolean => p.split(/[\\/]/).some((s) => s.rep
  *        branchOf(dir) → string|null, isRepoRoot(dir) → boolean, readFile(file) → string|null }
  */
 async function guardBash(command: string, ctx: GuardContext): Promise<Verdict> {
-  return guardIn(command, ctx, ctx.cwd);
+  return guardIn(command, { ...ctx, line: command }, ctx.cwd);
 }
 
 /** Commands that start a loop: a `cd` in one may run any number of times. */
@@ -139,6 +141,8 @@ function cdTarget(cmd: string, args: string[]): string | null {
 
 /** What a simple command does in dir: the files it writes or links, and what it runs. */
 async function checkSimple(simple: Simple, dir: Dir, ctx: GuardContext): Promise<Verdict> {
+  // A brace list too long to expand stands for words the guard never sees: an option (`{,}…{-i,-i}`) as much as a path.
+  if ([...simple.words, ...simple.redirects].some((w) => w.includes(TOO_MANY_BRACES))) return deny('a brace list too long to expand ({,}{,}…) is not allowed: the guard cannot see the words it becomes; write them out');
   const split = splitPrefixes(simple.words);
   const [first, ...args] = split.argv;
   // A redirection with no command (`> f`, what `x &> f` was split into before) still writes its file.
@@ -258,18 +262,38 @@ async function listsOutside(cmd: string, args: string[], dir: Dir, ctx: GuardCon
 }
 
 /** The long options of sort, uniq, head, tail and tac that change how lines are ordered, counted or cut: none names a file or a program (`--files0-from`, `--output`, `--compress-program`, `--temporary-directory`). */
-const FILTER_LONG = new Set(['--reverse', '--unique', '--numeric-sort', '--ignore-case', '--version-sort', '--stable', '--human-numeric-sort', '--general-numeric-sort', '--month-sort', '--random-sort', '--ignore-leading-blanks', '--dictionary-order', '--ignore-nonprinting', '--zero-terminated', '--count', '--repeated', '--unique', '--lines', '--bytes', '--key', '--field-separator', '--skip-fields', '--skip-chars', '--check-chars', '--quiet', '--silent']);
+const FILTER_LONG = new Set(['--reverse', '--unique', '--numeric-sort', '--ignore-case', '--version-sort', '--stable', '--human-numeric-sort', '--general-numeric-sort', '--month-sort', '--random-sort', '--ignore-leading-blanks', '--dictionary-order', '--ignore-nonprinting', '--zero-terminated', '--count', '--repeated', '--unique', '--lines', '--bytes', '--key', '--field-separator', '--skip-fields', '--skip-chars', '--check-chars', '--separator', '--quiet', '--silent']);
 
-/** An argument of a filter that only passes lines on: a number, a short cluster without `o` (output file) or `m` (merge files), or a long option from the list. */
+/** An option of a filter that only passes lines on: a short cluster without `o` (output file) or `m` (merge files), or a long option from the list. */
 function passesOnOption(a: string): boolean {
-  if (/^\d+$/.test(a)) return true;
   if (a.startsWith('--')) return FILTER_LONG.has(a.split('=')[0]!);
   return /^-[A-Za-z0-9,.]+$/.test(a) && !/[om]/.test(a.replace(/^-k[\d,.A-Za-z]*/, ''));
 }
 
+/** The options of each filter that take the next word as their value (a count, a key, a separator), not a file. */
+const FILTER_VALUED: Record<string, string[]> = {
+  sort: ['-k', '-t', '--key', '--field-separator'],
+  uniq: ['-f', '-s', '-w', '--skip-fields', '--skip-chars', '--check-chars'],
+  head: ['-n', '-c', '--lines', '--bytes'],
+  tail: ['-n', '-c', '--lines', '--bytes'],
+  tac: ['-s', '--separator'],
+};
+
+/** Whether the arguments of a filter are options only (`-n 5`, `-k 1,2`, `-t :`): a plain word elsewhere is a file it reads (`sort 5`). */
+function filterOptionsOnly(cmd: string, args: string[]): boolean {
+  const valued = FILTER_VALUED[cmd] ?? [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (valued.includes(a)) {
+      if (!/^(?:[^/]|[\w.,+-]+)$/.test(args[++i] ?? '/')) return false;
+    } else if (!passesOnOption(a)) return false;
+  }
+  return true;
+}
+
 /** Whether a command only passes on the lines it reads (not from files it is given): `sort`, `uniq`, `head`, `tail`, `tac`, and a `grep` with a pattern and nothing to search. */
 function passesOn(cmd: string, args: string[]): boolean {
-  if (['sort', 'uniq', 'head', 'tail', 'tac'].includes(cmd)) return args.every(passesOnOption); // `-n 5`, `-k 2`
+  if (Object.hasOwn(FILTER_VALUED, cmd)) return filterOptionsOnly(cmd, args);
   if (!/^e?f?grep$/.test(cmd)) return false;
   const flags = flagSet(args);
   if (['-r', '-R', '--recursive', '-f', '--file'].some((f) => flags.has(f)) || args.some((a) => /^(-f|--file|-d|--directories)/.test(a))) return false;
@@ -299,7 +323,7 @@ async function feedEscapes(producers: string[], dir: Dir, ctx: GuardContext): Pr
   return null;
 }
 
-const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'fish']);
+const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'fish', 'ash', 'hush', 'mksh', 'yash', 'posh', 'csh', 'tcsh']);
 
 /** Options that take a value, of the commands that copy, move or link files. */
 const COPY_VALUED: Record<string, string[]> = {
@@ -468,6 +492,19 @@ function sqliteWrites(args: string[]): string[] {
 }
 
 /**
+ * The long option a word names, as getopt reads it: the option itself, or the only one it abbreviates (`--in-pl` is
+ * `--in-place`). Undefined for none or several: the command refuses it.
+ */
+function longOption(written: string, names: readonly string[]): string | undefined {
+  if (names.includes(written)) return written;
+  const candidates = names.filter((n) => n.startsWith(written));
+  return candidates.length === 1 ? candidates[0] : undefined;
+}
+
+/** GNU sed's long options, against which an abbreviation is read. */
+const SED_LONG = ['--binary', '--debug', '--expression', '--file', '--follow-symlinks', '--help', '--in-place', '--line-length', '--null-data', '--zero-terminated', '--posix', '--quiet', '--silent', '--regexp-extended', '--sandbox', '--separate', '--unbuffered', '--version'];
+
+/**
  * What a sed command line holds: the scripts (each -e/--expression, else the first plain word), the files of -f/--file,
  * the files it reads (or, with -i, rewrites), and whether it edits in place. Options are read as sed reads them: `-e`
  * and `-f` take the rest of a cluster or the next word (`-es/a/b/`, `-ne p`), `-i` the rest of it as its suffix.
@@ -486,7 +523,7 @@ function parseSed(args: string[]): { scripts: string[]; scriptFiles: string[]; f
     else if (a === '--') ended = true;
     else if (a.startsWith('--')) {
       const eq = a.indexOf('=');
-      const name = eq === -1 ? a : a.slice(0, eq);
+      const name = longOption(eq === -1 ? a : a.slice(0, eq), SED_LONG);
       const value = (): string => (eq === -1 ? (args[++i] ?? '') : a.slice(eq + 1));
       if (name === '--expression') scripts.push(value());
       else if (name === '--file') scriptFiles.push(value());
@@ -501,7 +538,8 @@ function parseSed(args: string[]): { scripts: string[]; scriptFiles: string[]; f
           else if (c === 'f') scriptFiles.push(value);
           break;
         }
-        if (c === 'i') {
+        // GNU's -i and BSD's -I (each file on its own) edit in place.
+        if (c === 'i' || c === 'I') {
           inPlace = true;
           break;
         }
@@ -625,17 +663,22 @@ function sedEffects(script: string): { runs: boolean; writes: string[] } {
         past(delimiter);
         break;
       }
-      // Text to the end of the line, a label, a file to read: none of them runs or writes.
+      // Text to the end of the line, a file to read: neither runs nor writes.
       case 'a':
       case 'i':
       case 'c':
       case 'r':
       case 'R':
+        restOfLine();
+        break;
+      // A label. GNU sed ends it at `;` or a space (`:a;N;$!ba`) and reads a command after it; BSD sed reads it to the
+      // end of the line. Read as GNU sed does, what follows is a command: from BSD's reading, at most one refused more.
       case ':':
       case 'b':
       case 't':
       case 'T':
-        restOfLine();
+        space();
+        while (i < n && !/[\s;}]/.test(script[i]!)) i++;
         break;
       default:
         break;
@@ -644,54 +687,63 @@ function sedEffects(script: string): { runs: boolean; writes: string[] } {
   return { runs, writes };
 }
 
-/** What awk's `print > "file"`, `>> file`, `printf … > f` write; a file named by a variable is not one the guard can read. */
-function awkWrites(args: string[]): string[] {
-  const files: string[] = [];
-  const programs: string[] = [];
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i]!;
-    if (a === '-f' || a === '--file' || a === '-v' || a === '--assign' || a === '-F' || a === '--field-separator') i++;
-    else if (a === '-i' && /inplace/.test(args[i + 1] ?? '')) {
-      // gawk's inplace rewrites the files after the program.
-      files.push(...args.slice(i + 2).filter((f) => !f.startsWith('-') && !f.includes('=')).slice(1));
-      i++;
-    } else if (!a.startsWith('-')) programs.push(a);
-  }
-  return [...files, ...awkPrintWrites(programs[0] ?? '')];
+/** gawk's long options (mawk and BusyBox awk know fewer), against which an abbreviation is read. */
+const AWK_LONG = ['--assign', '--bignum', '--characters-as-bytes', '--copyright', '--csv', '--debug', '--dump-variables', '--exec', '--field-separator', '--file', '--gen-pot', '--help', '--include', '--lint', '--lint-old', '--load', '--no-optimize', '--non-decimal-data', '--optimize', '--persist', '--posix', '--pretty-print', '--profile', '--re-interval', '--sandbox', '--source', '--traditional', '--use-lc-numeric', '--version'];
+
+/** The long options of awk that take the next word when no `=value` is attached. */
+const AWK_LONG_VALUED = new Set(['--assign', '--exec', '--field-separator', '--file', '--include', '--load', '--source']);
+
+/** The short options of awk that take a value (the rest of the word, or the next word), and those that take one only attached. */
+const AWK_VALUED = 'fFveEilW';
+const AWK_OPTIONAL = 'dDopL';
+
+/**
+ * The options awk is not run with: they load native code, take options in a form the guard does not read, write a file
+ * of their own (by default in the folder it runs in), or start the debugger, which reads commands.
+ */
+const AWK_REFUSED: Record<string, string> = {
+  '-l': 'loads a native extension, code the guard cannot read',
+  '--load': 'loads a native extension, code the guard cannot read',
+  '-W': 'takes an option in the -W form, which the guard does not read: write it as a gawk long option',
+  '-d': 'writes its variables to a file',
+  '--dump-variables': 'writes its variables to a file',
+  '-o': 'writes the program to a file',
+  '--pretty-print': 'writes the program to a file',
+  '-p': 'writes a profile to a file',
+  '--profile': 'writes a profile to a file',
+  '-D': 'starts the debugger, which reads commands',
+  '--debug': 'starts the debugger, which reads commands',
+  '--persist': 'keeps its data in a file',
+};
+
+/** An awk command line read as awk reads it. */
+interface AwkCommand {
+  /** The files of -f, -E, --file and --exec. */
+  files: string[];
+  /** The texts of -e and --source, else the first plain word. */
+  programs: string[];
+  /** The words after the program: files to read, or `var=value`. */
+  operands: string[];
+  /** What -i and --include name. */
+  includes: string[];
+  /** Why the command is not run as written, if an option says so. */
+  refused: string | null;
 }
 
-/** The files an awk program's `print > "file"` and `printf … >> file` write; one named by a variable is FROM_SERVER. */
-function awkPrintWrites(text: string): string[] {
-  const files: string[] = [];
-  // A name followed by more (`"dir/" $1`, `("a" b)`) is built at run time; so is one in parentheses or a variable.
-  for (const m of text.matchAll(/\bprintf?\b[^;}\n]*?>>?[ \t]*("(?:[^"\\]|\\.)*"|[A-Za-z_$][\w$]*|\()([ \t]*[^\s;}])?/g)) {
-    const target = m[1]!;
-    files.push(target.startsWith('"') && m[2] === undefined ? target.slice(1, -1) : FROM_SERVER);
-  }
-  return files;
-}
-
-/** Whether an awk program runs a command: `system()`, `print | "cmd"`, `"cmd" | getline`. */
-function awkRuns(text: string): boolean {
-  const bare = text.replace(/"(?:[^"\\]|\\.)*"/g, '""');
-  return /\bsystem\s*\(/.test(text) || /\|&?\s*getline/.test(bare) || /\bprintf?\b[^;}\n|]*(?<!\|)\|&?(?!\|)\s*["'A-Za-z_$(]/.test(bare);
-}
-
-/** The awk programs of a command (-f and -E name files, -e and --source give text, else the first plain word) and the files to read them from. */
-function awkPrograms(args: string[]): { programs: string[]; files: string[] } {
-  const { files, programs, plain } = awkOptions(args);
-  return { programs: files.length || programs.length ? programs : plain.slice(0, 1), files };
-}
-
-/** The options of awk that take a value: as a letter (`-f FILE` or `-fFILE`) and by name (`--file FILE`, `--file=FILE`, and an abbreviation of it). */
-const AWK_LETTERS = 'fEevFil';
-const AWK_NAMES = ['--file', '--exec', '--source', '--assign', '--field-separator', '--include', '--load'];
-
-/** An awk command line read as awk reads it: the program files (-f, -E), the program texts (-e, --source) and the plain words. */
-function awkOptions(args: string[]): { files: string[]; programs: string[]; plain: string[] } {
+/** An awk command line: options as letters (`-f FILE`, `-fFILE`, in a cluster) and by name (`--file FILE`, `--file=FILE`, an abbreviation). */
+function awkCommand(args: string[]): AwkCommand {
   const files: string[] = [];
   const programs: string[] = [];
   const plain: string[] = [];
+  const includes: string[] = [];
+  const refusals: string[] = [];
+  const take = (name: string, value: string): void => {
+    if (name === '-f' || name === '--file' || name === '-E' || name === '--exec') files.push(value);
+    else if (name === '-e' || name === '--source') programs.push(value);
+    else if (name === '-i' || name === '--include') includes.push(value);
+    const refused = AWK_REFUSED[name];
+    if (refused !== undefined) refusals.push(`${name} ${refused}`);
+  };
   let ended = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
@@ -703,24 +755,258 @@ function awkOptions(args: string[]): { files: string[]; programs: string[]; plai
       ended = true;
       continue;
     }
-    let name: string;
-    let value: string;
     if (a.startsWith('--')) {
       const eq = a.indexOf('=');
-      const written = eq === -1 ? a : a.slice(0, eq);
-      const full = AWK_NAMES.find((n) => n === written || (written.length > 3 && n.startsWith(written)));
-      if (full === undefined) continue;
-      name = full;
-      value = eq === -1 ? (args[++i] ?? '') : a.slice(eq + 1);
-    } else {
-      if (!AWK_LETTERS.includes(a[1]!)) continue;
-      name = `-${a[1]}`;
-      value = a.length > 2 ? a.slice(2) : (args[++i] ?? '');
+      const name = longOption(eq === -1 ? a : a.slice(0, eq), AWK_LONG);
+      if (name === undefined) refusals.push(`${a} is not an option the guard knows`);
+      else take(name, eq !== -1 ? a.slice(eq + 1) : AWK_LONG_VALUED.has(name) ? (args[++i] ?? '') : '');
+      continue;
     }
-    if (name === '-f' || name === '--file' || name === '-E' || name === '--exec') files.push(value);
-    else if (name === '-e' || name === '--source') programs.push(value);
+    for (let j = 1; j < a.length; j++) {
+      const c = a[j]!;
+      if (AWK_VALUED.includes(c)) {
+        take(`-${c}`, a.slice(j + 1) || (args[++i] ?? ''));
+        break;
+      }
+      if (AWK_OPTIONAL.includes(c)) {
+        take(`-${c}`, a.slice(j + 1));
+        break;
+      }
+    }
   }
-  return { files, programs, plain };
+  const given = files.length > 0 || programs.length > 0;
+  return { files, programs: given ? programs : plain.slice(0, 1), operands: given ? plain : plain.slice(1), includes, refused: refusals[0] ?? null };
+}
+
+/** gawk's inplace, which rewrites each file awk reads with what it prints. */
+const isInplace = (name: string): boolean => /^inplace(\.awk)?$/.test(name);
+
+interface AwkToken {
+  kind: 'string' | 'regex' | 'number' | 'name' | 'at' | 'op' | 'newline';
+  text: string;
+}
+
+/** Words after which a `/` starts a regex: they come where an operand does not end. */
+const AWK_KEYWORDS = new Set(['BEGIN', 'END', 'BEGINFILE', 'ENDFILE', 'function', 'func', 'if', 'else', 'while', 'for', 'do', 'break', 'continue', 'next', 'nextfile', 'exit', 'return', 'delete', 'print', 'printf', 'in', 'switch', 'case', 'default']);
+
+/** Words after which awks differ on whether a `/` divides or starts a regex. */
+const AWK_UNCLEAR = new Set(['getline', 'length']);
+
+/**
+ * An awk program as tokens, its strings, regexes and comments read as awk reads them, so that a `|`, a `>` or a `"` in
+ * one is not taken for code, nor code for one. Whether a `/` divides or starts a regex depends on what comes before it
+ * (an operand, a condition's `)`, a keyword); `unclear` where awks differ. `brackets`: a `/` in a bracket expression
+ * (`/[^/]+$/`) does not end the regex, as gawk and mawk read it; BusyBox and older one-true-awks end it there.
+ */
+function awkTokens(text: string, brackets: boolean): { tokens: AwkToken[]; unclear: boolean } {
+  const tokens: AwkToken[] = [];
+  let unclear = false;
+  // Whether what came last ends an operand (a `/` after it divides), or is a word after which awks differ.
+  let operand: boolean | 'unclear' = false;
+  // Whether each open parenthesis is a condition's (`if (`, `while (`): a `/` after its `)` starts a regex.
+  const parens: boolean[] = [];
+  const n = text.length;
+  let i = 0;
+  const push = (kind: AwkToken['kind'], from: number): void => {
+    tokens.push({ kind, text: text.slice(from, i) });
+  };
+  /** To just past the closing `end`; a backslash escapes what follows it, and a newline ends it too (awk refuses that). */
+  const literal = (end: string, inBrackets: boolean): void => {
+    let bracket = false;
+    while (i < n && text[i] !== '\n') {
+      const c = text[i++]!;
+      if (c === '\\') i++;
+      else if (bracket && c === '[' && /[:.=]/.test(text[i] ?? '')) {
+        // `[:alpha:]` and the like, inside a bracket expression.
+        const close = text.indexOf(`${text[i]}]`, i + 1);
+        if (close !== -1) i = close + 2;
+      } else if (bracket && c === ']') bracket = false;
+      else if (inBrackets && !bracket && c === '[') {
+        bracket = true;
+        if (text[i] === '^') i++;
+        if (text[i] === ']') i++;
+      } else if (!bracket && c === end) return;
+    }
+  };
+  while (i < n) {
+    const c = text[i]!;
+    const from = i;
+    if (c === ' ' || c === '\t' || c === '\r') i++;
+    else if (c === '\\' && /^\r?\n/.test(text.slice(i + 1, i + 3))) i += text[i + 1] === '\n' ? 2 : 3;
+    else if (c === '#') while (i < n && text[i] !== '\n') i++;
+    else if (c === '\n') {
+      i++;
+      push('newline', from);
+      operand = false;
+    } else if (c === '"') {
+      i++;
+      literal('"', false);
+      push('string', from);
+      operand = true;
+    } else if (c === '/' && operand === false) {
+      i++;
+      literal('/', brackets);
+      push('regex', from);
+      operand = true;
+    } else if (/[A-Za-z_]/.test(c)) {
+      while (i < n && /\w/.test(text[i]!)) i++;
+      // gawk's namespaces: `ns::name`.
+      while (text.startsWith('::', i) && /[A-Za-z_]/.test(text[i + 2] ?? '')) for (i += 2; i < n && /\w/.test(text[i]!); ) i++;
+      const word = text.slice(from, i);
+      push('name', from);
+      operand = AWK_KEYWORDS.has(word) ? false : AWK_UNCLEAR.has(word) ? 'unclear' : true;
+    } else if (/\d/.test(c) || (c === '.' && /\d/.test(text[i + 1] ?? ''))) {
+      while (i < n && /[\w.]/.test(text[i]!)) i++;
+      push('number', from);
+      operand = true;
+    } else if (c === '@') {
+      i++;
+      // gawk's typed regex (`@/re/`): the regex follows.
+      if (text[i] === '/') operand = false;
+      else {
+        while (i < n && /[\w:]/.test(text[i]!)) i++;
+        tokens.push({ kind: 'at', text: text.slice(from + 1, i) });
+        operand = false;
+      }
+    } else if (c === '(') {
+      const last = tokens[tokens.length - 1];
+      parens.push(last?.kind === 'name' && ['if', 'while', 'for', 'switch'].includes(last.text));
+      i++;
+      push('op', from);
+      operand = false;
+    } else if (c === ')') {
+      i++;
+      push('op', from);
+      operand = !(parens.pop() ?? false);
+    } else if (c === ']') {
+      i++;
+      push('op', from);
+      operand = true;
+    } else if (c === '$') {
+      i++;
+      push('op', from);
+      operand = 'unclear';
+    } else if ((c === '+' || c === '-') && text[i + 1] === c) {
+      // After an operand it is x++ and x stays one; before one it is ++x.
+      i += 2;
+      push('op', from);
+      if (operand !== true) operand = false;
+    } else {
+      if (c === '/' && operand === 'unclear') unclear = true;
+      i += ['||', '&&', '|&', '>>', '>=', '<=', '==', '!=', '!~', '+=', '-=', '*=', '/=', '%=', '^=', '**'].includes(text.slice(i, i + 2)) ? 2 : 1;
+      push('op', from);
+      operand = false;
+    }
+  }
+  return { tokens, unclear };
+}
+
+/** The tokens of the statement that starts at `from`, to its `;`, `}` or the newline that ends it (not one after `,`, `{`, `&&`, `||`, `do` or `else`). */
+function awkStatement(tokens: AwkToken[], from: number): AwkToken[] {
+  const out: AwkToken[] = [];
+  let depth = 0;
+  let last = tokens[from - 1];
+  for (let k = from; k < tokens.length; k++) {
+    const t = tokens[k]!;
+    if (t.kind === 'op') {
+      if (t.text === '(' || t.text === '[') depth++;
+      else if ((t.text === ')' || t.text === ']') && --depth < 0) break;
+      else if (t.text === '}' || (t.text === ';' && depth === 0)) break;
+    } else if (t.kind === 'newline') {
+      const continues = last !== undefined && ((last.kind === 'op' && [',', '{', '&&', '||'].includes(last.text)) || (last.kind === 'name' && (last.text === 'do' || last.text === 'else')));
+      if (depth === 0 && !continues) break;
+      continue;
+    }
+    out.push(t);
+    last = t;
+  }
+  return out;
+}
+
+/** The file a print or printf statement redirects its output to (`> "file"`, `>> "file"`); FROM_SERVER for a name built at run time. */
+function awkRedirect(statement: AwkToken[]): string[] {
+  let depth = 0;
+  for (const [k, t] of statement.entries()) {
+    if (t.kind !== 'op') continue;
+    if (t.text === '(' || t.text === '[') depth++;
+    else if (t.text === ')' || t.text === ']') depth--;
+    else if (depth === 0 && (t.text === '>' || t.text === '>>')) {
+      const target = statement.slice(k + 1);
+      const only = target.length === 1 ? target[0]! : undefined;
+      const literal = only?.kind === 'string' && /^"[^"\\]*"$/.test(only.text);
+      return [literal ? only.text.slice(1, -1) : FROM_SERVER];
+    }
+  }
+  return [];
+}
+
+/** What an awk program does that the guard must see: commands it runs, files it writes, files it includes or loads. */
+interface AwkProgram {
+  runs: boolean;
+  writes: string[];
+  includes: string[];
+  loads: boolean;
+  unclear: boolean;
+}
+
+/** An awk program read both ways awks read a `/` in a bracket expression: what either reading finds, it does. */
+function awkProgram(text: string): AwkProgram {
+  const program: AwkProgram = { runs: /\bsystem\s*\(/.test(text), writes: [], includes: [], loads: false, unclear: false };
+  for (const brackets of [true, false]) {
+    const { tokens, unclear } = awkTokens(text, brackets);
+    // A `/` after getline or length: gawk and mawk decide; an awk that reads brackets otherwise refuses most such programs.
+    if (brackets) program.unclear = unclear;
+    for (const [k, t] of tokens.entries()) {
+      const next = tokens[k + 1];
+      if (t.kind === 'op' && (t.text === '|' || t.text === '|&')) program.runs = true;
+      else if (t.kind === 'name' && t.text === 'system' && next?.text === '(') program.runs = true;
+      else if (t.kind === 'name' && (t.text === 'print' || t.text === 'printf')) program.writes.push(...awkRedirect(awkStatement(tokens, k + 1)));
+      else if (t.kind === 'at') {
+        if (t.text === 'load') program.loads = true;
+        else if (t.text === 'include') program.includes.push(next?.kind === 'string' ? next.text.slice(1, -1) : '');
+        // `@namespace "x"` names a namespace; any other `@f(…)` calls the function f holds the name of, a built-in one too.
+        else if (t.text !== 'namespace') program.runs = true;
+      }
+    }
+  }
+  return program;
+}
+
+/**
+ * Why an awk command is refused, given its programs (the files of -f read into `texts` too), and the files it writes:
+ * those its print and printf name, and with gawk's inplace the files it reads.
+ */
+function awkEffects(command: AwkCommand, texts: string[]): { reason: string | null; writes: string[] } {
+  const programs = texts.map(awkProgram);
+  const includes = [...command.includes, ...programs.flatMap((p) => p.includes)];
+  const writes = programs.flatMap((p) => p.writes);
+  if (includes.some(isInplace)) writes.push(...command.operands.filter((f) => f !== '-' && !/^[A-Za-z_]\w*=/.test(f)));
+  const reason =
+    command.refused ??
+    (programs.some((p) => p.loads) ? '@load loads a native extension, code the guard cannot read' : null) ??
+    (includes.some((f) => !isInplace(f)) ? 'running a file of -i, --include or @include is not allowed: the guard does not read it; give it with -f' : null) ??
+    (programs.some((p) => p.unclear) ? 'a / after getline, length or $ is a division to some awks and a regex to others: put what it divides in parentheses' : null) ??
+    (programs.some((p) => p.runs) ? "running a command (system(), a pipe to or from one, a function called by name with @) is not allowed: the guard cannot see what it runs; use the shell's own pipes" : null);
+  return { reason, writes };
+}
+
+/** The files an awk command writes, from the programs in its arguments (scriptEffects reads those of -f). */
+function awkWrites(args: string[]): string[] {
+  const command = awkCommand(args);
+  return awkEffects(command, command.programs).writes;
+}
+
+const WRITTEN_ON_THE_LINE = 'the command line names the file elsewhere too, which may write it after the guard read it: write the script in a command of its own';
+
+/**
+ * Whether the command line names a script file outside the command that reads it (`printf … > s.sed; sed -f s.sed`):
+ * the guard reads the file before the line runs, and what runs first may change it.
+ */
+function namedElsewhere(file: string, args: string[], ctx: GuardContext): boolean {
+  const name = path.basename(file);
+  if (name === '' || ctx.line === undefined) return false;
+  const count = (text: string): number => text.split(name).length - 1;
+  return count(ctx.line) > count(args.join(' '));
 }
 
 /**
@@ -734,13 +1020,15 @@ async function scriptEffects(cmd: string, args: string[], dir: Dir, ctx: GuardCo
   const readable = async (file: string): Promise<string | null> => {
     if (file === '-' || /\$(?!\{?HOME\}?(\/|$))|`/.test(file)) return null;
     const abs = resolveIn(dir, file, ctx);
-    return abs === null ? null : ctx.readFile(abs);
+    // A device or a process's file (`/dev/stdin`, `<(…)` as /dev/fd/63) is what the command reads, not the guard.
+    return abs === null || /^\/(dev|proc)(\/|$)/.test(abs) ? null : ctx.readFile(abs);
   };
   switch (cmd) {
     case 'sed': {
       const { scripts, scriptFiles } = parseSed(args);
       const writes: string[] = [];
       for (const file of scriptFiles) {
+        if (namedElsewhere(file, args, ctx)) return { reason: `sed -f ${file}: ${WRITTEN_ON_THE_LINE}`, writes };
         const text = await readable(file);
         if (text === null) return { reason: `sed -f ${file}: the guard cannot read the script; give its commands with -e`, writes };
         scripts.push(text);
@@ -752,15 +1040,16 @@ async function scriptEffects(cmd: string, args: string[], dir: Dir, ctx: GuardCo
     case 'gawk':
     case 'mawk':
     case 'nawk': {
-      const { programs, files } = awkPrograms(args);
-      const writes: string[] = [];
-      for (const file of files) {
+      const command = awkCommand(args);
+      const texts = [...command.programs];
+      for (const file of command.files) {
+        if (namedElsewhere(file, args, ctx)) return { reason: `${cmd} -f ${file}: ${WRITTEN_ON_THE_LINE}`, writes: [] };
         const text = await readable(file);
-        if (text === null) return { reason: `${cmd} -f ${file}: the guard cannot read the program; give it as an argument`, writes };
-        programs.push(text);
-        writes.push(...awkPrintWrites(text));
+        if (text === null) return { reason: `${cmd} -f ${file}: the guard cannot read the program; give it as an argument`, writes: [] };
+        texts.push(text);
       }
-      return { reason: programs.some(awkRuns) ? `${cmd} running a command (system(), a pipe to or from one) is not allowed: the guard cannot see what it runs; use the shell's own pipes` : null, writes };
+      const { reason, writes } = awkEffects(command, texts);
+      return { reason: reason === null ? null : `${cmd} ${reason}`, writes };
     }
     case 'split':
     case 'gsplit':
@@ -1030,6 +1319,9 @@ function checkLinks(cmd: string, args: string[], dir: Dir, ctx: GuardContext): V
 /** A path a shell or `source` reads its commands from that is its input: stdin, a pipe, a process substitution. */
 const FROM_INPUT = /^(-|\/dev\/stdin|\/dev\/fd\/\d+|\/proc\/self\/fd\/\d+)$/;
 
+/** Commands that run another command the guard does not follow. */
+const UNFOLLOWED = new Set(['chpst', 'start-stop-daemon', 'run-parts', 'chroot', 'softlimit', 'setuidgid', 'envuidgid', 'envdir', 'pgrphack', 'setlock']);
+
 /** A command to judge: its name, its arguments, and the here-string it reads, if any. */
 interface Call {
   cmd: string;
@@ -1084,6 +1376,10 @@ async function checkCommand({ cmd, args, herestring }: Call, dir: Dir, ctx: Guar
       if (!verdict.allow) return verdict;
     }
   }
+  // They run a command the guard does not follow: as another user or root (chpst, the daemontools ones, chroot), as a
+  // daemon (start-stop-daemon), each script of a folder (run-parts); busybox --install links its applets into a folder.
+  if (ctx.agent && UNFOLLOWED.has(cmd) && !(cmd === 'run-parts' && args.some((a) => a === '--test' || a === '--list'))) return deny(`agents do not run ${cmd}: it runs commands the guard does not see`);
+  if (ctx.agent && cmd === '--install') return deny('busybox --install writes links to its applets into a folder: not for agents');
   // They run commands later, outside any check.
   if (ctx.agent && ['at', 'batch', 'crontab'].includes(cmd) && !args.includes('-l')) return deny(`agents do not schedule commands (${cmd}): they would run later, unchecked`);
   if (cmd === 'find') return checkFind(args, dir, ctx);

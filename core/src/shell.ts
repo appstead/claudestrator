@@ -55,9 +55,10 @@ const MAX_WORK = 20 * MAX_EXPANSION;
 /**
  * What a word whose brace list is too long to expand becomes. The shell expands it all (`{,}` twelve times then
  * `{x,/home/u}` is 8192 words, half of them /home/u), so the word as written says nothing of what it names: it is
- * given as a variable, whose value the guard does not know and refuses as the target of a command that writes.
+ * given as a variable, whose value the guard does not know: it refuses a command with one, wherever it stands.
  */
-const UNKNOWN_WORD: Ch[] = [...'$TOO_MANY_BRACE_EXPANSIONS'].map((c) => ({ c, q: false }));
+const TOO_MANY_BRACES = '$TOO_MANY_BRACE_EXPANSIONS';
+const UNKNOWN_WORD: Ch[] = [...TOO_MANY_BRACES].map((c) => ({ c, q: false }));
 
 /** `{a,b}` and `{1..3}` as the shell expands them, outside quotes; anything else stays as written. */
 function expandBraces(w: Ch[]): Ch[][] {
@@ -399,7 +400,7 @@ const KEYWORDS = new Set(['if', 'then', 'else', 'elif', 'while', 'until', 'do', 
  * many plain arguments come before the command (`timeout DURATION cmd`); `shell`, the options whose value is a
  * command line a shell runs (`script -c 'git push'`).
  */
-const WRAPPERS: Record<string, { valued: string[]; positional?: number; shell?: string[] }> = {
+const WRAPPERS: Record<string, { valued: string[]; positional?: number; shell?: string[]; applet?: true }> = {
   sudo: { valued: ['-u', '-g', '-h', '-p', '-C', '-D', '-r', '-t', '-U'] },
   command: { valued: [] },
   builtin: { valued: [] },
@@ -409,9 +410,10 @@ const WRAPPERS: Record<string, { valued: string[]; positional?: number; shell?: 
   nice: { valued: ['-n', '--adjustment'] },
   ionice: { valued: ['-c', '-n', '-p', '--class', '--classdata'] },
   timeout: { valued: ['-s', '-k', '--signal', '--kill-after'], positional: 1 },
-  // They run their first argument as a command of their own (`busybox rm -f x`).
-  busybox: { valued: [] },
-  toybox: { valued: [] },
+  // They run their first argument as a command of their own (`busybox rm -f x`); what comes first is the command,
+  // an option of theirs too (`busybox --install`).
+  busybox: { valued: [], applet: true },
+  toybox: { valued: [], applet: true },
   stdbuf: { valued: ['-i', '-o', '-e'] },
   // `-i`, `-e` and `-l` take their value attached, if any.
   xargs: { valued: ['-I', '-n', '-P', '-L', '-d', '-E', '-s', '-a', '--max-args', '--max-procs', '--delimiter', '--arg-file', '--max-lines', '--max-chars', '--eof', '--process-slot-var'] },
@@ -497,7 +499,7 @@ function splitPrefixes(argv: string[]): { env: string[]; argv: string[]; fed: bo
     if (name === 'xargs' || name === 'parallel') fed = true;
     if (name === 'parallel') holes.push(/\{[^}]*\}/g);
     let positional = wrapper.positional ?? 0;
-    while (i < argv.length) {
+    while (!wrapper.applet && i < argv.length) {
       const opt = argv[i]!;
       if (opt === '--') {
         i++;
@@ -572,4 +574,4 @@ function optionValues(args: string[], names: string[]): string[] {
 }
 
 export type { Segment };
-export { INPUT, flagSet, optionValues, parseOptions, plainWords, redirectTargets, resolveIn, simpleCommands, splitPrefixes, stripPrefixes, tokenize, unquoted, withoutRedirects, wordsOf, KEYWORDS };
+export { INPUT, TOO_MANY_BRACES, flagSet, optionValues, parseOptions, plainWords, redirectTargets, resolveIn, simpleCommands, splitPrefixes, stripPrefixes, tokenize, unquoted, withoutRedirects, wordsOf, KEYWORDS };

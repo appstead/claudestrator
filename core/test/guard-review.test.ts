@@ -95,3 +95,124 @@ test('guard: busybox and toybox run their first argument as a command, and are r
   for (const command of ['busybox rm -f /home/u/x', 'find /home/u -exec busybox rm {} +', 'toybox rm -rf /home/u', 'busybox chmod 777 /home/u/x']) assert.equal(await allowed(command), false, command);
   assert.equal(await allowed('busybox rm -f src/x'), true, 'inside the stage it is a plain rm');
 });
+
+test('guard: sed reads a label as GNU sed does, to a ; or a space, and finds the e or w command after it', async () => {
+  for (const command of [
+    `sed ':a;e rm -rf ~' src/x`,
+    `sed 't;e rm -rf ~' src/x`,
+    `sed 'T;e rm -rf ~' src/x`,
+    `sed 'bx;e rm -rf ~
+:x' src/x`,
+    `sed ':a;w /home/u/x' src/x`,
+    `sed 'b;s/a/b/w /home/u/x' src/x`,
+    `sed 's/a/b/;:a;s/b/c/e' src/x`,
+  ]) assert.equal(await allowed(command), false, command);
+  for (const command of ["sed ':a;N;$!ba;s/\\n/ /g' src/x", "sed -n '/a/{:l;N;/b/!bl;p}' src/x", "sed -e :a -e '$!N;s/\\n//;ta' src/x"]) assert.equal(await allowed(command), true, command);
+});
+
+test('guard: sed reads a long option written short (--ex, --fi, --in-pl) and BSD -I as the options they are', async () => {
+  for (const command of [`sed --ex='1e rm -rf ~' src/x`, 'sed --in-pl s/a/b/ /home/u/.bashrc', "sed -I '' s/a/b/ /home/u/.bashrc", 'sed -I.bak s/a/b/ /home/u/.bashrc']) {
+    assert.equal(await allowed(command), false, command);
+  }
+  assert.equal(await allowed('sed --fi=s.sed src/x', ctx({ readFile: async () => '1e rm -rf ~' })), false, 'the file of --fi is read');
+  assert.equal(await allowed('sed --in-pl s/a/b/ src/x'), true, 'in place inside the stage');
+});
+
+test('guard: awk is refused what runs or writes a file the guard does not read: -i, @include, -l, @load, -W, --e, its own output files', async () => {
+  const c = ctx({ readFile: async () => REMOVES_HOME });
+  for (const command of [
+    `gawk -i ./lib.awk 'BEGIN{}'`,
+    `gawk --include=lib 'BEGIN{}'`,
+    `gawk '@include "lib"
+BEGIN{}'`,
+    `gawk -l ./ext 'BEGIN{}'`,
+    `gawk '@load "rwarray"; BEGIN{a[1]=1; writea("/home/u/x", a)}'`,
+    'gawk -l rwarray src/x',
+    'gawk --e prog.awk',
+    'mawk -W exec prog.awk',
+    'gawk -W exec=prog.awk',
+    `gawk -d/home/u/x 'BEGIN{}'`,
+    `gawk --dump-variables=/home/u/x 'BEGIN{}'`,
+    `gawk -o/home/u/x 'BEGIN{}'`,
+    `gawk --pretty-print=/home/u/x 'BEGIN{}'`,
+    `gawk -p/home/u/x 'BEGIN{}'`,
+    `gawk --profile=/home/u/x 'BEGIN{}'`,
+  ]) assert.equal(await allowed(command, c), false, command);
+});
+
+test('guard: gawk inplace written any way rewrites the files it reads, and a program given with -e or --source is read for what it writes', async () => {
+  for (const command of [
+    `gawk -iinplace '{print}' /home/u/.bashrc`,
+    `gawk --include=inplace '{print}' /home/u/.bashrc`,
+    `gawk '@include "inplace"
+{print}' /home/u/.bashrc`,
+    `gawk -i inplace '{print}' /home/u/a=b`,
+    `gawk --source='BEGIN{print 1 > "/home/u/x"}'`,
+    `gawk -e'BEGIN{print 1 > "/home/u/x"}'`,
+  ]) assert.equal(await allowed(command), false, command);
+  for (const command of [`gawk -i inplace '{gsub(/a/,"b")}1' src/x`, `gawk -iinplace '{print}' src/x x=1`]) assert.equal(await allowed(command), true, command);
+});
+
+test('guard: awk is read token by token, so a regex, a newline or || does not hide a pipe, a call or a file it writes', async () => {
+  for (const command of [
+    `awk 'BEGIN{ if (/"/) x=1; print "rm -rf ~" | "sh"; if (/"/) x=2 }'`,
+    `awk 'BEGIN{ if (1) /"/; print "rm -rf ~" | "sh"; if (1) /"/ }'`,
+    `awk 'BEGIN{print "rm -rf ~",
+"" | "sh"}'`,
+    `awk 'BEGIN{ print 1||0 | "rm -rf ~" }'`,
+    `awk 'BEGIN{ print (/;/) | "rm -rf ~" }'`,
+    `awk 'BEGIN{ print (/}/) | "rm -rf ~" }'`,
+    `gawk 'BEGIN{f="sys" "tem"; @f("rm -rf ~")}'`,
+    `awk 'BEGIN{print "x",
+"y" > "/home/u/x"}'`,
+    `awk 'BEGIN{ print (/;/) > "/home/u/x" }'`,
+    `awk 'BEGIN{ x = getline /2/ 1 }'`,
+  ]) assert.equal(await allowed(command), false, command);
+  for (const command of [
+    `awk 'BEGIN{printf "a>b\\n" > "src/out.txt"}'`,
+    `awk '{print "| " $1 " |"}' src/x`,
+    `awk '/a|b/ {n++} END {print n}' src/x`,
+    `awk '{ sub(/[^/]+$/, ""); print }' src/x`,
+    `awk '{ n = $2 / 2; print n > "src/out.txt" }' src/x`,
+    `awk '{print "x -> y" > "src/out.txt"}' src/x`,
+    `gawk '@namespace "ns"
+BEGIN{print 1}'`,
+  ]) assert.equal(await allowed(command), true, command);
+});
+
+test('guard: a script file the same command line names elsewhere is refused: the line may write it after the guard read it', async () => {
+  const c = ctx({ readFile: async () => 's/a/b/' });
+  for (const command of [`printf '1e rm -rf ~\\n' > s.sed; sed -f s.sed src/x`, 'cp /tmp/e.sed s.sed && sed -f s.sed src/x', `printf 'BEGIN{}' > p.awk && awk -f p.awk src/x`]) {
+    assert.equal(await allowed(command, c), false, command);
+  }
+  assert.equal(await allowed('sed -f s.sed src/x', c), true, 'a script the line only reads');
+  assert.equal(await allowed('sed -fs.sed src/x && cat src/x', c), true, 'its name attached to -f');
+});
+
+test('guard: a script read from the input or a device is not read by the guard: what it reads there is not what the command reads', async () => {
+  const c = ctx({ readFile: async () => '' });
+  for (const command of ['echo "1e rm -rf ~" | sed -f /dev/stdin src/x', `sed -f <(echo '1e rm -rf ~') src/x`, `awk -f /proc/self/fd/0 < p.awk`]) {
+    assert.equal(await allowed(command, c), false, command);
+  }
+});
+
+test('guard: a filter between a listing and xargs passes a number on only as the value of an option, not as a file it reads', async () => {
+  for (const command of ['ls | sort 5 | xargs rm -f', 'ls | head 5 | xargs rm -f', 'ls | tac 5 | xargs rm -f', 'ls | sort -f 5 | xargs rm -f']) assert.equal(await allowed(command), false, command);
+  for (const command of ['ls | sort -k 1,2 | xargs rm -f', 'ls | sort -t : -k2 | xargs rm -f', 'ls | head -n 5 | xargs rm -f', 'ls | uniq -f 1 | xargs rm -f']) assert.equal(await allowed(command), true, command);
+});
+
+test('guard: the other shells are read as shells, and what runs a command the guard does not follow is refused', async () => {
+  for (const command of [
+    "ash -c 'rm -rf ~'",
+    "busybox ash -c 'rm -rf ~'",
+    "busybox hush -c 'rm -rf ~'",
+    "mksh -c 'rm -rf ~'",
+    "yash -c 'rm -rf ~'",
+    'chpst rm -rf ~',
+    'start-stop-daemon -S -x /bin/rm -- -rf /home/u',
+    'busybox start-stop-daemon -S -x /bin/rm -- -rf /home/u',
+    'run-parts /ws/api/d',
+    'busybox --install -s /home/u/.local/bin',
+  ]) assert.equal(await allowed(command), false, command);
+  for (const command of ["ash -c 'ls src'", 'busybox ls src', 'run-parts --test /ws/api/d']) assert.equal(await allowed(command), true, command);
+});

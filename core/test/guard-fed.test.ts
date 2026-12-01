@@ -179,13 +179,20 @@ test('guard: awk that runs a command, sed -f and split --filter are read, and sq
 
 const LOTS = '{,}'.repeat(12);
 
-test('guard: a brace list too long to expand is no path the guard can read: it refuses what writes to it, and lets reading go', async () => {
+test('guard: a brace list too long to expand is refused wherever it stands: a path, an option, the command itself', async () => {
   for (const command of [
     `rm -rf ${LOTS}{x,/home/u}`,
     `chmod 777 ${LOTS}{x,/home/u/.ssh}`,
     `cp /dev/null ${LOTS}{x,/home/u/.bashrc}`,
     `echo hi > ${LOTS}{x,/home/u/.bashrc}`,
+    // What it becomes may be an option that writes, deletes or runs: the word as written shows none.
+    `sed ${LOTS}{-i,-i} s/a/b/ /home/u/.bashrc`,
+    `find /home/u/d ${LOTS}{-delete,-delete}`,
+    `gawk ${LOTS}{-iinplace,-iinplace} '{print}' /home/u/.bashrc`,
+    `sort ${LOTS}{-o/home/u/x,-o/home/u/x} src/x`,
+    `perl ${LOTS}{-pi,-pi} -e s/a/b/ /home/u/.bashrc`,
+    `${LOTS}{rm,x} -rf /home/u`,
+    `echo ${LOTS}{x,y}`,
   ]) assert.equal(await allowed(command), false, command);
-  assert.equal(await allowed(`echo ${LOTS}{x,y}`), true, 'echoing what it expands to writes nothing');
   assert.equal(await allowed('rm -rf {a,b}{c,d}'), true, 'a list within the limit is read as the shell expands it');
 });
