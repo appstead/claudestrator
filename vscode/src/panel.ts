@@ -26,6 +26,7 @@ import { effectiveFor } from '../../core/src/defaults';
 import { AGENT_COLORS, OUTPUTS, EFFORTS, publishes, validateSetting } from '../../core/src/protocol';
 import { parsePageRequest, openable, SESSION_ID } from '../../core/src/requests';
 import { fixProblem, fixableCheckpoint, fixDirs, fixPrompt, fixArgs } from '../../core/src/fix';
+import { settingSourcesFor } from '../../core/src/claude-cli';
 import { conflictPrompt, deleteMerged, syncRepo } from '../../core/src/sync';
 import { settings, type Orchestrator } from './orchestrator';
 import type { Engine } from '../../core/src/engine';
@@ -593,13 +594,14 @@ class PageSession implements RpcHandlers {
     // differently (PowerShell reads `"C:\Program Files\…\claude.cmd" --resume` as a string and an error). An npm shim
     // runs its target, as the agents do.
     const sessionId = step.sessionId;
+    const sources = settingSourcesFor((await this.engine.svc.state(taskId)).source);
     await this.orch.terminals.open({
       kind: 'continue',
       title: `Claude · ${step.agent}${step.repo ? `@${step.repo}` : ''}`,
       taskId,
       repo: step.repo,
       command: this.orch.claudeCommand(),
-      args: (settings) => ['--resume', sessionId, '--settings', settings],
+      args: (settings) => ['--resume', sessionId, '--settings', settings, ...(sources ? ['--setting-sources', sources.join(',')] : [])],
       cwd: step.cwd && (await exists(step.cwd)) ? step.cwd : this.root,
       env: this.orch.terminalEnv(dir),
       icon: 'sparkle',
@@ -621,13 +623,15 @@ class PageSession implements RpcHandlers {
     const { cwd, addDirs } = fixDirs({ root: this.root, repos, problem });
     const prompt = fixPrompt({ taskId, title: detail.title, branch: detail.branch, repos, taskDir: detail.taskDir, problem });
     // Claude runs in the terminal itself, as for Continue in terminal: the prompt is an argument, never shell text.
+    // A pull request's own settings (hooks, env, an MCP file) are not loaded, as for its agents.
+    const sources = settingSourcesFor(state.source);
     await this.orch.terminals.open({
       kind: 'fix',
       title: `Fix · ${taskId}`,
       taskId,
       repo: problem.step?.repo,
       command: this.orch.claudeCommand(),
-      args: (settings) => fixArgs({ prompt, model, effort, addDirs, settings }),
+      args: (settings) => [...fixArgs({ prompt, model, effort, addDirs, settings }), ...(sources ? ['--setting-sources', sources.join(',')] : [])],
       cwd: (await exists(cwd)) ? cwd : this.root,
       env: this.orch.terminalEnv(),
       icon: 'sparkle',

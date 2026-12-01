@@ -209,11 +209,11 @@ test('panel: Continue in terminal runs Claude itself, so no shell reads a path w
   const t = terminalsFor(accountChoice);
   try {
     for (const claude of ['C:\\Program Files\\Claude\\claude.exe', 'C:\\Users\\me\\AppData\\Roaming\\npm\\claude.cmd']) {
-      const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { engine: {}, root: 'C:\\ws', claudeCommand: () => claude, accountChoice, ...t } });
+      const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { engine: { svc: { state: async () => ({ source: { kind: 'text', text: 'x' } }) } }, root: 'C:\\ws', claudeCommand: () => claude, accountChoice, ...t } });
       await p.$resumeTerminal({ taskId: 'T-1', key: 'k' });
     }
     setShim('C:\\npm global\\claude.cmd', { file: 'C:\\Program Files\\nodejs\\node.exe', args: ['C:\\npm global\\node_modules\\@anthropic-ai\\claude-code\\cli.js'] });
-    const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { engine: {}, root: 'C:\\ws', claudeCommand: () => 'C:\\npm global\\claude.cmd', accountChoice, ...t } });
+    const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { engine: { svc: { state: async () => ({ source: { kind: 'text', text: 'x' } }) } }, root: 'C:\\ws', claudeCommand: () => 'C:\\npm global\\claude.cmd', accountChoice, ...t } });
     await p.$resumeTerminal({ taskId: 'T-1', key: 'k' });
     assert.deepEqual(
       t.terminals.list('T-1').map((s) => [s.kind, s.title, s.repo, s.state]),
@@ -293,6 +293,34 @@ test('panel: Fix in chat opens Claude in the repo of the failure, with it as the
     shown = { status: { key: 'failed' }, error: { code: 'claude_login', message: 'signed out' } };
     await assert.rejects(() => p.$fixInChat({ taskId: 'T-1' }), /no failure to fix/);
     assert.equal(opened.length, 3);
+  } finally {
+    viewModule.detail = detail;
+    t.close();
+  }
+});
+
+test("panel: a pull request's terminals load only the user's settings, as its agents do: its own hooks and env are not run here", async () => {
+  const opened: Record<string, unknown>[] = [];
+  vscodeStub.window.createTerminal = (options: Record<string, unknown>) => (opened.push(options), { show() {} });
+  const ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-pr-term-')));
+  fs.mkdirSync(path.join(ws, 'api'));
+  const viewModule = require('../../core/src/view') as { detail: unknown };
+  const detail = viewModule.detail;
+  const session = '0b7e1d7c-3f0e-4a8e-9d2b-5c1f6a7e8d90';
+  viewModule.detail = async () => ({ status: { key: 'failed' }, error: { code: 'wrong_branch', message: 'api is on main' }, title: 'Review', branch: 'pr/1', taskDir: path.join(ws, '.orch', 'tasks', 'T-1'), steps: [{ key: 'k', agent: 'reviewer', repo: 'api', sessionId: session }] });
+  const accountChoice = () => ({ dir: null });
+  const t = terminalsFor(accountChoice);
+  const panelOf = (source: unknown) =>
+    Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, {
+      orch: { engine: { svc: { state: async () => ({ taskId: 'T-1', source, gitMode: 'branch', repos: [{ name: 'api' }], checkpoint: null }) } }, root: ws, claudeCommand: () => '/usr/local/bin/claude', accountChoice, config: async () => ({ ok: false }), ...t },
+    });
+  const sourcesOf = (args: string[]): string[] => args.flatMap((a, i) => (args[i - 1] === '--setting-sources' ? [a] : []));
+  try {
+    await panelOf({ kind: 'pr', url: 'https://github.com/o/r/pull/1' }).$resumeTerminal({ taskId: 'T-1', key: 'k' });
+    await panelOf({ kind: 'pr', url: 'https://github.com/o/r/pull/1' }).$fixInChat({ taskId: 'T-1' });
+    await panelOf({ kind: 'text', text: 'x' }).$resumeTerminal({ taskId: 'T-1', key: 'k' });
+    await panelOf({ kind: 'text', text: 'x' }).$fixInChat({ taskId: 'T-1' });
+    assert.deepEqual(opened.map((o) => sourcesOf(o.shellArgs as string[])), [['user'], ['user'], [], []], "only a pull request's terminals are held to the user's settings");
   } finally {
     viewModule.detail = detail;
     t.close();
