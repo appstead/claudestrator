@@ -141,8 +141,9 @@ test('mini app: only the paired person signs in, and gets a session of their own
 
     const res = await t.auth(launch(), 'T-1');
     assert.equal(res.status, 200);
-    const { token } = (await res.json()) as { token: string };
+    const { token, methods } = (await res.json()) as { token: string; methods: string[] };
     assert.match(token, /^[0-9a-f]{64}$/);
+    assert.deepEqual(methods.sort(), [...REMOTE_METHODS].sort(), 'the page is told what it may ask, from the same set the server enforces');
     assert.equal(t.server.sessions, 1);
     assert.deepEqual(t.opened[0]!.route, { name: 'task', taskId: 'T-1' }, 'opened from a task’s button, it starts there');
     assert.equal((await t.auth(launch(), '../x')).status, 200);

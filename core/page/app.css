@@ -1605,23 +1605,10 @@ body.vscode-high-contrast .dg-loop, body.vscode-high-contrast .dg-parallel, body
 body.vscode-high-contrast .acc-state.ok { border: 1px solid var(--cs-status-ok-border); }
 body.vscode-high-contrast .acc-state.warn { border: 1px solid var(--cs-status-warn-border); }
 
-/* The phone (the Telegram Mini App, telegram.ts): what opens something on the computer, deletes, installs, signs in or
-   writes config (agents, scenarios, groups, instructions, settings, services) is not offered there (the server refuses
-   it too: REMOTE_METHODS). */
+/* The phone (the Telegram Mini App, telegram.ts): a control that asks the computer for what the phone may not ask is not
+   drawn there at all (page/app.ts: allowed). What is left here is the pages the phone does not have: the buttons that lead
+   to them (a status that links to one stays, and leads nowhere, below). */
 body.cs-phone :is(
-  [data-action="claude-terminal"], [data-action="open-diff"], [data-action="open-repo"], [data-action="reveal"], [data-action="show-terminal"],
-  [data-action="resume-terminal"], [data-action="fix-in-chat"], [data-action="cleanup"], [data-action="open-artifact"],
-  [data-action="open-path"], [data-action="agent-instructions"], [data-action="agent-reset"], [data-action="agent-new-open"], [data-action="dg-create"],
-  [data-action="open-user-config"], [data-action="open-config"], [data-action="sc-delete"], [data-action="extra-delete"], [data-action="to-library"],
-  [data-action="lib-add"], [data-action="lib-open"], [data-action="lib-remove"], [data-action="backup-save"], [data-action="backup-restore"],
-  [data-action="snap-diff"], [data-action="snap-restore"], [data-action="awake-install"],
-  [data-action="claude-login"], [data-action="machine-answer"], [data-action="machine-stop"], [data-action="machine-resume"],
-  [data-action="dg-open-editor"], [data-action="dg-settings"],
-  [data-action="delete-task"], [data-action="tree-delete"], [data-action="approve-services"], [data-action="repo-approve-services"],
-  [data-action="agent-up"], [data-action="agent-down"], [data-action="agent-remove"], [data-action="agent-add"], [data-action="agent-add-scenario"],
-  [data-action="agent-remove-scenario"], [data-action="agent-create"], [data-action="sc-new"], [data-action="sc-edit"], [data-action="sc-restore"],
-  [data-action="extra-new"], [data-action="extra-edit"], [data-action="extra-save"], [data-action="sync-set-save"], [data-action="sync-set-delete"],
-  [data-action="dg-save"], [data-action="dg-create-save"],
   .pipe-row[data-pipe^="scenario"] :is(.pipe-x, .menu-wrap, .pipe-runs), button:is([data-action="nav"]:is([data-name="repos"], [data-name="mcp"], [data-name="settings"]), [data-action="nav-settings"])
 ) { display: none; }
 /* What edits the config stays on the page for reading, and does nothing. */

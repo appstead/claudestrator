@@ -254,7 +254,7 @@ class PageServer {
     const handle = provider.page({ post: (msg) => this.#push({ streams, missed }, msg), visible: () => streams.size > 0, route });
     this.#sessions.set(token, { workspace: provider.workspace.id, userId, handle, lastSeen: this.#now(), streams, missed });
     const workspaces: Workspace[] = open.map((p) => p.workspace);
-    res.writeHead(200, { ...COMMON_HEADERS, 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify({ token, workspace: provider.workspace.id, workspaces, publishing: PUBLISHING_ANSWERS }));
+    res.writeHead(200, { ...COMMON_HEADERS, 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify({ token, workspace: provider.workspace.id, workspaces, publishing: PUBLISHING_ANSWERS, methods: [...REMOTE_METHODS] }));
   }
 
   /** The session of a token, while it lasts; it counts as seen. */

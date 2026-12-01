@@ -15,7 +15,7 @@ interface Views {
 }
 
 (function () {
-  const { PHONE, deleteFromPhone, call, attempt, toast, icon, esc, md, $, $$, ago, clock, dur, money, size, plural, stepName, agentColor, S, views, go, patch, persist, statusBadge, sourceChip, permissionCard, servicesWaitHtml, autosize, shake, fmtTokens, meter, level, effortTag, scenarioChip, groupChip, sevCounts, SCENARIO_INFO, pipeRowHtml, pipeEditors, pipeDragging, modelChoices, EFFORT_LABEL, awakeMenu, awakePick, awakeHours, closeMenus } = window.CS;
+  const { allowed, call, attempt, toast, icon, esc, md, $, $$, ago, clock, dur, money, size, plural, stepName, agentColor, S, views, go, patch, persist, statusBadge, sourceChip, permissionCard, servicesWaitHtml, autosize, shake, fmtTokens, meter, level, effortTag, scenarioChip, groupChip, sevCounts, SCENARIO_INFO, pipeRowHtml, pipeEditors, pipeDragging, modelChoices, EFFORT_LABEL, awakeMenu, awakePick, awakeHours, closeMenus } = window.CS;
 
   type ReadinessResult = Extract<TaskResult, { kind: 'readiness' }>;
   type AuditResult = Extract<TaskResult, { kind: 'audit' }>;
@@ -330,7 +330,7 @@ interface Views {
       if (key !== T.viewKey || n !== T.loads) return;
       T.edge = window.loadedEdge(items);
       const el = $('#transcript')!;
-      el.innerHTML = items.length ? renderItems(items) : `<div class="t-empty">${icon('clock')}Waiting for the agent's first words…</div>`;
+      el.innerHTML = items.length ? allowed(renderItems(items)) :`<div class="t-empty">${icon('clock')}Waiting for the agent's first words…</div>`;
       // The message its agent is writing, from its start (pieces are not in the transcript).
       if (T.live.writing(key) !== undefined) drawLive(el, true);
       const held = T.held;
@@ -472,8 +472,6 @@ interface Views {
       'open-repo': (el) => attempt('openRepo', { taskId: T.taskId, repo: el.dataset.repo }),
       reveal: () => attempt('revealTask', { taskId: T.taskId }),
       'delete-task': async () => {
-        // The phone asks in Telegram's dialog; a window's host asks in the editor's.
-        if (PHONE) return void (await deleteFromPhone(T.taskId, T.d ? T.d.title : T.taskId));
         const r = await attempt('deleteTask', { taskId: T.taskId });
         if (r && r.deleted) {
           toast(`Deleted ${T.taskId}`, 'ok');
@@ -1294,9 +1292,9 @@ interface Views {
       row.classList.remove('t-pending');
       row.classList.add(item.isError ? 't-error' : 't-ok');
       $('.tool-state', row)!.innerHTML = item.isError ? icon('x') : icon('check');
-      $('.tool-result', row)!.innerHTML = resultHtml(item);
+      $('.tool-result', row)!.innerHTML = allowed(resultHtml(item));
     } else {
-      el.insertAdjacentHTML('beforeend', itemHtml(item, null));
+      el.insertAdjacentHTML('beforeend', allowed(itemHtml(item, null)));
       while (el.childElementCount > MAX_ITEMS) el.firstElementChild!.remove();
     }
     settleLive(el);

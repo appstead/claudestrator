@@ -391,10 +391,53 @@ interface Views {
     for (const el of $$('[data-since]', root)) el.textContent = dur(Date.now() - Number(el.dataset.since));
   }
 
+  /**
+   * Whether this page may ask the host for `method`: any page, but the phone's (the Telegram Mini App), which may ask
+   * only what the page server told it at sign-in (`window.__csMethods`, REMOTE_METHODS of src/requests.ts).
+   */
+  function phoneMay(method: keyof Rpc): boolean {
+    return window.__csHost !== 'telegram' || (window.__csMethods?.has(method) ?? false);
+  }
+
+  /**
+   * The request each control's handler sends (the one that asks the computer for what the control does), for the
+   * controls that open something on the computer, install, sign in, delete or write config. A control whose request the
+   * phone may not ask is not drawn there (`allowed`).
+   */
+  const CONTROL_METHOD: Readonly<Record<string, keyof Rpc>> = {
+    'claude-terminal': 'claudeTerminal', 'open-diff': 'openDiff', 'open-repo': 'openRepo', reveal: 'revealTask', 'show-terminal': 'showTerminal',
+    'resume-terminal': 'resumeTerminal', 'fix-in-chat': 'fixInChat', cleanup: 'cleanup', 'open-artifact': 'openFile', 'open-path': 'openFile', 'lib-open': 'openFile',
+    'open-config': 'openConfig', 'open-user-config': 'openConfig', 'claude-login': 'claudeLogin', 'awake-install': 'installAwake',
+    'delete-task': 'deleteTask', 'approve-services': 'approveServices', 'repo-approve-services': 'approveServices',
+    'machine-answer': 'machineAnswer', 'machine-stop': 'machineStop', 'machine-resume': 'machineResume',
+    'agent-instructions': 'editInstructions', 'agent-reset': 'resetAgent', 'dg-open-editor': 'editStepInstructions',
+    'agent-up': 'setPipeline', 'agent-down': 'setPipeline', 'agent-add': 'setPipeline', 'agent-remove': 'setPipeline',
+    'agent-add-scenario': 'setScenario', 'agent-remove-scenario': 'setScenario',
+    'agent-new-open': 'newAgent', 'agent-create': 'newAgent', 'dg-create': 'newAgent', 'dg-create-save': 'newAgent',
+    'sc-new': 'saveScenario', 'sc-edit': 'saveScenario', 'dg-save': 'saveScenario', 'sc-delete': 'deleteScenario', 'sc-restore': 'restoreScenario',
+    'extra-new': 'saveGroup', 'extra-edit': 'saveGroup', 'extra-save': 'saveGroup', 'extra-delete': 'deleteGroup',
+    'to-library': 'moveToLibrary', 'lib-add': 'addLibrary', 'lib-remove': 'removeLibrary',
+    'backup-save': 'backupConfig', 'backup-restore': 'restoreConfigBackup', 'snap-diff': 'configSnapshotDiff', 'snap-restore': 'restoreConfigSnapshot',
+    'sync-set-save': 'setValue', 'sync-set-delete': 'setValue', 'dg-settings': 'saveAtlassian',
+  };
+
+  /** The markup without the controls of requests this page may not ask: the phone's draws none of them. Another page gets it as it is. */
+  function allowed(html: string): string {
+    if (window.__csHost !== 'telegram') return html;
+    const t = document.createElement('template');
+    t.innerHTML = html;
+    for (const el of t.content.querySelectorAll<HTMLElement>('[data-action]')) {
+      const method = CONTROL_METHOD[el.dataset.action ?? ''];
+      if (method && !phoneMay(method)) el.remove();
+    }
+    return t.innerHTML;
+  }
+
   /** Replaces a region's content only when it changed; keeps the focused element, its caret and the open menu. */
-  function patch(name: string | HTMLElement, html: string) {
+  function patch(name: string | HTMLElement, markup: string) {
     const el = typeof name === 'string' ? $(`[data-region="${name}"]`) : name;
     if (!el) return false;
+    const html = allowed(markup);
     if (pressed && el.contains(pressed)) {
       // Drawn now, the element under the pointer would go, and with it the click: after the release, then.
       held.set(el, html);
@@ -479,7 +522,7 @@ interface Views {
   function renderShell() {
     const app = $('#app')!;
     if (!$('.shell', app)) {
-      app.innerHTML = `
+      app.innerHTML = allowed(`
         <div class="shell">
           <aside class="rail" id="rail" aria-label="Claudestrator">
             <div class="rail-head">
@@ -508,7 +551,7 @@ interface Views {
             <div data-region="global-permissions"></div>
             <main id="view"></main>
           </div>
-        </div>`;
+        </div>`);
     }
     // Start (choosing the account) is the whole window: no rail, no top bar.
     $('.shell', app)!.classList.toggle('bare', S.route.name === 'start');
@@ -656,32 +699,11 @@ interface Views {
   /** The phone (the Telegram Mini App, telegram.ts): no editor around the page, no right-click menu. */
   const PHONE = window.__csHost === 'telegram';
 
-  /**
-   * Asks before what cannot be undone, where the host has no dialog of its own: on the phone, Telegram's. A window
-   * asks in the editor's own dialog instead (the host does, as it handles the request).
-   */
-  function confirmHere(message: string): Promise<boolean> {
-    const tg = window.Telegram?.WebApp;
-    if (tg) return new Promise((resolve) => tg.showConfirm(message, resolve));
-    return Promise.resolve(window.confirm(message));
-  }
-
   /** The phone: the folders open in Claudestrator on the computer, to switch between; nothing with only one. */
   function phoneWorkspaces() {
     const ws = window.__csWorkspaces;
     if (!ws || ws.list.length < 2) return '';
     return `<label class="field"><span class="muted small">Folder on the computer</span><select class="input" data-change="phone-workspace" aria-label="Folder">${ws.list.map((w) => `<option value="${esc(w.id)}" ${w.id === ws.current ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select></label>`;
-  }
-
-  /** Deletes a task once the phone confirmed it: the host asks nothing more. */
-  async function deleteFromPhone(taskId: string, title: string): Promise<boolean> {
-    if (!(await confirmHere(`Delete “${title}” (${taskId})? Its log, plan, reports and transcripts go; branches and commits in your repos stay. This cannot be undone.`))) return false;
-    const r = await attempt('deleteTask', { taskId });
-    if (!r || !r.deleted) return false;
-    toast(`Deleted ${taskId}`, 'ok');
-    if (S.route.name === 'task' && S.route.taskId === taskId) go({ name: 'home' });
-    else void loadOverview();
-    return true;
   }
 
   /** The key a click is held with to open a task in a tab: ⌘ on a Mac, Ctrl elsewhere. */
@@ -702,7 +724,7 @@ interface Views {
 
   /**
    * What VS Code's menu on a task of the rail offers, on the phone, which has no such menu: open it, run or stop it,
-   * delete it. Not what opens something on the computer (its folder, a tab of the editor).
+   * not what opens something on the computer (its folder, a tab of the editor), nor deleting it (the phone may not).
    */
   function phoneTaskMenu(t: Card) {
     const id = esc(t.taskId);
@@ -711,7 +733,7 @@ interface Views {
       <div class="menu">
         <button data-action="open-task" data-id="${id}">${icon('ext')}Open task</button>
         ${t.status.resumable ? `<button data-action="tree-run" data-id="${id}">${icon('play')}Run / resume task</button>` : ''}
-        ${running ? `<button data-action="stop" data-id="${id}">${icon('stop')}Stop task</button>` : `<button data-action="tree-delete" data-id="${id}">${icon('trash')}Delete task…</button>`}
+        ${running ? `<button data-action="stop" data-id="${id}">${icon('stop')}Stop task</button>` : ''}
       </div></span>`;
   }
 
@@ -2126,12 +2148,6 @@ interface Views {
       closeMenus();
       await attempt('run', { taskId: el.dataset.id || '' }, 'Running');
     },
-    'tree-delete': async (el) => {
-      closeMenus();
-      const id = el.dataset.id || '';
-      const card = S.overview?.tasks.find((t) => t.taskId === id);
-      await deleteFromPhone(id, card ? card.title : id);
-    },
     'open-url': (el) => call('openExternal', { url: el.dataset.url }),
     'open-config': () => attempt('openConfig', { which: 'project' }),
     recheck: async () => {
@@ -2857,7 +2873,7 @@ interface Views {
   // Live durations ("2m 13s") tick without re-rendering anything else.
   setInterval(() => tick(), 1000);
 
-  window.CS = { vscode, LOGO, PHONE, deleteFromPhone, accountKey, call, attempt, toast, icon, esc, md, $, $$, ago, clock, dur, money, fmtTokens, resetIn, meter, level, EFFORT_LABEL, effortTag, size, plural, warnTip, stepName, OUTPUT_INFO, SCENARIO_INFO, scInfo, modelChoices, scenarioChip, groupChip, sevCounts, agentColor, S, views, pipeRowHtml, libraryBlock, libraryMove, pipeEditors, pipeDragging: () => Boolean(pipeDrag), go, patch, debounce, persist, statusBadge, miniSteps, sourceChip, outlineHtml, permissionCard, servicesWaitHtml, loadOverview, autosize, shake, refreshSoon, awakeMenu, awakePick, awakeHours, closeMenus, actions, changes, inputs,
+  window.CS = { vscode, LOGO, PHONE, phoneMay, allowed,accountKey, call, attempt, toast, icon, esc, md, $, $$, ago, clock, dur, money, fmtTokens, resetIn, meter, level, EFFORT_LABEL, effortTag, size, plural, warnTip, stepName, OUTPUT_INFO, SCENARIO_INFO, scInfo, modelChoices, scenarioChip, groupChip, sevCounts, agentColor, S, views, pipeRowHtml, libraryBlock, libraryMove, pipeEditors, pipeDragging: () => Boolean(pipeDrag), go, patch, debounce, persist, statusBadge, miniSteps, sourceChip, outlineHtml, permissionCard, servicesWaitHtml, loadOverview, autosize, shake, refreshSoon, awakeMenu, awakePick, awakeHours, closeMenus, actions, changes, inputs,
     // Called by the last script to load (config.js) once every view is registered.
     boot: async () => {
       renderShell();

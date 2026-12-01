@@ -168,9 +168,11 @@
     } catch {
       return cannot('Claudestrator on your computer is not reachable. Is it running, and the computer awake?');
     }
-    const body = (await res.json().catch(() => null)) as { token?: unknown; error?: unknown; workspace?: unknown; workspaces?: unknown; publishing?: unknown } | null;
+    const body = (await res.json().catch(() => null)) as { token?: unknown; error?: unknown; workspace?: unknown; workspaces?: unknown; publishing?: unknown; methods?: unknown } | null;
     if (!res.ok || !body || typeof body.token !== 'string') return cannot(body && typeof body.error === 'string' ? body.error : 'Claudestrator did not let this page in.');
     session = body.token;
+    // What the page may ask, as the server has it: the page draws no control of anything else. A server that says nothing allows nothing.
+    window.__csMethods = new Set(Array.isArray(body.methods) ? body.methods.filter((m): m is string => typeof m === 'string') : []);
     publishing = {};
     const told = body.publishing;
     if (typeof told === 'object' && told !== null) for (const [id, options] of Object.entries(told)) if (Array.isArray(options)) publishing[id] = options.filter((o): o is string => typeof o === 'string');
