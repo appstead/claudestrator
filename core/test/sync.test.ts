@@ -183,7 +183,7 @@ test('sync: an older point of a branch main holds counts as merged, and so does 
   git(seed, 'push', '-q', 'origin', 'main');
   assert.equal(await mergedOnOrigin(api, 'older'), true, 'newer holds it, and newer adds nothing to main');
   // The stack rule below would also find it (newer has its commit); without it, the branch that holds it is enough.
-  assert.equal(await isMerged(new GitRepo(api), 'refs/remotes/origin/older', 'refs/remotes/origin/main', true), true);
+  assert.equal(await isMerged(new GitRepo(api), 'refs/remotes/origin/older', 'refs/remotes/origin/main', { nested: true }), true);
 
   // low is squash-merged into high (the PR above it), high reworks low's line and is squash-merged into main.
   commit(seed, 's.txt', 'x\n');
@@ -224,4 +224,59 @@ test("sync: origin's branches go in one push, and one by one when that fails, ea
   assert.deepEqual(results.map((x) => [x.id, x.ok]), [['api:origin:feat/a', true], ['api:origin:feat/b', false]]);
   assert.match(results[1]!.note!, /^origin refused \(protected\? no credentials\?\)/);
   assert.equal(git(seed, 'ls-remote', '--heads', 'origin', 'feat/a'), '');
+});
+
+test('sync: the trees of each branch are read once, however many branches are checked', async () => {
+  const { seed, api } = repos();
+  for (let i = 0; i < 10; i++) pushBranch(seed, { name: `feat/open-${i}`, file: `open-${i}.txt`, text: `${i}\n` });
+  const real = GitRepo.prototype.gitWith;
+  let logs = 0;
+  GitRepo.prototype.gitWith = function (this: GitRepo, opts, ...args) {
+    if (args[0] === 'log' && args.includes('--format=%T')) logs++;
+    return real.call(this, opts, ...args);
+  };
+  try {
+    const r = await sync(api);
+    assert.deepEqual(names(r), [], 'work of their own: none is offered');
+  } finally {
+    GitRepo.prototype.gitWith = real;
+  }
+  assert.ok(logs <= 11, `one read per branch, not one per pair of them (${logs})`);
+});
+
+test('sync: what changed since the list was made is not deleted: a branch pushed to, a task that took it, a checkout with changes', async () => {
+  const { seed, api } = repos();
+  for (const name of ['feat/a', 'feat/b', 'feat/c']) pushBranch(seed, { name, file: `${name.slice(5)}.txt`, text: `${name}\n` });
+  for (const name of ['feat/a', 'feat/b', 'feat/c']) git(seed, 'merge', '-q', '--no-ff', '-m', `Merge ${name}`, name);
+  git(seed, 'push', '-q', 'origin', 'main');
+  git(api, 'fetch', '-q');
+  for (const name of ['feat/a', 'feat/b', 'feat/c']) git(api, 'branch', '-q', name, `origin/${name}`);
+  const wt = path.join(path.dirname(api), 'wt-c');
+  git(api, 'worktree', 'add', '-q', wt, 'feat/c');
+  const r = await sync(api);
+  assert.deepEqual(names(r), ['local:feat/a', 'local:feat/b', 'local:feat/c', 'origin:feat/a', 'origin:feat/b', 'origin:feat/c']);
+  assert.ok(r.merged.every((b) => b.tip), 'each carries the tip it was listed at, origin\'s too');
+
+  // After the list: work lands on a local branch, a task takes another, a file appears in a worktree, someone pushes to origin's.
+  git(api, 'checkout', '-q', 'feat/a');
+  commit(api, 'more.txt', 'work\n');
+  git(api, 'checkout', '-q', 'main');
+  git(api, 'config', 'branch.feat/b.claudestratorTask', 'CP-9');
+  write(wt, 'notes.txt', 'mine\n');
+  git(seed, 'checkout', '-q', 'feat/b');
+  commit(seed, 'pushed.txt', 'late\n');
+  git(seed, 'push', '-q', 'origin', 'feat/b');
+  git(seed, 'checkout', '-q', 'main');
+
+  const results = await deleteMerged(api, r.merged, { taskUnfinished: async (id) => id === 'CP-9' });
+  const by = Object.fromEntries(results.map((x) => [x.id, x]));
+  assert.match(by['api:local:feat/a']!.note!, /^kept: it moved since it was listed/);
+  assert.match(by['api:local:feat/b']!.note!, /^kept: Claudestrator task CP-9 is not finished/);
+  assert.match(by['api:local:feat/c']!.note!, /^kept: its checkout has changes now: untracked files: notes.txt/);
+  assert.equal(by['api:origin:feat/b']!.ok, false, 'the server refuses a delete of a branch that moved');
+  assert.equal(by['api:origin:feat/a']!.ok, true, JSON.stringify(by['api:origin:feat/a']));
+  assert.equal(by['api:origin:feat/c']!.ok, true);
+  assert.equal(git(api, 'for-each-ref', '--format=%(refname:short)', 'refs/heads/'), 'feat/a\nfeat/b\nfeat/c\nmain', 'no local branch went');
+  assert.ok(fs.existsSync(wt));
+  assert.notEqual(git(seed, 'ls-remote', '--heads', 'origin', 'feat/b'), '', "origin's feat/b is still there");
 });
