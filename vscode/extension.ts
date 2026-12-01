@@ -303,7 +303,7 @@ function activate(context: vscode.ExtensionContext) {
 async function deactivate(): Promise<void> {
   // Agents are child processes of this window; stop them cleanly so their tasks resume from the same step. Those of
   // the background engine are not: they go on.
-  if (orch) await orch.stopAll();
+  if (orch) await orch.stopAll('VS Code closed the workspace');
 }
 
 export { activate, deactivate };

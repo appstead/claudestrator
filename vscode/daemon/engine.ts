@@ -111,7 +111,7 @@ export class BackgroundEngine implements DaemonTarget {
   async stop(): Promise<void> {
     const orch = this.#started;
     if (!orch) return;
-    await orch.stopAll();
+    await orch.stopAll('the background engine stopped');
     orch.dispose();
   }
 

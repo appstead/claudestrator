@@ -1084,9 +1084,12 @@ class Orchestrator {
     return [...this.engines().flatMap((e) => e.pendingPermissions()), ...this.remotePermissions.values()];
   }
 
-  /** Stops every running agent, also those of an engine that was replaced; their tasks resume from the same step. */
-  async stopAll(): Promise<void> {
-    await Promise.all([...(this.engine ? [this.engine] : []), ...this.retired].map((e) => e.stopAll()));
+  /**
+   * Stops every running agent, also those of an engine that was replaced; their tasks resume from the same step.
+   * `reason` is what their log says stopped them.
+   */
+  async stopAll(reason?: string): Promise<void> {
+    await Promise.all([...(this.engine ? [this.engine] : []), ...this.retired].map((e) => e.stopAll(undefined, reason)));
   }
 
   async list(): Promise<TaskEntry[]> {
