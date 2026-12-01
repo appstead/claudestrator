@@ -8,7 +8,7 @@ import * as path from 'node:path';
 
 import { TelegramError, botIdOf, httpTelegram, parseUpdate, type TelegramApi } from '../src/remote/telegram';
 import { PairingFile, claim, newCode, pairedWith, type PairingState } from '../src/remote/pairing';
-import { TelegramBot, parseCommand, type BotOps } from '../src/remote/bot';
+import { TelegramBot, parseCommand, describeInput, type BotEngine, type BotOps } from '../src/remote/bot';
 import { TelegramRemote } from '../src/remote/remote';
 import { TUNNELS } from '../src/remote/tunnel';
 import type { WorkspaceProvider } from '../src/remote/hub';
@@ -55,7 +55,7 @@ test('telegram: an error says what Telegram said, never the token', async () => 
 
 // ---------- pairing ----------
 
-test('pairing: a code of this bot, in time, pairs once; any attempt ends it', () => {
+test('pairing: a code of this bot, in time, pairs once; a wrong one leaves it, a late one ends it', () => {
   const now = 1_000_000;
   const pending = newCode({ botId: BOT, now });
   assert.match(pending.code, /^\d{6}$/);
@@ -64,9 +64,11 @@ test('pairing: a code of this bot, in time, pairs once; any attempt ends it', ()
 
   const wrong = claim({ state, ...who, code: '------', now });
   assert.equal(wrong.paired, false);
-  assert.equal(wrong.state.pending, null, 'a wrong code ends it');
+  assert.deepEqual(wrong.state, state, 'a wrong code leaves the pending one: a stranger’s junk does not cancel the owner’s pairing');
 
-  assert.equal(claim({ state, ...who, code: pending.code, now: pending.expiresAt }).paired, false, 'too late');
+  const late = claim({ state, ...who, code: pending.code, now: pending.expiresAt });
+  assert.equal(late.paired, false, 'too late');
+  assert.equal(late.state.pending, null, 'and gone');
   assert.equal(claim({ state, ...who, botId: 99, code: pending.code, now }).paired, false, 'a code of another bot');
 
   const ok = claim({ state, ...who, code: pending.code, now });
@@ -168,7 +170,7 @@ const checkpoint = (id: Checkpoint['id'], options: string[], at = '2026-12-01T10
 /** The folder the bot has; `more`: other folders open beside it. */
 const WS = { id: 'aaaaaaaaaaaa', name: 'shop' };
 
-function setup({ paired = true, more = [] }: { paired?: boolean; more?: WorkspaceProvider[] } = {}) {
+function setup({ paired = true, more = [], permissionReply }: { paired?: boolean; more?: WorkspaceProvider[]; permissionReply?: BotEngine['permissionReply'] } = {}) {
   const api = new FakeTelegram();
   let state: PairingState = paired ? { paired: { botId: BOT, userId: 42, chatId: 42, name: 'Ada' }, pending: null } : { paired: null, pending: { botId: BOT, code: '123456', expiresAt: 2_000_000 } };
   const did: string[] = [];
@@ -187,7 +189,7 @@ function setup({ paired = true, more = [] }: { paired?: boolean; more?: Workspac
   const bot = new TelegramBot({
     api,
     botId: BOT,
-    workspaces: () => [{ workspace: WS, engine: { ops, permissionReply: (requestId, allow) => (replies.push([requestId, allow]), true) }, page: null }, ...more],
+    workspaces: () => [{ workspace: WS, engine: { ops, permissionReply: permissionReply ?? ((requestId, allow) => (replies.push([requestId, allow]), true)) }, page: null }, ...more],
     pairing: { read: async () => state, write: async (s) => void (state = s) },
     clock: { now: () => 1_000_000, sleep: async () => undefined },
     log: (_level, message) => logs.push(message),
@@ -215,13 +217,36 @@ test('bot: /start with the code pairs the person; a stranger is not answered aft
   assert.equal(await t.running, 'stopped');
 });
 
-test('bot: a wrong code ends the pending one, and says so', async () => {
+test('bot: a wrong code gets one answer, pending or not, and leaves the pending code until one person has tried too often', async () => {
   const t = setup({ paired: false });
-  t.api.text('/start 000000');
+  t.api.text('/start 000000', { ...ME, id: 7 });
   await settle();
-  assert.equal(t.state().pending, null);
-  assert.equal(t.state().paired, null);
+  assert.deepEqual(t.state().pending, { botId: BOT, code: '123456', expiresAt: 2_000_000 }, 'a stranger’s guess does not cancel the code');
   assert.match(String(t.api.sent().at(-1)!.params.text), /wrong or expired/);
+  for (let i = 0; i < 3; i++) t.api.text(`/start 00000${i + 1}`, { ...ME, id: 7 });
+  await settle();
+  assert.notEqual(t.state().pending, null, 'four wrong ones from the same person');
+  t.api.text('/start 999999', { ...ME, id: 8 });
+  await settle();
+  t.api.text('/start 000009', { ...ME, id: 7 });
+  await settle();
+  assert.equal(t.state().pending, null, 'the fifth from the same person ends it');
+  assert.equal(t.state().paired, null);
+  t.api.text('/start 123456');
+  await settle();
+  assert.equal(t.state().paired, null, 'the code is gone, so is the pairing with it');
+  const answers = t.api.sent().map((c) => String(c.params.text));
+  assert.ok(answers.every((a) => a === answers[0]), 'the same words whether a code was pending or not');
+  t.bot.stop();
+});
+
+test('bot: two people sending the code at once pair only the first', async () => {
+  const t = setup({ paired: false });
+  t.api.text('/start 123456', { ...ME, id: 42 });
+  t.api.text('/start 123456', { ...ME, id: 7, first_name: 'Eve' });
+  await settle();
+  assert.equal(t.state().paired?.userId, 42, 'the first');
+  assert.deepEqual(t.api.sent().map((c) => c.params.chat_id), [42], 'the other is not answered: someone is paired');
   t.bot.stop();
 });
 
@@ -231,7 +256,7 @@ test('bot: an agent’s question comes with Allow and Deny; the answer reaches t
   await t.bot.idle;
   const msg = t.api.sent().at(-1)!;
   assert.match(String(msg.params.text), /dev @ api asks to use Bash/);
-  assert.ok(!String(msg.params.text).includes('rm -rf'), 'what it would run stays on the computer');
+  assert.match(String(msg.params.text), /asks to use Bash:\nrm -rf \/\nUnanswered, it is denied\./, 'what it would run is shown, as plain text');
   t.api.press(button(msg, 'Allow'), t.api.lastMessageId());
   await settle();
   assert.deepEqual(t.replies, [['r1', true]]);
@@ -242,6 +267,61 @@ test('bot: an agent’s question comes with Allow and Deny; the answer reaches t
   t.bot.onEvent(WS, { name: 'permissionDone', data: 'r2' });
   await t.bot.idle;
   assert.equal(t.api.last('editMessageText').params.text, '🔐 Answered in Claudestrator.');
+  t.bot.stop();
+});
+
+test('bot: Allow says so only once the engine has it; a window that cannot be reached leaves the buttons', async () => {
+  let reply: boolean | Error = true;
+  const t = setup({ permissionReply: async () => (reply instanceof Error ? Promise.reject(reply) : reply) });
+  const ask = async (requestId: string) => {
+    t.bot.onEvent(WS, { name: 'permission', data: { requestId, taskId: 'T-1', agent: 'dev', tool: 'Bash', input: { command: 'ls' }, at: 0 } });
+    await t.bot.idle;
+    return t.api.sent().at(-1)!;
+  };
+  reply = new Error('blog is no longer open');
+  const first = await ask('r1');
+  const edits = () => t.api.calls.filter((c) => c.method === 'editMessageText').length;
+  t.api.press(button(first, 'Allow'), t.api.lastMessageId());
+  await settle();
+  assert.equal(edits(), 0, 'not said allowed: it did not reach the engine');
+  assert.equal(t.api.last('answerCallbackQuery').params.text, 'blog is no longer open');
+  reply = false;
+  t.api.press(button(first, 'Allow'), t.api.lastMessageId());
+  await settle();
+  assert.equal(t.api.last('editMessageText').params.text, '🔐 It no longer waits for an answer.');
+  reply = true;
+  const second = await ask('r2');
+  t.api.press(button(second, 'Deny'), t.api.lastMessageId());
+  await settle();
+  assert.equal(t.api.last('editMessageText').params.text, '🔐 Denied.');
+  t.bot.stop();
+});
+
+test('bot: what a tool would do is one short plain line', () => {
+  assert.equal(describeInput({ command: 'git push\n  --force  origin' }), 'git push --force origin');
+  assert.equal(describeInput({ file_path: '/etc/hosts', content: 'x' }), '/etc/hosts');
+  assert.equal(describeInput({ prompt: 'a' }), '{"prompt":"a"}');
+  assert.equal(describeInput({}), '');
+  assert.equal(describeInput(undefined), '');
+  const long = describeInput({ command: `echo ${'a'.repeat(2000)}` });
+  assert.equal(long.length, 800);
+  assert.ok(long.endsWith('…'), 'cut short, and says so');
+  assert.equal(describeInput({ command: 'a\u0007b\u001bc' }), 'a b c', 'no control characters');
+});
+
+test('bot: an answer that sends something out reaches the engine only after Yes', async () => {
+  const t = setup();
+  const cp = checkpoint('confirm-push', ['push', 'local']);
+  t.bot.onEvent(WS, { name: 'checkpoint', data: { taskId: 'T-1', checkpoint: cp, title: 'Cap bets' } });
+  await t.bot.idle;
+  const msg = t.api.sent().at(-1)!;
+  t.api.press(button(msg, 'Push'), t.api.lastMessageId());
+  await settle();
+  assert.deepEqual(t.answers, [], 'asked first');
+  const sure = t.api.last('editMessageReplyMarkup');
+  t.api.press(button(sure, 'Yes: Push'), t.api.lastMessageId());
+  await settle();
+  assert.deepEqual(t.answers, [{ taskId: 'T-1', option: 'push', at: cp.at, confirmed: true }]);
   t.bot.stop();
 });
 

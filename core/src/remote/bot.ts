@@ -2,8 +2,9 @@
 // start tasks. It answers one person (pairing.ts) and stays silent for everyone else. It polls Telegram (`getUpdates`),
 // so nothing on this computer listens to the internet.
 //
-// What it says is the least a decision needs: the task's title, the question, the agent and the tool. The plan, diffs,
-// commands and paths stay on this computer: what the bot sends passes through Telegram's servers.
+// What it says is the least a decision needs: the task's title, the question, the agent, and for a tool the agent asks
+// to use, what it would do (its command or file, cut short): Allow without it would be blind. The plan and diffs stay
+// on this computer: what the bot sends passes through Telegram's servers.
 //
 // It speaks for every folder Claudestrator has open (hub.ts): each event comes with its folder, each button names the
 // folder it acts in, and with more than one folder each message says which.
@@ -20,7 +21,12 @@ type BotOps = Pick<BridgeOps, 'scenarios' | 'tasks' | 'task' | 'start' | 'answer
 /** What the bot does to the engine: the bridge's operations, and an answer to an agent's question. */
 interface BotEngine {
   ops: BotOps;
-  permissionReply(requestId: string, allow: boolean): boolean;
+  /**
+   * Whether the answer reached the engine that waited for it: false when nothing waits (it was answered, or timed
+   * out), an error when the engine could not be reached. A folder of this process answers at once, another window's
+   * after the round trip.
+   */
+  permissionReply(requestId: string, allow: boolean): boolean | Promise<boolean>;
 }
 
 interface PairingStore {
@@ -90,6 +96,9 @@ const MAX_ACTIONS = 2000;
 /** A message is at most 4096 characters. */
 const MAX_TEXT = 4000;
 const LIST_TASKS = 10;
+/** Wrong pairing codes from one person, or from all, before the pending code is ended. */
+const PAIR_TRIES = 5;
+const PAIR_TRIES_ALL = 25;
 
 /** The answers as buttons say them: short, the page's longer labels do not fit a phone's row. */
 const OPTION_LABEL: Record<string, string> = {
@@ -130,6 +139,25 @@ const COMMANDS = [
   { command: 'help', description: 'What the bot does' },
 ];
 
+/** The most of a tool's input a message shows. */
+const MAX_INPUT = 800;
+
+/**
+ * What a tool would do, as one short plain line (a message has no markup, so nothing in it can be read as one): the
+ * command, the file, the address or the pattern; else its input as JSON. Control characters and runs of space go.
+ */
+function describeInput(input: unknown): string {
+  let text: string;
+  if (typeof input === 'object' && input !== null && !Array.isArray(input)) {
+    const fields = input as Record<string, unknown>;
+    const key = ['command', 'file_path', 'path', 'url', 'pattern', 'query'].find((k) => typeof fields[k] === 'string');
+    text = key ? String(fields[key]) : JSON.stringify(input);
+  } else text = typeof input === 'string' ? input : JSON.stringify(input) ?? '';
+  // eslint-disable-next-line no-control-regex
+  const line = text.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/ {2,}/g, ' ').trim();
+  return line === '{}' ? '' : cut(line, MAX_INPUT);
+}
+
 const label = (option: string): string => OPTION_LABEL[option] ?? option;
 const cut = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 const icon = (state: string): string => STATE_ICON[state] ?? '•';
@@ -166,6 +194,9 @@ class TelegramBot {
   readonly #prompts = new Map<number, FeedbackPrompt>();
   /** What the engine tells, one at a time: a task's question before its end. */
   #queue: Promise<void> = Promise.resolve();
+  /** Pairing: what comes one at a time (see #serially), and the wrong codes tried against the pending one. */
+  #pairing: Promise<void> = Promise.resolve();
+  #tries: { code: string | null; byUser: Map<number, number> } = { code: null, byUser: new Map() };
   /** The Mini App's address while its tunnel is up; null: no dashboard on the phone now. */
   #app: string | null = null;
 
@@ -342,7 +373,8 @@ class TelegramBot {
     switch (e.name) {
       case 'permission': {
         const r = e.data;
-        const text = `${this.#where(w)}🔐 ${r.taskId}: ${r.agent}${r.repo ? ` @ ${r.repo}` : ''} asks to use ${r.tool}.\nWhat it would do is in Claudestrator. Unanswered, it is denied.`;
+        const what = describeInput(r.input);
+        const text = `${this.#where(w)}🔐 ${r.taskId}: ${r.agent}${r.repo ? ` @ ${r.repo}` : ''} asks to use ${r.tool}${what ? `:\n${what}` : '.'}\nUnanswered, it is denied.`;
         const id = await this.#send(chat, text, [[{ text: 'Allow', action: { ws, kind: 'permission', requestId: r.requestId, allow: true } }, { text: 'Deny', action: { ws, kind: 'permission', requestId: r.requestId, allow: false } }], this.#open(ws, r.taskId)]);
         this.#permissions.set(keyOf(ws, r.requestId), id);
         return;
@@ -414,7 +446,8 @@ class TelegramBot {
     }
     const cmd = parseCommand(u.text);
     if (!owner) {
-      if (cmd && cmd.name === 'start' && cmd.args) return this.#claim(state, u, cmd.args);
+      // One at a time: each reads the pairing, and writes it back whole.
+      if (cmd && cmd.name === 'start' && cmd.args) return this.#serially(() => this.#claim(u, cmd.args));
       return;
     }
     if (u.userId !== owner.userId) return;
@@ -440,17 +473,47 @@ class TelegramBot {
     }
   }
 
-  async #claim(state: PairingState, u: Extract<Update, { kind: 'message' }>, code: string): Promise<void> {
-    if (!state.pending || state.pending.botId !== this.#a.botId) return;
-    const r = claim({ state, botId: this.#a.botId, code, userId: u.userId, chatId: u.chatId, name: u.name, now: this.#clock.now() });
-    await this.#a.pairing.write(r.state);
-    if (!r.paired) {
-      await this.#send(u.chatId, 'That code is wrong or expired. Make a new one in Claudestrator’s settings.');
+  /** Runs `job` after the ones before it: pairing reads, changes and writes one file, so two must not interleave. */
+  #serially<T>(job: () => Promise<T>): Promise<T> {
+    const run = this.#pairing.then(job, job);
+    this.#pairing = run.then(() => undefined, () => undefined);
+    return run;
+  }
+
+  /**
+   * A `/start <code>` of someone not paired. Whether a code is pending is not told: the answer to a wrong one is the
+   * same either way. A wrong one does not end the pending code, except after PAIR_TRIES of them from the same person
+   * (or PAIR_TRIES_ALL in all): then the code is gone, and the settings make another.
+   */
+  async #claim(u: Extract<Update, { kind: 'message' }>, code: string): Promise<void> {
+    const state = await this.#a.pairing.read();
+    if (pairedWith(state, this.#a.botId)) return;
+    const pending = state.pending && state.pending.botId === this.#a.botId ? state.pending : null;
+    const now = this.#clock.now();
+    const r = claim({ state, botId: this.#a.botId, code, userId: u.userId, chatId: u.chatId, name: u.name, now });
+    if (r.paired) {
+      await this.#a.pairing.write(r.state);
+      this.#tries = { code: null, byUser: new Map() };
+      this.#a.log('info', `Telegram: the bot answers ${u.name} now`);
+      await this.#send(u.chatId, `Paired with Claudestrator.\n\n${HELP}`);
+      if (this.#app) await this.#menu(u.chatId);
       return;
     }
-    this.#a.log('info', `Telegram: the bot answers ${u.name} now`);
-    await this.#send(u.chatId, `Paired with Claudestrator.\n\n${HELP}`);
-    if (this.#app) await this.#menu(u.chatId);
+    if (pending) {
+      if (r.state !== state) await this.#a.pairing.write(r.state);
+      else {
+        if (this.#tries.code !== pending.code) this.#tries = { code: pending.code, byUser: new Map() };
+        const mine = (this.#tries.byUser.get(u.userId) ?? 0) + 1;
+        this.#tries.byUser.set(u.userId, mine);
+        const all = [...this.#tries.byUser.values()].reduce((sum, n) => sum + n, 0);
+        if (mine >= PAIR_TRIES || all >= PAIR_TRIES_ALL) {
+          this.#a.log('warn', 'Telegram: too many wrong pairing codes; the pending code is ended');
+          await this.#a.pairing.write({ ...state, pending: null });
+          this.#tries = { code: null, byUser: new Map() };
+        }
+      }
+    }
+    await this.#send(u.chatId, 'That code is wrong or expired. Make a new one in Claudestrator’s settings.');
   }
 
   async #press(chat: number, callbackId: string, messageId: number, data: string): Promise<void> {
@@ -459,7 +522,8 @@ class TelegramBot {
     try {
       switch (action.kind) {
         case 'permission': {
-          const ok = this.#provider(action.ws).engine.permissionReply(action.requestId, action.allow);
+          // Said only once the engine has it: a window that cannot be reached leaves the buttons for another try.
+          const ok = await this.#provider(action.ws).engine.permissionReply(action.requestId, action.allow);
           this.#permissions.delete(keyOf(action.ws, action.requestId));
           await this.#edit(chat, messageId, ok ? `🔐 ${action.allow ? 'Allowed' : 'Denied'}.` : '🔐 It no longer waits for an answer.');
           return this.#ack(callbackId);
@@ -514,9 +578,10 @@ class TelegramBot {
     }
   }
 
-  async #answer(chat: number, a: { ws: string; taskId: string; at: string; option: string; feedback?: string }): Promise<void> {
+  /** `confirmed`: the person pressed Yes on what goes out (an answer that publishes is not done without it). */
+  async #answer(chat: number, a: { ws: string; taskId: string; at: string; option: string; feedback?: string; confirmed?: boolean }): Promise<void> {
     try {
-      await this.#provider(a.ws).engine.ops.answer({ taskId: a.taskId, option: a.option, at: a.at, ...(a.feedback && { feedback: a.feedback }) });
+      await this.#provider(a.ws).engine.ops.answer({ taskId: a.taskId, option: a.option, at: a.at, ...(a.feedback && { feedback: a.feedback }), ...(a.confirmed && { confirmed: true }) });
     } catch (e) {
       await this.#retire(chat, a.ws, a.taskId);
       await this.#send(chat, `Not answered: ${(e as Error).message}`);
@@ -590,4 +655,4 @@ class TelegramBot {
 }
 
 export type { BotEngine, BotOps, BotClock, BotArgs, BotEnd, PairingStore };
-export { TelegramBot, parseCommand, OPTION_LABEL };
+export { TelegramBot, parseCommand, describeInput, OPTION_LABEL };

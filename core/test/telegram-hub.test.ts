@@ -36,7 +36,7 @@ function folder(ws: Workspace) {
       return { taskId, title: `Task of ${ws.name}`, scenario: 'Deliver', status: 'Running', state: 'running', phase: 'stages', branch: null, prs: {}, costUsd: 0, taskDir: '/t', steps: [], checkpoint: null, error: null, why: [] };
     },
     start: async ({ text, scenario }) => (did.push(`start ${scenario}: ${text}`), { taskId: `${ws.name}-2`, created: true }),
-    answer: async ({ taskId, option }) => void did.push(`answer ${taskId} ${option}`),
+    answer: async ({ taskId, option, confirmed }) => void did.push(`answer ${taskId} ${option}${confirmed ? ' confirmed' : ''}`),
     stop: async (taskId) => void did.push(`stop ${taskId}`),
     resume: async (taskId) => void did.push(`resume ${taskId}`),
   };
@@ -86,9 +86,11 @@ test('hub: a peer brings its folder; its events come up, and the hub asks it, an
   assert.equal((await remote.engine.ops.tasks())[0]!.title, 'Task of blog');
   await remote.engine.ops.answer({ taskId: 'blog-1', option: 'approve', at: 'A' });
   await assert.rejects(remote.engine.ops.task('shop-1'), /no task shop-1/, 'its error comes back');
-  remote.engine.permissionReply('r1', true);
-  await until(() => blog.did.includes('permission r1 true'));
+  assert.equal(await remote.engine.permissionReply('r1', true), true, 'told once the peer’s engine had it');
+  assert.ok(blog.did.includes('permission r1 true'));
   assert.ok(blog.did.includes('answer blog-1 approve'));
+  await remote.engine.ops.answer({ taskId: 'blog-1', option: 'push', at: 'A', confirmed: true });
+  assert.ok(blog.did.includes('answer blog-1 push confirmed'), 'the person’s yes goes with the answer');
 
   // A page session in its folder: opened there, asked there, its posts come back.
   const posted: unknown[] = [];
@@ -106,6 +108,7 @@ test('hub: a peer brings its folder; its events come up, and the hub asks it, an
   // It leaves: what waited on it fails, and the hub hears it left.
   peer.close();
   await until(() => joined.length === 0);
+  await assert.rejects(async () => remote.engine.permissionReply('r2', true), /blog is no longer open/, 'an answer to a window that left is no answer');
   hub.close();
 });
 
@@ -230,8 +233,10 @@ test('bot: with one folder, nothing says which', async () => {
 
 // ---------- the phone signs in to a folder ----------
 
+let launches = 0;
+/** What Telegram signs when the Mini App opens: each one its own (a launch signs in once). */
 function launch(): string {
-  const fields = new Map<string, string>([['auth_date', String(Math.floor(Date.now() / 1000))], ['user', JSON.stringify({ id: 42 })]]);
+  const fields = new Map<string, string>([['auth_date', String(Math.floor(Date.now() / 1000))], ['query_id', `AAH${++launches}`], ['user', JSON.stringify({ id: 42 })]]);
   fields.set('hash', signInitData(fields, TOKEN));
   return new URLSearchParams([...fields]).toString();
 }

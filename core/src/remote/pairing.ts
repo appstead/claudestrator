@@ -17,7 +17,7 @@ interface Paired {
   name: string;
 }
 
-/** A code made in the settings, not yet sent. One attempt: a wrong code ends it too. */
+/** A code made in the settings, not yet sent. Wrong attempts are counted by the bot, which ends it after a few. */
 interface PendingCode {
   botId: number;
   code: string;
@@ -92,13 +92,15 @@ interface ClaimArgs {
 
 /**
  * A `/start <code>`: the next state, and whether it paired. Only a code of this bot, in time, pairs, and only while no
- * one is paired. Any attempt ends the code, so it cannot be guessed one try at a time.
+ * one is paired. A wrong code leaves the pending one as it is (a stranger's junk must not cancel the owner's pairing);
+ * the bot ends it after too many wrong ones from one person. One too late is gone.
  */
 function claim({ state, botId, code, userId, chatId, name, now }: ClaimArgs): { state: PairingState; paired: boolean } {
   const p = state.pending;
   if (!p || p.botId !== botId || pairedWith(state, botId)) return { state, paired: false };
-  const ok = p.expiresAt > now && code.length === p.code.length && crypto.timingSafeEqual(Buffer.from(code), Buffer.from(p.code));
-  if (!ok) return { state: { ...state, pending: null }, paired: false };
+  if (p.expiresAt <= now) return { state: { ...state, pending: null }, paired: false };
+  const ok = code.length === p.code.length && crypto.timingSafeEqual(Buffer.from(code), Buffer.from(p.code));
+  if (!ok) return { state, paired: false };
   return { state: { paired: { botId, userId, chatId, name }, pending: null }, paired: true };
 }
 

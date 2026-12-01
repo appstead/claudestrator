@@ -160,8 +160,8 @@ class PeerLink {
     };
     this.provider = {
       workspace,
-      // The peer answers an agent's question later; the bot hears whether it waited by its permissionDone.
-      engine: { ops, permissionReply: (requestId, allow) => (void call('permissionReply', { requestId, allow }).catch(() => undefined), true) },
+      // Whether the answer reached the peer's engine, and it was still waiting: what the bot tells the person.
+      engine: { ops, permissionReply: async (requestId, allow) => (await call('permissionReply', { requestId, allow })) === true },
       page: page
         ? ({ post, route }) => {
             const session = crypto.randomBytes(12).toString('hex');
@@ -181,6 +181,7 @@ class PeerLink {
   }
 
   #call(method: BotMethod | 'permissionReply', params: unknown): Promise<unknown> {
+    if (!this.#socket.writable) return Promise.reject(new Error(`${this.provider.workspace.name} is no longer open`));
     const id = this.#nextId++;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -395,7 +396,7 @@ async function answer(provider: WorkspaceProvider, method: BotMethod | 'permissi
     case 'start':
       return ops.start({ text: str('text'), ...(typeof p.scenario === 'string' && { scenario: p.scenario }) });
     case 'answer':
-      return ops.answer({ taskId: str('taskId'), option: str('option'), ...(typeof p.at === 'string' && { at: p.at }), ...(typeof p.feedback === 'string' && { feedback: p.feedback }) });
+      return ops.answer({ taskId: str('taskId'), option: str('option'), ...(typeof p.at === 'string' && { at: p.at }), ...(typeof p.feedback === 'string' && { feedback: p.feedback }), ...(p.confirmed === true && { confirmed: true }) });
     case 'stop':
       return ops.stop(str('taskId'));
     case 'resume':
