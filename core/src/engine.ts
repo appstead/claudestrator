@@ -428,8 +428,11 @@ class Engine extends EventEmitter {
   sessions: Map<string, ClaudeSession[]>;
   /** The first pause before a turn that failed on the API side is tried again; it doubles each time. */
   retryDelayMs = RETRY_DELAY_MS;
-  /** What Stop ends besides the agent: the checks of a step, a commit hook, a pre-push hook. */
-  gateRuns = new Map<string, AbortController>();
+  /**
+   * What Stop ends besides the agent: the checks of a step, a commit hook, a pre-push hook, a pause before a retry. Each
+   * of its own: the members of a parallel group each pause and check, and one ending does not take another's away.
+   */
+  readonly #stoppables = new Map<string, Set<AbortController>>();
   /**
    * Tasks whose agents are working on a turn now, with how many (the members of a parallel group each have one).
    * Between turns (its checks run, its report is read) a message would set it working where nothing waits for it: its
@@ -544,6 +547,34 @@ class Engine extends EventEmitter {
 
   live(taskId: string): Live | null {
     return this.lives.get(taskId) || null;
+  }
+
+  /**
+   * Registers something Stop ends for the task (a step's checks, a hook, a pause): its signal, and its end, after which
+   * Stop no longer reaches it. Each has its own: one ending leaves the others of the task where Stop finds them.
+   */
+  stoppable(taskId: string): { signal: AbortSignal; release(): void } {
+    const abort = new AbortController();
+    const all = this.#stoppables.get(taskId) ?? new Set<AbortController>();
+    all.add(abort);
+    this.#stoppables.set(taskId, all);
+    return {
+      signal: abort.signal,
+      release: () => {
+        all.delete(abort);
+        if (!all.size && this.#stoppables.get(taskId) === all) this.#stoppables.delete(taskId);
+      },
+    };
+  }
+
+  /** Whether Stop would end something of the task besides its agents now (its checks, a hook, a pause). */
+  stoppableRunning(taskId: string): boolean {
+    return this.#stoppables.has(taskId);
+  }
+
+  /** Ends what Stop ends of the task besides its agents. */
+  #abortStoppables(taskId: string): void {
+    for (const abort of this.#stoppables.get(taskId) ?? []) abort.abort();
   }
 
   async dispatch(taskId: string, body: EventBody): Promise<Extract<DispatchResult, { ok: true }>> {
@@ -1878,8 +1909,7 @@ class Engine extends EventEmitter {
       if (targets.length) {
         for (let attempt = 1; ; attempt++) {
           const runs: RepoGates[] = [];
-          const abort = new AbortController();
-          this.gateRuns.set(taskId, abort);
+          const abort = this.stoppable(taskId);
           try {
             for (const r of targets) {
               live({ phase: 'gates', step, key, text: `Running gates in ${r.name}` });
@@ -1909,7 +1939,7 @@ class Engine extends EventEmitter {
               if (await stopped()) return;
             }
           } finally {
-            this.gateRuns.delete(taskId);
+            abort.release();
           }
           const g: { status: GatesStatus; summary: string; results: { gate: string; status: GatesStatus; ms: number | undefined }[] } = {
             status: runs.some((x) => x.status === 'fail') ? 'fail' : runs.some((x) => x.status === 'pass') ? 'pass' : 'skipped',
@@ -2220,8 +2250,7 @@ class Engine extends EventEmitter {
     const committed: string[] = [];
     const tmp = await ownTemp('commit-');
     // Stop ends a commit hook that runs (it can take minutes), and no repo after it is committed.
-    const abort = new AbortController();
-    this.gateRuns.set(s.taskId, abort);
+    const abort = this.stoppable(s.taskId);
     const stopped = async (): Promise<boolean> => abort.signal.aborted || (await this.svc.state(s.taskId)).status === 'stopped';
     try {
       const message = path.join(tmp, 'message.txt');
@@ -2266,7 +2295,7 @@ class Engine extends EventEmitter {
         committed.push(r.name);
       }
     } finally {
-      if (this.gateRuns.get(s.taskId) === abort) this.gateRuns.delete(s.taskId);
+      abort.release();
       await fs.promises.rm(tmp, { recursive: true, force: true });
     }
     await this.dispatch(s.taskId, { type: 'committed', repos: committed });
@@ -2328,8 +2357,7 @@ class Engine extends EventEmitter {
       return f;
     };
     // Stop ends a pre-push hook that runs, and nothing after it is pushed or opened; a resume finds what was.
-    const abort = new AbortController();
-    this.gateRuns.set(s.taskId, abort);
+    const abort = this.stoppable(s.taskId);
     const stopped = async (): Promise<boolean> => abort.signal.aborted || (await this.svc.state(s.taskId)).status === 'stopped';
     try {
       for (const r of repos) {
@@ -2382,7 +2410,7 @@ class Engine extends EventEmitter {
         }
       }
     } finally {
-      if (this.gateRuns.get(s.taskId) === abort) this.gateRuns.delete(s.taskId);
+      abort.release();
       await fs.promises.rm(tmp, { recursive: true, force: true });
     }
     await this.dispatch(s.taskId, { type: 'published', prs });
@@ -2636,8 +2664,7 @@ class Engine extends EventEmitter {
     const s = await this.svc.state(taskId);
     if (s.status !== 'stopped' && s.status !== 'done') await this.dispatch(taskId, { type: 'stopped', reason });
     this.denyPermissions(taskId, 'the task was stopped');
-    const gates = this.gateRuns.get(taskId);
-    if (gates) gates.abort();
+    this.#abortStoppables(taskId);
     await Promise.all((this.sessions.get(taskId) ?? []).map((x) => x.interrupt()));
     if (!this.running.has(taskId)) await this.services.release(taskId);
   }
@@ -2649,8 +2676,7 @@ class Engine extends EventEmitter {
   async changedElsewhere(taskId: string): Promise<void> {
     if (!this.running.has(taskId) || (await this.svc.state(taskId)).status !== 'stopped') return;
     this.denyPermissions(taskId, 'the task was stopped');
-    const gates = this.gateRuns.get(taskId);
-    if (gates) gates.abort();
+    this.#abortStoppables(taskId);
     await Promise.all((this.sessions.get(taskId) ?? []).map((x) => x.interrupt()));
   }
 
@@ -2778,8 +2804,7 @@ class Engine extends EventEmitter {
 
   /** Waits `ms`, unless the task is stopped meanwhile: true when it was. */
   async pause(taskId: string, ms: number): Promise<boolean> {
-    const abort = new AbortController();
-    this.gateRuns.set(taskId, abort);
+    const abort = this.stoppable(taskId);
     try {
       await new Promise<void>((resolve) => {
         const timer = setTimeout(resolve, ms);
@@ -2787,7 +2812,7 @@ class Engine extends EventEmitter {
       });
       return abort.signal.aborted || (await this.svc.state(taskId)).status === 'stopped';
     } finally {
-      if (this.gateRuns.get(taskId) === abort) this.gateRuns.delete(taskId);
+      abort.release();
     }
   }
 

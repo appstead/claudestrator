@@ -64,7 +64,7 @@ test('gates: Stop during the gates ends them and leaves the step to resume', { s
   try {
     const { taskId } = await h.engine.start({ text: 'Do a thing', auto: true });
     h.engine.launch(taskId);
-    await waitFor(async () => h.engine.live(taskId) && h.engine.live(taskId)!.phase === 'gates' && h.engine.gateRuns.has(taskId));
+    await waitFor(async () => h.engine.live(taskId) && h.engine.live(taskId)!.phase === 'gates' && h.engine.stoppableRunning(taskId));
     const started = Date.now();
     await h.engine.stop(taskId);
     await waitFor(async () => !h.engine.isRunning(taskId), 10000);

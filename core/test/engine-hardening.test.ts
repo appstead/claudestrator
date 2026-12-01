@@ -54,3 +54,17 @@ test('engine: a Jira comment whose MCP servers cannot be asked fails in the log,
   assert.equal(comments.length, 1);
   assert.equal(comments[0]!.ok, false);
 });
+
+test('engine: Stop ends everything of a task that runs, and one that ended leaves the others where Stop finds them', async () => {
+  const engine = bare();
+  const { taskId } = await engine.svc.start({ ...TASK, source: { kind: 'text', text: 'x' } });
+  const pause = engine.stoppable(taskId);
+  const checks = engine.stoppable(taskId);
+  pause.release();
+  assert.ok(engine.stoppableRunning(taskId), "the checks are still Stop's to end");
+  await engine.stop(taskId);
+  assert.ok(checks.signal.aborted);
+  assert.equal(pause.signal.aborted, false, 'the pause had ended before');
+  checks.release();
+  assert.equal(engine.stoppableRunning(taskId), false);
+});
