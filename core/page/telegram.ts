@@ -1,5 +1,5 @@
 // The dashboard on the phone, inside Telegram (a Mini App): what the page was written for (`acquireVsCodeApi()`, the
-// editor's theme variables, its body class), answered by the page server on the computer (core/src/remote/server.ts)
+// body's light or dark class; its colours come from Telegram's theme through app.css), answered by the page server on the computer (core/src/remote/server.ts)
 // through a tunnel. Runs first in <body>, after Telegram's script and before the page's own. It signs in with what
 // Telegram signed (`initData`); until the server lets it in, the page's requests wait.
 (() => {
@@ -17,65 +17,16 @@
     }
   }
 
-  // ---------- the theme: Telegram's colours under the names the page reads (core/page/app.css) ----------
+  // ---------- the theme: Telegram's own, through the tokens of core/page/app.css (`body.cs-phone`) ----------
 
+  /** The light or dark the phone is in, and the class that puts the phone's tokens on the page. Telegram keeps its colours current. */
   function theme(): void {
-    const p = tg ? tg.themeParams : {};
     const dark = tg ? tg.colorScheme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
-    const c = (key: string, fallback: string): string => p[key] || fallback;
-    const bg = c('bg_color', dark ? '#17212b' : '#ffffff');
-    const text = c('text_color', dark ? '#f5f5f5' : '#000000');
-    const hint = c('hint_color', dark ? '#708499' : '#999999');
-    const secondary = c('secondary_bg_color', dark ? '#232e3c' : '#f1f1f1');
-    const section = c('section_bg_color', secondary);
-    const border = c('section_separator_color', dark ? '#2f3b48' : '#e0e0e0');
-    const button = c('button_color', dark ? '#5288c1' : '#2481cc');
-    const danger = c('destructive_text_color', '#ec3942');
-    const vars: Record<string, string> = {
-      'font-family': '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, system-ui, sans-serif',
-      'font-size': '14px',
-      'editor-font-family': 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
-      foreground: text,
-      descriptionForeground: hint,
-      'editor-background': bg,
-      'sideBar-background': secondary,
-      'editorWidget-background': section,
-      'panel-border': border,
-      'list-hoverBackground': secondary,
-      focusBorder: button,
-      'textLink-foreground': c('link_color', button),
-      'button-background': button,
-      'button-foreground': c('button_text_color', '#ffffff'),
-      'button-hoverBackground': button,
-      'button-secondaryBackground': secondary,
-      'button-secondaryForeground': text,
-      'button-secondaryHoverBackground': secondary,
-      'input-background': secondary,
-      'input-foreground': text,
-      'input-border': border,
-      'textCodeBlock-background': secondary,
-      'menu-background': section,
-      'menu-foreground': text,
-      'menu-selectionBackground': secondary,
-      'menu-selectionForeground': text,
-      'notifications-background': section,
-      'notifications-foreground': text,
-      errorForeground: danger,
-      'charts-red': danger,
-      'charts-blue': '#3794ff',
-      'charts-green': '#4caf50',
-      'charts-yellow': '#d6a20b',
-      'charts-purple': '#9c6ade',
-      'charts-orange': '#e07b39',
-      'testing-iconPassed': '#4caf50',
-      'editorWarning-foreground': '#d6a20b',
-    };
-    const root = document.documentElement.style;
-    for (const [name, value] of Object.entries(vars)) root.setProperty(`--vscode-${name}`, value);
     document.body.classList.remove('vscode-dark', 'vscode-light');
     document.body.classList.add(dark ? 'vscode-dark' : 'vscode-light', 'cs-phone');
-    tg?.setBackgroundColor?.(bg);
-    tg?.setHeaderColor?.(bg);
+    // The page's and the app bar's own colour, by the key Telegram takes for its theme's.
+    tg?.setBackgroundColor?.('bg_color');
+    tg?.setHeaderColor?.('bg_color');
   }
 
   theme();
