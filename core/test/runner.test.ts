@@ -12,10 +12,10 @@ const FAKE = path.join(__dirname, 'fixtures', 'fake-stream.js');
 fs.chmodSync(FAKE, 0o755);
 
 /** A session of the fake CLI, with the modes it runs in. */
-function session(modes: string, prompt = 'implement the plan', delay = 100): { s: ClaudeSession; items: TranscriptItem[] } {
+function session(modes: string, prompt = 'implement the plan', delay = 100, onWarn?: (message: string) => void): { s: ClaudeSession; items: TranscriptItem[] } {
   const items: TranscriptItem[] = [];
   const opts: RunnerOptions = { command: () => FAKE, flags: () => new Set(), settingSources: () => null, env: () => ({ FAKE_STREAM: modes, FAKE_STREAM_DELAY: String(delay) }) };
-  return { s: new ClaudeSession({ agent: { model: 'sonnet', instructions: '' }, prompt, cwd: __dirname, settings: {}, onOutput: (i) => void items.push(i) }, opts), items };
+  return { s: new ClaudeSession({ agent: { model: 'sonnet', instructions: '' }, prompt, cwd: __dirname, settings: {}, onOutput: (i) => void items.push(i), ...(onWarn && { onWarn }) }, opts), items };
 }
 
 for (const modes of ['uuids', '']) {
@@ -169,6 +169,25 @@ test('runner: a second wait for the same turn is refused, and the first still ge
     const first = s.turn();
     await assert.rejects(() => s.turn(), /awaited already/);
     assert.equal((await first).report, 'answer to: implement the plan');
+  } finally {
+    s.close();
+  }
+});
+
+test('runner: a result written just before the CLI exits is read, not lost to the exit', async () => {
+  for (let i = 0; i < 5; i++) {
+    const { s } = session('exit', 'implement the plan', 10);
+    const t = await s.turn();
+    assert.equal(t.report, 'answer to: implement the plan', `try ${i}: ${t.error ?? ''}`);
+  }
+});
+
+test('runner: a line of output past the cap is dropped to its newline, and the lines after it are read', async () => {
+  const warned: string[] = [];
+  const { s } = session('big', 'implement the plan', 10, (m) => void warned.push(m));
+  try {
+    assert.equal((await s.turn()).report, 'answer to: implement the plan');
+    assert.ok(warned.some((m) => /passed 32 MB and was dropped/.test(m)), warned.join('|'));
   } finally {
     s.close();
   }

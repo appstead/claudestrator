@@ -10,26 +10,13 @@ import { getChildEnv, launch } from './git';
 import { AGENT_ENV, GITHUB_TOKENS } from './settings';
 import type { TranscriptItem } from './store';
 import { mcpServerAllowed, mcpToolPrefix } from './mcp';
+import { MIN_CLAUDE_VERSION, parseFlags, versionProblem } from './claude-cli';
 import type { Agent } from './types';
 
-/**
- * The oldest Claude Code the engine runs: 2.1.302 denies in -p a call nobody approved, 2.1.295 honours a hook's
- * `onFailure: "block"` (a guard that cannot answer blocks the call), 2.1.259 names the messages a result answers.
- */
-const MIN_CLAUDE_VERSION = '2.1.302';
-
-/** Why a Claude Code version cannot run agents (`2.1.290 (Claude Code)`), or null when it can or is not a release number. */
-function versionProblem(version: string | undefined): string | null {
-  const m = (version || '').match(/^(\d+)\.(\d+)\.(\d+)/);
-  if (!m) return null;
-  const have = [Number(m[1]), Number(m[2]), Number(m[3])];
-  const need = MIN_CLAUDE_VERSION.split('.').map(Number);
-  for (let i = 0; i < 3; i++) {
-    if (have[i]! > need[i]!) return null;
-    if (have[i]! < need[i]!) return `Claude Code ${m[0]} is older than ${MIN_CLAUDE_VERSION}, which Claudestrator needs to guard the agents; update it (claude update)`;
-  }
-  return null;
-}
+/** The longest line of the CLI's output that is kept: one past it (a runaway tool result) is dropped to the next newline. */
+const MAX_LINE_CHARS = 32 * 1024 * 1024;
+/** How long a session waits for its output to drain after the CLI exited: what the agent left running may hold the pipe open. */
+const DRAIN_MS = 3000;
 
 /** Tools an agent never gets in an unattended run: nobody answers them. */
 const ALWAYS_DISALLOWED = ['AskUserQuestion', 'ExitPlanMode'];
@@ -330,8 +317,11 @@ class ClaudeSession {
     this.proc.on('exit', (code, signal) => {
       // What the agent left running in the background goes with the session.
       this.signal('SIGTERM');
-      this.end(this.exitMessage(code, signal));
+      // The session ends on 'close', once its last lines are read: ending here could end it before the result that
+      // was written just before the exit is in. A process that held the pipe open is not waited for long.
+      setTimeout(() => this.end(this.exitMessage(code, signal)), DRAIN_MS).unref();
     });
+    this.proc.on('close', (code, signal) => this.end(this.exitMessage(code, signal)));
     this.proc.stdin.on('error', () => {}); // EPIPE after the process died; reported through 'exit'
     // Decoded as a stream: a pipe may cut a line inside a multi-byte character (Cyrillic, emoji), and decoding each
     // chunk on its own would turn both halves into U+FFFD in plans, reports and Jira comments.
@@ -341,7 +331,16 @@ class ClaudeSession {
       this.stderr = (this.stderr + d).slice(-STDERR_KEEP);
     });
     let buf = '';
-    this.proc.stdout.on('data', (d) => {
+    let skipping = false;
+    this.proc.stdout.on('data', (chunk: string) => {
+      let d = chunk;
+      if (skipping) {
+        // Inside a line that was too long: nothing of it until its end.
+        const end = d.indexOf('\n');
+        if (end < 0) return;
+        d = d.slice(end + 1);
+        skipping = false;
+      }
       buf += d;
       let i: number;
       while ((i = buf.indexOf('\n')) >= 0) {
@@ -367,6 +366,13 @@ class ClaudeSession {
             else console.warn(`[claudestrator] ${message}`);
           }
         }
+      }
+      if (buf.length > MAX_LINE_CHARS) {
+        buf = '';
+        skipping = true;
+        const message = `a line of Claude Code's output passed ${MAX_LINE_CHARS / 1024 / 1024} MB and was dropped`;
+        if (this.req.onWarn) this.req.onWarn(message);
+        else console.warn(`[claudestrator] ${message}`);
       }
     });
     // Ask the session what it really runs with (model and effort after settings, env and plan); costs no request.
@@ -613,10 +619,5 @@ class ClaudeSession {
   }
 }
 
-/** Parses `claude --help` into the set of long flags this CLI version accepts. */
-function parseFlags(helpText: string): Set<string> {
-  return new Set((helpText.match(/--[a-z][a-z-]+/g) || []).map((f) => f));
-}
-
 export type { CliMessage, Limit, Limits, RunnerOptions, SessionRequest, TurnResult };
-export { ClaudeRunner, ClaudeSession, buildArgs, capInput, parseFlags, limitsOf, sameWindows, versionProblem, withoutTrailingJson, MIN_CLAUDE_VERSION };
+export { ClaudeRunner, ClaudeSession, MAX_LINE_CHARS, buildArgs, capInput, parseFlags, limitsOf, sameWindows, versionProblem, withoutTrailingJson, MIN_CLAUDE_VERSION };
