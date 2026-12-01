@@ -135,7 +135,7 @@ function engineOps(engineOf: () => Engine | null): BridgeOps {
       if (!cp) throw new Error(`${taskId} waits for no answer now`);
       if (!cp.options.includes(option)) throw new Error(`${option} is not an answer to ${cp.id}; choose one of ${cp.options.join(', ')}`);
       if (publishes(cp.id, option) && !confirmed) throw new Error(`${option} sends this out (a push, a review or a Jira comment), so the user answers it themselves, in the dashboard or the bot: tell them ${taskId} waits for it`);
-      await e.answer(taskId, cp.id, option, { ...(feedback && { feedback }), at: at ?? cp.at });
+      await e.answer(taskId, cp.id, option, { ...(feedback && { feedback }), at: at ?? cp.at, ...(confirmed && { confirmed: true }) });
     },
     async stop(taskId) {
       await engine().stop(taskId);

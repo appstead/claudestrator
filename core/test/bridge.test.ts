@@ -117,6 +117,9 @@ test('bridge: a session cannot answer what sends something out (a push, a review
   await ops.answer({ taskId: 'T-1', option: 'local' });
   await ops.answer({ taskId: 'T-1', option: 'push', confirmed: true });
   assert.deepEqual(answered.map((a) => (a as unknown[])[2]), ['local', 'push'], 'what keeps things here goes; a pushed one, with the person’s yes');
+  // The engine refuses a publishing answer without `confirmed`, so the yes has to reach it, not stop at the bridge.
+  assert.equal(((answered[1]! as unknown[])[3] as { confirmed?: boolean }).confirmed, true, 'the yes goes on to the engine');
+  assert.equal(((answered[0]! as unknown[])[3] as { confirmed?: boolean }).confirmed, undefined, 'an answer that keeps things here carries none');
   state = at('post-review', ['post', 'close']);
   await assert.rejects(ops.answer({ taskId: 'T-1', option: 'post' }), /sends this out/);
   state = at('approve-plan', ['approve', 'approve-post', 'change']);

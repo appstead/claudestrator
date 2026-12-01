@@ -1153,7 +1153,7 @@ export interface Rpc {
   run: { params: { taskId: string }; result: Void };
   stop: { params: { taskId: string }; result: Void };
   /** `at`: when the question the page showed was asked; another one asked since (a new plan) is not answered by it. */
-  answer: { params: { taskId: string; checkpointId: string; option: string; feedback?: string | undefined; at?: string | undefined; omit?: string[] | undefined }; result: Void };
+  answer: { params: { taskId: string; checkpointId: string; option: string; feedback?: string | undefined; at?: string | undefined; omit?: string[] | undefined; confirmed?: boolean | undefined }; result: Void };
   postReport: { params: { taskId: string }; result: CommentResult };
   retryComment: { params: { taskId: string; seq: number }; result: CommentResult };
   message: { params: { taskId: string; text: string }; result: Void };
