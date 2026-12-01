@@ -204,6 +204,27 @@ test('mini app: the phone may not write config, approve services or delete a tas
   }
 });
 
+test('mini app: an answer that sends something out goes only with the person’s yes, which the page says it got', async () => {
+  const t = await served();
+  try {
+    const res = await t.auth(launch());
+    const { token, publishing } = (await res.json()) as { token: string; publishing: Record<string, string[]> };
+    assert.deepEqual(publishing['confirm-push'], ['push', 'push-comment'], 'the page is told which answers to ask about');
+    const answer = (id: number, option: string, extra: Record<string, unknown> = {}) => t.rpc(token, { type: 'req', id, method: 'answer', params: { taskId: 'T-1', checkpointId: 'confirm-push', option, at: 'A', ...extra } });
+    await answer(1, 'push');
+    await answer(2, 'push', { confirmed: 'yes' });
+    await answer(3, 'local');
+    await answer(4, 'push', { confirmed: true });
+    assert.deepEqual(t.opened[0]!.asked.map((m) => (m as { id: number }).id), [3, 4], 'the answer that keeps things here, and the confirmed one');
+    assert.deepEqual(await events(t.base, token, 2), [
+      { type: 'res', id: 1, ok: false, error: 'push sends this out: confirm it first' },
+      { type: 'res', id: 2, ok: false, error: 'push sends this out: confirm it first' },
+    ]);
+  } finally {
+    t.server.close();
+  }
+});
+
 test('mini app: Telegram’s launch data signs in once; the page’s own session stands in for it to switch folders', async () => {
   const t = await served();
   try {

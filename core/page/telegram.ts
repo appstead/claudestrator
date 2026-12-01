@@ -123,9 +123,36 @@
     return false;
   }
 
+  /** The answers that send something out, by question, as the server told when it let the page in. */
+  let publishing: Record<string, string[]> = {};
+
+  /**
+   * An answer that sends something out (a push, a review, a Jira comment) is asked about in Telegram's own dialog;
+   * the server refuses it without the yes. Returns the message to send, or null when the person said no.
+   */
+  function confirmed(message: unknown): Promise<unknown> {
+    if (typeof message !== 'object' || message === null) return Promise.resolve(message);
+    const m = message as { type?: unknown; id?: unknown; method?: unknown; params?: { checkpointId?: unknown; option?: unknown } };
+    const { checkpointId, option } = m.params ?? {};
+    if (m.type !== 'req' || m.method !== 'answer' || typeof checkpointId !== 'string' || typeof option !== 'string' || !publishing[checkpointId]?.includes(option)) return Promise.resolve(message);
+    return new Promise((resolve) => {
+      const yes = (ok: boolean): void => {
+        if (!ok && typeof m.id === 'number') answer(m.id, 'Not sent');
+        resolve(ok ? { ...m, params: { ...m.params, confirmed: true } } : null);
+      };
+      if (tg) tg.showConfirm(`“${option}” sends this out. Send it?`, yes);
+      else yes(confirm(`“${option}” sends this out. Send it?`));
+    });
+  }
+
   const send = (message: unknown): void => {
     if (here(message)) return;
     if (!session) return void waiting.push(message);
+    void confirmed(message).then((checked) => (checked ? post(checked) : undefined));
+  };
+
+  const post = (message: unknown): void => {
+    if (!session) return;
     void fetch('/rpc', { method: 'POST', headers: { ...HEADERS, 'x-cs-session': session }, body: JSON.stringify(message) }).then((res) => {
       // The session ended (two idle hours, or the computer's Claudestrator restarted): a new one, from the start.
       if (res.status === 401) location.reload();
@@ -190,9 +217,12 @@
     } catch {
       return cannot('Claudestrator on your computer is not reachable. Is it running, and the computer awake?');
     }
-    const body = (await res.json().catch(() => null)) as { token?: unknown; error?: unknown; workspace?: unknown; workspaces?: unknown } | null;
+    const body = (await res.json().catch(() => null)) as { token?: unknown; error?: unknown; workspace?: unknown; workspaces?: unknown; publishing?: unknown } | null;
     if (!res.ok || !body || typeof body.token !== 'string') return cannot(body && typeof body.error === 'string' ? body.error : 'Claudestrator did not let this page in.');
     session = body.token;
+    publishing = {};
+    const told = body.publishing;
+    if (typeof told === 'object' && told !== null) for (const [id, options] of Object.entries(told)) if (Array.isArray(options)) publishing[id] = options.filter((o): o is string => typeof o === 'string');
     try {
       sessionStorage.setItem(SESSION_KEY, session);
     } catch {

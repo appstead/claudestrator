@@ -9,6 +9,7 @@ import * as crypto from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import { REMOTE_METHODS } from '../requests';
+import { PUBLISHING_ANSWERS, publishes } from '../protocol';
 import type { Rpc } from '../wire';
 import { checkInitData, MAX_AGE_S } from './initdata';
 import type { Workspace, WorkspaceProvider } from './hub';
@@ -253,7 +254,7 @@ class PageServer {
     const handle = provider.page({ post: (msg) => this.#push({ streams, missed }, msg), visible: () => streams.size > 0, route });
     this.#sessions.set(token, { workspace: provider.workspace.id, userId, handle, lastSeen: this.#now(), streams, missed });
     const workspaces: Workspace[] = open.map((p) => p.workspace);
-    res.writeHead(200, { ...COMMON_HEADERS, 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify({ token, workspace: provider.workspace.id, workspaces }));
+    res.writeHead(200, { ...COMMON_HEADERS, 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify({ token, workspace: provider.workspace.id, workspaces, publishing: PUBLISHING_ANSWERS }));
   }
 
   /** The session of a token, while it lasts; it counts as seen. */
@@ -276,6 +277,12 @@ class PageServer {
     res.writeHead(204, COMMON_HEADERS).end();
     if (!isRecord(msg) || msg.type !== 'req' || typeof msg.id !== 'number' || typeof msg.method !== 'string') return;
     if (!REMOTE_METHODS.has(msg.method as keyof Rpc)) return this.#push(s, { type: 'res', id: msg.id, ok: false, error: 'Not from the phone: do this at the computer' });
+    // What sends something out (a push, a review, a Jira comment) goes only with the person's yes, which the page asks
+    // for in Telegram's own dialog (telegram.ts) and says in `confirmed`.
+    const p = isRecord(msg.params) ? msg.params : {};
+    if (msg.method === 'answer' && typeof p.checkpointId === 'string' && typeof p.option === 'string' && publishes(p.checkpointId, p.option) && p.confirmed !== true) {
+      return this.#push(s, { type: 'res', id: msg.id, ok: false, error: `${p.option} sends this out: confirm it first` });
+    }
     s.handle.onMessage(msg);
   }
 
