@@ -8,7 +8,7 @@ import * as net from 'net';
 import * as os from 'os';
 import * as path from 'path';
 
-import { daemonPaths, newToken, otherEngines, prepareDirs, readInfo, readToken, removeInfo, sameToken, takeLock, workspaceKey, writeInfo } from '../src/daemon/discovery';
+import { daemonPaths, ensurePrivateDir, newToken, otherEngines, prepareDirs, readInfo, readToken, removeInfo, sameToken, takeLock, workspaceKey, writeInfo } from '../src/daemon/discovery';
 
 const tmp = (prefix: string): string => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
 const posix = { skip: process.platform === 'win32' && 'POSIX sockets and file modes' };
@@ -84,4 +84,23 @@ test("daemon discovery: a record is believed while its process lives and its soc
   await prepareDirs(daemonPaths({ home, workspace: '/w/app', host: 'jetbrains', version: '0.5.0' }));
   await prepareDirs(daemonPaths({ home, workspace: '/w/other', host: 'vscode', version: '0.9.0' }));
   assert.deepEqual((await otherEngines({ home, workspace: '/w/app', host: 'vscode', version: '1.0.0' })).map((d) => path.basename(d)), [`${workspaceKey('/w/app')}-vscode-0.9.0`], "not the JetBrains IDE's");
+});
+
+test('daemon discovery: a socket folder in the shared temp folder is yours and no link, or it is refused', posix, async () => {
+  const base = tmp('cs-priv-');
+  const mine = path.join(base, 'claudestrator-1', 'deep');
+  await ensurePrivateDir(mine);
+  assert.equal(fs.statSync(mine).mode & 0o777, 0o700);
+  fs.chmodSync(mine, 0o755);
+  await ensurePrivateDir(mine);
+  assert.equal(fs.statSync(mine).mode & 0o777, 0o700, 'one made with other rights is tightened');
+
+  const target = path.join(base, 'theirs');
+  fs.mkdirSync(target, { mode: 0o755 });
+  fs.symlinkSync(target, path.join(base, 'claudestrator-2'));
+  await assert.rejects(ensurePrivateDir(path.join(base, 'claudestrator-2')), /not a plain folder/, 'a link to a folder of someone else’s');
+  assert.equal(fs.statSync(target).mode & 0o777, 0o755, 'and what it points to is left alone');
+
+  fs.writeFileSync(path.join(base, 'claudestrator-3'), 'a file');
+  await assert.rejects(ensurePrivateDir(path.join(base, 'claudestrator-3')));
 });

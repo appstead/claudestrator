@@ -5,6 +5,7 @@
 import * as http from 'http';
 import * as crypto from 'crypto';
 import type { Engine } from './engine';
+import { publishes } from './protocol';
 import { scenarioLines, type ScenarioLine, type TaskLine } from './terminal';
 import * as view from './view';
 
@@ -14,14 +15,16 @@ interface TaskReport {
   title: string;
   scenario: string;
   status: string;
+  /** Its status's key, as `TaskLine.state`. */
+  state: string;
   phase: string;
   branch: string | null;
   prs: Record<string, string>;
   costUsd: number;
   taskDir: string;
   steps: { agent: string; repo?: string; status: string }[];
-  /** The question it waits at: its options, and what the dashboard shows with it. */
-  checkpoint: { id: string; options: string[]; text: string } | null;
+  /** The question it waits at: its options, what the dashboard shows with it, and when it was asked (an answer may name it). */
+  checkpoint: { id: string; options: string[]; text: string; at: string } | null;
   error: string | null;
   /** Why it is where it is: what it waits for, what holds it back, what a resume would run into. */
   why: string[];
@@ -33,7 +36,12 @@ interface BridgeOps {
   tasks(): Promise<TaskLine[]>;
   task(taskId: string): Promise<TaskReport>;
   start(args: { text: string; scenario?: string; auto?: boolean }): Promise<{ taskId: string; created: boolean }>;
-  answer(args: { taskId: string; option: string; feedback?: string }): Promise<void>;
+  /**
+   * With `at`, only the question asked then is answered: one asked since (a new plan) is not. An answer that sends
+   * something out (a push, a review, a Jira comment) is done only with `confirmed`: set by a path where the person
+   * saw what goes out and said yes (the bot's Yes button), never by a session's tool call.
+   */
+  answer(args: { taskId: string; option: string; feedback?: string; at?: string; confirmed?: boolean }): Promise<void>;
   stop(taskId: string): Promise<void>;
   resume(taskId: string): Promise<void>;
   /** Waits until the task is at one of `until`, or `timeoutMs` passed: `matched` says which, null on a timeout. */
@@ -103,13 +111,14 @@ function engineOps(engineOf: () => Engine | null): BridgeOps {
         title: d.title,
         scenario: d.scenarioLabel || d.scenario,
         status: d.status.label,
+        state: d.status.key,
         phase: d.phase,
         branch: d.branch,
         prs: d.prs,
         costUsd: d.cost,
         taskDir: d.taskDir,
         steps: d.steps.filter((x) => x.agent).map((x) => ({ agent: x.agent!, ...(x.repo && { repo: x.repo }), status: x.status })),
-        checkpoint: cp ? { id: cp.id, options: cp.options, text: ((context && context.text) || cp.reason || '').slice(0, CHECKPOINT_TEXT) } : null,
+        checkpoint: cp ? { id: cp.id, options: cp.options, text: ((context && context.text) || cp.reason || '').slice(0, CHECKPOINT_TEXT), at: cp.at } : null,
         error: d.error && d.error.message ? d.error.message : null,
         why: d.why.map((r) => r.text),
       };
@@ -120,12 +129,13 @@ function engineOps(engineOf: () => Engine | null): BridgeOps {
       e.launch(r.taskId);
       return r;
     },
-    async answer({ taskId, option, feedback }) {
+    async answer({ taskId, option, feedback, at, confirmed }) {
       const e = engine();
       const cp = (await e.svc.state(taskId)).checkpoint;
       if (!cp) throw new Error(`${taskId} waits for no answer now`);
       if (!cp.options.includes(option)) throw new Error(`${option} is not an answer to ${cp.id}; choose one of ${cp.options.join(', ')}`);
-      await e.answer(taskId, cp.id, option, { ...(feedback && { feedback }), at: cp.at });
+      if (publishes(cp.id, option) && !confirmed) throw new Error(`${option} sends this out (a push, a review or a Jira comment), so the user answers it themselves, in the dashboard or the bot: tell them ${taskId} waits for it`);
+      await e.answer(taskId, cp.id, option, { ...(feedback && { feedback }), at: at ?? cp.at, ...(confirmed && { confirmed: true }) });
     },
     async stop(taskId) {
       await engine().stop(taskId);
@@ -212,7 +222,7 @@ const TOOLS: readonly ToolDef[] = [
   },
   {
     name: 'answer_checkpoint',
-    description: "Answers the checkpoint a task waits at, with one of its options (task_status lists them). Only with the user's own answer.",
+    description: "Answers the checkpoint a task waits at, with one of its options (task_status lists them). Only with the user's own answer. An option that sends something out (push, post the review, post to Jira) is refused here: the user answers that one in the dashboard.",
     inputSchema: { type: 'object', properties: { ...TASK_ID, option: { type: 'string' }, feedback: { type: 'string', description: 'What the agent reads with the answer (a change to the plan, say)' } }, required: ['taskId', 'option'] },
   },
   { name: 'stop_task', description: 'Stops a task; resume_task runs it again from where it stopped.', inputSchema: { type: 'object', properties: TASK_ID, required: ['taskId'] } },
@@ -340,7 +350,7 @@ class BridgeServer {
   async listen(): Promise<{ url: string; token: string }> {
     if (!this.#server) {
       await new Promise<void>((resolve, reject) => {
-        const server = http.createServer((req, res) => void this.handle(req, res));
+        const server = http.createServer((req, res) => void this.handle(req, res).catch(() => void (res.headersSent ? res.destroy() : res.writeHead(500).end())));
         server.on('error', reject);
         server.listen(0, '127.0.0.1', () => {
           const addr = server.address();
@@ -382,10 +392,16 @@ class BridgeServer {
     let body = '';
     let size = 0;
     req.setEncoding('utf8');
-    for await (const chunk of req) {
-      size += Buffer.byteLength(chunk as string);
-      if (size > MAX_BODY) return send(413);
-      body += chunk;
+    try {
+      for await (const chunk of req) {
+        size += Buffer.byteLength(chunk as string);
+        if (size > MAX_BODY) return send(413);
+        body += chunk;
+      }
+    } catch {
+      // The session hung up mid-body: there is no one to answer.
+      if (!res.headersSent) res.destroy();
+      return;
     }
     let msg: unknown;
     try {

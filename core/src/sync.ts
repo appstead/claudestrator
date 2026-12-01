@@ -87,8 +87,43 @@ async function superseded(g: GitRepo, ref: string, base: string, mergeBase: stri
   return true;
 }
 
-/** Whether every change of `ref` is already in `base` (both full ref names). */
-async function isMerged(g: GitRepo, ref: string, base: string, nested = false): Promise<boolean> {
+/**
+ * The branches of a repo and the trees of the commits each holds that the base does not, found once: asking for them
+ * again for every branch checked made the search quadratic in the number of branches.
+ */
+class RefTrees {
+  readonly #g: GitRepo;
+  readonly #base: string;
+  #refs: Promise<string[]> | undefined;
+  readonly #trees = new Map<string, Promise<Set<string>>>();
+
+  constructor(g: GitRepo, base: string) {
+    this.#g = g;
+    this.#base = base;
+  }
+
+  /** Every branch, local and on origin, as a full ref name (origin's HEAD alias left out). */
+  refs(): Promise<string[]> {
+    this.#refs ??= this.#g.git('for-each-ref', '--format=%(if)%(symref)%(then)%(else)%(refname)%(end)', 'refs/heads/', 'refs/remotes/origin/').then((r) => r.stdout.split('\n').filter(Boolean));
+    return this.#refs;
+  }
+
+  /** The trees of the commits of `ref` that the base lacks. */
+  trees(ref: string): Promise<Set<string>> {
+    let held = this.#trees.get(ref);
+    if (!held) {
+      held = this.#g.git('log', '--format=%T', `${this.#base}..${ref}`).then((r) => new Set(r.stdout.split('\n').filter(Boolean)));
+      this.#trees.set(ref, held);
+    }
+    return held;
+  }
+}
+
+/**
+ * Whether every change of `ref` is already in `base` (both full ref names). `nested` is the search one level down, which
+ * never recurses; `index` is what a caller that asks about many branches shares between the asks.
+ */
+async function isMerged(g: GitRepo, ref: string, base: string, { nested = false, index = new RefTrees(g, base) }: { nested?: boolean; index?: RefTrees } = {}): Promise<boolean> {
   if ((await g.git('merge-base', '--is-ancestor', ref, base)).code === 0) return true;
   const mb = await g.git('merge-base', base, ref);
   const mergeBase = mb.stdout.trim();
@@ -111,10 +146,9 @@ async function isMerged(g: GitRepo, ref: string, base: string, nested = false): 
   // A stack level squash-merged into the branch above it, which reached the base on its own: that branch holds a
   // commit with this one's very tree. One level deep, so the search never recurses.
   if (nested) return false;
-  const refs = (await g.git('for-each-ref', '--format=%(if)%(symref)%(then)%(else)%(refname)%(end)', 'refs/heads/', 'refs/remotes/origin/')).stdout.split('\n').filter((o) => o && o !== ref && o !== base);
-  for (const other of refs) {
-    const trees = (await g.git('log', '--format=%T', `${base}..${other}`)).stdout.split('\n');
-    if (trees.includes(tree) && (await isMerged(g, other, base, true))) return true;
+  for (const other of await index.refs()) {
+    if (other === ref || other === base) continue;
+    if ((await index.trees(other)).has(tree) && (await isMerged(g, other, base, { nested: true, index }))) return true;
   }
   return false;
 }
@@ -182,9 +216,10 @@ async function collectMerged(g: GitRepo, repo: string, base: string, opts: SyncO
     const task = (await g.git('config', '--get', `branch.${branch}.${OWNER_KEY}`)).stdout.trim();
     return task && (await opts.taskUnfinished(task)) ? task : null;
   };
+  const index = new RefTrees(g, baseRef);
   const locals = (await g.git('for-each-ref', '--format=%(refname:short)', 'refs/heads/')).stdout.split('\n').filter(Boolean);
   for (const branch of locals) {
-    if (protectedNames.has(branch) || !(await isMerged(g, `refs/heads/${branch}`, baseRef))) continue;
+    if (protectedNames.has(branch) || !(await isMerged(g, `refs/heads/${branch}`, baseRef, { index }))) continue;
     const task = await taskOf(branch);
     if (task) {
       kept.push({ repo, branch, reason: `Claudestrator task ${task} is not finished` });
@@ -208,10 +243,10 @@ async function collectMerged(g: GitRepo, repo: string, base: string, opts: SyncO
     .filter((r) => r.startsWith('origin/'))
     .map((r) => r.slice('origin/'.length));
   for (const branch of remotes) {
-    if (protectedNames.has(branch) || !(await isMerged(g, `refs/remotes/origin/${branch}`, baseRef))) continue;
+    if (protectedNames.has(branch) || !(await isMerged(g, `refs/remotes/origin/${branch}`, baseRef, { index }))) continue;
     const task = await taskOf(branch);
     if (task) kept.push({ repo, branch: `origin/${branch}`, reason: `Claudestrator task ${task} is not finished` });
-    else merged.push({ id: `${repo}:origin:${branch}`, repo, scope: 'origin', branch });
+    else merged.push({ id: `${repo}:origin:${branch}`, repo, scope: 'origin', branch, tip: (await g.git('rev-parse', '--short', `refs/remotes/origin/${branch}`)).stdout.trim() });
   }
   return { merged, kept };
 }
@@ -229,23 +264,69 @@ async function syncRepo({ repo, dir }: { repo: string; dir: string }, opts: Sync
   return { repo, dir, base, pull, ...(warning && { warning }), ...found };
 }
 
+/** What `deleteMerged` re-checks before it deletes what was listed some time ago. */
+interface DeleteOptions {
+  /** Whether a branch Claudestrator made belongs to a task that is not finished (as `SyncOptions.taskUnfinished`). */
+  taskUnfinished?(taskId: string): Promise<boolean>;
+}
+
+/** The full name of the commit `tip` (a short one, as listed) stands for, or null when this repo has none. */
+async function fullTip(g: GitRepo, tip: string): Promise<string | null> {
+  const r = await g.git('rev-parse', '--verify', '--quiet', `${tip}^{commit}`);
+  return r.code === 0 ? r.stdout.trim() : null;
+}
+
+/**
+ * Why a branch listed as merged may no longer go: it moved since (new work on it), a task took it again, or the
+ * checkout holding it has changes now. What was shown is what the user chose; anything else is not theirs to lose.
+ */
+async function nowKept(g: GitRepo, b: MergedBranch, opts: DeleteOptions): Promise<string | null> {
+  const ref = b.scope === 'local' ? `refs/heads/${b.branch}` : `refs/remotes/origin/${b.branch}`;
+  const at = (await g.git('rev-parse', '--verify', '--quiet', ref)).stdout.trim();
+  if (!at) return b.scope === 'local' ? 'it is gone already' : null;
+  if (b.tip !== undefined && !at.startsWith(b.tip)) return `it moved since it was listed (now ${at.slice(0, b.tip.length)}, listed at ${b.tip})`;
+  if (b.scope === 'local' && opts.taskUnfinished) {
+    const task = (await g.git('config', '--get', `branch.${b.branch}.${OWNER_KEY}`)).stdout.trim();
+    if (task && (await opts.taskUnfinished(task))) return `Claudestrator task ${task} is not finished`;
+  }
+  if (b.scope === 'local' && (b.switchTo || b.worktree)) {
+    const held = b.worktree ? await worktreeOf(g, b.branch) : null;
+    const why = await keepReason(b.worktree ?? g.dir, held ? held.locked : false);
+    if (why) return `its checkout has changes now: ${why}`;
+  }
+  return null;
+}
+
 /** Deletes the chosen branches of one repo: origin's in one push (one by one when it fails), then the local ones. */
-async function deleteMerged(dir: string, branches: readonly MergedBranch[]): Promise<Deleted[]> {
+async function deleteMerged(dir: string, branches: readonly MergedBranch[], opts: DeleteOptions = {}): Promise<Deleted[]> {
   const g = new GitRepo(dir);
   const out: Deleted[] = [];
-  const remote = branches.filter((b) => b.scope === 'origin');
+  const skipped = new Set<string>();
+  for (const b of branches) {
+    const why = await nowKept(g, b, opts);
+    if (why) {
+      skipped.add(b.id);
+      out.push({ id: b.id, ok: false, note: `kept: ${why}` });
+    }
+  }
+  const remote = branches.filter((b) => b.scope === 'origin' && !skipped.has(b.id));
   if (remote.length) {
-    const all = await g.gitWith({ env: NO_PROMPT }, 'push', '--quiet', 'origin', '--delete', ...remote.map((b) => b.branch));
+    // The server checks too: a branch pushed to since it was listed is not deleted, whatever this clone last saw.
+    const leases = async (list: readonly MergedBranch[]): Promise<string[]> => {
+      const full = await Promise.all(list.map(async (b) => [b, b.tip === undefined ? null : await fullTip(g, b.tip)] as const));
+      return full.flatMap(([b, sha]) => (sha ? [`--force-with-lease=refs/heads/${b.branch}:${sha}`] : []));
+    };
+    const all = await g.gitWith({ env: NO_PROMPT }, 'push', '--quiet', '--atomic', ...(await leases(remote)), 'origin', '--delete', ...remote.map((b) => b.branch));
     for (const b of remote) {
       if (all.code === 0) {
         out.push({ id: b.id, ok: true });
         continue;
       }
-      const one = await g.gitWith({ env: NO_PROMPT }, 'push', '--quiet', 'origin', '--delete', b.branch);
+      const one = await g.gitWith({ env: NO_PROMPT }, 'push', '--quiet', ...(await leases([b])), 'origin', '--delete', b.branch);
       out.push(one.code === 0 ? { id: b.id, ok: true } : { id: b.id, ok: false, note: `origin refused (protected? no credentials?): ${gitError(one)}` });
     }
   }
-  for (const b of branches.filter((x) => x.scope === 'local')) {
+  for (const b of branches.filter((x) => x.scope === 'local' && !skipped.has(x.id))) {
     let note: string | undefined;
     if (b.switchTo) {
       const r = await g.git('switch', '--quiet', b.switchTo);
@@ -282,5 +363,5 @@ function conflictPrompt({ repo, dir, branch, base, files }: { repo: string; dir:
   ].join('\n');
 }
 
-export type { SyncOptions };
+export type { DeleteOptions, SyncOptions };
 export { conflictPrompt, deleteMerged, defaultBranch, isMerged, syncRepo };

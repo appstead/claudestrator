@@ -87,6 +87,8 @@
   --cs-radius-lg: 10px;
   --cs-radius-full: 999px;
   --cs-shadow: 0 1px 2px rgba(0, 0, 0, 0.08), 0 4px 16px rgba(0, 0, 0, 0.08);
+  /* what dims the page behind a sheet */
+  --cs-scrim: rgba(0, 0, 0, 0.45);
   --cs-z-menu: 30;
   --cs-z-modal: 40;
   --cs-z-toast: 100;
@@ -159,6 +161,65 @@ body.vscode-high-contrast {
   --cs-accent-hover: var(--vscode-button-hoverBackground);
   --cs-text-on-accent: var(--vscode-button-foreground);
 }
+/* The phone (telegram.ts): the same tokens, from Telegram's theme. Telegram sets --tg-theme-* on the page and keeps them
+   current; what its theme lacks (and a client older than the keys) falls back to the palettes of its own light and
+   dark. The class names are the editor's, which the script puts on <body> for the light-theme rules above. */
+body.cs-phone {
+  --cs-phone-bg: var(--tg-theme-bg-color, #ffffff);
+  --cs-phone-text: var(--tg-theme-text-color, #000000);
+  --cs-phone-hint: var(--tg-theme-hint-color, #999999);
+  --cs-phone-raised: var(--tg-theme-secondary-bg-color, #f1f1f1);
+  --cs-phone-section: var(--tg-theme-section-bg-color, var(--cs-phone-raised));
+  --cs-phone-border: var(--tg-theme-section-separator-color, #e0e0e0);
+  --cs-phone-button: var(--tg-theme-button-color, #2481cc);
+  --cs-phone-danger: var(--tg-theme-destructive-text-color, #ec3942);
+}
+body.cs-phone.vscode-dark {
+  --cs-phone-bg: var(--tg-theme-bg-color, #17212b);
+  --cs-phone-text: var(--tg-theme-text-color, #f5f5f5);
+  --cs-phone-hint: var(--tg-theme-hint-color, #708499);
+  --cs-phone-raised: var(--tg-theme-secondary-bg-color, #232e3c);
+  --cs-phone-border: var(--tg-theme-section-separator-color, #2f3b48);
+  --cs-phone-button: var(--tg-theme-button-color, #5288c1);
+}
+body.cs-phone {
+  --cs-font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, system-ui, sans-serif;
+  --cs-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --cs-font-md: 14px;
+  --cs-bg-app: var(--cs-phone-bg);
+  --cs-bg-surface: var(--cs-phone-raised);
+  --cs-bg-raised: var(--cs-phone-section);
+  --cs-bg-hover: var(--cs-phone-raised);
+  --cs-bg-selected: color-mix(in srgb, var(--cs-border-focus) 16%, transparent);
+  --cs-code-bg: var(--cs-phone-raised);
+  --cs-text-primary: var(--cs-phone-text);
+  --cs-text-secondary: var(--cs-phone-hint);
+  --cs-text-link: var(--tg-theme-link-color, var(--cs-phone-button));
+  --cs-border-default: var(--cs-phone-border);
+  --cs-border-focus: var(--cs-phone-button);
+  --cs-button-secondary-bg: var(--cs-phone-raised);
+  --cs-button-secondary-fg: var(--cs-phone-text);
+  --cs-button-secondary-hover: var(--cs-phone-raised);
+  --cs-input-bg: var(--cs-phone-raised);
+  --cs-input-fg: var(--cs-phone-text);
+  --cs-input-border: var(--cs-phone-border);
+  --cs-menu-bg: var(--cs-phone-section);
+  --cs-menu-fg: var(--cs-phone-text);
+  --cs-menu-selected-bg: var(--cs-phone-raised);
+  --cs-menu-selected-fg: var(--cs-phone-text);
+  --cs-toast-bg: var(--cs-phone-section);
+  --cs-toast-fg: var(--cs-phone-text);
+  --cs-hue-run: #3794ff;
+  --cs-hue-ok: #4caf50;
+  --cs-hue-warn: #d6a20b;
+  --cs-hue-err: var(--cs-phone-danger);
+  --cs-hue-red: var(--cs-phone-danger);
+  --cs-hue-blue: #3794ff;
+  --cs-hue-green: #4caf50;
+  --cs-hue-yellow: #d6a20b;
+  --cs-hue-purple: #9c6ade;
+  --cs-hue-orange: #e07b39;
+}
 /* Hover has no background in high contrast themes: it shows as a dashed outline. */
 body.vscode-high-contrast :is(.btn, .icon-btn, .nav-item, .task-card, .tab, .menu button, .agent-chip, .st):hover {
   outline: 1px dashed var(--vscode-contrastActiveBorder, var(--cs-border-focus));
@@ -219,6 +280,9 @@ p { margin: 0 0 8px; }
 }
 .rail-head { display: flex; align-items: center; gap: var(--cs-space-2); padding: var(--cs-space-1) var(--cs-space-1) var(--cs-space-2); }
 .rail-head .rail-close { display: none; margin-left: auto; }
+/* The phone: the folders open on the computer, to switch between. */
+.rail-ws:empty { display: none; }
+.rail-ws { padding: 0 var(--cs-space-1) var(--cs-space-2); }
 .rail-new-row { display: flex; gap: var(--cs-space-2); margin-bottom: var(--cs-space-2); }
 .rail-new { flex: 1; min-width: 0; }
 .rail-terminal { flex: none; padding-left: var(--cs-space-3); padding-right: var(--cs-space-3); }
@@ -270,6 +334,11 @@ button.rail-health { width: 100%; padding: 2px 0; border: 0; background: transpa
 .tt-hint { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--cs-font-xs); color: var(--cs-text-secondary); font-variant-numeric: tabular-nums; }
 .tree-task.tone-warn .tt-hint { color: var(--cs-status-warn-text); }
 .tree-task.active { background: var(--cs-bg-selected); font-weight: var(--cs-weight-strong); }
+/* The phone: a task of the rail with its menu (⋯), for it has no right-click one. */
+.tree-row { display: flex; align-items: center; }
+.tree-row > .tree-task { flex: 1; min-width: 0; }
+.tree-task-menu { flex: none; }
+.tree-task-menu .menu { top: 28px; }
 .tree-more { padding-left: 38px; font-size: var(--cs-font-xs); }
 /* The finished tasks in one row of the Tasks page. */
 .finished-row { display: flex; align-items: center; gap: var(--cs-space-3); margin-top: var(--cs-space-4); padding: var(--cs-space-3) var(--cs-space-4); background: var(--cs-bg-raised); border: 1px solid var(--cs-border-default); border-radius: var(--cs-radius-lg); }
@@ -333,7 +402,7 @@ button.rail-health { width: 100%; padding: 2px 0; border: 0; background: transpa
   .shell { grid-template-columns: minmax(0, 1fr); }
   .rail { position: fixed; inset: 0 auto 0 0; width: min(300px, 85vw); z-index: var(--cs-z-modal); transform: translateX(-100%); visibility: hidden; transition: transform var(--cs-duration), visibility var(--cs-duration); box-shadow: var(--cs-shadow); }
   .shell.nav-open .rail { transform: none; visibility: visible; }
-  .shell.nav-open .rail-scrim { display: block; position: fixed; inset: 0; z-index: var(--cs-z-menu); background: rgba(0, 0, 0, 0.45); }
+  .shell.nav-open .rail-scrim { display: block; position: fixed; inset: 0; z-index: var(--cs-z-menu); background: var(--cs-scrim); }
   .rail-head .rail-close { display: inline-flex; }
   .rail-head .rail-fold { display: none; }
   .topbar { display: flex; align-items: center; gap: var(--cs-space-2); position: sticky; top: 0; z-index: var(--cs-z-menu); padding: var(--cs-space-2) var(--cs-space-3); background: var(--cs-bg-surface); border-bottom: 1px solid var(--cs-border-default); }
@@ -1114,6 +1183,8 @@ b.err, .lim-pct.err { color: var(--cs-status-err-text); }
 /* Integrations: a card folded to its name and status until you open it; its name is the button. */
 .integ-card h3 { margin-bottom: 0; }
 .integ-card h3:has([aria-expanded="true"]) { margin-bottom: 12px; }
+/* A banner in an open card (Telegram's pairing code): apart from the buttons above it, nothing below it. */
+.integ-card .banner { margin: var(--cs-space-4) 0 0; }
 .integ-fold { display: flex; align-items: center; gap: var(--cs-space-2); width: 100%; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .integ-fold .chev { width: 14px; height: 14px; transition: transform var(--cs-duration); }
 .integ-fold[aria-expanded="true"] .chev { transform: rotate(90deg); }
@@ -1533,3 +1604,30 @@ body.vscode-high-contrast .dg-loop, body.vscode-high-contrast .dg-parallel, body
 .acc-state.warn { color: var(--cs-status-warn-text); background: var(--cs-status-warn-tint); }
 body.vscode-high-contrast .acc-state.ok { border: 1px solid var(--cs-status-ok-border); }
 body.vscode-high-contrast .acc-state.warn { border: 1px solid var(--cs-status-warn-border); }
+
+/* The phone (the Telegram Mini App, telegram.ts): what opens something on the computer, deletes, installs, signs in or
+   writes config (agents, scenarios, groups, instructions, settings, services) is not offered there (the server refuses
+   it too: REMOTE_METHODS). */
+body.cs-phone :is(
+  [data-action="claude-terminal"], [data-action="open-diff"], [data-action="open-repo"], [data-action="reveal"], [data-action="show-terminal"],
+  [data-action="resume-terminal"], [data-action="fix-in-chat"], [data-action="cleanup"], [data-action="open-artifact"],
+  [data-action="open-path"], [data-action="agent-instructions"], [data-action="agent-reset"], [data-action="agent-new-open"], [data-action="dg-create"],
+  [data-action="open-user-config"], [data-action="open-config"], [data-action="sc-delete"], [data-action="extra-delete"], [data-action="to-library"],
+  [data-action="lib-add"], [data-action="lib-open"], [data-action="lib-remove"], [data-action="backup-save"], [data-action="backup-restore"],
+  [data-action="snap-diff"], [data-action="snap-restore"], [data-action="awake-install"],
+  [data-action="claude-login"], [data-action="machine-answer"], [data-action="machine-stop"], [data-action="machine-resume"],
+  [data-action="dg-open-editor"], [data-action="dg-settings"],
+  [data-action="delete-task"], [data-action="tree-delete"], [data-action="approve-services"], [data-action="repo-approve-services"],
+  [data-action="agent-up"], [data-action="agent-down"], [data-action="agent-remove"], [data-action="agent-add"], [data-action="agent-add-scenario"],
+  [data-action="agent-remove-scenario"], [data-action="agent-create"], [data-action="sc-new"], [data-action="sc-edit"], [data-action="sc-restore"],
+  [data-action="extra-new"], [data-action="extra-edit"], [data-action="extra-save"], [data-action="sync-set-save"], [data-action="sync-set-delete"],
+  [data-action="dg-save"], [data-action="dg-create-save"],
+  .pipe-row[data-pipe^="scenario"] :is(.pipe-x, .menu-wrap, .pipe-runs), button:is([data-action="nav"]:is([data-name="repos"], [data-name="mcp"], [data-name="settings"]), [data-action="nav-settings"])
+) { display: none; }
+/* What edits the config stays on the page for reading, and does nothing. */
+body.cs-phone :is(
+  [data-change^="agent-"], [data-change^="set-"], [data-change="tg-tunnel"],
+  [data-input="gate-field"], [data-input="repo-field"], [data-input="extra-field"], [data-change="extra-type"], .pipe-row[data-pipe^="scenario"]
+) { pointer-events: none; }
+/* A status that links to a page the phone does not have (Integrations, Settings) stays, but leads nowhere. */
+body.cs-phone :is(a, span):is([data-action="nav"]:is([data-name="repos"], [data-name="mcp"], [data-name="settings"]), [data-action="nav-settings"]) { pointer-events: none; cursor: default; text-decoration: none; }

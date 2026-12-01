@@ -6,7 +6,7 @@ import * as path from 'path';
 import { execFile } from 'child_process';
 import { exists } from './files';
 import { exec, launch, setShim, type ExecResult } from './git';
-import { parseFlags, versionProblem } from './runner';
+import { parseFlags, versionProblem } from './claude-cli';
 
 const HOME = os.homedir();
 const isWin = process.platform === 'win32';

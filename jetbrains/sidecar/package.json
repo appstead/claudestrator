@@ -6,7 +6,8 @@
   "license": "MIT",
   "scripts": {
     "build": "node build.mjs",
-    "typecheck": "tsc --noEmit -p tsconfig.json"
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "tsc -p tsconfig.test.json && node --test dist/test-build/test/*.test.js"
   },
   "devDependencies": {
     "@types/node": "^22.20.5",

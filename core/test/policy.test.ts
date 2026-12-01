@@ -23,6 +23,8 @@ async function policy(configYaml: string) {
   fs.mkdirSync(path.join(ws, '.claudestrator'));
   fs.writeFileSync(path.join(ws, '.claudestrator', 'config.yaml'), configYaml);
   const engine = new Engine({ workspace: ws, home: ws, runner: {} as EngineOptions['runner'], hooks: {} as EngineOptions['hooks'] });
+  // The tools an agent lists, and the rest of what a project's config says, count here: they are what the policy is asked about.
+  await engine.approveConfig();
   const config = await engine.config();
   return async (agent: string, tool: string, input: Record<string, unknown> = {}): Promise<boolean> => {
     const writeRoots = config.agents[agent]!.output === 'code' ? [path.join(ws, 'api')] : [];
@@ -33,7 +35,7 @@ async function policy(configYaml: string) {
 
 test('policy: an agent with MCP servers reads through them, and changes nothing through them unless its tools say so', async () => {
   const may = await policy('repos:\n  api: {}\nagents:\n  developer: { mcp: true }\n');
-  for (const tool of ['mcp__gitlab__get_merge_request', 'mcp__github__get_workflow_run', 'mcp__github__list_commits', 'mcp__github__get_pull_request_comments', 'mcp__github__list_deploy_keys', 'mcp__Atlassian__getJiraIssue', 'mcp__Atlassian__searchJiraIssuesUsingJql', 'mcp__github__get_file_contents', 'mcp__github__list_pull_requests', 'mcp__claude_ai_Atlassian_MCP__executeRead', 'mcp__Atlassian__atlassianUserInfo', 'mcp__filesystem__read_file']) {
+  for (const tool of ['mcp__gitlab__get_merge_request', 'mcp__github__get_workflow_run', 'mcp__github__list_commits', 'mcp__github__get_pull_request_comments', 'mcp__github__list_deploy_keys', 'mcp__Atlassian__getJiraIssue', 'mcp__Atlassian__searchJiraIssuesUsingJql', 'mcp__github__get_file_contents', 'mcp__github__list_pull_requests', 'mcp__claude_ai_Atlassian_MCP__executeRead', 'mcp__Atlassian__atlassianUserInfo', 'mcp__filesystem__read_file', 'mcp__my_srv__list_items']) {
     assert.equal(await may('planner', tool), true, `planner: ${tool}`);
   }
   for (const [agent, tool] of [
@@ -48,6 +50,8 @@ test('policy: an agent with MCP servers reads through them, and changes nothing 
     ['planner', 'mcp__jira__getOrCreateIssue'],
     ['planner', 'mcp__fs__read_and_write_file'],
     ['auditor', 'mcp__db__get_or_delete_rows'],
+    ['planner', 'mcp__srv__delete__list'],
+    ['planner', 'mcp__my_srv__get__then__drop_table'],
   ]) {
     assert.equal(await may(agent!, tool!), false, `${agent}: ${tool}`);
   }
@@ -83,6 +87,7 @@ test('policy: in a workspace that is itself the repo, agents still never change 
   fs.writeFileSync(path.join(ws, 'agents-lib', 'prompts', 'security.md'), 'Look for secrets.\n');
   fs.writeFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'repos:\n  app: { path: . }\nlibraries: [../agents-lib]\n');
   const engine = new Engine({ workspace: ws, home: ws, runner: {} as EngineOptions['runner'], hooks: {} as EngineOptions['hooks'] });
+  await engine.approveConfig();
   const config = await engine.config();
   const write = async (tool: string, input: Record<string, unknown>): Promise<boolean> =>
     (await engine.decide({ taskId: 'T-1', step: { stage: 1, agent: 'developer', repo: 'app' }, writeRoots: [ws], config, call: { tool, input, cwd: ws }, emitItem: () => {} })).allow;
@@ -113,6 +118,7 @@ test('policy: a write through a symlink in the repo to a folder outside it is ou
   fs.mkdirSync(path.join(ws, '.claudestrator'));
   fs.writeFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'repos:\n  api: {}\n');
   const engine = new Engine({ workspace: ws, home: ws, runner: {} as EngineOptions['runner'], hooks: {} as EngineOptions['hooks'] });
+  await engine.approveConfig();
   const config = await engine.config();
   const write = async (file: string): Promise<boolean> =>
     (await engine.decide({ taskId: 'T-1', step: { stage: 1, agent: 'developer', repo: 'api' }, writeRoots: [path.join(ws, 'api')], config, call: { tool: 'Write', input: { file_path: file }, cwd: path.join(ws, 'api') }, emitItem: () => {} })).allow;
@@ -136,6 +142,7 @@ test('policy: a link in the repo does not lead a write into git metadata or Clau
   fs.linkSync(path.join(api, '.git', 'config'), path.join(api, 'hard'));
   fs.linkSync(path.join(ws, '.claudestrator', 'config.yaml'), path.join(api, 'settings.yaml'));
   const engine = new Engine({ workspace: ws, home: ws, runner: {} as EngineOptions['runner'], hooks: {} as EngineOptions['hooks'] });
+  await engine.approveConfig();
   const config = await engine.config();
   const write = async (tool: string, file: string): Promise<string | null> => {
     const d = await engine.decide({ taskId: 'T-1', step: { stage: 1, agent: 'developer', repo: 'api' }, writeRoots: [api], config, call: { tool, input: { file_path: path.join(api, file) }, cwd: api }, emitItem: () => {} });
@@ -154,6 +161,37 @@ test('policy: a link in the repo does not lead a write into git metadata or Clau
   assert.equal(fs.readFileSync(path.join(api, '.git', 'config'), 'utf8').includes('fsmonitor'), false);
 });
 
+test('policy: a link swapped in the repo while a file tool call is checked does not lead the write out of it', async () => {
+  const ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-policy-')));
+  const outside = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-outside-')));
+  const api = path.join(ws, 'api');
+  fs.mkdirSync(path.join(api, 'real'), { recursive: true });
+  fs.mkdirSync(path.join(ws, '.claudestrator'));
+  fs.writeFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'repos:\n  api: {}\n');
+  fs.symlinkSync(path.join(api, 'real'), path.join(api, 'swap'));
+  const engine = new Engine({ workspace: ws, home: ws, runner: {} as EngineOptions['runner'], hooks: {} as EngineOptions['hooks'] });
+  const config = await engine.config();
+  const write = async (file: string): Promise<string | null> => {
+    const d = await engine.decide({ taskId: 'T-1', step: { stage: 1, agent: 'developer', repo: 'api' }, writeRoots: [api], config, call: { tool: 'Write', input: { file_path: file }, cwd: api }, emitItem: () => {} });
+    return d.allow ? null : (d.reason ?? 'refused');
+  };
+  assert.equal(await write(path.join(api, 'swap', 'a.ts')), null, 'a link to a folder of the repo is the repo');
+  // The agent's command re-points the link after the first checks (here: when the file is looked at).
+  const stat = fs.promises.stat;
+  fs.promises.stat = (async (...args: Parameters<typeof stat>) => {
+    if (args[0] === path.join(api, 'swap', 'a.ts')) {
+      fs.rmSync(path.join(api, 'swap'));
+      fs.symlinkSync(outside, path.join(api, 'swap'));
+    }
+    return stat(...args);
+  }) as typeof stat;
+  try {
+    assert.match((await write(path.join(api, 'swap', 'a.ts'))) ?? 'allowed', /changed while it was checked/);
+  } finally {
+    fs.promises.stat = stat;
+  }
+});
+
 test("policy: what runs outside the sandbox from a repo (husky's hooks folder, Claude Code's settings) no agent and no check writes", async () => {
   const ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-policy-')));
   const api = path.join(ws, 'api');
@@ -166,6 +204,7 @@ test("policy: what runs outside the sandbox from a repo (husky's hooks folder, C
   fs.writeFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'repos:\n  api: {}\n');
   const hooks = { settings: () => ({}), host: () => '127.0.0.1:1' } as unknown as EngineOptions['hooks'];
   const engine = new Engine({ workspace: ws, home: ws, runner: {} as EngineOptions['runner'], hooks });
+  await engine.approveConfig();
   const config = await engine.config();
   const runsOutside = await engine.runsOutside([api]);
   assert.deepEqual(runsOutside, [path.join(api, '.husky', '_'), path.join(api, '.claude'), path.join(api, '.mcp.json'), path.join(api, '.vscode'), path.join(api, 'CLAUDE.local.md')]);
@@ -245,6 +284,7 @@ test('policy: an agent reads no dotenv file of the repos, by its Read tool or by
   fs.writeFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'repos:\n  api: {}\n');
   const hooks = { settings: () => ({}), host: () => '127.0.0.1:1' } as unknown as EngineOptions['hooks'];
   const engine = new Engine({ workspace: ws, home: ws, runner: {} as EngineOptions['runner'], hooks });
+  await engine.approveConfig();
   const config = await engine.config();
   const envFiles = await engine.envFiles([api]);
   assert.deepEqual(envFiles, [path.join(api, '.env')]);
@@ -259,6 +299,7 @@ test('policy: an MCP read reaches only the hosts the sandbox would, unless the a
   fs.mkdirSync(path.join(ws, '.claudestrator'));
   fs.writeFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'policy:\n  network: [npm.acme.corp, "*.docs.acme.corp"]\nagents:\n  auditor: { tools: [Read, Grep, Glob, Bash, mcp__fetch__fetch] }\n');
   const engine = new Engine({ workspace: ws, home: ws, runner: {} as EngineOptions['runner'], hooks: {} as EngineOptions['hooks'], atlassian: () => ({ site: 'acme.atlassian.net' }) as ReturnType<NonNullable<EngineOptions['atlassian']>> });
+  await engine.approveConfig();
   const config = await engine.config();
   const s = { source: { kind: 'jira', key: 'PROJ-1', site: 'acme.atlassian.net' } } as Parameters<Engine['webHosts']>[0];
   const webHosts = await engine.webHosts(s, config);
@@ -292,6 +333,7 @@ test('policy: WebFetch(domain:…) in an agent\'s tools fetches from that domain
   fs.mkdirSync(path.join(ws, '.claudestrator'));
   fs.writeFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'agents:\n  researcher: { description: Reads docs, output: plan, instructions: x, tools: [Read, "WebFetch(domain:docs.acme.com)"] }\n');
   const engine = new Engine({ workspace: ws, home: ws, runner: {} as EngineOptions['runner'], hooks: {} as EngineOptions['hooks'] });
+  await engine.approveConfig();
   const config = await engine.config();
   const may = async (url: string): Promise<boolean> => (await engine.decide({ taskId: 'T-1', step: { stage: 0, agent: 'researcher' }, config, call: { tool: 'WebFetch', input: { url, prompt: 'x' }, cwd: ws }, emitItem: () => {} })).allow;
   assert.equal(await may('https://docs.acme.com/api'), true);
@@ -305,6 +347,7 @@ test('policy: an agent with no tools of its own gets those of its kind, and a to
   fs.mkdirSync(path.join(ws, '.claudestrator'));
   fs.writeFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'repos:\n  api: {}\nagents:\n  checker: { description: Checks, output: verdict, instructions: { mode: replace, text: Check it. } }\n  fixer: { description: Fixes, output: code, instructions: { mode: replace, text: Fix it. } }\n');
   const engine = new Engine({ workspace: ws, home: ws, runner: {} as EngineOptions['runner'], hooks: {} as EngineOptions['hooks'] });
+  await engine.approveConfig();
   const config = await engine.config();
   assert.deepEqual(config.agents.checker!.tools, ['Read', 'Grep', 'Glob', 'Bash']);
   assert.deepEqual(config.agents.fixer!.tools, ['Read', 'Edit', 'Write', 'Grep', 'Glob', 'Bash']);
@@ -390,6 +433,7 @@ test('policy: an agent with sandbox: false runs its commands outside the sandbox
   fs.writeFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'agents:\n  reviewer: { sandbox: false, tools: [Read, Write, Bash] }\n');
   const hooks = { settings: () => ({}), host: () => '127.0.0.1:1' } as unknown as EngineOptions['hooks'];
   const engine = new Engine({ workspace: ws, home: ws, runner: {} as EngineOptions['runner'], hooks });
+  await engine.approveConfig();
   const config = await engine.config();
   const folder = path.join(ws, 'runs');
 

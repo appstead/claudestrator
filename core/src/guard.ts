@@ -300,11 +300,22 @@ async function checkSimple(simple: Simple, dir: Dir, ctx: GuardContext): Promise
   if (env) return env;
   // xargs and parallel add what they read from input to the command: a recursive delete of paths nobody sees.
   if (split.fed && cmd === 'rm' && recursive(args)) return deny('rm -r of paths xargs or parallel read from input is not allowed: the guard cannot see them; name them, or use find … -exec rm -r {} +');
+  if (split.fed && ctx.writeRoots && fedWriter(cmd, args)) return deny(`${cmd} of paths xargs or parallel read from input is not allowed: the guard cannot see them; name them, or use find … -exec ${cmd} … {} +`);
   const writes = checkWrites([...simple.redirects, ...writeTargets(cmd, args)], cmd, dir, ctx);
   if (!writes.allow) return writes;
   const links = checkLinks(cmd, args, dir, ctx);
   if (!links.allow) return links;
   return checkCommand({ cmd, args, herestring: simple.herestring }, dir, ctx);
+}
+
+/** Commands that create or overwrite every path they are given (a delete from input stays allowed, as xargs rm -f is the usual cleanup): with the paths xargs or parallel add from input they write any file. */
+const FED_WRITERS = new Set(['touch', 'tee', 'truncate', 'mkdir', 'shred', 'sponge', 'mv', 'cp', 'ln', 'install', 'zip', 'split', 'xxd']);
+
+/** Whether xargs or parallel add paths to a write by `cmd` (not with a replace string, nor `-t DIR`: those they only read). */
+function fedWriter(cmd: string, args: string[]): boolean {
+  if (!FED_WRITERS.has(cmd) || args.some((a) => a.includes(INPUT))) return false;
+  if (cmd === 'cp' || cmd === 'mv' || cmd === 'ln' || cmd === 'install') return targetDirectory(args) === undefined;
+  return true;
 }
 
 /** A path the guard cannot place: relative to a folder it lost track of. */
@@ -480,6 +491,121 @@ function patchWrites(args: string[]): string[] {
     .map(inDir);
 }
 
+/** openssl's options whose value is a file it writes. */
+const OPENSSL_OUT = new Set(['-out', '-keyout', '-writerand', '-outdir', '-keylogfile', '-sess_out', '-certout', '-respout', '-outfile', '-dumpdir']);
+
+/** What openssl writes: `-out F`, `-keyout F`, `-writerand F`, the `.srl` serial file of `-CAcreateserial`. */
+function opensslWrites(args: string[]): string[] {
+  const files: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (OPENSSL_OUT.has(a) && args[i + 1] !== undefined) files.push(args[i + 1]!);
+  }
+  const ca = args.indexOf('-CA');
+  if (args.includes('-CAcreateserial') && ca !== -1 && args[ca + 1] !== undefined) files.push(args[ca + 1]!.replace(/\.[^./]*$/, '') + '.srl');
+  return files.filter((f) => f !== '-');
+}
+
+/** What ssh-keygen writes: the key given with -f and its .pub, unless the options only read it (-l, -y, -F…). */
+function sshKeygenWrites(args: string[]): string[] {
+  const p = parseOptions(args, 'aCDEFfGIJMmNnOPRrSsTtVWwYzbd', []);
+  const has = (...f: string[]): boolean => f.some((x) => p.flags.has(x) || p.values(x).length > 0);
+  const keys = p.values('-f');
+  // `-Y sign` writes <file>.sig next to each file it signs.
+  const signs = p.values('-Y').includes('sign') ? p.plain.map((f) => `${f}.sig`) : [];
+  return has('-l', '-y', '-F', '-e', '-B') && !has('-p', '-R', '-H', '-U', '-A', '-c', '-k', '-g', '-i') ? signs : [...keys, ...keys.map((k) => `${k}.pub`), ...signs];
+}
+
+/** What zip writes: the archive (the first plain word, or -O), and -b's folder for temporary files. */
+function zipWrites(args: string[]): string[] {
+  const p = parseOptions(args, 'btnxiPOsZ', ['--output-file', '--temp-path', '--exclude', '--include', '--password', '--suffixes', '--split-size']);
+  return [...p.plain.slice(0, 1), ...p.values('-O', '--output-file'), ...p.values('-b', '--temp-path').map((d) => path.join(d, 'x'))].filter((f) => f !== '-');
+}
+
+/** What `split [options] [file [prefix]]` writes: files starting with prefix (`x` when there is none). */
+function splitWrites(args: string[]): string[] {
+  const words = plainWords(args, ['-a', '-b', '-C', '-l', '-n', '-t', '-p', '--suffix-length', '--bytes', '--line-bytes', '--lines', '--number', '--separator']);
+  return [words[1] ?? 'x'];
+}
+
+/** What xxd writes: its second plain word, in any mode (`xxd -r in out`). */
+function xxdWrites(args: string[]): string[] {
+  return plainWords(args, ['-c', '-g', '-l', '-s', '-o', '-n', '-cols', '-groupsize', '-len', '-seek', '-name']).slice(1, 2).filter((f) => f !== '-');
+}
+
+/** What sqlite3 writes: the database (a file unless it is :memory: or -readonly) and the files its dot-commands and SQL name. */
+function sqliteWrites(args: string[]): string[] {
+  const words = plainWords(args, ['-cmd', '-init', '-separator', '-newline', '-nullvalue', '-vfs', '-mmap', '-nonce', '-A']);
+  const [db, ...sql] = words;
+  const named: string[] = [];
+  for (const text of [...sql, ...optionValues(args, ['-cmd'])]) {
+    for (const m of text.matchAll(/(?:^|[;\n])\s*\.(?:output|once|backup|save|log|dump|clone|recover|excel|import|read)\s+(?:-\w+\s+)*('[^']*'|"[^"]*"|\S+)/gi)) named.push(m[1]!.replace(/^['"]|['"]$/g, ''));
+    for (const m of text.matchAll(/\b(?:vacuum\s+into|attach(?:\s+database)?)\s+'([^']*)'/gi)) named.push(m[1]!);
+    for (const m of text.matchAll(/\bwritefile\(\s*'([^']*)'/gi)) named.push(m[1]!);
+    if (/\bwritefile\(\s*[^'\s]/i.test(text)) named.push(FROM_SERVER);
+  }
+  const database = db !== undefined && db !== '' && !db.startsWith(':memory:') && !args.includes('-readonly') ? [db] : [];
+  return [...database, ...named.filter((f) => f !== '-' && f !== 'stdout' && f !== 'stderr')];
+}
+
+/** The sed scripts of a command: each -e/--expression, else the first plain word (-f's file is not read here). */
+function sedScripts(args: string[]): string[] {
+  const scripts: string[] = [];
+  let plainSeen = false;
+  let fromOption = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === '--') break;
+    if (a === '-e' || a === '--expression' || /^-[A-Za-z]*e$/.test(a)) {
+      if (args[i + 1] !== undefined) scripts.push(args[++i]!);
+      fromOption = true;
+    } else if (a.startsWith('--expression=')) {
+      scripts.push(a.slice('--expression='.length));
+      fromOption = true;
+    } else if (a === '-f' || a === '--file' || /^-[A-Za-z]*f$/.test(a)) {
+      i++;
+      fromOption = true;
+    } else if (!a.startsWith('-') && !plainSeen && !fromOption) {
+      plainSeen = true;
+      scripts.push(a);
+    }
+  }
+  return scripts;
+}
+
+/** The files a sed script writes: `w file` / `W file` (the name runs to the end of the line) and the `w file` flag of `s///`. */
+function sedScriptWrites(script: string): string[] {
+  const files: string[] = [];
+  const line = String.raw`(?:^|[;{}\n])\s*`;
+  const one = String.raw`(?:\d+|\$|/(?:[^/\\\n]|\\.)*/)`;
+  const address = String.raw`(?:${one}(?:\s*,\s*(?:${one}|\+\d+|~\d+))?\s*!?\s*)?`;
+  for (const m of script.matchAll(new RegExp(`${line}${address}[wW][ \\t]*([^\\n]+)`, 'g'))) files.push(m[1]!.trim());
+  // s, the delimiter, the pattern and the replacement (each may hold an escaped delimiter), then flags ending in w.
+  for (const m of script.matchAll(new RegExp(String.raw`${line}${address}s([^\s\\\w])(?:[^\\\n]|\\.)*?\1(?:[^\\\n]|\\.)*?\1[A-Za-z0-9]*?w[ \t]*([^\n]+)`, 'g'))) files.push(m[2]!.trim());
+  return files.filter((f) => f !== '');
+}
+
+/** What awk's `print > "file"`, `>> file`, `printf … > f` write; a file named by a variable is not one the guard can read. */
+function awkWrites(args: string[]): string[] {
+  const files: string[] = [];
+  const programs: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === '-f' || a === '--file' || a === '-v' || a === '--assign' || a === '-F' || a === '--field-separator') i++;
+    else if (a === '-i' && /inplace/.test(args[i + 1] ?? '')) {
+      // gawk's inplace rewrites the files after the program.
+      files.push(...args.slice(i + 2).filter((f) => !f.startsWith('-') && !f.includes('=')).slice(1));
+      i++;
+    } else if (!a.startsWith('-')) programs.push(a);
+  }
+  const text = programs[0] ?? '';
+  for (const m of text.matchAll(/\bprintf?\b[^;}\n]*?>>?[ \t]*("(?:[^"\\]|\\.)*"|[A-Za-z_$][\w$]*)/g)) {
+    const target = m[1]!;
+    files.push(target.startsWith('"') ? target.slice(1, -1) : FROM_SERVER);
+  }
+  return files;
+}
+
 /** Files a command writes by what it is: not what a build or a test run writes on the side. */
 function writeTargets(cmd: string, args: string[]): string[] {
   const plain = args.filter((a) => !a.startsWith('-'));
@@ -526,6 +652,8 @@ function writeTargets(cmd: string, args: string[]): string[] {
     case '7z':
     case '7za':
     case '7zz': {
+      // `7z a|u|d archive` writes the archive; `x` and `e` write where -o says.
+      if (['a', 'u', 'd', 'rn'].includes(args[0] ?? '')) return args.slice(1, 2).filter((a) => !a.startsWith('-'));
       if (!['x', 'e'].includes(args[0] ?? '')) return [];
       const out = args.find((a) => a.startsWith('-o'));
       return [path.join(out ? out.slice(2) : '.', 'x')];
@@ -546,9 +674,33 @@ function writeTargets(cmd: string, args: string[]): string[] {
       return plain.slice(1);
     case 'dd':
       return args.filter((a) => a.startsWith('of=')).map((a) => a.slice(3));
+    case 'openssl':
+      return opensslWrites(args);
+    case 'ssh-keygen':
+      return sshKeygenWrites(args);
+    case 'zip':
+      return zipWrites(args);
+    case 'gpg':
+    case 'gpg2':
+      return optionValues(args, ['--output', '-o']).filter((f) => f !== '-');
+    case 'base64':
+      return parseOptions(args, 'io', ['--output', '--input']).values('-o', '--output').filter((f) => f !== '-');
+    case 'split':
+    case 'gsplit':
+      return splitWrites(args);
+    case 'xxd':
+      return xxdWrites(args);
+    case 'sqlite3':
+      return sqliteWrites(args);
+    case 'awk':
+    case 'gawk':
+    case 'mawk':
+    case 'nawk':
+      return awkWrites(args);
     case 'sed':
     case 'perl': {
-      if (!args.some((a) => /^-[A-Za-z]*i/.test(a) || a.startsWith('--in-place'))) return [];
+      const scripted = cmd === 'sed' ? sedScripts(args).flatMap(sedScriptWrites) : [];
+      if (!args.some((a) => /^-[A-Za-z]*i/.test(a) || a.startsWith('--in-place'))) return scripted;
       // The files are the plain arguments after the script: the one given with -e/-f, else the first plain one.
       const files: string[] = [];
       let script = false;
@@ -561,7 +713,7 @@ function writeTargets(cmd: string, args: string[]): string[] {
         else if (!script) script = true;
         else files.push(a);
       }
-      return files;
+      return [...files, ...scripted];
     }
     default:
       return [];
@@ -1487,8 +1639,24 @@ const AGENT_GIT = new Set<string>([
   'stash', 'worktree', 'reflog', 'lfs',
 ]);
 const AGENT_GIT_READ_ONLY: Record<string, string[]> = { stash: ['list', 'show'], worktree: ['list'], reflog: ['show'], lfs: ['ls-files', 'status', 'env', 'version'] };
-/** Options that run a program or write a file: `--upload-pack=cmd`, `grep -O<cmd>`, `--output=<file>`. */
-const AGENT_GIT_OPTIONS = /^(--upload-pack|--receive-pack|--exec|--output|--open-files-in-pager|-O)(=|$)|^-O./;
+/** Long options that run a program or write a file: `--upload-pack=cmd`, `--output=<file>`, `--open-files-in-pager=cmd`. */
+const AGENT_GIT_LONG_OPTIONS = ['--upload-pack', '--receive-pack', '--exec', '--output', '--open-files-in-pager', '--ext-diff'];
+
+/**
+ * The option of an agent's git command that runs a program or writes a file, or undefined. Git takes any unambiguous
+ * prefix of a long option (`--upl=cmd` is `--upload-pack=cmd`, `--outpu=f` is `--output=f`), so every prefix of a
+ * forbidden name is refused, not only the whole name (an ambiguous one is an error in git anyway). `grep -O<cmd>`
+ * is the short one, alone or at the end of a cluster (`-nOsh`).
+ */
+function agentGitOption(args: string[], sub: string | undefined): string | undefined {
+  return args.find((a) => {
+    if (a.startsWith('--')) {
+      const name = a.split('=')[0]!;
+      return name.length > 2 && AGENT_GIT_LONG_OPTIONS.some((long) => long.startsWith(name));
+    }
+    return /^-O/.test(a) || (sub === 'grep' && /^-[A-Za-z]+O/.test(a));
+  });
+}
 
 async function checkGit(all: string[], cwd: Dir, ctx: GuardContext): Promise<Verdict> {
   let dir = cwd;
@@ -1514,7 +1682,7 @@ async function checkGit(all: string[], cwd: Dir, ctx: GuardContext): Promise<Ver
     if (sub && !AGENT_GIT.has(sub) && !AGENT_GIT_WRITES.has(sub)) return deny(`agents do not run git ${sub}; they read git, stage and apply patches, and Claudestrator owns the rest`);
     const readOnly = sub ? AGENT_GIT_READ_ONLY[sub] : undefined;
     if (readOnly && sub !== 'stash' && sub !== 'worktree' && args[0] !== undefined && !args[0].startsWith('-') && !readOnly.includes(args[0])) return deny(`agents only read with git ${sub} (${readOnly.join(', ')})`);
-    const option = args.find((a) => AGENT_GIT_OPTIONS.test(a));
+    const option = agentGitOption(args, sub);
     if (option) return deny(`git ${sub} ${option.split('=')[0]} runs a program or writes a file; redirect the output instead`);
     if (sub === 'config' && !gitConfigReads(args)) return deny('agents only read git config (--get, --list, get, list, or a key alone); Claudestrator owns git');
     const action = sub === 'remote' ? plainWords(args, [])[0] : undefined;

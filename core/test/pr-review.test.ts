@@ -99,6 +99,9 @@ test('PR review: a pull request link is reviewed in a worktree at its head, and 
     const prompt = fs.readFileSync(path.join(h.state, 'prompt-reviewer.txt'), 'utf8');
     assert.ok(prompt.includes(`The pull request under review: ${PR}, from feat/cap into main, in the repo api. Its code at the commit under review is checked out at ${dir}.`), prompt);
     assert.ok(JSON.stringify(h.calls()).includes('This is a pull request someone opened, not a task'), "the scenario's step instructions reach the reviewer");
+    // Its own settings (hooks, env, an MCP file) are someone else's code: the reviewer loads the user's settings only.
+    const sources = h.calls().filter((c: { args: string[] }) => c.args.includes('--setting-sources')).map((c: { args: string[] }) => c.args[c.args.indexOf('--setting-sources') + 1]);
+    assert.ok(sources.length > 0 && sources.every((x: string | undefined) => x === 'user'), `setting sources: ${sources.join('|')}`);
 
     // What would be posted is in front of you before it is.
     const d = await view.detail(h.engine, taskId);
@@ -112,7 +115,7 @@ test('PR review: a pull request link is reviewed in a worktree at its head, and 
 
     // The minor one unticked: it goes nowhere.
     const minor = ctx.review!.items.find((i) => i.severity === 'minor')!.id;
-    await h.engine.answer(taskId, 'post-review', 'post', { omit: [minor] });
+    await h.engine.answer(taskId, 'post-review', 'post', { omit: [minor], confirmed: true });
     s = await waitFor(async () => (h.engine.isRunning(taskId) ? null : await h.engine.svc.state(taskId)));
     assert.equal(s.outcome, 'posted', JSON.stringify(h.engine.lastError(taskId)));
     assert.deepEqual(s.reviewPosted, { url: 'https://github.com/acme/api/pull/12#pullrequestreview-1', inline: 1 });
@@ -171,7 +174,7 @@ test('PR review: a line GitHub refuses keeps its comment out of the review, and 
   try {
     const { taskId } = await h.engine.start({ text: PR });
     await runTask(h.engine, taskId);
-    await h.engine.answer(taskId, 'post-review', 'post');
+    await h.engine.answer(taskId, 'post-review', 'post', { confirmed: true });
     const s = await waitFor(async () => (h.engine.isRunning(taskId) ? null : await h.engine.svc.state(taskId)));
     assert.equal(s.outcome, 'posted', JSON.stringify(h.engine.lastError(taskId)));
     assert.equal((posted[0]!.comments as unknown[]).length, 2, 'first as one review, which GitHub refused');

@@ -7,6 +7,7 @@ import * as path from 'path';
 import { execFileSync } from 'child_process';
 
 import { Engine } from '../../src/engine';
+import { approveProjectConfig } from '../../src/config';
 import { ClaudeRunner } from '../../src/runner';
 import { HookServer } from '../../src/hookserver';
 import { setChildEnv } from '../../src/git';
@@ -49,6 +50,8 @@ const CLI_FLAGS = ['--include-partial-messages', '--tools', '--setting-sources',
 
 async function harness(ws: string, env: Record<string, string> = {}, { flags = CLI_FLAGS }: { flags?: string[] } = {}) {
   const state = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-fake-state-'));
+  // The config in the workspace is the user's own here: what it loosens, and its checks, are approved as they stand.
+  await approveProjectConfig({ workspace: ws, home: state });
   setChildEnv({ ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t', FAKE_STATE: state, FAKE_LOG: path.join(state, 'calls.ndjson'), ...env });
   const hooks = new HookServer();
   await hooks.listen();

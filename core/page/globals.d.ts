@@ -53,6 +53,9 @@ type PickedRepos = import('../src/wire').PickedRepos;
 type RepoGates = import('../src/wire').RepoGates;
 type GateConfig = import('../src/wire').GateConfig;
 type SettingsData = import('../src/wire').SettingsData;
+type TelegramSettings = import('../src/wire').TelegramSettings;
+type TunnelChoice = import('../src/wire').TunnelChoice;
+type ServerTunnel = import('../src/wire').ServerTunnel;
 type SkillView = import('../src/wire').SkillView;
 type McpData = import('../src/wire').McpData;
 type McpServerView = import('../src/wire').McpServerView;
@@ -274,6 +277,10 @@ interface ToastAction {
 
 interface CSApi {
   vscode: ReturnType<typeof acquireVsCodeApi>;
+  /** The page is the phone's (the Telegram Mini App). */
+  PHONE: boolean;
+  /** Deletes a task once Telegram's dialog confirmed it; whether it went. */
+  deleteFromPhone(taskId: string, title: string): Promise<boolean>;
   /** The brand mark (an inline SVG), as the rail shows it. */
   LOGO: string;
   /** An account's key, as the start screen's tiles and the aliases know it: its email, lowercase, or `dir:<folder>`. */
@@ -358,9 +365,33 @@ interface LoadedEdge {
   has(item: TranscriptItem): boolean;
 }
 
+/** As much of Telegram's Mini App API (telegram-web-app.js) as the phone's shim (telegram.ts) uses. */
+interface TelegramWebApp {
+  initData: string;
+  initDataUnsafe: { start_param?: string };
+  colorScheme: 'light' | 'dark';
+  themeParams: Record<string, string | undefined>;
+  ready(): void;
+  expand(): void;
+  disableVerticalSwipes?: () => void;
+  setBackgroundColor?: (color: string) => void;
+  setHeaderColor?: (color: string) => void;
+  onEvent(event: 'themeChanged', fn: () => void): void;
+  openLink(url: string): void;
+  showConfirm(message: string, callback: (ok: boolean) => void): void;
+}
+
 interface Window {
-  /** Set by the desktop app's page before these scripts run; VS Code and JetBrains leave it out. */
-  __csHost?: 'desktop';
+  /**
+   * Set before these scripts run by a host that is not VS Code: the desktop app's page, or the phone's (Telegram's Mini
+   * App, telegram.ts). VS Code and JetBrains leave it out.
+   */
+  __csHost?: 'desktop' | 'telegram';
+  /** The phone: the folders open in Claudestrator on the computer, and the one this page is of (telegram.ts). */
+  __csWorkspaces?: { current: string; list: { id: string; name: string }[] };
+  /** The phone: opens the page of another of those folders. */
+  __csSwitchWorkspace?: (id: string) => void;
+  Telegram?: { WebApp?: TelegramWebApp };
   escapeHtml: (s: unknown) => string;
   renderMarkdown: (text: string) => string;
   stripJsonBlock: (text: string) => string;

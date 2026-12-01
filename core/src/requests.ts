@@ -83,6 +83,9 @@ const PARAMS: { [M in keyof Rpc]: Check } = {
   testAtlassian: none,
   saveBitbucket: obj({ 'email?': T.str(), 'token?': T.str() }),
   testBitbucket: none,
+  saveTelegram: obj({ token: T.str() }),
+  telegramPair: none,
+  telegramUnpair: none,
   mcp: obj({ 'refresh?': T.bool() }),
   mcpLogin: named,
   setMcpHidden: obj({ name: T.str(1, 200), hidden: T.bool() }),
@@ -94,7 +97,7 @@ const PARAMS: { [M in keyof Rpc]: Check } = {
   transcript: obj({ taskId: id, key: id }),
   run: task,
   stop: task,
-  answer: obj({ taskId: id, checkpointId: id, option: id, 'feedback?': T.str(), 'at?': T.str(1), 'omit?': T.arr(T.str(1)) }),
+  answer: obj({ taskId: id, checkpointId: id, option: id, 'feedback?': T.str(), 'at?': T.str(1), 'omit?': T.arr(T.str(1)), 'confirmed?': T.bool() }),
   postReport: task,
   retryComment: obj({ taskId: id, seq: T.int(1) }),
   message: obj({ taskId: id, text: T.str(1) }),
@@ -161,6 +164,21 @@ function parsePageRequest(msg: unknown): Parsed | null {
   return { ok: true, request: { id: m.id, method: m.method, params: m.params } as PageRequest };
 }
 
+/**
+ * What the page may ask from the phone (the Telegram Mini App): look at tasks and answer them, start, stop and resume
+ * them, edit a task's steps, and pick which signed-in Claude account the agents run as. Nothing that writes config,
+ * policy, gates, services, agents, scenarios or instructions (`setValue` takes any key path, so one write of
+ * `policy.sandbox` or a gate's `cmd` would be code run on the computer), nothing that approves services to run or
+ * deletes a task (its confirmation is the page's own, which a client skips), and not what opens something on the
+ * computer (a file, a terminal, a dialog), installs, signs in, or reaches a token: whoever holds the phone is not at
+ * the computer. The page hides what it cannot ask (`body.cs-phone`, app.css).
+ */
+const REMOTE_METHODS: ReadonlySet<keyof Rpc> = new Set<keyof Rpc>([
+  'boot', 'view', 'overview', 'health', 'detect', 'config', 'settings', 'skills', 'checkAwake', 'configSnapshots', 'setAccount',
+  'task', 'transcript', 'run', 'stop', 'answer', 'message', 'permission', 'setAwake', 'postReport', 'retryComment', 'editPipeline',
+  'preview', 'start', 'startBranches', 'previewScenario',
+]);
+
 /** A Claude Code session id as the CLI makes them; anything else never reaches a terminal's command line. */
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/;
 
@@ -189,4 +207,4 @@ function commandTaskId(arg: unknown): string | undefined {
 }
 
 export type { PageRequest };
-export { parsePageRequest, openable, commandTaskId, SESSION_ID };
+export { parsePageRequest, openable, commandTaskId, SESSION_ID, REMOTE_METHODS };

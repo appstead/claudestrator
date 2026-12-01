@@ -1,5 +1,6 @@
-// The dashboard webview: one panel, routed inside (home, task, agents, repos, settings, setup).
-// The page asks with `{ type: 'req', id, method, params }`; pushes are `changed`, `output`, `live`, `permission`, `toast`.
+// The dashboard: a page session (what the page asks and hears, over any transport) and the webview panel VS Code shows
+// it in: one panel, routed inside (home, task, agents, repos, settings, setup). The page asks with
+// `{ type: 'req', id, method, params }`; pushes are `changed`, `output`, `live`, `permission`, `toast`.
 import * as vscode from 'vscode';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -16,7 +17,7 @@ import * as libraries from '../../core/src/library';
 import { buildPipeline, fixedFlow, outline, scenarioPipeline, taskPipeline, fitsScenario } from '../../core/src/pipeline';
 import { editableFrom } from '../../core/src/machine';
 import { flowOf } from '../../core/src/flow';
-import { soundFor, soundLevel } from '../../core/src/sounds';
+import { soundFor, soundLevel, type SoundLevel } from '../../core/src/sounds';
 import { snapshotTime } from '../../core/src/snapshots';
 import { taskRepos, taskDiff } from '../../core/src/git';
 import { findRepos, describeRepo, reposFromFolders, repoLayerOf, WORKSPACE_MAP, safeName } from '../../core/src/setup';
@@ -58,30 +59,30 @@ const ACCOUNT_ALIASES = 'claudestrator.accountAliases';
 const MCP_HIDDEN = 'claudestrator.mcpHidden';
 const LANGUAGES = ['English', 'Ukrainian', 'German', 'French', 'Spanish', 'Polish', 'Portuguese', 'Italian', 'Japanese', 'Chinese'];
 
-class DashboardPanel implements RpcHandlers {
-  static current: DashboardPanel | undefined;
+/** Where a page session's page is: whether it is in view, and how a message gets to it. */
+interface PageView {
+  readonly visible: boolean;
+  post(msg: HostMessage): Thenable<boolean>;
+}
 
+/**
+ * One page's session: its requests, answered over the orchestrator, and what it hears of the engine. The webview panel
+ * is one (DashboardPanel); the preview harness and the phone's page (remote-page.ts) are others.
+ */
+class PageSession implements RpcHandlers {
   context: vscode.ExtensionContext;
   orch: Orchestrator;
   initialRoute: Route | undefined;
   disposables: vscode.Disposable[];
-  panel: vscode.WebviewPanel;
+  view: PageView;
   missedChange = false;
   /** Streamed output not posted yet, and the timer that posts it. */
   outputQueue: OutputPush[] = [];
   outputTimer: NodeJS.Timeout | undefined;
   /** Steps (task and key) whose text pieces went unposted while the panel was hidden: none goes until their message ends. */
   missedText = new Set<string>();
-
-  static show(context: vscode.ExtensionContext, orch: Orchestrator, route?: Route): DashboardPanel {
-    if (DashboardPanel.current) {
-      DashboardPanel.current.panel.reveal(DashboardPanel.current.panel.viewColumn);
-      if (route) DashboardPanel.current.navigate(route);
-      return DashboardPanel.current;
-    }
-    DashboardPanel.current = new DashboardPanel(context, orch, route);
-    return DashboardPanel.current;
-  }
+  /** The `sound` setting, read when the panel starts listening and again when a setting changes, not on every event. */
+  sound: SoundLevel = 'off';
 
   /** Whether the page has asked where to start: before that, a screen to show is where it starts. */
   booted = false;
@@ -95,40 +96,35 @@ class DashboardPanel implements RpcHandlers {
     else this.initialRoute = route;
   }
 
-  constructor(context: vscode.ExtensionContext, orch: Orchestrator, route?: Route) {
+  constructor({ context, orch, view, route }: { context: vscode.ExtensionContext; orch: Orchestrator; view: PageView; route?: Route | undefined }) {
     this.context = context;
     this.orch = orch;
     this.initialRoute = route;
     this.disposables = [];
-    // The page (core/page) as the build lays it out: its compiled scripts, stylesheet and tab icon.
-    const page = vscode.Uri.joinPath(context.extensionUri, 'dist', 'page');
-    this.panel = vscode.window.createWebviewPanel('claudestrator.dashboard', 'Claudestrator', vscode.ViewColumn.Active, {
-      enableScripts: true,
-      retainContextWhenHidden: true,
-      localResourceRoots: [page],
-    });
-    this.panel.iconPath = vscode.Uri.joinPath(page, 'tab-icon-orchestra.svg');
-    this.panel.webview.html = this.html(page);
-    this.panel.onDidDispose(() => this.dispose(), null, this.disposables);
-    this.panel.onDidChangeViewState((e) => {
-      // What changed while the panel was hidden is refreshed once, as it shows again.
-      if (e.webviewPanel.visible && this.missedChange) {
-        this.missedChange = false;
-        this.post({ type: 'changed' });
-      }
-    }, null, this.disposables);
-    this.panel.webview.onDidReceiveMessage((msg) => this.onMessage(msg), null, this.disposables);
+    this.view = view;
     this.listen();
   }
 
+  /** A question for the computer, as a modal there: whether `action` was chosen. */
+  confirm(q: Question): Promise<boolean> {
+    return askModal(q);
+  }
+
+  /** What changed while the page was out of view is refreshed once, as it shows again. */
+  shown(): void {
+    if (!this.missedChange) return;
+    this.missedChange = false;
+    void this.post({ type: 'changed' });
+  }
+
   /**
-   * What the page hears of the engine and the config: streamed output in batches, the rest as it comes. Apart from the
-   * constructor so the preview harness, which has no webview, sends the page exactly what VS Code's panel would.
+   * What the page hears of the engine and the config: streamed output in batches, the rest as it comes.
    */
   listen(): void {
     const orch = this.orch;
+    this.sound = soundLevel(settings().get('sound'));
     orch.onEngine((e) => {
-      const sound = soundFor(e, soundLevel(settings().get('sound')));
+      const sound = soundFor(e, this.sound);
       if (sound) void this.post({ type: 'sound', kind: sound });
       switch (e.name) {
         case 'output':
@@ -159,11 +155,15 @@ class DashboardPanel implements RpcHandlers {
     }, null, this.disposables);
     // A hidden panel keeps its page (retainContextWhenHidden), but reloading it on every change would be wasted work.
     orch.onDidChange(() => {
-      if (this.panel.visible) this.post({ type: 'changed' });
+      if (this.view.visible) this.post({ type: 'changed' });
       else this.missedChange = true;
     }, null, this.disposables);
     orch.onDidChangeConfig(() => this.post({ type: 'config' }), null, this.disposables);
-    vscode.workspace.onDidChangeConfiguration((e) => e.affectsConfiguration('claudestrator') && this.post({ type: 'config' }), null, this.disposables);
+    vscode.workspace.onDidChangeConfiguration((e) => {
+      if (!e.affectsConfiguration('claudestrator')) return;
+      this.sound = soundLevel(settings().get('sound'));
+      void this.post({ type: 'config' });
+    }, null, this.disposables);
   }
 
   /**
@@ -175,7 +175,7 @@ class DashboardPanel implements RpcHandlers {
     const step = `${push.taskId}\n${push.key}`;
     if (push.item.type === 'text_delta') {
       // Pieces missed while hidden would leave the next ones mid-sentence; the step's whole text comes next anyway.
-      if (!this.panel.visible) this.missedText.add(step);
+      if (!this.view.visible) this.missedText.add(step);
       if (this.missedText.has(step)) return;
     } else if (push.item.type !== 'usage' && push.item.type !== 'user') this.missedText.delete(step); // the message ended (or a new one starts)
     view.queueOutput(this.outputQueue, push);
@@ -191,12 +191,11 @@ class DashboardPanel implements RpcHandlers {
 
   dispose(): void {
     clearTimeout(this.outputTimer);
-    DashboardPanel.current = undefined;
     this.disposables.forEach((d) => d.dispose());
   }
 
   post(msg: HostMessage): Thenable<boolean> {
-    return this.panel.webview.postMessage(msg);
+    return this.view.post(msg);
   }
 
   async onMessage(msg: unknown): Promise<void> {
@@ -347,7 +346,7 @@ class DashboardPanel implements RpcHandlers {
     await this.orch.ensureReady();
     if (!(this.orch.health && this.orch.health.claude.ok)) {
       const problem = (this.orch.health && this.orch.health.claude.error) || 'Claude Code CLI was not found';
-      const go = await vscode.window.showWarningMessage(`${problem}, so agents cannot run.`, { modal: true, detail: 'Install or update Claude Code, or set its path in Claudestrator → Settings. The task is created either way and you can run it later.' }, 'Create Task Anyway');
+      const go = await this.confirm({ message: `${problem}, so agents cannot run.`, detail: 'Install or update Claude Code, or set its path in Claudestrator → Settings. The task is created either way and you can run it later.', action: 'Create Task Anyway' });
       if (!go) throw Object.assign(new Error(problem), { code: 'cancelled' });
     }
     const r = await this.engine.start(p);
@@ -444,7 +443,7 @@ class DashboardPanel implements RpcHandlers {
     const context = state.checkpoint ? await engine.checkpointContext(state, state.checkpoint) : null;
     const problem = fixProblem({ status: detail.status.key, error: detail.error, checkpoint: state.checkpoint, checkpointText: context ? context.text : '' });
     // Its screen in view: a finished task's result is no longer new (the page reads this again as the task changes).
-    if (state.status === 'done' && this.panel.visible) engine.seen.see(taskId, state.updatedAt);
+    if (state.status === 'done' && this.view.visible) engine.seen.see(taskId, state.updatedAt);
     return {
       ...detail,
       unseen: false,
@@ -495,7 +494,9 @@ class DashboardPanel implements RpcHandlers {
 
   async $answer({ taskId, checkpointId, option, feedback, at, omit }: Rpc['answer']['params']) {
     await this.orch.ensureReady();
-    await this.engine.answer(taskId, checkpointId, option, { feedback, at, omit });
+    // The page is the person's own: its button is the yes. The phone's page reaches this only after the server asked
+    // for `confirmed` (core/src/remote/server.ts), and the engine refuses a publishing answer without it for every other caller.
+    await this.engine.answer(taskId, checkpointId, option, { feedback, at, omit, confirmed: true });
   }
 
   async $postReport({ taskId }: { taskId: string }) {
@@ -562,7 +563,7 @@ class DashboardPanel implements RpcHandlers {
   }
 
   async $deleteTask({ taskId }: { taskId: string }) {
-    return deleteTask(this.engine, taskId);
+    return deleteTask({ engine: this.engine, taskId, confirm: (q) => this.confirm(q) });
   }
 
   /** A task deleted elsewhere (from the sidebar) while its screen is open: the page leaves it. */
@@ -954,6 +955,8 @@ class DashboardPanel implements RpcHandlers {
   async $setValue({ keyPath, value }: { keyPath: string[]; value: unknown }) {
     // The value itself is checked by the config validator when it is written.
     if (!Array.isArray(keyPath) || !keyPath.length || !keyPath.every((k) => typeof k === 'string' && k.length > 0)) throw new Error('invalid config path');
+    const what = runsWhat(keyPath);
+    if (what) await this.confirmRun({ message: `Change ${what}?`, detail: `${keyPath.join('.')}\n\nThis decides what agents and checks may do on your machine.` });
     await cfg.setProjectValue(this.root, keyPath, value);
   }
 
@@ -996,16 +999,21 @@ class DashboardPanel implements RpcHandlers {
    * Pulls origin's default branch into each named repo, side by side, and finds its merged branches. The run is kept
    * for the deletion that follows: the page names what to delete by id, and only what this run found can go.
    */
+  /** Whether a task is not finished (its branch is not for Sync to delete), as of the engine at hand. */
+  taskUnfinished(): (taskId: string) => Promise<boolean> {
+    const engine = this.engine;
+    return async (taskId) => {
+      const s = await engine.svc.state(taskId).catch(() => null);
+      return Boolean(s && s.status !== 'done');
+    };
+  }
+
   async $syncRepos({ repos }: { repos: string[] }): Promise<SyncRun> {
     const r = await this.orch.config();
     if (!r.ok) throw new Error(`The config has errors: ${r.errors.map((e) => e.message).join('; ')}`);
     const unknown = repos.filter((name) => !r.config.repos[name]);
     if (unknown.length) throw new Error(`${unknown.join(', ')} ${unknown.length === 1 ? 'is' : 'are'} not configured here`);
-    const engine = this.engine;
-    const taskUnfinished = async (taskId: string): Promise<boolean> => {
-      const s = await engine.svc.state(taskId).catch(() => null);
-      return Boolean(s && s.status !== 'done');
-    };
+    const taskUnfinished = this.taskUnfinished();
     const results = await Promise.all(repos.map((name) => syncRepo({ repo: name, dir: path.resolve(this.root, r.config.repos[name]!.path) }, { taskUnfinished })));
     this.syncRun = { runId: crypto.randomUUID(), repos: results };
     return this.syncRun;
@@ -1020,9 +1028,11 @@ class DashboardPanel implements RpcHandlers {
   async $syncDelete({ runId, ids }: { runId: string; ids: string[] }): Promise<Deleted[]> {
     const run = this.syncRunOf(runId);
     const out: Deleted[] = [];
+    // Checked again now: a task may have taken a branch between the sync and this delete.
+    const taskUnfinished = this.taskUnfinished();
     for (const repo of run.repos) {
       const chosen = repo.merged.filter((b) => ids.includes(b.id));
-      if (chosen.length) out.push(...(await deleteMerged(repo.dir, chosen)));
+      if (chosen.length) out.push(...(await deleteMerged(repo.dir, chosen, { taskUnfinished })));
     }
     // What is gone is not offered again.
     const gone = new Set(out.filter((d) => d.ok).map((d) => d.id));
@@ -1056,6 +1066,11 @@ class DashboardPanel implements RpcHandlers {
       gates: (layer.gates || []).filter((g) => g.name && g.cmd).map((g) => ({ name: g.name, cmd: g.cmd, ...(g.dir && { dir: g.dir }), ...(g.when && { when: g.when }), ...(g.timeout !== undefined && { timeout: g.timeout }) })),
     };
     if (!clean.gates!.length) delete clean.gates;
+    const before = await this.orch.config();
+    const added = newCommands({ before: before.ok ? before.config.repos[oldName || name]?.gates ?? [] : [], after: clean.gates ?? [] });
+    if (added.length) {
+      await this.confirmRun({ message: `Run ${added.length === 1 ? 'this check' : 'these checks'} in ${name}?`, detail: `${added.join('\n')}\n\nThe checks run on your machine when an agent finishes.` });
+    }
     await cfg.setRepo(this.root, name, clean, oldName);
   }
 
@@ -1169,13 +1184,26 @@ class DashboardPanel implements RpcHandlers {
       account: await this.orch.account(),
       atlassian: { site: s.get('atlassian.site') || '', email: s.get('atlassian.email') || '', hasToken: Boolean(this.orch.token), fromEnv: !this.orch.token && Boolean(process.env.ATLASSIAN_API_TOKEN), connected: Boolean(auth), mcp: await this.orch.mcpIntakeServer() },
       bitbucket: { email: s.get('bitbucket.email') || '', hasToken: Boolean(this.orch.bitbucketToken), fromEnv: !this.orch.bitbucketToken && Boolean(process.env.BITBUCKET_API_TOKEN), connected: Boolean(this.orch.bitbucketAuth()) },
+      telegram: await this.orch.telegramSettings(),
       health: await this.healthSummary(),
     };
+  }
+
+  /**
+   * What the machine would run is changed here only with your yes, in VS Code's own dialog: a page that a ticket's
+   * text or a report got into must not be able to say yes for you. Without it nothing is saved.
+   */
+  async confirmRun({ message, detail }: { message: string; detail: string }): Promise<void> {
+    const yes = 'Allow';
+    if ((await vscode.window.showWarningMessage(message, { modal: true, detail }, yes)) !== yes) throw new Error('Not saved: you did not allow it');
   }
 
   async $updateSetting({ key, value }: { key: string; value: unknown }) {
     const issues = validateSetting(key, value);
     if (issues.length) throw new Error(`invalid setting: ${issues.join('; ')}`);
+    if (key === 'claudePath' && typeof value === 'string' && value.trim() && value !== settings().get<string>('claudePath')) {
+      await this.confirmRun({ message: `Run ${value} as Claude Code?`, detail: 'Every agent starts this program, with your permissions.' });
+    }
     await settings().update(key, value, vscode.ConfigurationTarget.Global);
     if (key === 'claudePath') await this.orch.refreshHealth();
     else if (key === 'settingSources') this.orch.runAside(this.orch.refreshDefaults(true), 'Reading the models and defaults');
@@ -1208,6 +1236,56 @@ class DashboardPanel implements RpcHandlers {
     return client.myself();
   }
 
+  async $saveTelegram({ token }: { token: string }) {
+    await this.orch.saveTelegram(token);
+  }
+
+  async $telegramPair() {
+    return this.orch.telegramPair();
+  }
+
+  async $telegramUnpair() {
+    await this.orch.telegramUnpair();
+  }
+}
+
+/** The dashboard in a VS Code webview panel: one, shown again rather than opened twice. */
+class DashboardPanel extends PageSession {
+  static current: DashboardPanel | undefined;
+  panel: vscode.WebviewPanel;
+
+  static show(context: vscode.ExtensionContext, orch: Orchestrator, route?: Route): DashboardPanel {
+    if (DashboardPanel.current) {
+      DashboardPanel.current.panel.reveal(DashboardPanel.current.panel.viewColumn);
+      if (route) DashboardPanel.current.navigate(route);
+      return DashboardPanel.current;
+    }
+    DashboardPanel.current = new DashboardPanel(context, orch, route);
+    return DashboardPanel.current;
+  }
+
+  constructor(context: vscode.ExtensionContext, orch: Orchestrator, route?: Route) {
+    // The page (core/page) as the build lays it out: its compiled scripts, stylesheet and tab icon.
+    const page = vscode.Uri.joinPath(context.extensionUri, 'dist', 'page');
+    const panel = vscode.window.createWebviewPanel('claudestrator.dashboard', 'Claudestrator', vscode.ViewColumn.Active, {
+      enableScripts: true,
+      retainContextWhenHidden: true,
+      localResourceRoots: [page],
+    });
+    super({ context, orch, route, view: { get visible() { return panel.visible; }, post: (msg) => panel.webview.postMessage(msg) } });
+    this.panel = panel;
+    panel.iconPath = vscode.Uri.joinPath(page, 'tab-icon-orchestra.svg');
+    panel.webview.html = this.html(page);
+    panel.onDidDispose(() => this.dispose(), null, this.disposables);
+    panel.onDidChangeViewState((e) => e.webviewPanel.visible && this.shown(), null, this.disposables);
+    panel.webview.onDidReceiveMessage((msg) => this.onMessage(msg), null, this.disposables);
+  }
+
+  override dispose(): void {
+    super.dispose();
+    DashboardPanel.current = undefined;
+  }
+
   html(page: vscode.Uri): string {
     const webview = this.panel.webview;
     const nonce = crypto.randomBytes(16).toString('base64');
@@ -1232,18 +1310,56 @@ ${tags}
   }
 }
 
+/** Agent fields that widen what an agent may run, reach or write. */
+const AGENT_POWERS = new Set(['sandbox', 'tools', 'writable', 'mcpServers']);
+
+/**
+ * What a config key decides about the machine, when it is one that needs your yes before the page may write it: the
+ * policy, a repo's checks and services (a whole repo or agent too, which holds them), an agent's sandbox, tools,
+ * writable folders and MCP servers. Undefined for the rest.
+ */
+function runsWhat(keyPath: readonly string[]): string | undefined {
+  const [section, , field] = keyPath;
+  if (section === 'policy') return 'the sandbox and policy';
+  if (section === 'repos' && (keyPath.length < 3 || field === 'gates' || field === 'services')) return 'what a repo runs';
+  if (section === 'agents' && (keyPath.length < 3 || (field !== undefined && AGENT_POWERS.has(field)))) return 'what an agent may do';
+  return undefined;
+}
+
+/** The commands of `after` that `before` did not have (or had in another folder), as they would be typed. */
+function newCommands({ before, after }: { before: readonly { cmd: string; dir?: string | undefined }[]; after: readonly { cmd: string; dir?: string | undefined }[] }): string[] {
+  const key = (g: { cmd: string; dir?: string | undefined }): string => `${g.dir ?? ''}\0${g.cmd}`;
+  const had = new Set(before.map(key));
+  return after.filter((g) => !had.has(key(g))).map((g) => (g.dir ? `${g.dir}: ${g.cmd}` : g.cmd));
+}
+
 // What the dashboard and the sidebar's commands both do; a command does it without opening the dashboard.
 
-/** Deletes a task once you confirm, with its worktrees when they hold no uncommitted work. */
-async function deleteTask(engine: Engine, taskId: string): Promise<{ deleted: boolean }> {
+/** A yes-or-no question before something is done: its text, more about it, and the button that says yes. */
+interface Question {
+  message: string;
+  detail: string;
+  action: string;
+}
+
+/** A question as a modal of the editor: whether its action was chosen. */
+async function askModal({ message, detail, action }: Question): Promise<boolean> {
+  return (await vscode.window.showWarningMessage(message, { modal: true, detail }, action)) === action;
+}
+
+/**
+ * Deletes a task once `confirm` says yes (the editor's modal, unless the phone asked already), with its worktrees when
+ * they hold no uncommitted work.
+ */
+async function deleteTask({ engine, taskId, confirm = askModal }: { engine: Engine; taskId: string; confirm?: (q: Question) => Promise<boolean> }): Promise<{ deleted: boolean }> {
   const state = await engine.svc.state(taskId);
   const worktrees = state.gitMode === 'worktree' && state.repos.length;
-  const choice = await vscode.window.showWarningMessage(
-    `Delete task ${taskId}?`,
-    { modal: true, detail: `This removes .orch/tasks/${taskId} (its log, plan, reports and transcripts). Branches and commits in your repos stay.${worktrees ? ' Its worktrees are removed too, if they have no uncommitted work.' : ''}` },
-    'Delete'
-  );
-  if (choice !== 'Delete') return { deleted: false };
+  const yes = await confirm({
+    message: `Delete task ${taskId}?`,
+    detail: `This removes .orch/tasks/${taskId} (its log, plan, reports and transcripts). Branches and commits in your repos stay.${worktrees ? ' Its worktrees are removed too, if they have no uncommitted work.' : ''}`,
+    action: 'Delete',
+  });
+  if (!yes) return { deleted: false };
   if ((await engine.svc.runsElsewhere(taskId)) !== null) throw new Error(`${taskId} runs in another VS Code window; stop it there first`);
   // Stopped first, and its run ended: a worktree is never removed under an agent that still works in it.
   if (engine.isRunning(taskId)) {
@@ -1265,5 +1381,5 @@ async function openConfig(root: string, which: string): Promise<void> {
   await vscode.window.showTextDocument(vscode.Uri.file(file));
 }
 
-export type { Route };
-export { DashboardPanel, deleteTask, openConfig };
+export type { Route, PageView, Question };
+export { PageSession, DashboardPanel, PAGE_SCRIPTS, deleteTask, openConfig };

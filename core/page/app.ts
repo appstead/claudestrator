@@ -441,25 +441,36 @@ interface Views {
   }
 
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** When the calls waiting under a key began: the last of them runs by DEBOUNCE_MAX_MS after the first, not after the quiet. */
+  const waiting = new Map<string, number>();
+  const DEBOUNCE_MAX_MS = 1000;
   function debounce(key: string, fn: () => unknown, ms = 200) {
     clearTimeout(timers.get(key));
+    const now = Date.now();
+    const since = waiting.get(key) ?? now;
+    waiting.set(key, since);
+    // Events that never pause (a streaming task) would push a plain debounce back for as long as they last.
     timers.set(key, setTimeout(() => {
       timers.delete(key);
+      waiting.delete(key);
       fn();
-    }, ms));
+    }, Math.max(0, Math.min(ms, since + DEBOUNCE_MAX_MS - now))));
   }
 
   // ---------- shell ----------
 
-  /** The sections in the side rail: the work first, then what sets it up. */
+  /**
+   * The sections in the side rail: the work first, then what sets it up. The phone (the Telegram Mini App) has the
+   * tasks and the agents and scenarios they run; the repos, the integrations and the settings are the computer's.
+   */
   const NAV = [
-    { name: 'home', label: 'Tasks', icon: 'list', group: 'work' },
-    { name: 'agents', label: 'Agents', icon: 'users', group: 'setup' },
-    { name: 'scenarios', label: 'Scenarios', icon: 'wand', group: 'setup' },
-    { name: 'repos', label: 'Repos & checks', icon: 'repo', group: 'setup' },
-    { name: 'mcp', label: 'Integrations', icon: 'plug', group: 'setup' },
-    { name: 'settings', label: 'Settings', icon: 'gear', group: 'setup' },
-  ];
+    { name: 'home', label: 'Tasks', icon: 'list', group: 'work', phone: true },
+    { name: 'agents', label: 'Agents', icon: 'users', group: 'setup', phone: true },
+    { name: 'scenarios', label: 'Scenarios', icon: 'wand', group: 'setup', phone: true },
+    { name: 'repos', label: 'Repos & checks', icon: 'repo', group: 'setup', phone: false },
+    { name: 'mcp', label: 'Integrations', icon: 'plug', group: 'setup', phone: false },
+    { name: 'settings', label: 'Settings', icon: 'gear', group: 'setup', phone: false },
+  ].filter((n) => n.phone || window.__csHost !== 'telegram');
 
   /**
    * The side rail holds the sections, New task, the limits and the account. A narrow panel (an editor beside it, a
@@ -476,6 +487,7 @@ interface Views {
               <button class="icon-btn rail-fold" data-action="toggle-rail" aria-controls="rail" data-region="rail-fold"></button>
               <button class="icon-btn rail-close" data-action="toggle-nav" aria-label="Close the menu" title="Close the menu">${icon('x')}</button>
             </div>
+            ${PHONE ? '<div class="rail-ws" data-region="phone-ws"></div>' : ''}
             <div class="rail-new-row">
               <button class="btn primary rail-new" data-action="new-task" data-tip="New task (⌘⌥N)" data-tip-when="rail-collapsed">${icon('plus')}<span>New task</span></button>
               <button class="btn rail-terminal" data-action="claude-terminal" aria-label="Claude Code in a terminal" title="${esc(TERMINAL_HINT)}">${icon('terminal')}</button>
@@ -611,6 +623,7 @@ interface Views {
     patch('workspace', o && o.root ? `<span class="ws-icon ws-${kind}">${icon(kind)}</span><span class="brand-name" title="${esc(`${o.root}${kind === 'repo' ? ' (a git repository)' : ''}\nOpen the Tasks page`)}">${esc(o.rootName || o.root)}</span>` : o ? `<span class="ws-icon">${icon('folder')}</span><span class="brand-name muted">No folder open</span>` : '');
     const brand = $('.rail .brand');
     if (brand) brand.dataset.tip = o && o.root ? `${o.rootName || o.root} · the Tasks page` : 'No folder open';
+    if (PHONE) patch('phone-ws', phoneWorkspaces());
     patch('task-tabs', taskTabs(o));
     patch('rail-foot', `${railHealth(o && o.health)}${limitsPanel(o && o.limits)}${accountSwitcher(o, Boolean(o && o.health && !o.health.checking && !healthProblem(o.health)))}`);
     renderGlobalPermissions();
@@ -640,15 +653,66 @@ interface Views {
    */
   const taskMenu = (t: Card) => esc(JSON.stringify({ webviewSection: 'task', taskId: t.taskId, taskStatus: t.status.key, taskResumable: t.status.resumable, preventDefaultContextMenuItems: true }));
 
+  /** The phone (the Telegram Mini App, telegram.ts): no editor around the page, no right-click menu. */
+  const PHONE = window.__csHost === 'telegram';
+
+  /**
+   * Asks before what cannot be undone, where the host has no dialog of its own: on the phone, Telegram's. A window
+   * asks in the editor's own dialog instead (the host does, as it handles the request).
+   */
+  function confirmHere(message: string): Promise<boolean> {
+    const tg = window.Telegram?.WebApp;
+    if (tg) return new Promise((resolve) => tg.showConfirm(message, resolve));
+    return Promise.resolve(window.confirm(message));
+  }
+
+  /** The phone: the folders open in Claudestrator on the computer, to switch between; nothing with only one. */
+  function phoneWorkspaces() {
+    const ws = window.__csWorkspaces;
+    if (!ws || ws.list.length < 2) return '';
+    return `<label class="field"><span class="muted small">Folder on the computer</span><select class="input" data-change="phone-workspace" aria-label="Folder">${ws.list.map((w) => `<option value="${esc(w.id)}" ${w.id === ws.current ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select></label>`;
+  }
+
+  /** Deletes a task once the phone confirmed it: the host asks nothing more. */
+  async function deleteFromPhone(taskId: string, title: string): Promise<boolean> {
+    if (!(await confirmHere(`Delete “${title}” (${taskId})? Its log, plan, reports and transcripts go; branches and commits in your repos stay. This cannot be undone.`))) return false;
+    const r = await attempt('deleteTask', { taskId });
+    if (!r || !r.deleted) return false;
+    toast(`Deleted ${taskId}`, 'ok');
+    if (S.route.name === 'task' && S.route.taskId === taskId) go({ name: 'home' });
+    else void loadOverview();
+    return true;
+  }
+
   /** The key a click is held with to open a task in a tab: ⌘ on a Mac, Ctrl elsewhere. */
   const MOD = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl';
 
   /** A task in the rail's tree: its status icon, its title, and what it is at in a word or a time. */
   function treeTask(t: Card) {
+    const row = treeTaskButton(t);
+    return PHONE ? `<div class="tree-row">${row}${phoneTaskMenu(t)}</div>` : row;
+  }
+
+  function treeTaskButton(t: Card) {
     const on = S.route.name === 'task' && S.route.taskId === t.taskId;
     const since = t.status.key === 'running' && t.live && t.live.since;
     const hint = since ? `<span data-since="${since}"></span>` : t.status.group === 'done' ? esc(ago(t.updatedAt)) : t.status.group === 'attention' ? esc((t.checkpoint && CHECKPOINT_WORD[t.checkpoint.id]) || t.status.label) : '';
     return `<button class="tree-task tone-${t.status.tone} ${on ? 'active' : ''}" data-action="open-task" data-id="${esc(t.taskId)}" data-vscode-context="${taskMenu(t)}" title="${esc(`${t.title} · ${t.taskId} · ${t.status.label}\n${MOD}-click: open in a tab`)}"${on ? ' aria-current="page"' : ''}>${icon(statusIcon(t))}<span class="tt-title">${esc(t.title)}</span>${newDot(t)}${hint ? `<span class="tt-hint">${hint}</span>` : ''}</button>`;
+  }
+
+  /**
+   * What VS Code's menu on a task of the rail offers, on the phone, which has no such menu: open it, run or stop it,
+   * delete it. Not what opens something on the computer (its folder, a tab of the editor).
+   */
+  function phoneTaskMenu(t: Card) {
+    const id = esc(t.taskId);
+    const running = t.status.key === 'running';
+    return `<span class="menu-wrap tree-task-menu"><button class="icon-btn" data-action="eff-menu" aria-label="What to do with ${esc(t.title)}">${icon('dots')}</button>
+      <div class="menu">
+        <button data-action="open-task" data-id="${id}">${icon('ext')}Open task</button>
+        ${t.status.resumable ? `<button data-action="tree-run" data-id="${id}">${icon('play')}Run / resume task</button>` : ''}
+        ${running ? `<button data-action="stop" data-id="${id}">${icon('stop')}Stop task</button>` : `<button data-action="tree-delete" data-id="${id}">${icon('trash')}Delete task…</button>`}
+      </div></span>`;
   }
 
   /**
@@ -1584,7 +1648,7 @@ interface Views {
       debounce('preview', async () => {
         if (S.route.name !== 'home') return;
         const text = S.draft.text.trim();
-        if (!text && !S.draft.key) return patch('detect', `<span class="muted small">${window.__csHost === 'desktop' ? 'Tip: File → New Task (⌘N, Ctrl+N elsewhere) brings you here from any screen.' : 'Tip: select text in an editor and run “Claudestrator: Start a Task from Selection”.'}</span>`);
+        if (!text && !S.draft.key) return patch('detect', window.__csHost === 'telegram' ? '' : `<span class="muted small">${window.__csHost === 'desktop' ? 'Tip: File → New Task (⌘N, Ctrl+N elsewhere) brings you here from any screen.' : 'Tip: select text in an editor and run “Claudestrator: Start a Task from Selection”.'}</span>`);
         let p: Preview;
         try {
           p = await call('preview', { text: S.draft.text, auto: S.draft.auto, no: S.draft.no, key: S.draft.key || undefined, effort: S.draft.effort, scenario: S.draft.scenario, base: S.draft.base || undefined });
@@ -2055,7 +2119,18 @@ interface Views {
       await attempt('run', { taskId: el.dataset.id || S.route.taskId || '' });
     },
     stop: async (el) => {
+      closeMenus();
       await attempt('stop', { taskId: el.dataset.id || S.route.taskId || '' }, 'Stopped. Resume any time; the step starts over.');
+    },
+    'tree-run': async (el) => {
+      closeMenus();
+      await attempt('run', { taskId: el.dataset.id || '' }, 'Running');
+    },
+    'tree-delete': async (el) => {
+      closeMenus();
+      const id = el.dataset.id || '';
+      const card = S.overview?.tasks.find((t) => t.taskId === id);
+      await deleteFromPhone(id, card ? card.title : id);
     },
     'open-url': (el) => call('openExternal', { url: el.dataset.url }),
     'open-config': () => attempt('openConfig', { which: 'project' }),
@@ -2493,6 +2568,8 @@ interface Views {
   };
 
   const changes: Record<string, FieldFn> = {
+    // The phone: another folder open in Claudestrator on the computer (the page signs in to it).
+    'phone-workspace': (el) => window.__csSwitchWorkspace?.(el.value),
     'draft-awake-hours': (el) => {
       const choice = awakeHours(el.value);
       if (!choice) return;
@@ -2616,6 +2693,12 @@ interface Views {
   });
   document.addEventListener('keydown', (e) => {
     const t = e.target instanceof HTMLElement ? e.target : null;
+    // A link has no href of its own (nothing navigates the page itself): Enter on a focused one opens it, as a click does.
+    if (e.key === 'Enter' && t && t.matches('a[data-href]')) {
+      e.preventDefault();
+      call('openExternal', { url: t.dataset.href ?? '' });
+      return;
+    }
     if (e.key === 'Escape' && $('.shell.nav-open')) {
       setNavOpen(false);
       $<HTMLElement>('.topbar [data-action="toggle-nav"]')?.focus();
@@ -2774,7 +2857,7 @@ interface Views {
   // Live durations ("2m 13s") tick without re-rendering anything else.
   setInterval(() => tick(), 1000);
 
-  window.CS = { vscode, LOGO, accountKey, call, attempt, toast, icon, esc, md, $, $$, ago, clock, dur, money, fmtTokens, resetIn, meter, level, EFFORT_LABEL, effortTag, size, plural, warnTip, stepName, OUTPUT_INFO, SCENARIO_INFO, scInfo, modelChoices, scenarioChip, groupChip, sevCounts, agentColor, S, views, pipeRowHtml, libraryBlock, libraryMove, pipeEditors, pipeDragging: () => Boolean(pipeDrag), go, patch, debounce, persist, statusBadge, miniSteps, sourceChip, outlineHtml, permissionCard, servicesWaitHtml, loadOverview, autosize, shake, refreshSoon, awakeMenu, awakePick, awakeHours, closeMenus, actions, changes, inputs,
+  window.CS = { vscode, LOGO, PHONE, deleteFromPhone, accountKey, call, attempt, toast, icon, esc, md, $, $$, ago, clock, dur, money, fmtTokens, resetIn, meter, level, EFFORT_LABEL, effortTag, size, plural, warnTip, stepName, OUTPUT_INFO, SCENARIO_INFO, scInfo, modelChoices, scenarioChip, groupChip, sevCounts, agentColor, S, views, pipeRowHtml, libraryBlock, libraryMove, pipeEditors, pipeDragging: () => Boolean(pipeDrag), go, patch, debounce, persist, statusBadge, miniSteps, sourceChip, outlineHtml, permissionCard, servicesWaitHtml, loadOverview, autosize, shake, refreshSoon, awakeMenu, awakePick, awakeHours, closeMenus, actions, changes, inputs,
     // Called by the last script to load (config.js) once every view is registered.
     boot: async () => {
       renderShell();

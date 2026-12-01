@@ -101,8 +101,11 @@ const hostAllowed = (host: string, patterns: string[]): boolean =>
  */
 const strangeHosts = (input: unknown, allowed: string[]): string[] => urlHosts(input).filter((h) => h === TOO_DEEP || h === LOCAL_FILES || !hostAllowed(h, allowed));
 
-/** The tool's own name, after `mcp__<server>__`. */
-const mcpAction = (tool: string): string => tool.split('__').pop() || '';
+/**
+ * The tool's own name, after `mcp__<server>__`: all of it, as a tool's name may hold `__` itself (`mcp__srv__delete__list`
+ * is `delete__list`, a delete, not `list`). A server's name has single underscores only (`claude_ai_Atlassian_MCP`).
+ */
+const mcpAction = (tool: string): string => /^mcp__.+?__(.*)$/s.exec(tool)?.[1] ?? '';
 
 /** Whether a `tools` entry names an MCP tool, as Claude Code's rules do: the tool, `mcp__<server>`, or `mcp__<server>__*`. */
 function mcpRuleCovers(rule: string, tool: string): boolean {
@@ -280,6 +283,10 @@ async function checkWrite({ tool, input, cwd, writeRoots, runsOutside, protect, 
   // A hard link is the same file under another name, which no path above shows: .git/config, or another project's file.
   const st = await fs.promises.stat(abs).catch(() => null);
   if (st && st.isFile() && st.nlink > 1) return `${tool} of ${target}: the file has ${st.nlink} hard links, and writing it changes it under the other names too (git metadata or another project's files, say)`;
+  // The checks above took time, and the agent's commands run meanwhile: a link swapped in the repo since the path was
+  // first resolved would lead the write elsewhere. Resolved again as late as it can be, the path must lead to the
+  // same file. (The write itself happens later, in Claude Code, and the sandbox is what holds then.)
+  if ((await realPath(abs)) !== real) return `${tool} of ${target}: a link on its path changed while it was checked; try again`;
   return null;
 }
 

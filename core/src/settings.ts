@@ -5,6 +5,10 @@ import * as path from 'path';
 
 import { ENGINES_DIR } from './daemon/discovery';
 
+/** The Telegram bot's state in your home (`remote/`): its hub's tokens and locks, and the chats paired with it. */
+const TELEGRAM_DIR = '.claudestrator/telegram';
+const TELEGRAM_FILE = '.claudestrator/telegram.json';
+
 /**
  * Credentials an agent never reads, with its file tools or from a shell command. Claude Code's rule syntax: `~/` is
  * the home folder, `//` the filesystem root. Tokens of GitHub (`gh`, git's credential store) and of package registries
@@ -32,6 +36,10 @@ const SECRET_FILES = [
   '~/.claude*/.credentials.json',
   // The background engine's token, record and socket: with them a command could run tasks and answer their questions.
   `~/${ENGINES_DIR}/**`,
+  // The phone's: the Telegram bot's hub tokens, locks and its paired chats. Not the whole state folder: a user-level
+  // config.yaml, its libraries and the context files it lists are read by agents.
+  `~/${TELEGRAM_DIR}/**`,
+  `~/${TELEGRAM_FILE}`,
   // Read by builds too, so only Read is refused them: a build's own tool still reads its registry's settings.
   '~/.m2/settings.xml',
   '~/.gradle/gradle.properties',
@@ -70,6 +78,8 @@ const SECRET_PATHS = [
   '~/.claude.json',
   '~/.claude*/.claude.json',
   '~/.claude*/.credentials.json',
+  `~/${TELEGRAM_DIR}`,
+  `~/${TELEGRAM_FILE}`,
   `~/${ENGINES_DIR}`,
   '~/.config/git/credentials',
   '~/.terraform.d/credentials.tfrc.json',
@@ -202,6 +212,10 @@ function sessionSettings({ hooks, guard, writeRoots, protect, secrets, envVars, 
           // and a stage that changes nothing writes nowhere but a temp folder.
           denyWrite: [...writeRoots.map((r) => path.join(r, '.git')), ...protect, ...(writeRoots.length ? [] : [cwd])],
         },
+        // The guard's host is allowed with the registries, so a sandboxed command can reach it. The token of the session's
+        // hook calls (CLAUDESTRATOR_HOOK_SESSION) travels in that session's environment, so such a command can read it
+        // and put a tool call to the guard itself. That asks the guard what its own session's policy says (a verdict it
+        // can read anyway) and runs nothing: the verdict is for Claude Code to act on, not a grant.
         network: { allowedDomains: [...new Set([guard, ...REGISTRIES, ...network])], ...(localPorts && { allowLocalBinding: true }) },
         credentials: { envVars: [...new Set([...envVars, ...GITHUB_TOKENS])].map((name) => ({ name, mode: 'deny' })) },
       },

@@ -58,7 +58,12 @@ async function removeIfHeld(file: string, text: string): Promise<void> {
 
 /** How often a running task's lease is renewed, and how long one goes unrenewed before it counts as abandoned. */
 const LEASE_RENEW_MS = 10000;
-const LEASE_STALE_MS = 45000;
+/**
+ * A lease whose process is alive counts as held for this long without a renewal: the holder renews every 10 s, so a
+ * silence of minutes means it is hung or its pid was reused, while a short one only means a clock that jumped (a laptop
+ * waking from sleep) before the holder's timer fired. A process that is gone frees its lease at once.
+ */
+const LEASE_STALE_MS = 10 * 60 * 1000;
 const LEASE_FILE = 'run.lease';
 
 /** Whether a process with this pid is there (EPERM: it is, under another user). */
@@ -85,7 +90,7 @@ async function otherHolder(file: string, me?: object): Promise<number | null> {
   return held ? liveHolder(held) : null;
 }
 
-/** The pid of the live process that renews this lease, or null when it is stale, ours or names no process. */
+/** The pid of the live process that holds this lease, or null when it is stale, ours or names no process. */
 function liveHolder({ text, ageMs }: { text: string; ageMs: number }): number | null {
   const pid = pidOf(text);
   if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return null;
@@ -132,9 +137,11 @@ async function withLock<T>(file: string, fn: () => Promise<T>, { timeoutMs = 100
  */
 class EventStore {
   file: string;
+  readonly #log: ((message: string) => void) | undefined;
 
-  constructor(file: string) {
+  constructor(file: string, log?: (message: string) => void) {
     this.file = file;
+    this.#log = log;
   }
 
   /** The events, read without blocking; none when there is no log yet. */
@@ -147,29 +154,47 @@ class EventStore {
     }
   }
 
-  /** The log's complete lines as events; a torn last line is left out. */
+  /**
+   * The log's complete lines as events; a torn last line is left out. A line in the middle that is no event (a write
+   * that interleaved with another, a hand edit) is skipped and reported: the rest of the task stays readable, and a
+   * state event that went with it shows up as a log that does not replay, which is the one that is really broken.
+   */
   parse(text: string): OrchEvent[] {
-    const lines = text.split('\n').slice(0, -1);
-    return lines
-      .filter((line) => line.trim() !== '')
-      .map((line, i) => {
-        let e: OrchEvent;
+    const events: OrchEvent[] = [];
+    text
+      .split('\n')
+      .slice(0, -1)
+      .forEach((line, i) => {
+        if (line.trim() === '') return;
+        let e: unknown;
         try {
           e = JSON.parse(line);
         } catch {
-          throw new Error(`${this.file}:${i + 1}: not valid JSON`);
+          this.#log?.(`${this.file}:${i + 1}: not valid JSON, skipped`);
+          return;
         }
-        if (!e || typeof e.type !== 'string' || typeof e.seq !== 'number') throw new Error(`${this.file}:${i + 1}: not an event`);
-        return e;
+        if (!isEvent(e)) {
+          this.#log?.(`${this.file}:${i + 1}: not an event, skipped`);
+          return;
+        }
+        events.push(e);
       });
+    return events;
   }
 
-  /** Appends an event as number `seq` when the caller knows how many there are, else counts them. */
+  /** Appends an event as the number after the last one, which the caller passes when it knows it, else it is read. */
   async append(event: NewEvent, seq?: number): Promise<OrchEvent> {
     await fs.promises.mkdir(path.dirname(this.file), { recursive: true });
     const torn = await this.cutTornTail();
-    const stored = { seq: seq !== undefined && !torn ? seq : (await this.read()).length + 1, ...event } as OrchEvent;
-    await fs.promises.appendFile(this.file, `${JSON.stringify(stored)}\n`);
+    const stored = { seq: seq !== undefined && !torn ? seq : lastSeq(await this.read()) + 1, ...event } as OrchEvent;
+    const handle = await fs.promises.open(this.file, 'a');
+    try {
+      await handle.appendFile(`${JSON.stringify(stored)}\n`);
+      // What a crash must not lose: a step's end, a commit, a push. The rest is rewritten by the run that goes on.
+      if (MILESTONES.has(stored.type)) await handle.sync();
+    } finally {
+      await handle.close();
+    }
     return stored;
   }
 
@@ -193,6 +218,14 @@ class EventStore {
     return true;
   }
 }
+
+/** Events whose loss in a crash would repeat work that cost money or reached the outside: they are fsynced. */
+const MILESTONES = new Set<string>(['stage_completed', 'committed', 'published']);
+
+const isEvent = (e: unknown): e is OrchEvent => typeof e === 'object' && e !== null && typeof (e as { type?: unknown }).type === 'string' && typeof (e as { seq?: unknown }).seq === 'number';
+
+/** The number of the last event: events skipped from a log leave gaps, so the count is not the next number. */
+const lastSeq = (events: readonly OrchEvent[]): number => events[events.length - 1]?.seq ?? 0;
 
 /** What `start` needs to create a task. */
 interface StartRequest {
@@ -228,6 +261,8 @@ class TaskService {
   currentFile: string;
   now: () => Date;
   onAppend: ((taskId: string, event: OrchEvent) => void) | undefined;
+  readonly #log: (level: string, message: string, taskId?: string) => void;
+  readonly #leaseRenewMs: number;
   /**
    * Each task's state, with the signature of the log it was read from, and its events while the task is among the
    * EVENT_TASKS asked for last: the list reads every task's state, and a long history's events stay on disk.
@@ -244,7 +279,9 @@ class TaskService {
   queued = new Map<string, string[]>();
   writes = new Map<string, Promise<void>>();
 
-  constructor({ workspace, now, onAppend }: { workspace: string; now?: (() => Date) | undefined; onAppend?: ((taskId: string, event: OrchEvent) => void) | undefined }) {
+  constructor({ workspace, now, onAppend, log, leaseRenewMs }: { workspace: string; now?: (() => Date) | undefined; onAppend?: ((taskId: string, event: OrchEvent) => void) | undefined; log?: ((level: string, message: string, taskId?: string) => void) | undefined; leaseRenewMs?: number | undefined }) {
+    this.#log = log ?? (() => undefined);
+    this.#leaseRenewMs = leaseRenewMs ?? LEASE_RENEW_MS;
     this.workspace = workspace;
     this.root = path.join(workspace, ORCH_DIR, 'tasks');
     this.currentFile = path.join(workspace, ORCH_DIR, 'current');
@@ -305,9 +342,14 @@ class TaskService {
     const hit = this.cache.get(taskId);
     if (hit && hit.sig === sig) return hit.state;
     const events = await this.store(taskId).read();
-    const state = replay(events);
+    const state = this.#replay(taskId, events);
     this.#remember(taskId, { sig, state, events });
     return state;
+  }
+
+  /** Replays a log; an event recorded under rules since tightened is skipped and said so, not made a corrupt task. */
+  #replay(taskId: string, events: OrchEvent[]): TaskState {
+    return replay(events, (event, message) => this.#log('warn', `${event.type} #${event.seq} no longer applies and is skipped: ${message}`, taskId));
   }
 
   /** Caches a task's state, and its events among the last EVENT_TASKS: the oldest other task's events go. */
@@ -325,7 +367,7 @@ class TaskService {
   }
 
   store(taskId: string): EventStore {
-    return new EventStore(path.join(this.dir(taskId), TASK_FILES.events));
+    return new EventStore(path.join(this.dir(taskId), TASK_FILES.events), (message) => this.#log('warn', message, taskId));
   }
 
   /**
@@ -336,13 +378,21 @@ class TaskService {
     const store = this.store(taskId);
     const hit = this.cache.get(taskId);
     const events = hit && hit.events && hit.sig === (await signatureAsync(store.file)) ? hit.events : undefined;
-    const stored = await store.append(event, events ? events.length + 1 : undefined);
+    const stored = await store.append(event, events ? lastSeq(events) + 1 : undefined);
     const sig = await signatureAsync(store.file);
     this.written.set(taskId, sig);
-    // A new object for a new log, also when nothing changed: what is derived from a state is cached by it.
-    if (hit && events && stored.seq === events.length + 1) this.#remember(taskId, { sig, state: next ?? { ...hit.state }, events: [...events, stored] });
-    else this.#forget(taskId);
-    if (this.onAppend) this.onAppend(taskId, stored);
+    // A new object for a new log, also when nothing changed: what is derived from a state (steps, cost) is cached by
+    // it. The events array is the same one, grown in place: copying a long log for each event made a run quadratic.
+    if (hit && events && stored.seq === lastSeq(events) + 1) {
+      events.push(stored);
+      this.#remember(taskId, { sig, state: next ?? { ...hit.state }, events });
+    } else this.#forget(taskId);
+    // The event is written: a listener that throws is no reason to tell the caller it was not.
+    try {
+      this.onAppend?.(taskId, stored);
+    } catch (e) {
+      this.#log('error', `a listener of the task's log failed: ${(e as Error).message}`, taskId);
+    }
     return stored;
   }
 
@@ -377,13 +427,36 @@ class TaskService {
     return { taskId, exists: await this.exists(taskId) };
   }
 
-  /** Creates a task, or returns the existing one `idFor` points at. */
+  /**
+   * Creates a task, or returns the existing one `idFor` points at. A description's id is minute-granular, so two made
+   * in one minute are told apart under the lock, where `idFor`'s look at the folder is already stale: the second gets
+   * `-2`, never the first one's task.
+   */
   async start(req: StartRequest): Promise<{ taskId: string; created: boolean; state: TaskState }> {
     const scenario = req.scenario || 'deliver';
-    const { taskId, exists } = await this.idFor({ taskId: req.taskId, source: req.source, scenario });
-    if (exists) return { taskId, created: false, state: await this.state(taskId) };
-    this.dir(taskId);
-    const event: EventOf<'task_created'> = {
+    const first = await this.idFor({ taskId: req.taskId, source: req.source, scenario });
+    if (first.exists) return { taskId: first.taskId, created: false, state: await this.state(first.taskId) };
+    const fresh = !req.taskId && req.source.kind === 'text';
+    const base = first.taskId;
+    await this.ensureOrchDir();
+    for (let n = 1; ; n++) {
+      const id = n === 1 ? base : `${base}-${n}`;
+      const event = this.#created(id, req, scenario);
+      const r = transition(null, event);
+      if (!r.ok) throw new Error(r.error.message);
+      await fs.promises.mkdir(this.dir(id), { recursive: true });
+      const started = await this.locked(id, async () => {
+        const there = await this.current(id);
+        if (there) return fresh ? null : { taskId: id, created: false, state: there };
+        await this.append(id, event);
+        return { taskId: id, created: true, state: r.state };
+      });
+      if (started) return started;
+    }
+  }
+
+  #created(taskId: string, req: StartRequest, scenario: string): EventOf<'task_created'> {
+    return {
       type: 'task_created',
       taskId,
       input: req.input,
@@ -406,17 +479,6 @@ class TaskService {
       ...(req.intake && { intake: req.intake }),
       at: this.now().toISOString(),
     };
-    const r = transition(null, event);
-    if (!r.ok) throw new Error(r.error.message);
-    await this.ensureOrchDir();
-    await fs.promises.mkdir(this.dir(taskId), { recursive: true });
-    const id = taskId;
-    return this.locked(id, async () => {
-      const there = await this.current(id);
-      if (there) return { taskId: id, created: false, state: there };
-      await this.append(id, event);
-      return { taskId: id, created: true, state: r.state };
-    });
   }
 
   /** The task's events, read once per change of its log; callers do not change the array. */
@@ -433,7 +495,7 @@ class TaskService {
     const file = path.join(this.dir(taskId), TASK_FILES.events);
     const sig = await signatureAsync(file);
     const events = await this.store(taskId).read();
-    this.#remember(taskId, { sig, state: hit && hit.sig === sig ? hit.state : replay(events), events });
+    this.#remember(taskId, { sig, state: hit && hit.sig === sig ? hit.state : this.#replay(taskId, events), events });
     return events;
   }
 
@@ -511,7 +573,7 @@ class TaskService {
    * holds it: another VS Code window on this workspace runs the task, and running it here too would put two agents on
    * the same step in the same checkout. A lease whose process is gone, or that nobody renewed, is taken over.
    */
-  async takeLease(taskId: string): Promise<{ ok: true; release: () => Promise<void> } | { ok: false; pid: number }> {
+  async takeLease(taskId: string, onLost?: () => void): Promise<{ ok: true; release: () => Promise<void> } | { ok: false; pid: number }> {
     const file = path.join(this.dir(taskId), LEASE_FILE);
     const mine = holderLine();
     for (;;) {
@@ -537,9 +599,17 @@ class TaskService {
     }
     leasesHere.set(file, this);
     const renew = setInterval(() => {
-      const now = new Date();
-      fs.promises.utimes(file, now, now).catch(() => undefined);
-    }, LEASE_RENEW_MS);
+      void (async () => {
+        if ((await fs.promises.readFile(file, 'utf8').catch(() => null)) !== mine) {
+          clearInterval(renew);
+          if (leasesHere.get(file) === this) leasesHere.delete(file);
+          onLost?.();
+          return;
+        }
+        const now = new Date();
+        await fs.promises.utimes(file, now, now).catch(() => undefined);
+      })();
+    }, this.#leaseRenewMs);
     renew.unref();
     return {
       ok: true,
@@ -627,6 +697,8 @@ class TaskService {
     const lines = this.queued.get(file);
     if (lines) {
       lines.push(`${JSON.stringify(item)}\n`);
+      // Lines put back by a write that failed wait for a writer: this is the next attempt.
+      if (this.#failedWrites.delete(file)) void this.#inTurn(file, () => this.writeQueued(file));
       return;
     }
     this.queued.set(file, [`${JSON.stringify(item)}\n`]);
@@ -647,17 +719,26 @@ class TaskService {
     return run;
   }
 
+  /** The transcript files whose last write failed, with their lines back in `queued`. */
+  readonly #failedWrites = new Set<string>();
+
   private async writeQueued(file: string): Promise<void> {
     const lines = this.queued.get(file) || [];
     this.queued.delete(file);
+    this.#failedWrites.delete(file);
     try {
       // Only inside a task folder that still exists: a deleted task does not come back as a folder of transcripts.
       await fs.promises.mkdir(path.dirname(file)).catch((e: NodeJS.ErrnoException) => {
         if (e.code !== 'EEXIST') throw e;
       });
       await fs.promises.appendFile(file, lines.join(''));
-    } catch {
-      // the task was deleted meanwhile
+    } catch (e) {
+      // The task was deleted meanwhile: its transcript goes with it.
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return;
+      // Anything else (a full disk, a permission): the lines go back in front of what came meanwhile, and the next one tries again.
+      this.queued.set(file, [...lines, ...(this.queued.get(file) ?? [])]);
+      this.#failedWrites.add(file);
+      this.#log('warn', `a transcript could not be written (${(e as Error).message}); its lines wait for the next try`);
     }
   }
 

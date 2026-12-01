@@ -428,12 +428,27 @@ function fileMemento(file: string): Memento {
   } catch {
     // first run, or unreadable: start empty
   }
+  /** Writes run one after another: two at once would interleave their bytes in the file. */
+  let queue: Promise<void> = Promise.resolve();
+  let writes = 0;
   return {
     get: <T>(key: string) => data[key] as T | undefined,
-    update: async (key, value) => {
+    update: (key, value) => {
       data = { ...data, [key]: value };
-      await fs.promises.mkdir(path.dirname(file), { recursive: true });
-      await fs.promises.writeFile(file, JSON.stringify(data));
+      const run = queue.then(async () => {
+        // Whole or not at all: written beside the file, then moved over it. What is written is the newest data.
+        const tmp = `${file}.${process.pid}.${writes++}.tmp`;
+        await fs.promises.mkdir(path.dirname(file), { recursive: true });
+        try {
+          await fs.promises.writeFile(tmp, JSON.stringify(data));
+          await fs.promises.rename(tmp, file);
+        } catch (e) {
+          await fs.promises.rm(tmp, { force: true });
+          throw e;
+        }
+      });
+      queue = run.catch(() => undefined);
+      return run;
     },
   };
 }

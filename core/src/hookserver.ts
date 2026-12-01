@@ -18,6 +18,10 @@ type Decide = (call: ToolCall) => Promise<Decision> | Decision;
  * The variable the session's token travels in; Claude Code puts it into the hook's Authorization header. Its name must
  * not read as a credential's: with CLAUDE_CODE_SUBPROCESS_ENV_SCRUB set (an agent outside the sandbox), Claude Code
  * interpolates no credential into an HTTP hook header, and every tool call would arrive with no token and be denied.
+ *
+ * It is in the agent's environment, so the agent can read it (`env`): what that gets it is a session's decision on a
+ * tool call, which the agent could only ask for, and the hook answers on the policy, never on who asks. The token names
+ * the session and is no secret from it; what keeps others out is that it is random per session and dropped at its end.
  */
 const TOKEN_ENV = 'CLAUDESTRATOR_HOOK_SESSION';
 const HOOK_PATH = '/pretooluse';

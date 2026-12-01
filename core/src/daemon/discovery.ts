@@ -69,7 +69,7 @@ interface PathsArgs extends EngineOf {
  * The socket: in the engine's folder; where that path is too long for a socket, under a short name in a folder of
  * yours in the temp folder (macOS's is long already), else in /tmp.
  */
-function socketPath({ dir, name, tmp }: { dir: string; name: string; tmp: string }): string {
+export function socketPath({ dir, name, tmp }: { dir: string; name: string; tmp: string }): string {
   const inDir = path.join(dir, 'sock');
   if (Buffer.byteLength(inDir) <= SOCKET_PATH_MAX) return inDir;
   const uid = process.getuid ? process.getuid() : 'user';
@@ -93,12 +93,23 @@ export async function otherEngines({ home, workspace, host, version }: EngineOf)
   return names.filter((n) => n.startsWith(prefix) && n !== mine).map((n) => path.join(enginesDir(home), n));
 }
 
-/** Makes the folders (0700, also when they were there with other rights), for the engine about to start. */
+/**
+ * A folder that is yours alone (0700, also when it was there with other rights). The temp folder is shared: a folder of
+ * the same name made there first by someone else, or a link to theirs, is refused rather than used for a socket.
+ */
+export async function ensurePrivateDir(dir: string): Promise<void> {
+  await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
+  const at = await fs.promises.lstat(dir);
+  if (at.isSymbolicLink() || !at.isDirectory()) throw new Error(`${dir} is not a plain folder`);
+  if (process.getuid && at.uid !== process.getuid()) throw new Error(`${dir} is not yours`);
+  await fs.promises.chmod(dir, 0o700);
+}
+
+/** Makes the folders (yours alone), for the engine about to start. */
 export async function prepareDirs(paths: DaemonPaths): Promise<void> {
   for (const dir of new Set([paths.dir, path.dirname(paths.socket)])) {
     if (dir.startsWith('\\\\.\\pipe')) continue;
-    await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
-    await fs.promises.chmod(dir, 0o700);
+    await ensurePrivateDir(dir);
   }
 }
 

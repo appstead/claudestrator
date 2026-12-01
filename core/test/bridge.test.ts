@@ -3,13 +3,15 @@
 import test from 'node:test';
 import * as assert from 'node:assert/strict';
 import * as fs from 'fs';
+import * as net from 'net';
 import * as path from 'path';
 
 import { BridgeServer, engineOps, handleMessage, settledAt, TOOLS, type BridgeOps } from '../src/bridge';
 import { bridgeMcpConfig, scenarioLines, terminalAgents, terminalArgs, terminalPrompt } from '../src/terminal';
-import { loadConfig } from '../src/config';
+import { approveProjectConfig, loadConfig } from '../src/config';
 import { harness, workspace } from './helpers/e2e';
 import type { Config } from '../src/types';
+import type { Engine } from '../src/engine';
 
 /** Operations that record what they were asked, and answer as a workspace with one task would. */
 function fakeOps() {
@@ -19,7 +21,7 @@ function fakeOps() {
     tasks: async () => [{ taskId: 'T-1', title: 'Cap bets', scenario: 'deliver', status: 'Approve the plan', state: 'waiting', updatedAt: '2026-11-18T10:00:00Z' }],
     task: async (taskId) => {
       if (taskId !== 'T-1') throw new Error(`there is no task ${taskId}`);
-      return { taskId, title: 'Cap bets', scenario: 'deliver', status: 'Approve the plan', phase: 'stages', branch: null, prs: {}, costUsd: 0.1, taskDir: '/ws/.orch/tasks/T-1', steps: [], checkpoint: { id: 'approve-plan', options: ['approve', 'change', 'stop'], text: '## Summary' }, error: null, why: ['It waits for your answer: Approve the plan.'] };
+      return { taskId, title: 'Cap bets', scenario: 'deliver', status: 'Approve the plan', state: 'waiting', phase: 'stages', branch: null, prs: {}, costUsd: 0.1, taskDir: '/ws/.orch/tasks/T-1', steps: [], checkpoint: { id: 'approve-plan', options: ['approve', 'change', 'stop'], text: '## Summary', at: '2026-01-01T00:00:00.000Z' }, error: null, why: ['It waits for your answer: Approve the plan.'] };
     },
     start: async (args) => (asked.push(['start', args]), { taskId: 'T-2', created: true }),
     answer: async (args) => void asked.push(['answer', args]),
@@ -103,6 +105,57 @@ test('bridge: only a session with its token reaches it, over the loopback, and n
   }
 });
 
+test('bridge: a session cannot answer what sends something out (a push, a review, a Jira comment): that is the user’s', async () => {
+  const answered: unknown[] = [];
+  const at = (id: string, options: string[]) => ({ checkpoint: { id, options, at: 'A' } });
+  let state = at('confirm-push', ['push', 'push-comment', 'local']);
+  const engine = { svc: { state: async () => state }, answer: async (...args: unknown[]) => void answered.push(args) };
+  const ops = engineOps(() => engine as unknown as Engine);
+  await assert.rejects(ops.answer({ taskId: 'T-1', option: 'push' }), /sends this out.*the user answers it themselves/);
+  await assert.rejects(ops.answer({ taskId: 'T-1', option: 'push-comment', at: 'A' }), /sends this out/);
+  assert.deepEqual(answered, [], 'the engine was not asked');
+  await ops.answer({ taskId: 'T-1', option: 'local' });
+  await ops.answer({ taskId: 'T-1', option: 'push', confirmed: true });
+  assert.deepEqual(answered.map((a) => (a as unknown[])[2]), ['local', 'push'], 'what keeps things here goes; a pushed one, with the person’s yes');
+  // The engine refuses a publishing answer without `confirmed`, so the yes has to reach it, not stop at the bridge.
+  assert.equal(((answered[1]! as unknown[])[3] as { confirmed?: boolean }).confirmed, true, 'the yes goes on to the engine');
+  assert.equal(((answered[0]! as unknown[])[3] as { confirmed?: boolean }).confirmed, undefined, 'an answer that keeps things here carries none');
+  state = at('post-review', ['post', 'close']);
+  await assert.rejects(ops.answer({ taskId: 'T-1', option: 'post' }), /sends this out/);
+  state = at('approve-plan', ['approve', 'approve-post', 'change']);
+  await ops.answer({ taskId: 'T-1', option: 'approve' });
+  await assert.rejects(ops.answer({ taskId: 'T-1', option: 'approve-post' }), /sends this out/);
+
+  // The session's tool call never carries the person's yes.
+  const fake: BridgeOps = { ...fakeOps().ops, answer: ops.answer };
+  const r = (await handleMessage(fake, call('answer_checkpoint', { taskId: 'T-1', option: 'approve-post', confirmed: true }))) as { result: { isError?: boolean } };
+  assert.equal(r.result.isError, true, 'even when it says confirmed');
+  assert.equal(answered.length, 3, 'and nothing more reached the engine');
+});
+
+test('bridge: a session that hangs up in the middle of a request is no unhandled rejection', async () => {
+  const server = new BridgeServer(fakeOps().ops);
+  const { url, token } = await server.listen();
+  const failures: unknown[] = [];
+  const onRejection = (e: unknown): void => void failures.push(e);
+  process.on('unhandledRejection', onRejection);
+  try {
+    const { port } = new URL(url);
+    const socket = net.connect(Number(port), '127.0.0.1');
+    await new Promise<void>((resolve) => socket.once('connect', resolve));
+    socket.write(`POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: Bearer ${token}\r\nContent-Type: application/json\r\nContent-Length: 500\r\n\r\n{"jsonrpc"`);
+    await new Promise((r) => setTimeout(r, 30));
+    socket.destroy();
+    await new Promise((r) => setTimeout(r, 100));
+    assert.deepEqual(failures, []);
+    const ok = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }) });
+    assert.equal(ok.status, 200, 'the server goes on');
+  } finally {
+    process.off('unhandledRejection', onRejection);
+    server.dispose();
+  }
+});
+
 test('bridge: a wait sees a task that another engine runs (the background one, another window) reach its question', async () => {
   const ws = workspace(['api'], 'repos:\n  api: {}\n');
   const here = await harness(ws, { FAKE_REPOS: 'api' });
@@ -156,6 +209,7 @@ test('bridge: a task started from a terminal runs in the engine, stops at its pl
 
 test('terminal: the session is told the repos, agents, scenarios and tasks, and given the agents as subagents', async () => {
   const ws = workspace(['api'], 'repos:\n  api: { role: the bets API }\nagents:\n  watcher: { extends: auditor, description: Reads the dashboards., model: haiku, mcp: true, mcpServers: [Grafana], tools: [Read, "WebFetch(domain:grafana.acme.com)", mcp__Grafana__get_dashboard_by_uid] }\n');
+  await approveProjectConfig({ workspace: ws, home: path.join(ws, 'home') });
   const r = await loadConfig({ workspace: ws, home: path.join(ws, 'home') });
   assert.ok(r.ok);
   const config: Config = r.config;

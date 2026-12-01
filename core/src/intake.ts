@@ -923,8 +923,13 @@ interface JiraLinked {
   key: string;
   fields?: { summary?: string };
 }
+/** The most pages of a search that are followed: a bound on a server that never says it is done. */
+const MAX_SEARCH_PAGES = 20;
+
 /** A search's issues, as `children` reads them. */
 interface JiraSearchReply {
+  nextPageToken?: string;
+  isLast?: boolean;
   issues?: { key: string; fields?: { summary?: string; issuetype?: { name?: string }; status?: { statusCategory?: { key?: string } } } }[];
 }
 interface ConfluencePageReply {
@@ -967,6 +972,7 @@ class AtlassianClient {
     for (let attempt = 1; ; attempt++) {
       const backoff = 1000 * 2 ** (attempt - 1);
       let res: Response;
+      let data: T | undefined;
       try {
         res = await this.fetch(`${this.base}${pathAndQuery}`, {
           method,
@@ -978,12 +984,15 @@ class AtlassianClient {
           ...(body !== undefined && { body: JSON.stringify(body) }),
           signal: AbortSignal.timeout(this.timeoutMs),
         });
+        // The body is read under the same timeout as the request: a server that stops mid-answer fails here, like any other.
+        if (res.ok) data = (await res.json()) as T;
       } catch (e) {
         const timedOut = (e as Error).name === 'TimeoutError' || (e as Error).name === 'AbortError';
         if (method === 'GET' && attempt < ATTEMPTS) {
           await this.sleep(backoff);
           continue;
         }
+        if (e instanceof SyntaxError) throw fail(`${this.site} answered with something that is not JSON`, null);
         throw fail(timedOut ? `${this.site} gave no answer in ${Math.round(this.timeoutMs / 1000)}s` : unreachable(e as Error, this.site), null);
       }
       if (!res.ok && retryable.has(res.status) && attempt < ATTEMPTS) {
@@ -994,7 +1003,7 @@ class AtlassianClient {
         const hint = refusal(res.status, this.site);
         throw fail(`${res.status}${res.statusText ? ` ${res.statusText}` : ''}${hint ? `: ${hint}` : ''}`, res.status);
       }
-      return (await res.json()) as T;
+      return data as T;
     }
   }
 
@@ -1040,8 +1049,16 @@ class AtlassianClient {
   async children(key: string): Promise<ChildIssue[]> {
     if (!JIRA_KEY.test(key)) return [];
     const jql = encodeURIComponent(`parent = ${key} ORDER BY key ASC`);
-    const data = await this.request<JiraSearchReply>('GET', `/rest/api/3/search/jql?jql=${jql}&fields=summary,issuetype,status&maxResults=100`);
-    return childIssues((data.issues ?? []).map((i) => ({ key: i.key, summary: i.fields?.summary, type: i.fields?.issuetype?.name, done: i.fields?.status?.statusCategory?.key === 'done' })));
+    const issues: NonNullable<JiraSearchReply['issues']> = [];
+    // The search answers a page at a time, with the token of the next one until `isLast`; an epic may have many more than 100.
+    let token: string | undefined;
+    for (let page = 0; page < MAX_SEARCH_PAGES; page++) {
+      const data = await this.request<JiraSearchReply>('GET', `/rest/api/3/search/jql?jql=${jql}&fields=summary,issuetype,status&maxResults=100${token ? `&nextPageToken=${encodeURIComponent(token)}` : ''}`);
+      issues.push(...(data.issues ?? []));
+      token = data.isLast === false || (data.isLast === undefined && data.nextPageToken) ? data.nextPageToken : undefined;
+      if (!token) break;
+    }
+    return childIssues(issues.map((i) => ({ key: i.key, summary: i.fields?.summary, type: i.fields?.issuetype?.name, done: i.fields?.status?.statusCategory?.key === 'done' })));
   }
 
   async page(id: string) {

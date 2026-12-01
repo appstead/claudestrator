@@ -6,6 +6,10 @@ import type { Audit, AuditFinding, CheckpointId, Effort, Finding, GroupType, Int
 
 import { PROTECTED_MODES } from './protected';
 import { SOUND_LEVELS } from './sounds';
+import { SERVER_URL, SSH_HOST } from './remote/tunnel';
+import type { TunnelChoice } from './wire';
+
+const TUNNEL_CHOICES: readonly TunnelChoice[] = ['cloudflared', 'ngrok', 'ssh'];
 const OUTPUTS: Output[] = ['plan', 'code', 'tests', 'verdict', 'readiness', 'audit'];
 /**
  * What a task is for. `deliver` runs the pipeline to draft PRs; the others run read-only agents and end with a report:
@@ -278,6 +282,11 @@ const SETTINGS: Record<string, Check> = {
   askPermissions: T.bool(),
   notifications: T.oneOf(['all', 'needsYou', 'off']),
   sound: T.oneOf(SOUND_LEVELS),
+  telegramTunnel: T.oneOf(TUNNEL_CHOICES),
+  // Empty: not filled in yet.
+  telegramTunnelHost: (v, p) => (v === '' ? [] : T.re(SSH_HOST, 'an SSH destination: user@host, or a Host of ~/.ssh/config')(v, p)),
+  telegramTunnelUrl: (v, p) => (v === '' ? [] : T.re(SERVER_URL, 'an https:// address with a host name and no path')(v, p)),
+  telegramTunnelPort: T.int(1024, 65535),
 };
 
 /** Problems with a setting the page wants to write: an unknown key, or a value of the wrong shape. */

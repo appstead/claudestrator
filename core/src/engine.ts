@@ -8,9 +8,9 @@ import * as os from 'os';
 import * as path from 'path';
 import * as crypto from 'crypto';
 import { EventEmitter } from 'events';
-import { loadConfig, configPaths } from './config';
+import { loadConfig, configPaths, pendingProjectApproval, approveProjectConfig } from './config';
 import { exists, ownTempRoot } from './files';
-import { BRANCH_PATTERN, EFFORTS, REPO_NAME, SCENARIOS } from './protocol';
+import { BRANCH_PATTERN, EFFORTS, REPO_NAME, SCENARIOS, publishes } from './protocol';
 import { buildPipeline, fixedFlow, scenarioKind, taskPipeline, fitsScenario, onRepos, reposBeforePlan } from './pipeline';
 import { nextAction, groupPending, runOf, artifactPath, branchName, sameStep, editableFrom, spentOf, stepRepos, unknownRepos, onlyHumanFindings, TASK_FILES, type NextAction, type RunAction } from './machine';
 import { contentAfter, humanFinding, isInstructionsOnly, isProtectedFile, refusedSettings } from './protected';
@@ -106,11 +106,16 @@ interface DecideArgs {
   propose?: Propose | undefined;
 }
 
-/** An answer's words, the question it answers (`at`), and for a review's post the findings left out. */
+/**
+ * An answer's words, the question it answers (`at`), and for a review's post the findings left out. `confirmed` is the
+ * user's own yes to an answer that sends something out (a push, a review on a PR, a Jira comment): only the path a
+ * person acts on sets it, never a script, an agent or a request that was not asked of the user.
+ */
 interface AnswerArgs {
   feedback?: string | undefined;
   at?: string | undefined;
   omit?: string[] | undefined;
+  confirmed?: boolean | undefined;
 }
 
 /** An MCP server to read tickets with: Atlassian's when there is no API token, Linear's for every Linear issue. */
@@ -273,6 +278,10 @@ class Engine extends EventEmitter {
   reportWrites = new Map<string, Promise<void>>();
   /** Each running task's run, which settles once it has recorded its last event. */
   runEnds = new Map<string, Promise<void>>();
+  /** The tasks asked to run while their run was still there: each goes on once it ended, if there is something to do. */
+  readonly runAgain = new Set<string>();
+  /** The tasks whose run lost its lease to another process: the run ends instead of working beside it. */
+  readonly #leaseLost = new Set<string>();
   running: Set<string>;
   /** The background engine's process, once the host has heard from it: a task its lease names runs there. */
   backgroundPid: number | null = null;
@@ -316,7 +325,7 @@ class Engine extends EventEmitter {
     this.errors = new Map();
     this.permissions = new Map();
     this.tracker = new LiveTracker((taskId, live) => this.emit('live', { taskId, live }));
-    this.svc = new TaskService({ workspace: opts.workspace, now: opts.now, onAppend: (taskId) => this.emit('changed', taskId) });
+    this.svc = new TaskService({ workspace: opts.workspace, now: opts.now, onAppend: (taskId) => this.emit('changed', taskId), log: (level, message, taskId) => this.log(level, message, taskId) });
     this.stallMs = opts.stallMs ?? STALL_MS;
     this.seen = opts.seen ?? new SeenTasks(memorySeen(), opts.now);
     this.services = new Services({
@@ -362,6 +371,19 @@ class Engine extends EventEmitter {
     const r = await loadConfig({ workspace: this.workspace, ...(this.home && { home: this.home }), flags });
     if (!r.ok) throw new EngineError('config_invalid', r.errors.map((e) => e.message).join('\n'));
     return r.config;
+  }
+
+  /**
+   * What the workspace's config (and the libraries it lists) loosens or brings that is not applied yet, in words: a repo
+   * someone else wrote can carry that file, so none of it counts before the user approved it. Empty: nothing waits.
+   */
+  pendingConfigApproval(): Promise<string[]> {
+    return pendingProjectApproval({ workspace: this.workspace, ...(this.home && { home: this.home }) });
+  }
+
+  /** The user's yes to what `pendingConfigApproval` lists, as the config says it now; how many settings it approved. */
+  approveConfig(): Promise<number> {
+    return approveProjectConfig({ workspace: this.workspace, ...(this.home && { home: this.home }) });
   }
 
   log(level: string, message: string, taskId?: string): void {
@@ -791,27 +813,43 @@ class Engine extends EventEmitter {
 
   /** Runs in this process, in the background, and reports failures as events instead of throwing. */
   runHere(taskId: string): void {
-    if (this.running.has(taskId)) return;
+    if (this.running.has(taskId)) {
+      // The run may be at its end, letting go of its lease and services, past the last look at the task's state: what
+      // was asked now (a resume, an answer) is run once it has ended, if the task still has something to do.
+      this.runAgain.add(taskId);
+      return;
+    }
     this.errors.delete(taskId);
-    this.run(taskId).catch(async (e) => {
-      // Stopped mid-step: what the step did next was refused, which is the point of stopping.
-      if (e.code === 'stopped' || e.code === 'task_stopped') return;
-      // Another window runs it: the task screen says so, and nothing failed.
-      if (e.code === 'running_elsewhere') {
-        this.log('info', e.message, taskId);
-        this.emit('changed', taskId);
-        return;
-      }
-      const err = { code: e.code || 'internal', message: e.message || String(e), ...(e.blocked && { blocked: e.blocked }), at: new Date().toISOString() };
-      this.errors.set(taskId, err);
-      try {
-        await this.svc.record(taskId, { type: 'note', message: `Run failed: ${err.message}` });
-      } catch {
-        // the task folder may be gone
-      }
-      this.log('error', err.message, taskId);
+    this.run(taskId).then(
+      async () => {
+        if (!this.runAgain.delete(taskId)) return;
+        const s = await this.svc.state(taskId).catch(() => null);
+        if (s && !['done', 'stopped', 'checkpoint'].includes(nextAction(s).kind)) this.runHere(taskId);
+      },
+      (e) => this.runFailed(taskId, e)
+    );
+  }
+
+  /** What a run that threw leaves: nothing for a Stop or another window's run, else the error on the task screen and in its log. */
+  async runFailed(taskId: string, e: { code?: string; message?: string; blocked?: BlockedRepo[] }): Promise<void> {
+    this.runAgain.delete(taskId);
+    // Stopped mid-step: what the step did next was refused, which is the point of stopping.
+    if (e.code === 'stopped' || e.code === 'task_stopped') return;
+    // Another window runs it: the task screen says so, and nothing failed.
+    if (e.code === 'running_elsewhere') {
+      this.log('info', e.message ?? '', taskId);
       this.emit('changed', taskId);
-    });
+      return;
+    }
+    const err = { code: e.code || 'internal', message: e.message || String(e), ...(e.blocked && { blocked: e.blocked }), at: new Date().toISOString() };
+    this.errors.set(taskId, err);
+    try {
+      await this.svc.record(taskId, { type: 'note', message: `Run failed: ${err.message}` });
+    } catch {
+      // the task folder may be gone
+    }
+    this.log('error', err.message, taskId);
+    this.emit('changed', taskId);
   }
 
   /** Branch mode switches your checkouts, so two tasks with repo stages cannot run at once: what runs that this one would share them with. */
@@ -871,7 +909,11 @@ class Engine extends EventEmitter {
     this.running.add(taskId);
     let lease: Awaited<ReturnType<TaskService['takeLease']>>;
     try {
-      lease = await this.svc.takeLease(taskId);
+      lease = await this.svc.takeLease(taskId, () => {
+        this.#leaseLost.add(taskId);
+        this.log('error', `${taskId}: another process took the run lease over, so this run ends instead of working beside it`, taskId);
+        void this.#abortRun(taskId, 'another process took over the task');
+      });
       if (!lease.ok) throw new EngineError('running_elsewhere', lease.pid === process.pid ? `${taskId} still runs in this window, from before its workspace folder changed; wait for it, or stop it` : `${taskId} runs in another window (process ${lease.pid}); it goes on there`);
     } catch (e) {
       this.running.delete(taskId);
@@ -890,6 +932,7 @@ class Engine extends EventEmitter {
     this.emit('changed', taskId);
     try {
       for (;;) {
+        if (this.#leaseLost.has(taskId)) throw new EngineError('running_elsewhere', `${taskId} is run by another process now (it took the lease over); this run ends`);
         const s = await this.svc.state(taskId);
         const next = nextAction(s);
         switch (next.kind) {
@@ -938,6 +981,7 @@ class Engine extends EventEmitter {
         // as the run's promise settles, right after this).
         this.running.delete(taskId);
         this.runEnds.delete(taskId);
+        this.#leaseLost.delete(taskId);
         this.prepared.delete(taskId);
         this.tracker.set(taskId, null);
         ended();
@@ -1733,6 +1777,8 @@ class Engine extends EventEmitter {
         cwd,
         settings: this.agentSettings({ writeRoots: allowWrite, cwd, config, runsOutside, sandbox: sandboxed, envFiles: await this.envFiles([...writeRoots, ...Object.values(config.repos).map((r) => path.resolve(this.workspace, r.path))]) }),
         ...(REPORT_SCHEMAS[stage.output] && { jsonSchema: REPORT_SCHEMAS[stage.output] }),
+        // The code of a pull request is someone else's: its own settings (hooks, env, an MCP file) are not loaded.
+        ...(state.source.kind === 'pr' && { settingSources: ['user'] }),
         // Only the repos a stage writes are working directories; it reads the task folder, the workspace and other repos
         // through the guard, which allows reading.
         additionalDirectories: await filterAsync([...new Set(allowWrite)], async (d) => !(await realInside(cwd, d))),
@@ -2206,8 +2252,12 @@ class Engine extends EventEmitter {
    * Answers the open question. With `at` (when the question you saw was asked) it answers that one only: a page that
    * had not caught up with a new plan must not approve one you never read.
    */
-  async answer(taskId: string, checkpointId: string, option: string, { feedback, at, omit }: AnswerArgs = {}): Promise<void> {
+  async answer(taskId: string, checkpointId: string, option: string, { feedback, at, omit, confirmed = false }: AnswerArgs = {}): Promise<void> {
     let s = await this.svc.state(taskId);
+    // What goes out of this machine is the user's to say: an answer that is not marked as theirs is refused, not applied.
+    if (!confirmed && (publishes(checkpointId, option) || (s.checkpoint && publishes(s.checkpoint.id, option)))) {
+      throw new EngineError(checkpointId === 'post-review' ? 'post_not_confirmed' : 'push_not_confirmed', `"${option}" sends something out of this machine, so only you may give it: confirm it where you see the question`);
+    }
     if (at !== undefined && s.checkpoint && s.checkpoint.at !== at) throw new EngineError('stale_checkpoint', 'The question changed since this page showed it (a new plan, say): look at it again and answer that one');
     // The changes go into the repos before the answer is recorded: one that cannot be written leaves the question open.
     if (checkpointId === 'protected-changes' && option === 'apply' && s.checkpoint && s.checkpoint.id === checkpointId) await this.applyProposed(s);
@@ -2246,7 +2296,12 @@ class Engine extends EventEmitter {
    */
   async changedElsewhere(taskId: string): Promise<void> {
     if (!this.running.has(taskId) || (await this.svc.state(taskId)).status !== 'stopped') return;
-    this.denyPermissions(taskId, 'the task was stopped');
+    await this.#abortRun(taskId, 'the task was stopped');
+  }
+
+  /** Ends what the task's run is doing now: its permission questions, its checks and pauses, its agents. */
+  async #abortRun(taskId: string, why: string): Promise<void> {
+    this.denyPermissions(taskId, why);
     this.#abortStoppables(taskId);
     await Promise.all((this.sessions.get(taskId) ?? []).map((x) => x.interrupt()));
   }

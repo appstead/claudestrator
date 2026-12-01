@@ -7,7 +7,7 @@ import * as os from 'os';
 import * as path from 'path';
 import * as YAML from 'yaml';
 import { CONFIG_DIR, LIBRARY_FILE, PROMPTS_DIR, editProjectConfig, editYamlFile, libraryFile, libraryLabel, projectConfigFile, projectInstructionsProblem, projectSnapshotsDir, readProjectLayer, userConfigFile, userSnapshotsDir, withConfigRollback, withStepTexts, writeIn } from './config';
-import { exists, writeAtomic } from './files';
+import { exists, writeAtomic, writeBelow } from './files';
 import { agentOf, flattenSteps } from './steps';
 import { validateConfigLayer, validateLibraryLayer } from './protocol';
 import type { AgentLayer, ConfigLayer, CustomScenarioLayer } from './config';
@@ -174,8 +174,7 @@ async function moveToLibrary({ library, agents = [], scenarios = [], ...where }:
           const there = await fs.promises.readFile(dest, 'utf8').catch(() => null);
           if (there !== null && path.resolve(dest) !== source && there !== content) throw new Error(`Library ${target.label} already has a different ${rel}`);
           await remember(dest);
-          await fs.promises.mkdir(path.dirname(dest), { recursive: true });
-          await writeAtomic(dest, content);
+          await writeBelow({ base: libraryDir, rel, text: content });
           def = { ...def, instructions: { ...ins, file: `./${rel}` } };
           // The project's copy goes, unless it lives outside its prompts/ (a file the user keeps elsewhere).
           if (source.startsWith(path.join(projectDir, PROMPTS_DIR) + path.sep) && path.resolve(dest) !== source) leftBehind.push(source);

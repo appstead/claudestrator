@@ -11,7 +11,7 @@ import * as YAML from 'yaml';
 import { CONFIG_DIR, PROMPTS_DIR, loadConfig, projectConfigFile, projectInstructionsProblem, readProjectLayer, removeScenario, setAgentLayer, setCustomScenario, setPipeline, setScenario, withConfigRollback, withStepTexts } from './config';
 import { agentOf, flattenSteps } from './steps';
 import { validateConfigLayer } from './protocol';
-import { writeAtomic } from './files';
+import { writeBelow } from './files';
 import type { AgentLayer, ConfigLayer } from './config';
 import type { ScenarioStep } from './types';
 
@@ -256,8 +256,8 @@ async function restoreBackup({ workspace, backup, home }: { workspace: string; b
         const abs = inside(dir, key)!;
         const content = Object.entries(backup.files).find(([rel]) => fileKey(rel) === key)![1];
         await remember(abs);
-        await fs.promises.mkdir(path.dirname(abs), { recursive: true });
-        await writeAtomic(abs, content);
+        // Not through a folder that is a link (a `prompts/` that came with a clone, say): the file lands where the key says.
+        await writeBelow({ base: dir, rel: key, text: content });
         // The config names the file the way it was written (`./prompts/a.md`), whatever OS made the backup.
         def = { ...def, instructions: { ...own, file: `./${key}` } };
       }

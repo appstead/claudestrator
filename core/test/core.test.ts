@@ -39,7 +39,11 @@ const tr = (s: TaskState | null, e: OrchEvent) => transition(s, e);
 const nx = (s: TaskState) => nextAction(s);
 const rpl = (events: OrchEvent[]) => replay(events);
 const resolve = (...a: Parameters<typeof config.resolveConfig>) => config.resolveConfig(...a);
-const loadCfg = (a: Parameters<typeof config.loadConfig>[0]) => config.loadConfig(a);
+/** The config as you have it with the workspace's own file approved: what a project's config loosens is not what these tests are about (test/config.test.ts is). */
+const loadCfg = async (a: Parameters<typeof config.loadConfig>[0]) => {
+  await config.approveProjectConfig({ workspace: a.workspace, home: a.home });
+  return config.loadConfig(a);
+};
 const report = (output: Output, text: string) => parseStageReport(output, text);
 
 test('stages only agents read report in English, the rest in the task language', async () => {
@@ -92,6 +96,8 @@ const asState = (partial: unknown) => partial as TaskState;
 const layer = (c: ConfigLayer): Layer => ({ name: 'project', baseDir: '/ws/.claudestrator', config: c });
 
 const tmp = (prefix: string): string => fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+// Your approvals of a project's config go to your home folder: a folder of this run's own, not yours.
+process.env.HOME = tmp('cs-core-home-');
 
 function defaultPipeline(opts?: Parameters<typeof buildPipeline>[1]) {
   const r = passed(resolve([config.builtinLayer()]));

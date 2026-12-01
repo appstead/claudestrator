@@ -1,0 +1,520 @@
+// The Telegram bot: Bot API answers narrowed, pairing with one person, and what the bot says and does, against a fake
+// Telegram and a fake engine.
+import test from 'node:test';
+import * as assert from 'node:assert/strict';
+import { promises as fs } from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+
+import { TelegramError, botIdOf, httpTelegram, parseUpdate, type TelegramApi } from '../src/remote/telegram';
+import { PairingFile, claim, newCode, pairedWith, type PairingState } from '../src/remote/pairing';
+import { TelegramBot, parseCommand, describeInput, type BotEngine, type BotOps } from '../src/remote/bot';
+import { TelegramRemote } from '../src/remote/remote';
+import { TUNNELS } from '../src/remote/tunnel';
+import type { WorkspaceProvider } from '../src/remote/hub';
+import type { TaskReport } from '../src/bridge';
+import type { Checkpoint } from '../src/types';
+
+const BOT = 123456789;
+const ME = { id: 42, first_name: 'Ada', is_bot: false };
+const CHAT = { id: 42, type: 'private' };
+
+// ---------- the Bot API ----------
+
+test('telegram: a token names its bot; anything else is no token', () => {
+  assert.equal(botIdOf('123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw0'), 123456789);
+  assert.equal(botIdOf(' 123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw0\n'), 123456789);
+  assert.equal(botIdOf('nope'), null);
+  assert.equal(botIdOf('123:short'), null);
+});
+
+test('telegram: updates are narrowed to private messages and button presses; the rest is skipped but counted', () => {
+  assert.deepEqual(parseUpdate({ update_id: 7, message: { message_id: 3, chat: CHAT, from: ME, text: '/tasks' } }), { updateId: 7, kind: 'message', messageId: 3, text: '/tasks', replyTo: null, userId: 42, chatId: 42, name: 'Ada' });
+  assert.deepEqual(parseUpdate({ update_id: 8, message: { message_id: 4, chat: CHAT, from: ME, text: 'x', reply_to_message: { message_id: 2 } } }), { updateId: 8, kind: 'message', messageId: 4, text: 'x', replyTo: 2, userId: 42, chatId: 42, name: 'Ada' });
+  assert.deepEqual(parseUpdate({ update_id: 9, callback_query: { id: 'q', data: 'k1', from: ME, message: { message_id: 5, chat: CHAT } } }), { updateId: 9, kind: 'callback', callbackId: 'q', messageId: 5, data: 'k1', userId: 42, chatId: 42, name: 'Ada' });
+  assert.deepEqual(parseUpdate({ update_id: 10, message: { message_id: 1, chat: { id: -5, type: 'group' }, from: ME, text: '/tasks' } }), { updateId: 10, kind: 'other' }, 'a group is not read');
+  assert.deepEqual(parseUpdate({ update_id: 11, message: { message_id: 1, chat: CHAT, from: { ...ME, is_bot: true }, text: 'hi' } }), { updateId: 11, kind: 'other' }, 'a bot is not a person');
+  assert.deepEqual(parseUpdate({ update_id: 12, edited_message: {} }), { updateId: 12, kind: 'other' });
+  assert.equal(parseUpdate({ message: {} }), null);
+  assert.equal(parseUpdate('junk'), null);
+});
+
+test('telegram: an error says what Telegram said, never the token', async () => {
+  const token = '123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw0';
+  const answering = (status: number, body: unknown): typeof fetch => async () => new Response(JSON.stringify(body), { status });
+  const ok = await httpTelegram(token, answering(200, { ok: true, result: { id: 1, username: 'b' } })).call('getMe', {});
+  assert.deepEqual(ok, { id: 1, username: 'b' });
+
+  await assert.rejects(httpTelegram(token, answering(429, { ok: false, error_code: 429, description: 'Too Many Requests', parameters: { retry_after: 3 } })).call('sendMessage', {}), (e: unknown) => e instanceof TelegramError && e.code === 429 && e.retryAfter === 3);
+  await assert.rejects(httpTelegram(token, answering(409, { ok: false, error_code: 409, description: 'Conflict' })).call('getUpdates', {}), (e: unknown) => e instanceof TelegramError && e.code === 409 && e.retryAfter === null);
+  const offline: typeof fetch = async (url) => {
+    throw Object.assign(new TypeError(`fetch failed ${String(url)}`), { cause: { code: 'ENOTFOUND' } });
+  };
+  await assert.rejects(httpTelegram(token, offline).call('getMe', {}), (e: Error) => !e.message.includes(token) && /not reachable \(ENOTFOUND\)/.test(e.message));
+});
+
+// ---------- pairing ----------
+
+test('pairing: a code of this bot, in time, pairs once; a wrong one leaves it, a late one ends it', () => {
+  const now = 1_000_000;
+  const pending = newCode({ botId: BOT, now });
+  assert.match(pending.code, /^\d{6}$/);
+  const state: PairingState = { paired: null, pending };
+  const who = { botId: BOT, userId: 42, chatId: 42, name: 'Ada' };
+
+  const wrong = claim({ state, ...who, code: '------', now });
+  assert.equal(wrong.paired, false);
+  assert.deepEqual(wrong.state, state, 'a wrong code leaves the pending one: a stranger’s junk does not cancel the owner’s pairing');
+
+  const late = claim({ state, ...who, code: pending.code, now: pending.expiresAt });
+  assert.equal(late.paired, false, 'too late');
+  assert.equal(late.state.pending, null, 'and gone');
+  assert.equal(claim({ state, ...who, botId: 99, code: pending.code, now }).paired, false, 'a code of another bot');
+
+  const ok = claim({ state, ...who, code: pending.code, now });
+  assert.equal(ok.paired, true);
+  assert.deepEqual(pairedWith(ok.state, BOT), who);
+  assert.equal(pairedWith(ok.state, 99), null, 'another bot is not paired');
+  assert.equal(claim({ state: { ...ok.state, pending }, ...who, userId: 7, code: pending.code, now }).paired, false, 'while paired, no one else pairs');
+});
+
+test('pairing: the file is the user’s alone, and a broken one reads as no pairing', async () => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'cs-tg-'));
+  const file = new PairingFile(home);
+  assert.deepEqual(await file.read(), { paired: null, pending: null });
+  const state: PairingState = { paired: { botId: BOT, userId: 42, chatId: 42, name: 'Ada' }, pending: null };
+  await file.write(state);
+  assert.deepEqual(await file.read(), state);
+  if (process.platform !== 'win32') assert.equal((await fs.stat(file.file)).mode & 0o777, 0o600);
+  await fs.writeFile(file.file, '{"paired": {"botId": "x"}');
+  assert.deepEqual(await file.read(), { paired: null, pending: null });
+});
+
+// ---------- the bot ----------
+
+test('bot: commands are read with or without the bot’s name', () => {
+  assert.deepEqual(parseCommand('/new  Add a health endpoint '), { name: 'new', args: 'Add a health endpoint' });
+  assert.deepEqual(parseCommand('/Tasks@my_bot'), { name: 'tasks', args: '' });
+  assert.equal(parseCommand('hello'), null);
+});
+
+interface Call {
+  method: string;
+  params: Record<string, unknown>;
+}
+
+/** Telegram as the bot sees it: updates pushed by the test, every call recorded, messages numbered. */
+class FakeTelegram implements TelegramApi {
+  calls: Call[] = [];
+  fail: TelegramError | null = null;
+  #updates: unknown[] = [];
+  #wake: (() => void) | null = null;
+  #updateId = 0;
+  #messageId = 100;
+
+  async call(method: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
+    if (method === 'getUpdates') {
+      if (this.fail) throw this.fail;
+      while (!this.#updates.length) {
+        if (signal?.aborted) throw new Error('aborted');
+        await new Promise<void>((resolve) => {
+          this.#wake = resolve;
+          signal?.addEventListener('abort', () => resolve(), { once: true });
+        });
+      }
+      return this.#updates.splice(0);
+    }
+    this.calls.push({ method, params });
+    if (method === 'sendMessage') return { message_id: ++this.#messageId };
+    return true;
+  }
+
+  push(update: Record<string, unknown>): void {
+    this.#updates.push({ update_id: ++this.#updateId, ...update });
+    this.#wake?.();
+  }
+  text(text: string, from = ME, extra: Record<string, unknown> = {}): void {
+    this.push({ message: { message_id: 1, chat: { id: from.id, type: 'private' }, from, text, ...extra } });
+  }
+  press(data: string, messageId: number, from = ME): void {
+    this.push({ callback_query: { id: `q${this.#updateId}`, data, from, message: { message_id: messageId, chat: { id: from.id, type: 'private' } } } });
+  }
+  sent(): Call[] {
+    return this.calls.filter((c) => c.method === 'sendMessage');
+  }
+  last(method: string): Call {
+    const c = this.calls.filter((x) => x.method === method).at(-1);
+    assert.ok(c, `no ${method}`);
+    return c;
+  }
+  lastMessageId(): number {
+    return this.#messageId;
+  }
+}
+
+/** The buttons of a call: their text and data. */
+const buttons = (c: Call): { text: string; callback_data: string }[] => ((c.params.reply_markup as { inline_keyboard?: { text: string; callback_data: string }[][] } | undefined)?.inline_keyboard ?? []).flat();
+const button = (c: Call, text: string): string => {
+  const b = buttons(c).find((x) => x.text === text);
+  assert.ok(b, `no button ${text} in ${JSON.stringify(buttons(c).map((x) => x.text))}`);
+  return b.callback_data;
+};
+
+const settle = async (): Promise<void> => {
+  for (let i = 0; i < 30; i++) await new Promise((r) => setImmediate(r));
+};
+
+const report = (over: Partial<TaskReport> = {}): TaskReport => ({ taskId: 'T-1', title: 'Cap bets', scenario: 'Deliver', status: 'Plan approval', state: 'waiting', phase: 'stages', branch: null, prs: {}, costUsd: 0, taskDir: '/t', steps: [], checkpoint: null, error: null, why: [], ...over });
+const checkpoint = (id: Checkpoint['id'], options: string[], at = '2026-12-01T10:00:00.000Z'): Checkpoint => ({ id, options, at });
+
+/** The folder the bot has; `more`: other folders open beside it. */
+const WS = { id: 'aaaaaaaaaaaa', name: 'shop' };
+
+function setup({ paired = true, more = [], permissionReply }: { paired?: boolean; more?: WorkspaceProvider[]; permissionReply?: BotEngine['permissionReply'] } = {}) {
+  const api = new FakeTelegram();
+  let state: PairingState = paired ? { paired: { botId: BOT, userId: 42, chatId: 42, name: 'Ada' }, pending: null } : { paired: null, pending: { botId: BOT, code: '123456', expiresAt: 2_000_000 } };
+  const did: string[] = [];
+  const answers: Parameters<BotOps['answer']>[0][] = [];
+  const replies: [string, boolean][] = [];
+  const ops: BotOps = {
+    scenarios: async () => [{ id: 'deliver', label: 'Deliver', description: '' }, { id: 'audit', label: 'Audit', description: '' }],
+    tasks: async () => [{ taskId: 'T-1', title: 'Cap bets', scenario: 'Deliver', status: 'Running', state: 'running', updatedAt: '' }],
+    task: async (taskId) => report({ taskId, state: 'running', status: 'Running' }),
+    start: async ({ text, scenario }) => (did.push(`start ${scenario}: ${text}`), { taskId: 'T-2', created: true }),
+    answer: async (a) => void answers.push(a),
+    stop: async (taskId) => void did.push(`stop ${taskId}`),
+    resume: async (taskId) => void did.push(`resume ${taskId}`),
+  };
+  const logs: string[] = [];
+  const bot = new TelegramBot({
+    api,
+    botId: BOT,
+    workspaces: () => [{ workspace: WS, engine: { ops, permissionReply: permissionReply ?? ((requestId, allow) => (replies.push([requestId, allow]), true)) }, page: null }, ...more],
+    pairing: { read: async () => state, write: async (s) => void (state = s) },
+    clock: { now: () => 1_000_000, sleep: async () => undefined },
+    log: (_level, message) => logs.push(message),
+  });
+  const running = bot.run();
+  return { api, bot, ops, did, answers, replies, logs, running, state: () => state };
+}
+
+test('bot: /start with the code pairs the person; a stranger is not answered after', async () => {
+  const t = setup({ paired: false });
+  t.api.text('/tasks', { ...ME, id: 7 });
+  await settle();
+  assert.equal(t.api.sent().length, 0, 'unpaired, a command gets no answer');
+
+  t.api.text('/start 123456');
+  await settle();
+  assert.deepEqual(t.state().paired, { botId: BOT, userId: 42, chatId: 42, name: 'Ada' });
+  assert.match(String(t.api.sent().at(-1)!.params.text), /^Paired with Claudestrator/);
+
+  const before = t.api.calls.length;
+  t.api.text('/tasks', { ...ME, id: 7, first_name: 'Eve' });
+  await settle();
+  assert.equal(t.api.calls.length, before, 'someone else is ignored');
+  t.bot.stop();
+  assert.equal(await t.running, 'stopped');
+});
+
+test('bot: a wrong code gets one answer, pending or not, and leaves the pending code until one person has tried too often', async () => {
+  const t = setup({ paired: false });
+  t.api.text('/start 000000', { ...ME, id: 7 });
+  await settle();
+  assert.deepEqual(t.state().pending, { botId: BOT, code: '123456', expiresAt: 2_000_000 }, 'a stranger’s guess does not cancel the code');
+  assert.match(String(t.api.sent().at(-1)!.params.text), /wrong or expired/);
+  for (let i = 0; i < 3; i++) t.api.text(`/start 00000${i + 1}`, { ...ME, id: 7 });
+  await settle();
+  assert.notEqual(t.state().pending, null, 'four wrong ones from the same person');
+  t.api.text('/start 999999', { ...ME, id: 8 });
+  await settle();
+  t.api.text('/start 000009', { ...ME, id: 7 });
+  await settle();
+  assert.equal(t.state().pending, null, 'the fifth from the same person ends it');
+  assert.equal(t.state().paired, null);
+  t.api.text('/start 123456');
+  await settle();
+  assert.equal(t.state().paired, null, 'the code is gone, so is the pairing with it');
+  const answers = t.api.sent().map((c) => String(c.params.text));
+  assert.ok(answers.every((a) => a === answers[0]), 'the same words whether a code was pending or not');
+  t.bot.stop();
+});
+
+test('bot: two people sending the code at once pair only the first', async () => {
+  const t = setup({ paired: false });
+  t.api.text('/start 123456', { ...ME, id: 42 });
+  t.api.text('/start 123456', { ...ME, id: 7, first_name: 'Eve' });
+  await settle();
+  assert.equal(t.state().paired?.userId, 42, 'the first');
+  assert.deepEqual(t.api.sent().map((c) => c.params.chat_id), [42], 'the other is not answered: someone is paired');
+  t.bot.stop();
+});
+
+test('bot: an agent’s question comes with Allow and Deny; the answer reaches the engine', async () => {
+  const t = setup();
+  t.bot.onEvent(WS, { name: 'permission', data: { requestId: 'r1', taskId: 'T-1', agent: 'dev', repo: 'api', tool: 'Bash', input: { command: 'rm -rf /' }, at: 0 } });
+  await t.bot.idle;
+  const msg = t.api.sent().at(-1)!;
+  assert.match(String(msg.params.text), /dev @ api asks to use Bash/);
+  assert.match(String(msg.params.text), /asks to use Bash:\nrm -rf \/\nUnanswered, it is denied\./, 'what it would run is shown, as plain text');
+  t.api.press(button(msg, 'Allow'), t.api.lastMessageId());
+  await settle();
+  assert.deepEqual(t.replies, [['r1', true]]);
+  assert.equal(t.api.last('editMessageText').params.text, '🔐 Allowed.');
+
+  // Answered in the window: the message says so and loses its buttons.
+  t.bot.onEvent(WS, { name: 'permission', data: { requestId: 'r2', taskId: 'T-1', agent: 'dev', tool: 'Edit', input: {}, at: 0 } });
+  t.bot.onEvent(WS, { name: 'permissionDone', data: 'r2' });
+  await t.bot.idle;
+  assert.equal(t.api.last('editMessageText').params.text, '🔐 Answered in Claudestrator.');
+  t.bot.stop();
+});
+
+test('bot: Allow says so only once the engine has it; a window that cannot be reached leaves the buttons', async () => {
+  let reply: boolean | Error = true;
+  const t = setup({ permissionReply: async () => (reply instanceof Error ? Promise.reject(reply) : reply) });
+  const ask = async (requestId: string) => {
+    t.bot.onEvent(WS, { name: 'permission', data: { requestId, taskId: 'T-1', agent: 'dev', tool: 'Bash', input: { command: 'ls' }, at: 0 } });
+    await t.bot.idle;
+    return t.api.sent().at(-1)!;
+  };
+  reply = new Error('blog is no longer open');
+  const first = await ask('r1');
+  const edits = () => t.api.calls.filter((c) => c.method === 'editMessageText').length;
+  t.api.press(button(first, 'Allow'), t.api.lastMessageId());
+  await settle();
+  assert.equal(edits(), 0, 'not said allowed: it did not reach the engine');
+  assert.equal(t.api.last('answerCallbackQuery').params.text, 'blog is no longer open');
+  reply = false;
+  t.api.press(button(first, 'Allow'), t.api.lastMessageId());
+  await settle();
+  assert.equal(t.api.last('editMessageText').params.text, '🔐 It no longer waits for an answer.');
+  reply = true;
+  const second = await ask('r2');
+  t.api.press(button(second, 'Deny'), t.api.lastMessageId());
+  await settle();
+  assert.equal(t.api.last('editMessageText').params.text, '🔐 Denied.');
+  t.bot.stop();
+});
+
+test('bot: what a tool would do is one short plain line', () => {
+  assert.equal(describeInput({ command: 'git push\n  --force  origin' }), 'git push --force origin');
+  assert.equal(describeInput({ file_path: '/etc/hosts', content: 'x' }), '/etc/hosts');
+  assert.equal(describeInput({ prompt: 'a' }), '{"prompt":"a"}');
+  assert.equal(describeInput({}), '');
+  assert.equal(describeInput(undefined), '');
+  const long = describeInput({ command: `echo ${'a'.repeat(2000)}` });
+  assert.equal(long.length, 800);
+  assert.ok(long.endsWith('…'), 'cut short, and says so');
+  assert.equal(describeInput({ command: 'a\u0007b\u001bc' }), 'a b c', 'no control characters');
+});
+
+test('bot: an answer that sends something out reaches the engine only after Yes', async () => {
+  const t = setup();
+  const cp = checkpoint('confirm-push', ['push', 'local']);
+  t.bot.onEvent(WS, { name: 'checkpoint', data: { taskId: 'T-1', checkpoint: cp, title: 'Cap bets' } });
+  await t.bot.idle;
+  const msg = t.api.sent().at(-1)!;
+  t.api.press(button(msg, 'Push'), t.api.lastMessageId());
+  await settle();
+  assert.deepEqual(t.answers, [], 'asked first');
+  const sure = t.api.last('editMessageReplyMarkup');
+  t.api.press(button(sure, 'Yes: Push'), t.api.lastMessageId());
+  await settle();
+  assert.deepEqual(t.answers, [{ taskId: 'T-1', option: 'push', at: cp.at, confirmed: true }]);
+  t.bot.stop();
+});
+
+test('bot: a checkpoint’s answers are buttons; an answer names the question it was shown for', async () => {
+  const t = setup();
+  const cp = checkpoint('approve-step', ['approve', 'retry', 'stop']);
+  t.bot.onEvent(WS, { name: 'checkpoint', data: { taskId: 'T-1', checkpoint: cp, title: 'Cap bets' } });
+  await t.bot.idle;
+  const msg = t.api.sent().at(-1)!;
+  assert.match(String(msg.params.text), /Cap bets\nYour approval · T-1/);
+  assert.deepEqual(buttons(msg).map((b) => b.text), ['Approve', 'Retry', 'Stop task']);
+  t.api.press(button(msg, 'Approve'), t.api.lastMessageId());
+  await settle();
+  assert.deepEqual(t.answers, [{ taskId: 'T-1', option: 'approve', at: cp.at }]);
+  assert.match(String(t.api.last('editMessageText').params.text), /→ Approve$/);
+  t.bot.stop();
+});
+
+test('bot: a button of a question asked again is out of date', async () => {
+  const t = setup();
+  t.bot.onEvent(WS, { name: 'checkpoint', data: { taskId: 'T-1', checkpoint: checkpoint('approve-plan', ['approve', 'change', 'stop'], 'A'), title: 'Cap bets' } });
+  await t.bot.idle;
+  const first = t.api.sent().at(-1)!;
+  const firstId = t.api.lastMessageId();
+  t.bot.onEvent(WS, { name: 'checkpoint', data: { taskId: 'T-1', checkpoint: checkpoint('approve-plan', ['approve', 'change', 'stop'], 'B'), title: 'Cap bets' } });
+  await t.bot.idle;
+  const retired = t.api.calls.find((c) => c.method === 'editMessageText' && c.params.message_id === firstId);
+  assert.ok(retired && !retired.params.reply_markup, 'the old question loses its buttons');
+  t.api.press(button(first, 'Approve'), firstId);
+  await settle();
+  assert.deepEqual(t.answers, [], 'a new plan is never approved by the old button');
+  assert.equal(t.api.last('answerCallbackQuery').params.show_alert, true);
+  t.bot.stop();
+});
+
+test('bot: an answer that sends something out asks first', async () => {
+  const t = setup();
+  t.bot.onEvent(WS, { name: 'checkpoint', data: { taskId: 'T-1', checkpoint: checkpoint('confirm-push', ['push', 'local']), title: 'Cap bets' } });
+  await t.bot.idle;
+  const id = t.api.lastMessageId();
+  t.api.press(button(t.api.sent().at(-1)!, 'Push'), id);
+  await settle();
+  assert.equal(t.answers.length, 0, 'not yet');
+  const confirm = t.api.last('editMessageReplyMarkup');
+  t.api.press(button(confirm, 'Back'), id);
+  await settle();
+  assert.deepEqual(buttons(t.api.last('editMessageReplyMarkup')).map((b) => b.text), ['Push', 'Keep local'], 'Back shows the answers again');
+  t.api.press(button(confirm, 'Yes: Push'), id);
+  await settle();
+  assert.deepEqual(t.answers.map((a) => a.option), ['push']);
+  t.bot.stop();
+});
+
+test('bot: an answer that needs words asks for a reply, and the reply is its feedback', async () => {
+  const t = setup();
+  const cp = checkpoint('approve-plan', ['approve', 'change', 'stop']);
+  t.bot.onEvent(WS, { name: 'checkpoint', data: { taskId: 'T-1', checkpoint: cp, title: 'Cap bets' } });
+  await t.bot.idle;
+  t.api.press(button(t.api.sent().at(-1)!, 'Request changes'), t.api.lastMessageId());
+  await settle();
+  const prompt = t.api.sent().at(-1)!;
+  assert.deepEqual(prompt.params.reply_markup, { force_reply: true, input_field_placeholder: 'What to change' });
+  t.api.text('Keep the API backwards compatible', ME, { reply_to_message: { message_id: t.api.lastMessageId() } });
+  await settle();
+  assert.deepEqual(t.answers, [{ taskId: 'T-1', option: 'change', at: cp.at, feedback: 'Keep the API backwards compatible' }]);
+  t.bot.stop();
+});
+
+test('bot: /tasks, /task with Stop, and /new with a scenario to pick', async () => {
+  const t = setup();
+  t.api.text('/tasks');
+  await settle();
+  const list = t.api.sent().at(-1)!;
+  assert.match(String(list.params.text), /▶️ Cap bets\n {4}Running · T-1/);
+  t.api.press(button(list, '▶️ Cap bets'), t.api.lastMessageId());
+  await settle();
+  const detail = t.api.sent().at(-1)!;
+  t.api.press(button(detail, 'Stop'), t.api.lastMessageId());
+  await settle();
+  assert.deepEqual(t.did, ['stop T-1']);
+
+  t.api.text('/new Add a health endpoint');
+  await settle();
+  const pick = t.api.sent().at(-1)!;
+  assert.deepEqual(buttons(pick).map((b) => b.text), ['Deliver', 'Audit']);
+  t.api.press(button(pick, 'Audit'), t.api.lastMessageId());
+  await settle();
+  assert.deepEqual(t.did.at(-1), 'start audit: Add a health endpoint');
+  assert.match(String(t.api.last('editMessageText').params.text), /Started: T-2/);
+  t.bot.stop();
+});
+
+test('bot: a finished task says how it ended, with its pull requests', async () => {
+  const t = setup();
+  t.ops.task = async () => report({ state: 'done', status: 'Done', prs: { api: 'https://github.com/o/api/pull/1' } });
+  t.bot.onEvent(WS, { name: 'finished', data: { taskId: 'T-1', state: {} as never } });
+  await t.bot.idle;
+  assert.match(String(t.api.sent().at(-1)!.params.text), /^✅ Cap bets\nDone · T-1 · Deliver\napi: https:\/\/github.com\/o\/api\/pull\/1$/);
+  t.bot.stop();
+});
+
+test('bot: a button pressed by someone else does nothing', async () => {
+  const t = setup();
+  t.bot.onEvent(WS, { name: 'permission', data: { requestId: 'r1', taskId: 'T-1', agent: 'dev', tool: 'Bash', input: {}, at: 0 } });
+  await t.bot.idle;
+  t.api.press(button(t.api.sent().at(-1)!, 'Allow'), t.api.lastMessageId(), { ...ME, id: 7 });
+  await settle();
+  assert.deepEqual(t.replies, []);
+  t.bot.stop();
+});
+
+test('bot: polling ends when another process polls the bot, or the token is rejected', async () => {
+  const conflict = setup();
+  conflict.api.fail = new TelegramError({ code: 409, description: 'Conflict', retryAfter: null });
+  conflict.api.text('/tasks'); // wakes the poll
+  assert.equal(await conflict.running, 'conflict');
+  assert.match(conflict.logs.join('\n'), /another process polls this bot/);
+
+  const rejected = setup();
+  rejected.api.fail = new TelegramError({ code: 401, description: 'Unauthorized', retryAfter: null });
+  rejected.api.text('/tasks');
+  assert.equal(await rejected.running, 'rejected');
+});
+
+// ---------- one process polls ----------
+
+/** Telegram for a remote: who the bot is, and a poll that waits until stopped. */
+const quietTelegram = (me: () => unknown = () => ({ id: BOT, username: 'cs_bot' })): TelegramApi => ({
+  async call(method, _params, signal) {
+    if (method === 'getMe') return me();
+    if (method !== 'getUpdates') return true;
+    await new Promise<void>((resolve) => signal?.addEventListener('abort', () => resolve(), { once: true }));
+    throw new Error('aborted');
+  },
+});
+
+const until = async (what: () => boolean): Promise<void> => {
+  for (let i = 0; i < 500 && !what(); i++) await new Promise((r) => setTimeout(r, 2));
+  assert.ok(what(), 'it never came to be');
+};
+
+test('remote: a lock that cannot be taken is told and tried again, not left as an unhandled rejection', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cs-tg-'));
+  const home = path.join(dir, 'a-file');
+  await fs.writeFile(home, 'not a folder');
+  const logs: string[] = [];
+  const failures: unknown[] = [];
+  const onRejection = (e: unknown): void => void failures.push(e);
+  process.on('unhandledRejection', onRejection);
+  const remote = new TelegramRemote({ token: '123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw0', home, local: () => null, log: (_l, m) => logs.push(m), retryMs: 5, files: null, tunnel: TUNNELS.cloudflared, findTunnel: async () => null, api: quietTelegram() });
+  try {
+    await until(() => logs.filter((m) => /trying again/.test(m)).length >= 2);
+    assert.equal(remote.state, 'starting');
+    assert.deepEqual(failures, []);
+  } finally {
+    process.off('unhandledRejection', onRejection);
+    remote.dispose();
+  }
+});
+
+test('remote: of the processes with the token one polls; when it ends, another takes over', async () => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'cs-tg-'));
+  const local = () => ({ workspace: WS, engine: { ops: {} as BotOps, permissionReply: () => false }, page: null });
+  const args = { token: '123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw0', home, local, log: () => undefined, retryMs: 5, files: null, tunnel: TUNNELS.cloudflared, findTunnel: async () => null };
+  const first = new TelegramRemote({ ...args, api: quietTelegram() });
+  await until(() => first.state === 'polling');
+  assert.deepEqual(first.me, { id: BOT, username: 'cs_bot' });
+  const second = new TelegramRemote({ ...args, api: quietTelegram() });
+  await until(() => second.state === 'elsewhere');
+
+  first.dispose();
+  await until(() => first.state === 'stopped');
+  await until(() => second.state === 'polling');
+  second.dispose();
+  await until(() => second.state === 'stopped');
+});
+
+test('remote: a token Telegram does not know stops it, and says so', async () => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'cs-tg-'));
+  const logs: string[] = [];
+  const remote = new TelegramRemote({
+    token: '123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw0',
+    home,
+    local: () => null,
+    log: (_l, m) => logs.push(m),
+    files: null,
+    tunnel: TUNNELS.cloudflared,
+    findTunnel: async () => null,
+    api: quietTelegram(() => {
+      throw new TelegramError({ code: 401, description: 'Unauthorized', retryAfter: null });
+    }),
+  });
+  await until(() => remote.state === 'rejected');
+  assert.match(logs.join('\n'), /does not know this bot token/);
+  remote.dispose();
+});

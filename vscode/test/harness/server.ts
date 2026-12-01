@@ -1,5 +1,5 @@
-// UI preview: serves the dashboard in a browser, backed by the real Orchestrator, DashboardPanel handlers
-// and engine, with a stubbed `vscode` module and the fake Claude CLI. `npm run preview`, then open the URL.
+// UI preview: serves the dashboard in a browser, backed by the real Orchestrator, page session handlers
+// and engine, with a stubbed `vscode` module and the fake Claude CLI. `npm run preview`, then open the URL (add ?host=telegram for the phone).
 //   PREVIEW_PORT=4780  PREVIEW_DELAY=600 (ms the fake agent waits per tool call)  PREVIEW_SETUP=1 (start configured)
 import * as http from 'http';
 import * as fs from 'fs';
@@ -168,7 +168,8 @@ moduleLoader._load = function (this: unknown, request: string, ...rest: unknown[
 
 // Loaded only now: they `require('vscode')`, which the loader above answers with the stub.
 const { Orchestrator } = require(path.join(DIST, 'vscode', 'src', 'orchestrator.js')) as typeof import('../../src/orchestrator');
-const { DashboardPanel } = require(path.join(DIST, 'vscode', 'src', 'panel.js')) as typeof import('../../src/panel');
+const { PageSession } = require(path.join(DIST, 'vscode', 'src', 'panel.js')) as typeof import('../../src/panel');
+const { REMOTE_METHODS } = require(path.join(DIST, 'core', 'src', 'requests.js')) as typeof import('../../../core/src/requests');
 
 const secrets = new Map<string, unknown>();
 const context = {
@@ -197,20 +198,23 @@ void (async () => {
     const flaky = `cs-flaky-${path.basename(ws)}`;
     await createProjectConfig(ws, { repos: { api: { gates: [{ name: 'lint', cmd: 'true' }] }, web: { gates: [{ name: 'flaky', cmd: `test -f "\${TMPDIR:-/tmp}/${flaky}" || { touch "\${TMPDIR:-/tmp}/${flaky}"; echo "lint: 1 error in pages/index.vue"; exit 1; }` }] } } });
   }
-  // A panel without a webview: same handlers, messages go to the browser over SSE.
-  const panel: InstanceType<typeof DashboardPanel> = Object.create(DashboardPanel.prototype);
-  // The panel's own fields (Object.create skips their initializers) and a page that is always in view.
-  Object.assign(panel, { context, orch, initialRoute: null, disposables: [], panel: { visible: true }, missedChange: false, outputQueue: [], outputTimer: undefined, missedText: new Set(), viewing: null, post: (m: unknown) => broadcast(m) });
-  // What the page hears comes through the panel's own listeners: batched output, toasts, changes.
-  panel.listen();
+  // A page session without a webview: same handlers, messages go to the browser over SSE, a page always in view.
+  const panel = new PageSession({ context, orch, view: { visible: true, post: async (m) => (broadcast(m), true) } });
 
   const theme = fs.readFileSync(path.join(ROOT, 'test', 'harness', 'theme-dark.css'), 'utf8');
   const page = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Claudestrator preview</title>
 <style>${theme}</style><link rel="stylesheet" href="/media/app.css"></head><body>
 <div id="app"><div class="boot"><div class="spinner"></div></div></div><div id="toasts"></div><div id="modal-root"></div>
 <script>
+  // ?host=telegram: the page as the phone shows it (the Telegram Mini App), without Telegram.
+  const phone = new URLSearchParams(location.search).get('host') === 'telegram';
+  if (phone) {
+    window.__csHost = 'telegram';
+    document.body.classList.add('cs-phone');
+  }
   window.acquireVsCodeApi = () => ({
-    postMessage: (m) => fetch('/rpc', { method: 'POST', body: JSON.stringify(m) }),
+    // The phone's requests are refused as the phone's page server refuses them (REMOTE_METHODS).
+    postMessage: (m) => fetch(phone ? '/rpc?phone=1' : '/rpc', { method: 'POST', body: JSON.stringify(m) }),
     getState: () => { try { return JSON.parse(sessionStorage.getItem('cs') || 'null'); } catch { return null; } },
     setState: (s) => sessionStorage.setItem('cs', JSON.stringify(s)),
   });
@@ -222,7 +226,7 @@ void (async () => {
 
   http
     .createServer((req, res) => {
-      if (req.url === '/') {
+      if (req.url === '/' || req.url!.startsWith('/?')) {
         res.writeHead(200, { 'content-type': 'text/html' }).end(page);
         return;
       }
@@ -237,11 +241,17 @@ void (async () => {
         req.on('close', () => clients.delete(res));
         return;
       }
-      if (req.url === '/rpc' && req.method === 'POST') {
+      if (req.url!.startsWith('/rpc') && req.method === 'POST') {
         let body = '';
         req.on('data', (d: Buffer) => (body += d));
         req.on('end', () => {
-          void panel.onMessage(JSON.parse(body));
+          const msg = JSON.parse(body) as { id?: number; method?: string };
+          if (req.url!.includes('phone=1') && !REMOTE_METHODS.has(msg.method as never)) {
+            broadcast({ type: 'res', id: msg.id, ok: false, error: 'Not from the phone: do this at the computer' });
+            res.writeHead(204).end();
+            return;
+          }
+          void panel.onMessage(msg);
           res.writeHead(204).end();
         });
         return;
