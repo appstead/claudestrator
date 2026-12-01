@@ -39,7 +39,7 @@ import type { StageSource } from './pipeline';
 import type { RepoGates } from './gates';
 import type { StartPoint } from './git';
 import type { BlockedRepo, CheckpointContext, CommentResult, ComposerArgs, Preview, TranscriptItem } from './wire';
-import type { Checkpoint, Config, EventBody, EventOf, GatesStatus, Pipeline, PlanMeta, PlanRepo, ProtectedChange, ProtectedMode, Source, Spec, Stage, Step, StepRef, TaskGroup, TaskInstruction, TaskState, WorkReport } from './types';
+import type { Checkpoint, Config, EventBody, EventOf, GatesStatus, Pipeline, PlanMeta, PlanRepo, ProtectedChange, Source, Spec, Stage, Step, StepRef, TaskGroup, TaskInstruction, TaskState, WorkReport } from './types';
 import type { Holds } from './explain';
 import { SeenTasks, memorySeen } from './seen';
 import { Permissions, type DecideArgs, type PendingPermission } from './engine-permissions';
@@ -48,6 +48,7 @@ import { Composer, type ScenarioChoice, type ScenarioDefaults } from './engine-c
 import { Repos } from './engine-repos';
 import { Tickets } from './engine-intake';
 import { ReviewInputs } from './engine-review';
+import { ProtectedChanges, type KeepProposalsArgs, type Proposal } from './engine-protected';
 import { Turns, type ProgressArgs, type RecordStoppedArgs } from './engine-turns';
 import { RepoChecks,type PrepareServicesArgs, type ServiceEnv } from './engine-services';
 import { stepLabel, transcriptKey, usedUpWindow, type EngineLimits, type McpIntake, type PermissionAnswer, type Tracker, type TurnWatch } from './engine-shared';
@@ -63,15 +64,6 @@ const RETRY_DELAY_MS = 20000;
 const TRANSIENT = /\b(529|overloaded|50[0234]|internal server error|bad gateway|service unavailable|gateway timeout|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ECONNREFUSED|socket hang up|connection error|request timed out|network error|fetch failed)\b/i;
 const transientError = (error: string | undefined): boolean => Boolean(error && TRANSIENT.test(error) && !CLAUDE_AUTH.test(error) && !/limit is used up|budget|maxTurns|schema/i.test(error));
 
-
-/** A change an agent wrote to a file of a repo's settings, held until its step ends. */
-interface Proposal {
-  repo: string;
-  dir: string;
-  /** Its path in the repo, with forward slashes. */
-  file: string;
-  content: string;
-}
 
 /**
  * An answer's words, the question it answers (`at`), and for a review's post the findings left out. `confirmed` is the
@@ -191,6 +183,7 @@ class Engine extends EventEmitter {
   readonly #turns = new Turns(this);
   readonly #tickets = new Tickets(this);
   readonly #review = new ReviewInputs(this);
+  readonly #protected = new ProtectedChanges(this);
   /** What the agents of the running tasks are doing now. */
   readonly tracker: LiveTracker;
   readonly #account: () => string;
@@ -1380,55 +1373,16 @@ class Engine extends EventEmitter {
     this.launch(taskId);
   }
 
-  /**
-   * Keeps what a step wrote of the repos' settings as task artifacts, for you to apply; with `policy.protectedChanges:
-   * rules`, a rule of `.claude/rules/` (only instructions, as CLAUDE.md is) goes into the repo at once.
-   */
-  async keepProposals({ taskId, agent, round, mode, proposals }: { taskId: string; agent: string; round: number; mode: ProtectedMode; proposals: Proposal[] }): Promise<ProtectedChange[]> {
-    const kept: ProtectedChange[] = [];
-    for (const p of proposals) {
-      if (mode === 'rules' && isInstructionsOnly(p.file)) {
-        await this.writeProtected(p.dir, p.file, p.content);
-        await this.svc.record(taskId, { type: 'note', message: `Applied ${p.repo}/${p.file}, a rule the ${agent} agent wrote (policy.protectedChanges: rules)` });
-        continue;
-      }
-      const artifact = `proposed/r${round}/${p.repo}/${p.file}`;
-      await this.svc.writeArtifact(taskId, artifact, p.content);
-      kept.push({ repo: p.repo, file: p.file, artifact });
-    }
-    return kept;
+  keepProposals(args: KeepProposalsArgs): Promise<ProtectedChange[]> {
+    return this.#protected.keepProposals(args);
   }
 
-  /** Writes the changes to the repos' settings a task's checkpoint shows, as you answered "apply". */
-  async applyProposed(s: TaskState): Promise<void> {
-    const config = await this.config();
-    if (config.policy.protectedChanges === 'off') throw new EngineError('protected_off', "Claudestrator does not apply changes to the repos' settings (Settings → Safety): make them yourself, then continue");
-    // One tried with a command has no content to write: it stays yours to make.
-    const written = (s.proposed ?? []).filter((c): c is ProtectedChange & { artifact: string } => Boolean(c.artifact));
-    for (const c of written) {
-      const repo = taskRepos(this.workspace, s, config, [c.repo])[0];
-      if (!repo) throw new EngineError('protected_repo', `${c.repo} is not a repo of this task`);
-      const content = await fs.promises.readFile(this.svc.artifactFile(s.taskId, c.artifact), 'utf8').catch(() => null);
-      if (content === null) throw new EngineError('protected_missing', `the change to ${c.repo}/${c.file} is no longer in the task folder (${c.artifact})`);
-      await this.writeProtected(repo.dir, c.file, content);
-    }
-    const files = written.map((c) => `${c.repo}/${c.file}`);
-    if (files.length) await this.svc.record(s.taskId, { type: 'note', message: `Applied ${files.join(', ')}, as you confirmed` });
+  applyProposed(s: TaskState): Promise<void> {
+    return this.#protected.applyProposed(s);
   }
 
-  /**
-   * Writes a file of a repo's settings, outside the sandbox: only where it says, in the repo, never through a link or a
-   * hard link to somewhere else (git metadata, another project).
-   */
-  async writeProtected(dir: string, file: string, content: string): Promise<void> {
-    if (!isProtectedFile(file) || file.split('/').some((p) => p === '..' || p === '')) throw new EngineError('protected_path', `${file} is not a file of the repo's settings`);
-    const abs = path.join(dir, ...file.split('/'));
-    const real = await realPath(abs);
-    if (!inside(real, await realPath(dir)) || inGitMetadata(real)) throw new EngineError('protected_path', `${file} leads out of the repo (to ${real})`);
-    const st = await fs.promises.lstat(abs).catch(() => null);
-    if (st && (st.isSymbolicLink() || !st.isFile() || st.nlink > 1)) throw new EngineError('protected_path', `${file} is ${st.isSymbolicLink() ? 'a link' : st.isFile() ? 'a file with other names (hard links)' : 'not a file'}; change it yourself`);
-    await fs.promises.mkdir(path.dirname(abs), { recursive: true });
-    await fs.promises.writeFile(abs, content);
+  writeProtected(dir: string, file: string, content: string): Promise<void> {
+    return this.#protected.writeProtected(dir, file, content);
   }
 
   /**
