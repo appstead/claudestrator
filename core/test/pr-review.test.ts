@@ -99,6 +99,9 @@ test('PR review: a pull request link is reviewed in a worktree at its head, and 
     const prompt = fs.readFileSync(path.join(h.state, 'prompt-reviewer.txt'), 'utf8');
     assert.ok(prompt.includes(`The pull request under review: ${PR}, from feat/cap into main, in the repo api. Its code at the commit under review is checked out at ${dir}.`), prompt);
     assert.ok(JSON.stringify(h.calls()).includes('This is a pull request someone opened, not a task'), "the scenario's step instructions reach the reviewer");
+    // Its own settings (hooks, env, an MCP file) are someone else's code: the reviewer loads the user's settings only.
+    const sources = h.calls().filter((c: { args: string[] }) => c.args.includes('--setting-sources')).map((c: { args: string[] }) => c.args[c.args.indexOf('--setting-sources') + 1]);
+    assert.ok(sources.length > 0 && sources.every((x: string | undefined) => x === 'user'), `setting sources: ${sources.join('|')}`);
 
     // What would be posted is in front of you before it is.
     const d = await view.detail(h.engine, taskId);

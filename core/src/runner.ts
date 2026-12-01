@@ -119,6 +119,12 @@ interface SessionRequest {
    * Claude Code leaves their tools out of every turn; the guard refuses them in any case.
    */
   mcpDenied?: string[] | undefined;
+  /**
+   * The Claude Code settings this session loads (`--setting-sources`), instead of the host's setting. A pull request's
+   * code is someone else's: its `.claude/settings.json` (hooks, an `env` that points the API elsewhere, an
+   * `apiKeyHelper`) and `.mcp.json` would run on this machine, outside the sandbox, so such a session loads `user` only.
+   */
+  settingSources?: string[] | undefined;
   /** The JSON Schema of the data a turn hands over (`--json-schema`); it comes back as `TurnResult.structured`. */
   jsonSchema?: Record<string, unknown> | undefined;
   onOutput(item: TranscriptItem): void;
@@ -219,7 +225,7 @@ class ClaudeRunner {
     // A folder that is not there fails the spawn with ENOENT, which reads like a missing CLI.
     const folder = await fs.promises.stat(req.cwd).catch(() => null);
     if (!folder || !folder.isDirectory()) throw new Error(`its working folder ${req.cwd} is not there`);
-    const sources = this.opts.settingSources();
+    const sources = req.settingSources ?? this.opts.settingSources();
     // Without the user source, the account's own MCP servers come in explicitly.
     const wantsMcp = req.agent.mcp !== false && this.opts.mcpConfig && (!sources || !sources.includes('user'));
     const agent = req.agent;
@@ -229,7 +235,7 @@ class ClaudeRunner {
   }
 }
 
-function buildArgs(req: Pick<SessionRequest, 'agent' | 'additionalDirectories' | 'maxBudgetUsd' | 'name' | 'mcpConfig' | 'mcpDenied' | 'settings' | 'jsonSchema'>, opts: RunnerOptions): string[] {
+function buildArgs(req: Pick<SessionRequest, 'agent' | 'additionalDirectories' | 'maxBudgetUsd' | 'name' | 'mcpConfig' | 'mcpDenied' | 'settings' | 'settingSources' | 'jsonSchema'>, opts: RunnerOptions): string[] {
   const a = req.agent;
   const has = (f: string): boolean => opts.flags().has(f);
   const args = ['-p', '--output-format', 'stream-json', '--input-format', 'stream-json', '--verbose'];
@@ -242,7 +248,7 @@ function buildArgs(req: Pick<SessionRequest, 'agent' | 'additionalDirectories' |
   if (a.tools && has('--tools')) args.push('--tools', a.tools.filter((t) => !t.startsWith('mcp__')).join(','));
   const disallowed = [...ALWAYS_DISALLOWED, ...(a.disallowedTools || []), ...new Set((req.mcpDenied || []).map(mcpToolPrefix))];
   args.push('--disallowedTools', disallowed.join(','));
-  const sources = opts.settingSources();
+  const sources = req.settingSources ?? opts.settingSources();
   if (sources && has('--setting-sources')) args.push('--setting-sources', sources.join(','));
   args.push('--settings', JSON.stringify(req.settings));
   if (a.mcp === false && has('--strict-mcp-config')) {
