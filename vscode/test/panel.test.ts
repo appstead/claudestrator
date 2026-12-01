@@ -465,6 +465,20 @@ function integrationsPanel(orch: Record<string, unknown>) {
   return Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { ...base, root: '/ws', ...orch } });
 }
 
+test('panel: only an account the host found is chosen (a folder with settings.json runs hooks); none picks the default', async () => {
+  const chosen: (string | null | undefined)[] = [];
+  const listed = [{ dir: '/home/me/.claude', label: 'default' }, { dir: '/home/me/.claude-2', label: 'work' }];
+  const p = integrationsPanel({ accounts: async () => listed, setAccount: async (d?: string | null) => void chosen.push(d), account: async () => 'account' });
+  assert.equal(await p.$setAccount({ dir: '/home/me/.claude-2' }), 'account');
+  assert.equal(await p.$setAccount({ dir: '' }), 'account', 'the default');
+  await p.$setAccount({ dir: null });
+  await p.$setAccount({});
+  for (const dir of ['/tmp/evil', '/home/me/.claude-3', '/home/me/.claude-2/', '/home/me/../me/.claude-2', '/home/me/.claude/..']) {
+    await assert.rejects(() => p.$setAccount({ dir }), /not one of the Claude Code accounts/, dir);
+  }
+  assert.deepEqual(chosen, ['/home/me/.claude-2', '', null, undefined], 'nothing else was written');
+});
+
 test('panel: Settings say whether Bitbucket has a token, from storage or the environment, without the token', async () => {
   settingValues.clear();
   const env = process.env.BITBUCKET_API_TOKEN;

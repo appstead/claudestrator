@@ -705,7 +705,12 @@ class PageSession implements RpcHandlers {
     this.orch.cancelClaudeLogin();
   }
 
+  /**
+   * Picks the agents' account. A config folder carries a settings.json whose hooks run as the agents start, so only a
+   * folder this host found itself (the list the page shows) is taken, from whoever asks; none picks the default one.
+   */
   async $setAccount({ dir }: { dir?: string | null }) {
+    if (dir && !(await this.orch.accounts()).some((a) => a.dir === dir)) throw new Error('That is not one of the Claude Code accounts found on this machine');
     await this.orch.setAccount(dir);
     return this.orch.account();
   }
