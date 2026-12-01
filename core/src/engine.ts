@@ -9,12 +9,12 @@ import * as path from 'path';
 import { EventEmitter } from 'events';
 import { loadConfig, pendingProjectApproval, approveProjectConfig } from './config';
 import { exists } from './files';
-import { BRANCH_PATTERN, EFFORTS, REPO_NAME, SCENARIOS, publishes } from './protocol';
+import { EFFORTS, REPO_NAME, SCENARIOS, publishes } from './protocol';
 import { buildPipeline, fixedFlow, scenarioKind, taskPipeline, fitsScenario, onRepos, reposBeforePlan } from './pipeline';
 import { nextAction, groupPending, runOf, artifactPath, branchName, sameStep, editableFrom, spentOf, stepRepos, unknownRepos, onlyHumanFindings, TASK_FILES, type NextAction, type RunAction } from './machine';
 import { contentAfter, humanFinding, isInstructionsOnly, isProtectedFile, refusedSettings } from './protected';
 import { parseInvocation, classifyInput, detectScenario, runIntake, renderTicket, IntakeError, extractAcceptanceCriteria, otherSite, planFromTicket, capSpec, projectAllowed, sourceName, sourceRef, childIssues } from './intake';
-import { changeRequests, parseRemote, prFetchRef, prRef, type Remote, type Run } from './forge';
+import { prFetchRef, prRef, type Remote, type Run } from './forge';
 import { placeFindings, postPreview, reviewPost, type ReviewPost } from './review';
 import { PR_REVIEW } from './config';
 import type { BitbucketClient } from './bitbucket';
@@ -47,7 +47,8 @@ import type { Holds } from './explain';
 import { SeenTasks, memorySeen } from './seen';
 import { Permissions, type DecideArgs, type PendingPermission } from './engine-permissions';
 import { AgentSandbox, type AgentSettingsArgs } from './engine-sandbox';
-import { RepoChecks, type PrepareServicesArgs, type ServiceEnv } from './engine-services';
+import { Repos } from './engine-repos';
+import { RepoChecks,type PrepareServicesArgs, type ServiceEnv } from './engine-services';
 import { stepLabel, transcriptKey, usedUpWindow, type EngineLimits, type PermissionAnswer, type TurnWatch } from './engine-shared';
 
 const REPORT_OUTPUTS = new Set(['readiness', 'audit']);
@@ -234,6 +235,7 @@ class Engine extends EventEmitter {
   readonly #policy = new Permissions(this);
   readonly #sandbox = new AgentSandbox(this);
   readonly #checks = new RepoChecks(this);
+  readonly #repos = new Repos(this);
   /** What the agents of the running tasks are doing now. */
   readonly tracker: LiveTracker;
   readonly #account: () => string;
@@ -418,44 +420,16 @@ class Engine extends EventEmitter {
     return { scenario: kind, name, ...(custom[name] && { label: custom[name]!.label }), detected: !explicit && name !== 'deliver', source };
   }
 
-  /** The origins of the configured repos that are on a forge, by repo name. */
-  async remotes(config: Config): Promise<{ repo: string; remote: Remote }[]> {
-    const found = await Promise.all(
-      Object.values(config.repos).map(async (r) => {
-        const remote = await this.remoteOf(r.name, path.resolve(this.workspace, r.path), config);
-        return remote ? [{ repo: r.name, remote }] : [];
-      })
-    );
-    return found.flat();
+  remotes(config: Config): Promise<{ repo: string; remote: Remote }[]> {
+    return this.#repos.remotes(config);
   }
 
-  /**
-   * The source an issue reference names: `#12` is an issue of the one forge project the configured repos' origins are
-   * on, `owner/name#12` of that project where a repo's origin is (else github.com, where people write it so). Anything
-   * else is the source it was classified as.
-   */
-  async resolveSource(classified: Classified, config: Config, { pr = false }: { pr?: boolean } = {}): Promise<Source> {
-    if (classified.kind !== 'issue') return classified;
-    // Bitbucket's issues are not read: its teams keep them in Jira. Its pull requests are.
-    const remotes = (await this.remotes(config)).filter((x) => pr || x.remote.forge !== 'bitbucket');
-    const ref = `${classified.project ?? ''}#${classified.number}`;
-    const wanted = classified.project && classified.project.toLowerCase();
-    const matching = remotes.filter((x) => !wanted || x.remote.project.toLowerCase() === wanted);
-    const projects = [...new Map(matching.map((x) => [`${x.remote.forge}:${x.remote.host}/${x.remote.project}`.toLowerCase(), x.remote])).values()];
-    const one = projects.length === 1 ? projects[0]! : null;
-    if (!one && wanted && !projects.length) return pr ? { kind: 'pr', forge: 'github', host: 'github.com', project: classified.project!, number: classified.number } : { kind: 'github', host: 'github.com', repo: classified.project!, number: classified.number };
-    if (!one) {
-      const where = projects.length ? `the repos are in ${projects.map((p) => `${p.project} (${p.host})`).join(', ')}` : `no configured repo has its origin on ${pr ? 'GitHub, GitLab or Bitbucket' : 'GitHub or GitLab'}`;
-      throw new EngineError('issue_ambiguous', `${ref} names no one project: ${where}. Write it as owner/name#${classified.number}, or paste the ${pr ? 'pull request' : 'issue'}'s link`);
-    }
-    if (pr) return { kind: 'pr', forge: one.forge, host: one.host, project: one.project, number: classified.number };
-    return one.forge === 'github' ? { kind: 'github', host: one.host, repo: one.project, number: classified.number } : { kind: 'gitlab', host: one.host, project: one.project, number: classified.number };
+  resolveSource(classified: Classified, config: Config, opts?: { pr?: boolean }): Promise<Source> {
+    return this.#repos.resolveSource(classified, config, opts);
   }
 
-  /** The workspace's repo whose origin a pull request is on, or null. */
-  async repoOfPr(src: Extract<Source, { kind: 'pr' }>, config: Config): Promise<string | null> {
-    const hit = (await this.remotes(config)).find((x) => x.remote.forge === src.forge && x.remote.host === src.host.toLowerCase() && x.remote.project.toLowerCase() === src.project.toLowerCase());
-    return hit ? hit.repo : null;
+  repoOfPr(src: Extract<Source, { kind: 'pr' }>, config: Config): Promise<string | null> {
+    return this.#repos.repoOfPr(src, config);
   }
 
   /**
@@ -496,91 +470,32 @@ class Engine extends EventEmitter {
     return { ok: true, repos };
   }
 
-  /** Whether `branch` is there already, here or on origin, in any of these repos of a task: the repos it is in. */
-  async branchTaken(state: TaskState, config: Config, branch: string, names: string[]): Promise<string[]> {
-    const repos = await filterAsync(taskRepos(this.workspace, state, config, names), async (x) => {
-      const git = new GitRepo(x.checkout);
-      return (await git.hasBranch(branch)) || (await git.git('rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`)).code === 0;
-    });
-    return repos.map((x) => x.name);
+  branchTaken(state: TaskState, config: Config, branch: string, names: string[]): Promise<string[]> {
+    return this.#repos.branchTaken(state, config, branch, names);
   }
 
-  /** The plan's repos whose named base origin does not have; one origin could not be asked about is not refused. */
-  async basesMissing(state: TaskState, config: Config, repos: PlanRepo[]): Promise<PlanRepo[]> {
-    const named = repos.filter((r) => r.baseBranch);
-    return filterAsync(named, async (r) => (await new GitRepo(taskRepos(this.workspace, state, config, [r.name])[0]!.checkout).originHas(r.baseBranch!)) === false);
+  basesMissing(state: TaskState, config: Config, repos: PlanRepo[]): Promise<PlanRepo[]> {
+    return this.#repos.basesMissing(state, config, repos);
   }
 
-  /**
-   * The plan's repos with the branch each starts from: the one you chose for the task wherever origin has it, whatever
-   * the plan names; else the plan's; else the group's where origin has it (the tasks of an epic start from its branch,
-   * and their PRs go into it); else none, and the repo's base holds.
-   */
-  async withStartBase(state: TaskState, config: Config, repos: PlanRepo[]): Promise<PlanRepo[]> {
-    const chosen = state.baseBranch;
-    const group = state.group && state.group.baseBranch;
-    if (!chosen && !group) return repos;
-    const has = (name: string, branch: string): Promise<boolean> => new GitRepo(taskRepos(this.workspace, state, config, [name])[0]!.checkout).originHas(branch).then((x) => x === true);
-    return Promise.all(
-      repos.map(async (r) => {
-        if (chosen && (await has(r.name, chosen))) return { ...r, baseBranch: chosen };
-        if (r.baseBranch || !group || !(await has(r.name, group))) return r;
-        return { ...r, baseBranch: group };
-      })
-    );
+  withStartBase(state: TaskState, config: Config, repos: PlanRepo[]): Promise<PlanRepo[]> {
+    return this.#repos.withStartBase(state, config, repos);
   }
 
-  /**
-   * Where the task branch of each of these repos would start, and how its checkout stands against that: what a planner
-   * is told, so it plans against the code the task will work on rather than what happens to be checked out. A repo a
-   * plan already gave a base keeps it.
-   */
-  async startPoints(state: TaskState, config: Config, names: string[]): Promise<Map<string, { base: string; start: StartPoint | null }>> {
-    const planned = await this.withStartBase(state, config, names.map((name) => state.repos.find((r) => r.name === name) ?? { name, mode: 'full' as const }));
-    const out = new Map<string, { base: string; start: StartPoint | null }>();
-    await Promise.all(
-      planned.map(async (r) => {
-        const [repo] = taskRepos(this.workspace, { ...state, repos: planned }, config, [r.name]);
-        out.set(r.name, { base: repo!.base, start: await new GitRepo(repo!.checkout).startPoint(repo!.base) });
-      })
-    );
-    return out;
+  startPoints(state: TaskState, config: Config, names: string[]): Promise<Map<string, { base: string; start: StartPoint | null }>> {
+    return this.#repos.startPoints(state, config, names);
   }
 
-  /**
-   * The branches origin has in the configured repos, as last fetched (nothing is fetched for it): the usual bases
-   * first, then the rest by name.
-   */
-  async startBranches(): Promise<string[]> {
-    const config = await this.config();
-    const names = new Set<string>();
-    for (const r of Object.values(config.repos)) {
-      const out = await new GitRepo(path.resolve(this.workspace, r.path)).git('for-each-ref', '--format=%(refname:lstrip=3)', 'refs/remotes/origin');
-      for (const n of out.stdout.split('\n').map((x) => x.trim())) if (n && n !== 'HEAD') names.add(n);
-    }
-    const first = [...new Set([config.baseBranch, ...Object.values(config.repos).map((r) => r.baseBranch), 'main', 'master', 'develop'])].filter((n) => names.has(n));
-    return [...first, ...[...names].filter((n) => !first.includes(n)).sort()].slice(0, 500);
+  startBranches(): Promise<string[]> {
+    return this.#repos.startBranches();
   }
 
-  /**
-   * The start branch a task asks for, checked: a branch name, and one origin has in at least one configured repo
-   * (each of the others starts from its own base). One no origin could be asked about is let through.
-   */
-  async checkedBase(config: Config, base: string | undefined, { origin = true }: { origin?: boolean } = {}): Promise<string | undefined> {
-    const b = base && base.trim();
-    if (!b) return undefined;
-    if (!BRANCH_PATTERN.test(b)) throw new EngineError('bad_base', `"${b}" is not a branch name (e.g. main or release/2.x)`);
-    const repos = Object.values(config.repos);
-    if (!repos.length || !origin) return b;
-    const has = await Promise.all(repos.map((r) => new GitRepo(path.resolve(this.workspace, r.path)).originHas(b)));
-    if (has.every((x) => x === false)) throw new EngineError('bad_base', `origin has no branch ${b} in any repo here (${repos.map((r) => r.name).join(', ')}); name one it has, or leave it empty to start from each repo's base`);
-    return b;
+  checkedBase(config: Config, base: string | undefined, opts?: { origin?: boolean }): Promise<string | undefined> {
+    return this.#repos.checkedBase(config, base, opts);
   }
 
-  /** Whether a step of the task has worked in its repos already (so they are on its branch). */
-  async workedOnRepos(s: TaskState): Promise<boolean> {
-    const onBranch = (agent: string): boolean => s.pipeline.stages.some((st) => st.agent === agent && onRepos(st));
-    return (await this.svc.events(s.taskId)).some((e) => e.type === 'stage_started' && (Boolean(e.repo) || onBranch(e.agent)));
+  workedOnRepos(s: TaskState): Promise<boolean> {
+    return this.#repos.workedOnRepos(s);
   }
 
   /** The plan of a pipeline without a planner: the task's repos and a branch for its ticket no other work is on. */
@@ -1905,30 +1820,12 @@ class Engine extends EventEmitter {
     if (REPORT_OUTPUTS.has(stage.output)) await this.writeReport(taskId, config.language);
   }
 
-  /** A repo's origin on a forge (`repos.<name>.forge` names it where the host does not), or null. */
-  async remoteOf(name: string, dir: string, config: Config): Promise<Remote | null> {
-    const r = config.repos[name];
-    const url = await new GitRepo(dir).originUrl();
-    return url ? parseRemote(url, r && r.forge) : null;
+  remoteOf(name: string, dir: string, config: Config): Promise<Remote | null> {
+    return this.#repos.remoteOf(name, dir, config);
   }
 
-  /**
-   * The PRs and MRs that mention a readiness check's issue key, per repo, in a file the verifier reads. Agents reach
-   * neither the forges' APIs nor a token for them, so gh or glab runs here, under your own login.
-   */
-  async listPrs(taskId: string, key: string, repos: { name: string; dir: string }[], config: Config): Promise<string> {
-    const sections = await Promise.all(
-      repos.map(async (r) => {
-        const requests = changeRequests({ remote: await this.remoteOf(r.name, r.dir, config), dir: r.dir, run: this.cli, bitbucket: this.bitbucket() });
-        const found = await requests.search(key);
-        const where = { github: 'GitHub', gitlab: 'GitLab', bitbucket: 'Bitbucket' }[requests.forge];
-        if (!found.ok) return `## ${r.name}\n\n${where} could not be asked: ${found.error}. Judge the branches and commits.`;
-        const line = (p: (typeof found.value)[number]): string => `- ${requests.forge === 'gitlab' ? '!' : '#'}${p.number} [${p.state}${p.draft ? ', draft' : ''}${p.mergedAt ? `, merged ${p.mergedAt.slice(0, 10)}` : ''}] ${p.title}: ${p.head} → ${p.base}, ${p.url}`;
-        return `## ${r.name}\n\n${found.value.length ? found.value.map(line).join('\n') : `No ${requests.noun} mentions it.`}`;
-      })
-    );
-    const text = `# Pull and merge requests that mention ${key}\n\nListed by Claudestrator in each repository (gh on GitHub, glab on GitLab, Bitbucket's API), open or not.\n\n${sections.join('\n\n')}\n`;
-    return await this.svc.writeArtifact(taskId, 'github/prs.md', text);
+  listPrs(taskId: string, key: string, repos: { name: string; dir: string }[], config: Config): Promise<string> {
+    return this.#repos.listPrs(taskId, key, repos, config);
   }
 
   /** The permission policy of an agent session (engine-permissions.ts). */
@@ -2332,20 +2229,8 @@ class Engine extends EventEmitter {
     return this.#checks.serviceStatus();
   }
 
-  /** Each configured repo as it stands: there, a repo, its branch, its changes and how it stands against its base. */
-  async repoStatus(): Promise<RepoStatus[]> {
-    const config = await this.config();
-    // Each repo's git calls at once, and the repos at once: the Repos page waits for the slowest repo, not their sum.
-    return Promise.all(
-      Object.values(config.repos).map(async (repo): Promise<RepoStatus> => {
-        const dir = path.resolve(this.workspace, repo.path);
-        const git = new GitRepo(dir);
-        const [there, isRepo] = await Promise.all([exists(dir), git.isRepo()]);
-        if (!isRepo) return { name: repo.name, dir, exists: there, isRepo };
-        const [branch, dirty, last, sync] = await Promise.all([git.branch(), git.dirty(), git.lastCommit(), git.aheadBehind(repo.baseBranch)]);
-        return { name: repo.name, dir, exists: there, isRepo, branch, dirty: dirty.length, last, sync };
-      })
-    );
+  repoStatus(): Promise<RepoStatus[]> {
+    return this.#repos.repoStatus();
   }
 }
 
