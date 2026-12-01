@@ -9,14 +9,14 @@ import * as path from 'path';
 import { EventEmitter } from 'events';
 import { loadConfig, pendingProjectApproval, approveProjectConfig } from './config';
 import { publishes } from './protocol';
-import { fixedFlow, taskPipeline, fitsScenario, onRepos } from './pipeline';
-import { branchName, sameStep, editableFrom, stepRepos, onlyHumanFindings, TASK_FILES, type NextAction, type RunAction } from './machine';
+import { fixedFlow, taskPipeline, fitsScenario } from './pipeline';
+import { branchName, editableFrom, onlyHumanFindings, TASK_FILES } from './machine';
 import { isInstructionsOnly } from './protected';
 import { type Remote, type Run } from './forge';
 import { placeFindings, postPreview, type ReviewPost } from './review';
 import type { BitbucketClient } from './bitbucket';
 import { TaskService, type DispatchResult } from './store';
-import { AS_TEXT, exec, getChildEnv, taskRepos, prepareRepos, removeWorktrees, worktreeDir } from './git';
+import { AS_TEXT, exec, getChildEnv, taskRepos, removeWorktrees, worktreeDir } from './git';
 import { Services, ServiceApprovals, processRunner, type ServiceRunner, type ServiceStatus } from './services';
 import { inGitMetadata } from './guard';
 import { type PromptRepo, type StageReport } from './prompt';
@@ -35,7 +35,7 @@ import type { AtlassianClient, Classified } from './intake';
 import type { StageSource } from './pipeline';
 import type { StartPoint } from './git';
 import type { BlockedRepo, CheckpointContext, CommentResult, ComposerArgs, Preview, TranscriptItem } from './wire';
-import type { Checkpoint, Config, EventBody, EventOf, Pipeline, PlanMeta, PlanRepo, ProtectedChange, Source, Spec, Stage, Step, StepRef, TaskGroup, TaskInstruction, TaskState } from './types';
+import type { Checkpoint, Config, EventBody, EventOf, Pipeline, PlanMeta, PlanRepo, ProtectedChange, Source, Spec, Step, StepRef, TaskGroup, TaskInstruction, TaskState } from './types';
 import type { Holds } from './explain';
 import { SeenTasks, memorySeen } from './seen';
 import { Permissions, type DecideArgs, type PendingPermission } from './engine-permissions';
@@ -44,12 +44,13 @@ import { Composer, type ScenarioChoice, type ScenarioDefaults } from './engine-c
 import { Repos } from './engine-repos';
 import { Tickets } from './engine-intake';
 import { ReviewInputs } from './engine-review';
-import { ProtectedChanges, type KeepProposalsArgs, type Proposal } from './engine-protected';
+import { ProtectedChanges, type KeepProposalsArgs } from './engine-protected';
 import { StepSessions, type StartSessionArgs } from './engine-step-session';
 import { StepEnd, type CompleteStepArgs } from './engine-step-end';
 import { Stops } from './engine-stop';
+import { Steps, type StepReposArgs, type StepWorkRepos } from './engine-step';
 import { Runs, type RunFailure } from './engine-run';
-import { blockedBy, type ReadReport, type StepAgent, type StepNext, type StepRun, type StepSession } from './engine-step-types';
+import type { ReadReport, RunStepOptions, StepAgent, StepNext, StepRun, StepSession } from './engine-step-types';
 import { Turns, type ProgressArgs, type RecordStoppedArgs } from './engine-turns';
 import { RepoChecks,type PrepareServicesArgs, type ServiceEnv } from './engine-services';
 import { stepLabel, transcriptKey, usedUpWindow, type EngineLimits, type McpIntake, type PermissionAnswer, type Tracker, type TurnWatch } from './engine-shared';
@@ -142,6 +143,7 @@ class Engine extends EventEmitter {
   readonly #protected = new ProtectedChanges(this);
   readonly #sessions = new StepSessions(this);
   readonly #stepEnd = new StepEnd(this);
+  readonly #steps = new Steps(this);
   /** What the agents of the running tasks are doing now. */
   readonly tracker: LiveTracker;
   readonly #account: () => string;
@@ -545,108 +547,9 @@ class Engine extends EventEmitter {
     return this.#runs.stopOnBudget(taskId, args);
   }
 
-  /**
-   * Runs one step of the task: its agent's session, then its checks (gates) and its report, as the phases below.
-   * `member`: one of a parallel group, which shows its state next to the others' and is watched on its own;
-   * `budgetUsd`: its share of what is left of the budget (the group's members share it).
-   */
-  async runStep(s: TaskState, next: RunAction | Extract<NextAction, { kind: 'running' }>, { member = false, budgetUsd }: { member?: boolean; budgetUsd?: number | undefined } = {}): Promise<void> {
-    const taskId = s.taskId;
-    const step = next.step;
-    const config = await this.config();
-    const stage = s.pipeline.stages[step.stage]!;
-    const label = stepLabel(step);
-    const live = (l: Live | null): void => (member ? this.tracker.setMember(taskId, label, l) : this.tracker.set(taskId, l));
-
-    const budget = config.limits.budgetUsd;
-    const spent = budget !== undefined ? await this.spentUsd(taskId) : 0;
-    // A parallel group checks it once, before its members start: each of them would stop the task.
-    if (!member && budget !== undefined && spent >= budget) return this.stopOnBudget(taskId, { budget, spent });
-    const usedUp = usedUpWindow(this.limits, Date.now());
-    if (usedUp) throw new EngineError('limit_reached', `${label} did not start: ${usedUp}`);
-
-    const { repoDir, workRepos } = await this.stepRepos(s, { step, stage, config, live });
-    let review: { diffPath: string; emptyDiff: boolean; redChecks: string | undefined } | undefined;
-    if (stage.output === 'verdict' && s.repos.length) {
-      live({ phase: 'preparing', step, text: 'Collecting the diff for review' });
-      const diff = await this.reviewDiff(s, config);
-      review = { diffPath: diff.path, emptyDiff: diff.empty, redChecks: (await this.redChecks(s)) ?? undefined };
-    }
-
-    let seq: number;
-    if (next.kind === 'run') seq = (await this.dispatch(taskId, { type: 'stage_started', agent: step.agent, ...(step.repo && { repo: step.repo }) })).event.seq!;
-    else {
-      const started = (await this.svc.events(taskId)).filter((e): e is EventOf<'stage_started'> => e.type === 'stage_started' && sameStep(e, step));
-      seq = started.length ? started[started.length - 1]!.seq! : 0;
-    }
-    // What the agent changed of the repos' settings, by repo and file: with its file tools (refused there, the content
-    // kept), or with a command the sandbox refused (the content not known). Kept for you when the step ends, well or not.
-    const proposals = new Map<string, Proposal>();
-    const tried = new Map<string, ProtectedChange>();
-    const kept = async (): Promise<ProtectedChange[]> => {
-      if (!proposals.size && !tried.size) return [];
-      const written = await this.keepProposals({ taskId, agent: step.agent, round: s.review.round, mode: config.policy.protectedChanges, proposals: [...proposals.values()] });
-      return [...written, ...[...tried].filter(([k]) => !proposals.has(k)).map(([, c]) => c)];
-    };
-    const key = transcriptKey(seq, step);
-    const run: StepRun = {
-      s,
-      state: s,
-      taskId,
-      step,
-      stage,
-      config,
-      label,
-      key,
-      member,
-      repoDir,
-      workRepos,
-      live,
-      emitItem: this.emitter(taskId, key),
-      kept,
-      /** Ends the step for you to decide; `blocked`: the agent said it cannot go on, rather than ended without a report. */
-      fail: async (error, { blocked = false } = {}) => {
-        const usedUpNow = usedUpWindow(this.limits, Date.now());
-        const protectedChanges = await kept();
-        return this.dispatch(taskId, { type: 'stage_failed', agent: step.agent, ...(step.repo && { repo: step.repo }), error: usedUpNow ? `${error} (${usedUpNow})` : error, ...(blocked && { blocked: true }), ...(protectedChanges.length && { protectedChanges }) });
-      },
-    };
-    const agent = this.stepAgent(s, step, config);
-    if (!agent || !agent.enabled) {
-      await run.fail(`agent "${step.agent}" is no longer enabled in the config`);
-      return;
-    }
-    run.state = await this.svc.state(taskId);
-    const ss = await this.startStepSession(run, { agent, next, review, budgetUsd: budgetUsd ?? (budget !== undefined ? budget - spent : undefined), proposals, tried });
-    if (!ss) return;
-    const { session, cwd } = ss;
-    try {
-      // Stopped while it started: Stop found no session to interrupt then.
-      if (await this.stopped(taskId)) return void (await session.interrupt());
-      const first = await ss.turn();
-      if (!first) return;
-      if (!first.ok) return void (await run.fail(first.error || 'the agent failed'));
-
-      // A code or tests stage that says it cannot go on stops here, for you to decide, rather than run the checks,
-      // the tester and a review on work it did not do. A tester's bug in code it may not change goes to its checks
-      // once, so you see them red, and not back to it to fix.
-      if (stage.output === 'code' && blockedBy(run, ss.t)) return void (await run.fail(blockedBy(run, ss.t)!, { blocked: true }));
-      const gates = await this.stepGates(run, ss);
-      if (gates === null) return;
-      // Blocked with its checks green (or none): a tester that found what it cannot settle stops here too, and so does a
-      // developer that said so while fixing its checks.
-      if (gates !== 'fail' && blockedBy(run, ss.t)) return void (await run.fail(blockedBy(run, ss.t)!, { blocked: true }));
-      const parsed = await this.stepReport(run, ss);
-      if (!parsed) return;
-      await this.completeStep(run, ss.t, { parsed, gates, emptyDiff: Boolean(review && review.emptyDiff) });
-    } finally {
-      session.close();
-      this.dropSession(taskId, session);
-      ss.end();
-      this.denyPermissions(taskId, 'the agent session ended', step);
-      this.tracker.sessionEnded(taskId, key);
-      await this.recordStopped({ taskId, agent: step.agent, session, t: ss.t, cwd, transcript: key });
-    }
+  /** Runs one step of the task (engine-step.ts): its agent's session, then its checks and its report. */
+  runStep(s: TaskState, next: StepNext, opts?: RunStepOptions): Promise<void> {
+    return this.#steps.runStep(s, next, opts);
   }
 
   stopped(taskId: string): Promise<boolean> {
@@ -657,17 +560,8 @@ class Engine extends EventEmitter {
     return this.#sessions.stepAgent(s, step, config);
   }
 
-  /** Where a step works: its repo (prepared on the task branch first), or every repo of a `repos` stage's pass. */
-  async stepRepos(s: TaskState, { step, stage, config, live }: { step: Step; stage: Stage; config: Config; live(l: Live | null): void }): Promise<{ repoDir: string | undefined; workRepos: { name: string; dir: string }[] }> {
-    if (!onRepos(stage)) return { repoDir: undefined, workRepos: [] };
-    if (!this.prepared.has(s.taskId)) {
-      live({ phase: 'preparing', step, text: `Preparing branch ${branchName(s)}` });
-      const p = await prepareRepos(this.workspace, s, config);
-      if (!p.ok) throw new EngineError(p.code, `${p.error}${p.blocked ? `: ${p.blocked.map((b) => `${b.repo} (${b.problem})`).join(', ')}` : ''}`, { blocked: p.blocked });
-      this.prepared.add(s.taskId);
-    }
-    if (step.repo) return { repoDir: taskRepos(this.workspace, s, config, [step.repo])[0]!.dir, workRepos: [] };
-    return { repoDir: undefined, workRepos: taskRepos(this.workspace, s, config, stepRepos(s, step)).map((r) => ({ name: r.name, dir: r.dir })) };
+  stepRepos(s: TaskState, args: StepReposArgs): Promise<StepWorkRepos> {
+    return this.#steps.stepRepos(s, args);
   }
 
   readRepos(run: StepRun): Promise<PromptRepo[]> {
