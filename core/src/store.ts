@@ -12,6 +12,8 @@ import type { Config, Effort, EventBody, IntakeSettings, EventOf, OrchEvent, New
 import type { TranscriptItem } from './wire';
 
 const ORCH_DIR = '.orch';
+/** How many tasks' events the cache holds: the running ones and the ones on screen are always among them. */
+const EVENT_TASKS = 40;
 const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 
@@ -223,15 +225,21 @@ class TaskService {
   currentFile: string;
   now: () => Date;
   onAppend: ((taskId: string, event: OrchEvent) => void) | undefined;
-  /** Each task's state and events, with the signature of the log they were read from. */
-  cache: Map<string, { sig: string; state: TaskState; events: OrchEvent[] }>;
+  /**
+   * Each task's state, with the signature of the log it was read from, and its events while the task is among the
+   * EVENT_TASKS asked for last: the list reads every task's state, and a long history's events stay on disk.
+   */
+  cache: Map<string, { sig: string; state: TaskState; events?: OrchEvent[] | undefined }>;
+  /** The tasks whose events the cache holds, the one asked for longest ago first. */
+  readonly #withEvents = new Set<string>();
   /** The events file's signature right after this process's last append to it, per task. */
   written = new Map<string, string>();
-  /** Transcript lines not written yet, per file, and the write in flight per file: one file's lines stay in order. */
+  /**
+   * Transcript lines not written yet, per file, and each file's chain of writes and reads: one file's lines stay in
+   * order, and a read sees the file between two writes, never during one.
+   */
   queued = new Map<string, string[]>();
   writes = new Map<string, Promise<void>>();
-  /** How many writes each transcript file has had queued: a read that saw the count change reads again. */
-  started = new Map<string, number>();
 
   constructor({ workspace, now, onAppend }: { workspace: string; now?: (() => Date) | undefined; onAppend?: ((taskId: string, event: OrchEvent) => void) | undefined }) {
     this.workspace = workspace;
@@ -295,8 +303,22 @@ class TaskService {
     if (hit && hit.sig === sig) return hit.state;
     const events = await this.store(taskId).read();
     const state = replay(events);
-    this.cache.set(taskId, { sig, state, events });
+    this.#remember(taskId, { sig, state, events });
     return state;
+  }
+
+  /** Caches a task's state, and its events among the last EVENT_TASKS: the oldest other task's events go. */
+  #remember(taskId: string, entry: { sig: string; state: TaskState; events?: OrchEvent[] | undefined }): void {
+    this.cache.set(taskId, entry);
+    this.#withEvents.delete(taskId);
+    if (!entry.events) return;
+    this.#withEvents.add(taskId);
+    for (const id of this.#withEvents) {
+      if (this.#withEvents.size <= EVENT_TASKS) break;
+      this.#withEvents.delete(id);
+      const old = this.cache.get(id);
+      if (old) this.cache.set(id, { sig: old.sig, state: old.state });
+    }
   }
 
   store(taskId: string): EventStore {
@@ -310,13 +332,13 @@ class TaskService {
   async append(taskId: string, event: NewEvent, next?: TaskState): Promise<OrchEvent> {
     const store = this.store(taskId);
     const hit = this.cache.get(taskId);
-    const current = hit && hit.sig === (await signatureAsync(store.file)) ? hit : undefined;
-    const stored = await store.append(event, current ? current.events.length + 1 : undefined);
+    const events = hit && hit.events && hit.sig === (await signatureAsync(store.file)) ? hit.events : undefined;
+    const stored = await store.append(event, events ? events.length + 1 : undefined);
     const sig = await signatureAsync(store.file);
     this.written.set(taskId, sig);
     // A new object for a new log, also when nothing changed: what is derived from a state is cached by it.
-    if (current && stored.seq === current.events.length + 1) this.cache.set(taskId, { sig, state: next ?? { ...current.state }, events: [...current.events, stored] });
-    else this.cache.delete(taskId);
+    if (hit && events && stored.seq === events.length + 1) this.#remember(taskId, { sig, state: next ?? { ...hit.state }, events: [...events, stored] });
+    else this.#forget(taskId);
     if (this.onAppend) this.onAppend(taskId, stored);
     return stored;
   }
@@ -396,8 +418,25 @@ class TaskService {
 
   /** The task's events, read once per change of its log; callers do not change the array. */
   async events(taskId: string): Promise<OrchEvent[]> {
-    await this.state(taskId);
-    return this.cache.get(taskId)!.events;
+    const state = await this.state(taskId);
+    const hit = this.cache.get(taskId);
+    if (hit && hit.state === state && hit.events) {
+      // Asked for again: the last to lose its events.
+      this.#withEvents.delete(taskId);
+      this.#withEvents.add(taskId);
+      return hit.events;
+    }
+    // Its events had gone from the cache: read again, with the state they replay to.
+    const file = path.join(this.dir(taskId), TASK_FILES.events);
+    const sig = await signatureAsync(file);
+    const events = await this.store(taskId).read();
+    this.#remember(taskId, { sig, state: hit && hit.sig === sig ? hit.state : replay(events), events });
+    return events;
+  }
+
+  #forget(taskId: string): void {
+    this.cache.delete(taskId);
+    this.#withEvents.delete(taskId);
   }
 
   async finished(taskId: string): Promise<boolean> {
@@ -523,7 +562,7 @@ class TaskService {
 
   async remove(taskId: string): Promise<void> {
     await fs.promises.rm(this.dir(taskId), { recursive: true, force: true });
-    this.cache.delete(taskId);
+    this.#forget(taskId);
     if ((await this.currentTask()) === null) await this.clearCurrent();
   }
 
@@ -588,12 +627,21 @@ class TaskService {
       return;
     }
     this.queued.set(file, [`${JSON.stringify(item)}\n`]);
-    this.started.set(file, (this.started.get(file) ?? 0) + 1);
-    const write = (this.writes.get(file) ?? Promise.resolve()).then(() => this.writeQueued(file));
-    this.writes.set(file, write);
-    void write.then(() => {
-      if (this.writes.get(file) === write) this.writes.delete(file);
+    void this.#inTurn(file, () => this.writeQueued(file));
+  }
+
+  /** Runs `job` on a transcript file after what is in flight on it, before what comes later. */
+  #inTurn<T>(file: string, job: () => Promise<T>): Promise<T> {
+    const run = (this.writes.get(file) ?? Promise.resolve()).then(job);
+    const done = run.then(
+      () => undefined,
+      () => undefined
+    );
+    this.writes.set(file, done);
+    void done.then(() => {
+      if (this.writes.get(file) === done) this.writes.delete(file);
     });
+    return run;
   }
 
   private async writeQueued(file: string): Promise<void> {
@@ -616,21 +664,12 @@ class TaskService {
   }
 
   /**
-   * The transcript: what is on disk and what is queued for it. A write that starts while the file is read would move
-   * lines from the queue into the file behind the read, so the read is done again until none did.
+   * The transcript: what is on disk and what is queued for it. The read takes its turn among the file's writes, so no
+   * write moves lines from the queue into the file while it reads: a streaming agent never keeps it reading again.
    */
   async readTranscript(taskId: string, key: string, limit = 1500): Promise<TranscriptItem[]> {
     const file = this.transcriptFile(taskId, key);
-    let text = '';
-    for (;;) {
-      const writes = this.started.get(file) ?? 0;
-      const pending = this.writes.get(file);
-      if (pending) await pending;
-      const read = await readTail(file, limit + 1);
-      if ((this.started.get(file) ?? 0) !== writes || this.writes.get(file) !== undefined) continue;
-      text = read + (this.queued.get(file) || []).join('');
-      break;
-    }
+    const text = await this.#inTurn(file, async () => (await readTail(file, limit + 1)) + (this.queued.get(file) || []).join(''));
     const items: TranscriptItem[] = [];
     for (const line of text.split('\n')) {
       if (!line) continue;
