@@ -120,10 +120,5 @@ function nestSteps(flat: readonly FlatStep[]): ScenarioStepLayer[] {
   return out;
 }
 
-/** The same blocks with each agent step replaced by `fn`'s. */
-function mapAgentSteps(layers: readonly ScenarioStepLayer[], fn: (s: AgentStepLayer) => AgentStepLayer): ScenarioStepLayer[] {
-  return nestSteps(flattenSteps(layers).map((f) => ({ ...f, step: fn(f.step) })));
-}
-
 export type { AgentStepLayer, ApproveLayer, BranchLayer, FlatStep, LoopLayer, ParallelLayer, ScenarioStepLayer };
-export { agentOf, flattenSteps, mapAgentSteps, nestSteps };
+export { agentOf, flattenSteps, nestSteps };
