@@ -242,7 +242,7 @@ function activate(context: vscode.ExtensionContext) {
       const engine = orch.engine;
       if (!taskId || !engine) return;
       try {
-        if ((await deleteTask(engine, taskId)).deleted && DashboardPanel.current) DashboardPanel.current.taskDeleted(taskId);
+        if ((await deleteTask({ engine, taskId })).deleted && DashboardPanel.current) DashboardPanel.current.taskDeleted(taskId);
       } catch (e) {
         write({ level: 'error', message: (e as Error).message, taskId });
         void vscode.window.showErrorMessage(view.plainNotice((e as Error).message));

@@ -524,6 +524,38 @@
           "default": "off",
           "description": "When the dashboard plays a sound. It plays while the dashboard is open, also in the background."
         },
+        "claudestrator.telegramTunnel": {
+          "type": "string",
+          "enum": [
+            "cloudflared",
+            "ngrok",
+            "ssh"
+          ],
+          "enumDescriptions": [
+            "A Cloudflare quick tunnel: no account, a new address on each start",
+            "ngrok: a free account, signed in once with `ngrok config add-authtoken`",
+            "Your own server: `ssh -R` to it, and a web server there serving your https address from the forwarded port"
+          ],
+          "default": "cloudflared",
+          "markdownDescription": "The tunnel the Telegram bot's dashboard reaches your phone through: Telegram opens a Mini App only from an https address. The program must be installed."
+        },
+        "claudestrator.telegramTunnelHost": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "With `#claudestrator.telegramTunnel#` set to `ssh`: your server as `ssh` reaches it, `user@host` or a `Host` of `~/.ssh/config`. It must let you in with a key, without a password."
+        },
+        "claudestrator.telegramTunnelUrl": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "With `#claudestrator.telegramTunnel#` set to `ssh`: the https address your server serves the dashboard at, e.g. `https://cs.example.com`."
+        },
+        "claudestrator.telegramTunnelPort": {
+          "type": "integer",
+          "default": 8787,
+          "minimum": 1024,
+          "maximum": 65535,
+          "markdownDescription": "With `#claudestrator.telegramTunnel#` set to `ssh`: the port on your server's loopback that `ssh -R` forwards to this computer, and its web server proxies your address to."
+        },
         "claudestrator.background": {
           "type": "boolean",
           "default": false,

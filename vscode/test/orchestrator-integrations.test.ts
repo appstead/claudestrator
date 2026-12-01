@@ -1,7 +1,10 @@
-// The window's integrations: which MCP server reads a tracker's tickets, and Bitbucket's credentials.
+// The window's integrations: which MCP server reads a tracker's tickets, Bitbucket's credentials, the Telegram bot.
 import test from 'node:test';
 import * as assert from 'node:assert/strict';
 import Module from 'module';
+import { promises as fs } from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 
 import type { McpServer } from '../../core/src/wire';
 
@@ -76,5 +79,40 @@ test("orchestrator: Bitbucket's token is kept in secret storage, with its email 
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;
     }
+  }
+});
+
+test('orchestrator: a Telegram token is checked before it is kept; pairing makes a code, and whom the bot answers is the user’s', async () => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'cs-tg-'));
+  const saved = process.env.HOME;
+  process.env.HOME = home;
+  try {
+    const { orch, secrets } = orchestrator([]);
+    await assert.rejects(orch.saveTelegram('not a token'), /not a bot token/);
+    assert.equal(secrets.size, 0, 'nothing kept');
+    await assert.rejects(orch.telegramPair(), /Save the bot token first/);
+    assert.deepEqual(await orch.telegramSettings(), { hasToken: false, bot: null, paired: null, code: null, state: null, app: null, tunnel: 'cloudflared', server: { host: '', url: '', port: 8787 } });
+
+    // As if saved: Telegram is not asked here.
+    orch.telegramToken = '123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw0';
+    const code = await orch.telegramPair();
+    assert.match(code.code, /^\d{6}$/);
+    assert.deepEqual((await orch.telegramSettings()).code, code);
+    const file = path.join(home, '.claudestrator', 'telegram.json');
+    assert.equal((await fs.stat(file)).mode & 0o777, 0o600);
+
+    // Paired with another bot: this one answers no one.
+    await fs.writeFile(file, JSON.stringify({ paired: { botId: 1, userId: 42, chatId: 42, name: 'Ada' }, pending: null }));
+    assert.equal((await orch.telegramSettings()).paired, null);
+    await fs.writeFile(file, JSON.stringify({ paired: { botId: 123456789, userId: 42, chatId: 42, name: 'Ada' }, pending: null }));
+    assert.equal((await orch.telegramSettings()).paired, 'Ada');
+    await orch.telegramUnpair();
+    assert.equal((await orch.telegramSettings()).paired, null);
+
+    await orch.saveTelegram('');
+    assert.equal(orch.telegramToken, undefined);
+    assert.ok(!orch.telegram, 'no bot');
+  } finally {
+    process.env.HOME = saved;
   }
 });

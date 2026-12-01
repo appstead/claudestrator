@@ -394,13 +394,19 @@ test('panel: the sidebar deletes a task and opens config.yaml without a dashboar
     settled: async () => void done.push('settled'),
     cleanup: async () => (done.push('cleanup'), []),
     remove: async () => void done.push('remove'),
-  } as unknown as Parameters<typeof deleteTask>[0];
+  } as unknown as Parameters<typeof deleteTask>[0]['engine'];
   vscodeStub.window.showWarningMessage = async () => undefined;
-  assert.deepEqual(await deleteTask(engine, 'T-1'), { deleted: false }, 'nothing without your yes');
+  assert.deepEqual(await deleteTask({ engine, taskId: 'T-1' }), { deleted: false }, 'nothing without your yes');
   assert.deepEqual(done, []);
   vscodeStub.window.showWarningMessage = async () => 'Delete';
-  assert.deepEqual(await deleteTask(engine, 'T-1'), { deleted: true });
+  assert.deepEqual(await deleteTask({ engine, taskId: 'T-1' }), { deleted: true });
   assert.deepEqual(done, ['stop', 'settled', 'cleanup', 'remove'], 'stopped and settled before its worktrees go');
+
+  // The phone asked in Telegram's dialog already: no modal on the computer.
+  done.length = 0;
+  vscodeStub.window.showWarningMessage = async () => assert.fail('no modal for the phone');
+  assert.deepEqual(await deleteTask({ engine, taskId: 'T-1', confirm: async () => true }), { deleted: true });
+  assert.deepEqual(done, ['stop', 'settled', 'cleanup', 'remove']);
 
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-open-config-'));
   const shown: string[] = [];
@@ -446,6 +452,7 @@ function integrationsPanel(orch: Record<string, unknown>) {
     accounts: async () => [],
     account: async () => null,
     mcpIntakeServer: async () => null,
+    telegramSettings: async () => ({ hasToken: false, bot: null, paired: null, code: null, state: null, app: null, tunnel: 'cloudflared', server: { host: '', url: '', port: 8787 } }),
     ensureReady: async () => {},
   };
   return Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { ...base, root: '/ws', ...orch } });

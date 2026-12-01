@@ -22,6 +22,12 @@ import * as mcp from '../../core/src/mcp';
 import { exec } from '../../core/src/git';
 import { AtlassianClient } from '../../core/src/intake';
 import { BitbucketClient } from '../../core/src/bitbucket';
+import { TelegramRemote } from '../../core/src/remote/remote';
+import { tunnelKind } from '../../core/src/remote/tunnel';
+import { workspaceOf, type WorkspaceProvider } from '../../core/src/remote/hub';
+import { TelegramError, botIdOf, httpTelegram, parseMe } from '../../core/src/remote/telegram';
+import { PairingFile, newCode, pairedWith } from '../../core/src/remote/pairing';
+import type { BotEngine } from '../../core/src/remote/bot';
 import * as os from 'os';
 import { probe, expand, accountLabel, statuslineSnapshot, claudeAccounts, which } from '../../core/src/env';
 import { findAwakeTool, awakeArgs, KeepAwake, type Held } from '../../core/src/awake';
@@ -32,7 +38,7 @@ import type { Probe, StatuslineSnapshot } from '../../core/src/env';
 import * as view from '../../core/src/view';
 import type { TaskEntry } from '../../core/src/view';
 import type { Diagnostic } from '../../core/src/types';
-import type { Account, AccountEntry, AwakeTool, EngineEvent, LimitWindow, StoredLimits, PermissionRequest } from '../../core/src/wire';
+import type { Account, AccountEntry, AwakeTool, EngineEvent, LimitWindow, StoredLimits, PermissionRequest, ServerTunnel, TelegramCode, TelegramSettings, TunnelChoice } from '../../core/src/wire';
 import type { FromDaemon, HostSettings, Secrets } from '../../core/src/daemon/protocol';
 
 /** How long one reading of the tasks serves the task list, the dashboard and the quick pick that refresh together. */
@@ -45,6 +51,8 @@ const SECRET_KEY = 'claudestrator.atlassianToken';
 /** The accounts' folders you removed (signed out of): left off the lists, though they stay on disk (globalState). */
 const HIDDEN_ACCOUNTS = 'claudestrator.hiddenAccounts';
 const BITBUCKET_SECRET_KEY = 'claudestrator.bitbucketToken';
+/** The Telegram bot's token, from @BotFather: whoever has it can sign in to the bot's Mini App, so it is a secret. */
+const TELEGRAM_SECRET_KEY = 'claudestrator.telegramToken';
 
 /** What the machine check found. After a failed probe only `error` and a failed `claude` are known. */
 interface Health {
@@ -122,6 +130,9 @@ class Orchestrator {
   token: string | undefined;
   /** Bitbucket Cloud's API token, from VS Code's secret storage. */
   bitbucketToken: string | undefined;
+  /** The Telegram bot's token, and the bot it runs (remote.ts): one per process with a token, one of which polls. */
+  telegramToken: string | undefined;
+  telegram: TelegramRemote | null = null;
   watchers: vscode.FileSystemWatcher[];
   _onDidChange: vscode.EventEmitter<void>;
   onDidChange: vscode.Event<void>;
@@ -172,6 +183,7 @@ class Orchestrator {
     this.root = null;
     this.token = undefined;
     this.bitbucketToken = undefined;
+    this.telegramToken = undefined;
     this.watchers = [];
     this._onDidChange = new vscode.EventEmitter();
     this.onDidChange = this._onDidChange.event;
@@ -180,6 +192,8 @@ class Orchestrator {
     this._onEngine = new vscode.EventEmitter();
     /** Engine events, re-emitted with their name: `{ name, data }`. */
     this.onEngine = this._onEngine.event;
+    // What needs you goes to your phone too, from whichever process polls the bot.
+    this.onEngine((e) => this.telegram?.onEvent(e));
     this.mcp = { servers: [], checking: false, checkedAt: null, error: null };
     this.mcpLogins = new Map();
     /** Claude Code sign-in per account folder: `{ loggedIn, email, plan }`, from `claude auth status`. */
@@ -192,6 +206,11 @@ class Orchestrator {
     // ctx-man switches the account by writing these settings; follow it unless an account is chosen here.
     this.configSub = vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration('claudestrator.background')) this.attachBackground();
+      // The fields of your server are saved one by one: the tunnel changes once they all are.
+      if (['telegramTunnel', 'telegramTunnelHost', 'telegramTunnelUrl', 'telegramTunnelPort'].some((k) => e.affectsConfiguration(`claudestrator.${k}`))) {
+        clearTimeout(this.tunnelTimer);
+        this.tunnelTimer = setTimeout(() => this.telegram?.setTunnel(tunnelKind(this.telegramTunnel(), this.telegramServer())), 500);
+      }
       else if (this.background && ['claudestrator', ...ENGINE_SETTINGS(process.platform)].some((k) => e.affectsConfiguration(k))) this.background.pushSettings();
       if (!['claudestrator.claudeConfigDir', 'terminal.integrated.env', 'claudeCode.environmentVariables'].some((k) => e.affectsConfiguration(k))) return;
       const dir = this.accountChoice().dir;
@@ -206,10 +225,127 @@ class Orchestrator {
     await this.rebuild();
   }
 
-  /** Reads the Atlassian and Bitbucket tokens from the secret storage again (the background engine's changed). */
+  /** Reads the Atlassian, Bitbucket and Telegram tokens from the secret storage again (the background engine's changed). */
   async reloadSecrets(): Promise<void> {
     this.token = await this.context.secrets.get(SECRET_KEY);
     this.bitbucketToken = await this.context.secrets.get(BITBUCKET_SECRET_KEY);
+    this.telegramToken = await this.context.secrets.get(TELEGRAM_SECRET_KEY);
+    this.syncTelegram();
+  }
+
+  /** The tunnel program to the phone, as the settings say. */
+  telegramTunnel(): TunnelChoice {
+    const v = settings().get('telegramTunnel');
+    return v === 'ngrok' || v === 'ssh' ? v : 'cloudflared';
+  }
+
+  /** Your own server, for the ssh tunnel, as the settings say. */
+  telegramServer(): ServerTunnel {
+    const s = settings();
+    const port = s.get('telegramTunnelPort');
+    return { host: String(s.get('telegramTunnelHost') || '').trim(), url: String(s.get('telegramTunnelUrl') || '').trim(), port: typeof port === 'number' && Number.isInteger(port) ? port : 8787 };
+  }
+
+  /** The bot for the token there is now: another token starts it again, none stops it. */
+  syncTelegram(): void {
+    const token = this.telegramToken;
+    if (this.telegramFor === token) return;
+    this.telegram?.dispose();
+    this.telegram = null;
+    this.telegramFor = token;
+    if (token) void this.startTelegram(token).catch((e: Error) => this._onEngine.fire({ name: 'log', data: { level: 'warn', message: `Telegram: ${e.message}` } }));
+  }
+
+  /** The bot, with the dashboard for the phone where this build has the page (the background engine and JetBrains may not). */
+  async startTelegram(token: string): Promise<void> {
+    // Loaded here: the phone's page session is the panel's, which needs this module loaded first.
+    const built = await exists(path.join(this.context.extensionPath, 'dist', 'page', 'telegram.js'));
+    const phone = built ? await import('./remote-page') : null;
+    if (this.telegramFor !== token || this.telegram) return;
+    const engine = this.botEngine();
+    const page = phone ? phone.phoneOpener(this) : null;
+    /** This window's folder as the bot and the phone have it: the same object while the folder is the same. */
+    let local: { root: string; provider: WorkspaceProvider } | null = null;
+    this.telegram = new TelegramRemote({
+      token,
+      home: os.homedir(),
+      local: () => {
+        const root = this.root;
+        if (!root) return null;
+        if (local?.root !== root) local = { root, provider: { workspace: workspaceOf(root), engine, page } };
+        return local.provider;
+      },
+      files: phone ? phone.phoneFiles(this) : null,
+      tunnel: tunnelKind(this.telegramTunnel(), this.telegramServer()),
+      findTunnel: (command) => which(command, (this.health && this.health.PATH) || getChildEnv().PATH),
+      log: (level, message) => this._onEngine.fire({ name: 'log', data: { level, message } }),
+    });
+  }
+
+  /** The token the bot of now runs with. */
+  telegramFor: string | undefined;
+  /** A change of the tunnel's settings, applied once they settle. */
+  tunnelTimer: NodeJS.Timeout | undefined;
+
+  /** What the bot does to the engine: the bridge's operations (after the health checks, for what runs an agent), and the agents' questions. */
+  botEngine(): BotEngine {
+    const ops = engineOps(() => this.engine);
+    const ready = async (): Promise<void> => {
+      await this.ensureReady();
+    };
+    return {
+      ops: {
+        scenarios: () => ops.scenarios(),
+        tasks: () => ops.tasks(),
+        task: (taskId) => ops.task(taskId),
+        stop: (taskId) => ops.stop(taskId),
+        start: async (args) => (await ready(), ops.start(args)),
+        answer: async (args) => (await ready(), ops.answer(args)),
+        resume: async (taskId) => (await ready(), ops.resume(taskId)),
+      },
+      permissionReply: (requestId, allow) => this.permissionReply(requestId, allow),
+    };
+  }
+
+  /** Saves the bot's token once Telegram knows it; an empty one forgets it, and the bot stops. */
+  async saveTelegram(token: string): Promise<void> {
+    const t = token.trim();
+    if (t) {
+      if (botIdOf(t) === null) throw new Error('That is not a bot token: @BotFather gives one like 123456789:AAH…');
+      try {
+        parseMe(await httpTelegram(t).call('getMe', {}));
+      } catch (e) {
+        if (e instanceof TelegramError && (e.code === 401 || e.code === 404)) throw new Error('Telegram does not know this token: copy it again from @BotFather');
+        throw e;
+      }
+      await this.context.secrets.store(TELEGRAM_SECRET_KEY, t);
+    } else await this.context.secrets.delete(TELEGRAM_SECRET_KEY);
+    this.telegramToken = t || undefined;
+    this.syncTelegram();
+    this.background?.pushSettings();
+  }
+
+  /** The bot as the settings show it: its name, whom it answers, a code not yet sent. */
+  async telegramSettings(): Promise<TelegramSettings> {
+    const botId = this.telegramToken ? botIdOf(this.telegramToken) : null;
+    const state = await new PairingFile(os.homedir()).read();
+    const paired = botId === null ? null : pairedWith(state, botId);
+    const p = state.pending;
+    const code = p && p.botId === botId && p.expiresAt > Date.now() ? { code: p.code, expiresAt: p.expiresAt } : null;
+    return { hasToken: Boolean(this.telegramToken), bot: this.telegram?.me?.username ?? null, paired: paired ? paired.name : null, code, state: this.telegram?.state ?? null, app: this.telegram?.app ?? null, tunnel: this.telegramTunnel(), server: this.telegramServer() };
+  }
+
+  /** A code to send the bot; whoever it answered, it answers no more until the code is sent. */
+  async telegramPair(): Promise<TelegramCode> {
+    const botId = this.telegramToken ? botIdOf(this.telegramToken) : null;
+    if (botId === null) throw new Error('Save the bot token first');
+    const pending = newCode({ botId, now: Date.now() });
+    await new PairingFile(os.homedir()).write({ paired: null, pending });
+    return { code: pending.code, expiresAt: pending.expiresAt };
+  }
+
+  async telegramUnpair(): Promise<void> {
+    await new PairingFile(os.homedir()).write({ paired: null, pending: null });
   }
 
   /**
@@ -295,6 +431,8 @@ class Orchestrator {
     const root = await workspaceRoot();
     if (this.engine && root === this.root) return;
     this.root = root;
+    // Another folder: the bot and the phone have this one now.
+    this.telegram?.workspaceChanged();
     this.disposeWatchers();
     if (this.engine && this.engine.running.size) this.retired.push(this.engine);
     if (!root) {
@@ -454,7 +592,7 @@ class Orchestrator {
       if (value !== undefined) settings[key] = value;
     }
     const secrets: Secrets = {};
-    for (const key of [SECRET_KEY, BITBUCKET_SECRET_KEY]) {
+    for (const key of [SECRET_KEY, BITBUCKET_SECRET_KEY, TELEGRAM_SECRET_KEY]) {
       const value = await this.context.secrets.get(key);
       if (value) secrets[key] = value;
     }
@@ -1110,6 +1248,8 @@ class Orchestrator {
   }
 
   dispose(): void {
+    clearTimeout(this.tunnelTimer);
+    this.telegram?.dispose();
     if (this.background) this.background.dispose();
     this.keepAwake.dispose();
     if (this.bridge) this.bridge.dispose();

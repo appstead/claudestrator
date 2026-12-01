@@ -67,7 +67,7 @@ interface PageView {
 
 /**
  * One page's session: its requests, answered over the orchestrator, and what it hears of the engine. The webview panel
- * is one (DashboardPanel); the preview harness is another.
+ * is one (DashboardPanel); the preview harness and the phone's page (remote-page.ts) are others.
  */
 class PageSession implements RpcHandlers {
   context: vscode.ExtensionContext;
@@ -101,6 +101,11 @@ class PageSession implements RpcHandlers {
     this.disposables = [];
     this.view = view;
     this.listen();
+  }
+
+  /** A question for the computer, as a modal there: whether `action` was chosen. */
+  confirm(q: Question): Promise<boolean> {
+    return askModal(q);
   }
 
   /** What changed while the page was out of view is refreshed once, as it shows again. */
@@ -334,7 +339,7 @@ class PageSession implements RpcHandlers {
     await this.orch.ensureReady();
     if (!(this.orch.health && this.orch.health.claude.ok)) {
       const problem = (this.orch.health && this.orch.health.claude.error) || 'Claude Code CLI was not found';
-      const go = await vscode.window.showWarningMessage(`${problem}, so agents cannot run.`, { modal: true, detail: 'Install or update Claude Code, or set its path in Claudestrator → Settings. The task is created either way and you can run it later.' }, 'Create Task Anyway');
+      const go = await this.confirm({ message: `${problem}, so agents cannot run.`, detail: 'Install or update Claude Code, or set its path in Claudestrator → Settings. The task is created either way and you can run it later.', action: 'Create Task Anyway' });
       if (!go) throw Object.assign(new Error(problem), { code: 'cancelled' });
     }
     const r = await this.engine.start(p);
@@ -549,7 +554,7 @@ class PageSession implements RpcHandlers {
   }
 
   async $deleteTask({ taskId }: { taskId: string }) {
-    return deleteTask(this.engine, taskId);
+    return deleteTask({ engine: this.engine, taskId, confirm: (q) => this.confirm(q) });
   }
 
   /** A task deleted elsewhere (from the sidebar) while its screen is open: the page leaves it. */
@@ -1156,6 +1161,7 @@ class PageSession implements RpcHandlers {
       account: await this.orch.account(),
       atlassian: { site: s.get('atlassian.site') || '', email: s.get('atlassian.email') || '', hasToken: Boolean(this.orch.token), fromEnv: !this.orch.token && Boolean(process.env.ATLASSIAN_API_TOKEN), connected: Boolean(auth), mcp: await this.orch.mcpIntakeServer() },
       bitbucket: { email: s.get('bitbucket.email') || '', hasToken: Boolean(this.orch.bitbucketToken), fromEnv: !this.orch.bitbucketToken && Boolean(process.env.BITBUCKET_API_TOKEN), connected: Boolean(this.orch.bitbucketAuth()) },
+      telegram: await this.orch.telegramSettings(),
       health: await this.healthSummary(),
     };
   }
@@ -1193,6 +1199,18 @@ class PageSession implements RpcHandlers {
     const client = this.orch.bitbucket();
     if (!client) throw new Error('Fill in the email and API token first');
     return client.myself();
+  }
+
+  async $saveTelegram({ token }: { token: string }) {
+    await this.orch.saveTelegram(token);
+  }
+
+  async $telegramPair() {
+    return this.orch.telegramPair();
+  }
+
+  async $telegramUnpair() {
+    await this.orch.telegramUnpair();
   }
 }
 
@@ -1259,16 +1277,31 @@ ${tags}
 
 // What the dashboard and the sidebar's commands both do; a command does it without opening the dashboard.
 
-/** Deletes a task once you confirm, with its worktrees when they hold no uncommitted work. */
-async function deleteTask(engine: Engine, taskId: string): Promise<{ deleted: boolean }> {
+/** A yes-or-no question before something is done: its text, more about it, and the button that says yes. */
+interface Question {
+  message: string;
+  detail: string;
+  action: string;
+}
+
+/** A question as a modal of the editor: whether its action was chosen. */
+async function askModal({ message, detail, action }: Question): Promise<boolean> {
+  return (await vscode.window.showWarningMessage(message, { modal: true, detail }, action)) === action;
+}
+
+/**
+ * Deletes a task once `confirm` says yes (the editor's modal, unless the phone asked already), with its worktrees when
+ * they hold no uncommitted work.
+ */
+async function deleteTask({ engine, taskId, confirm = askModal }: { engine: Engine; taskId: string; confirm?: (q: Question) => Promise<boolean> }): Promise<{ deleted: boolean }> {
   const state = await engine.svc.state(taskId);
   const worktrees = state.gitMode === 'worktree' && state.repos.length;
-  const choice = await vscode.window.showWarningMessage(
-    `Delete task ${taskId}?`,
-    { modal: true, detail: `This removes .orch/tasks/${taskId} (its log, plan, reports and transcripts). Branches and commits in your repos stay.${worktrees ? ' Its worktrees are removed too, if they have no uncommitted work.' : ''}` },
-    'Delete'
-  );
-  if (choice !== 'Delete') return { deleted: false };
+  const yes = await confirm({
+    message: `Delete task ${taskId}?`,
+    detail: `This removes .orch/tasks/${taskId} (its log, plan, reports and transcripts). Branches and commits in your repos stay.${worktrees ? ' Its worktrees are removed too, if they have no uncommitted work.' : ''}`,
+    action: 'Delete',
+  });
+  if (!yes) return { deleted: false };
   if ((await engine.svc.runsElsewhere(taskId)) !== null) throw new Error(`${taskId} runs in another VS Code window; stop it there first`);
   // Stopped first, and its run ended: a worktree is never removed under an agent that still works in it.
   if (engine.isRunning(taskId)) {
@@ -1290,5 +1323,5 @@ async function openConfig(root: string, which: string): Promise<void> {
   await vscode.window.showTextDocument(vscode.Uri.file(file));
 }
 
-export type { Route, PageView };
-export { PageSession, DashboardPanel, deleteTask, openConfig };
+export type { Route, PageView, Question };
+export { PageSession, DashboardPanel, PAGE_SCRIPTS, deleteTask, openConfig };
