@@ -746,3 +746,26 @@ test('panel: another Claude Code path is saved only once you allow it', async ()
     delete vscodeStub.window.showWarningMessage;
   }
 });
+
+test('panel: the policy, a repo\'s checks and services and an agent\'s powers are set from the page only once you allow it', async () => {
+  const { p, ws, asked } = confirmingPanel({ gates: {}, answer: undefined });
+  const file = path.join(ws, '.claudestrator', 'config.yaml');
+  try {
+    for (const keyPath of [['policy', 'sandbox'], ['repos', 'api', 'gates'], ['repos', 'api', 'services'], ['repos', 'api'], ['agents', 'coder', 'sandbox'], ['agents', 'coder', 'tools'], ['agents', 'coder', 'writable'], ['agents', 'coder', 'mcpServers'], ['agents', 'coder']]) {
+      await assert.rejects(p.$setValue({ keyPath, value: keyPath.join('.') === 'policy.sandbox' ? false : {} }), /Not saved/, keyPath.join('.'));
+    }
+    assert.equal(asked.length, 9);
+    assert.ok(!fs.existsSync(file), 'nothing written without a yes');
+
+    // What does not widen anything is saved as before.
+    await p.$setValue({ keyPath: ['limits', 'reviewRounds'], value: 3 });
+    await p.$setValue({ keyPath: ['agents', 'coder', 'model'], value: 'haiku' });
+    assert.equal(asked.length, 9);
+
+    vscodeStub.window.showWarningMessage = async () => 'Allow';
+    await p.$setValue({ keyPath: ['policy', 'draftPrsOnly'], value: false });
+    assert.match(fs.readFileSync(file, 'utf8'), /draftPrsOnly: false/);
+  } finally {
+    delete vscodeStub.window.showWarningMessage;
+  }
+});

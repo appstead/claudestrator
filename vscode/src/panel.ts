@@ -953,6 +953,8 @@ class PageSession implements RpcHandlers {
   async $setValue({ keyPath, value }: { keyPath: string[]; value: unknown }) {
     // The value itself is checked by the config validator when it is written.
     if (!Array.isArray(keyPath) || !keyPath.length || !keyPath.every((k) => typeof k === 'string' && k.length > 0)) throw new Error('invalid config path');
+    const what = runsWhat(keyPath);
+    if (what) await this.confirmRun({ message: `Change ${what}?`, detail: `${keyPath.join('.')}\n\nThis decides what agents and checks may do on your machine.` });
     await cfg.setProjectValue(this.root, keyPath, value);
   }
 
@@ -1297,6 +1299,22 @@ ${tags}
 </body>
 </html>`;
   }
+}
+
+/** Agent fields that widen what an agent may run, reach or write. */
+const AGENT_POWERS = new Set(['sandbox', 'tools', 'writable', 'mcpServers']);
+
+/**
+ * What a config key decides about the machine, when it is one that needs your yes before the page may write it: the
+ * policy, a repo's checks and services (a whole repo or agent too, which holds them), an agent's sandbox, tools,
+ * writable folders and MCP servers. Undefined for the rest.
+ */
+function runsWhat(keyPath: readonly string[]): string | undefined {
+  const [section, , field] = keyPath;
+  if (section === 'policy') return 'the sandbox and policy';
+  if (section === 'repos' && (keyPath.length < 3 || field === 'gates' || field === 'services')) return 'what a repo runs';
+  if (section === 'agents' && (keyPath.length < 3 || (field !== undefined && AGENT_POWERS.has(field)))) return 'what an agent may do';
+  return undefined;
 }
 
 /** The commands of `after` that `before` did not have (or had in another folder), as they would be typed. */
