@@ -48,14 +48,13 @@ import { Steps, type StepReposArgs, type StepWorkRepos } from './engine-step';
 import { Runs, type RunFailure } from './engine-run';
 import type { ReadReport, RunStepOptions, StepAgent, StepNext, StepRun, StepSession } from './engine-step-types';
 import { Turns, type ProgressArgs, type RecordStoppedArgs } from './engine-turns';
-import { RepoChecks,type PrepareServicesArgs, type ServiceEnv } from './engine-services';
+import { RepoChecks, type PrepareServicesArgs, type ServiceEnv } from './engine-services';
 import { stepLabel, transcriptKey, usedUpWindow, type EngineLimits, type McpIntake, type PermissionAnswer, type Tracker, type TurnWatch } from './engine-shared';
 
 /** An agent that shows no sign of work this long is stopped. Longer than any one tool call (Bash allows 10 minutes). */
 const STALL_MS = 20 * 60000;
 /** The first pause before a turn that failed on the API side is tried again; it doubles each time. */
 const RETRY_DELAY_MS = 20000;
-
 
 interface EngineOptions {
   workspace: string;
@@ -88,8 +87,6 @@ interface EngineOptions {
 export interface TaskLauncher {
   launch(taskId: string): void;
 }
-
-
 
 /**
  * Events: 'changed' (taskId), 'output' ({ taskId, key, item }), 'live' ({ taskId, live }),

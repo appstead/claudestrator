@@ -12,8 +12,8 @@ import { sessionSettings, credentialVars, REGISTRIES, SECRET_PATHS } from './set
 import { hostOf } from './tool-policy';
 import { EngineError } from './errors';
 import type { AtlassianClient } from './intake';
-import type { McpServerRef } from './jira-comment';
 import type { Config, TaskState } from './types';
+import type { McpIntake, Tracker } from './engine-shared';
 
 /** What a session's settings are made of. */
 export interface AgentSettingsArgs {
@@ -34,7 +34,7 @@ export interface SandboxContext {
   /** Whether the sandbox started here once: it is not probed again. */
   sandboxReady: boolean;
   atlassian(): AtlassianClient | null;
-  mcpIntake(tracker: 'atlassian' | 'linear'): Promise<McpServerRef | null>;
+  mcpIntake(tracker: Tracker): Promise<McpIntake | null>;
 }
 
 export class AgentSandbox {
