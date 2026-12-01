@@ -38,13 +38,22 @@ const logfmt = (line: string, key: string): string | null => {
   return m[1].replace(/\\(.)/g, (_, c: string) => (c === 'n' || c === 'r' || c === 't' ? ' ' : c)).replace(/\s+/g, ' ').trim();
 };
 
+/**
+ * The address of a quick tunnel: the one in the box cloudflared prints once it has it (`|  https://x.trycloudflare.com  |`).
+ * Not any address in its output: an error names Cloudflare's own API (https://api.trycloudflare.com), which is no tunnel.
+ */
+function quickTunnelUrl(line: string): string | null {
+  const url = /\|\s+(https:\/\/[a-z0-9-]+\.trycloudflare\.com)\s+\|/.exec(line)?.[1] ?? null;
+  return url && !url.startsWith('https://api.') ? url : null;
+}
+
 /** The tunnel services: a program each, with an address of theirs. */
 const TUNNELS: Record<Exclude<TunnelChoice, 'ssh'>, TunnelKind> = {
   cloudflared: {
     label: 'cloudflared',
     command: 'cloudflared',
     args: (port) => ['tunnel', '--no-autoupdate', '--url', `http://127.0.0.1:${port}`],
-    url: (line) => /https:\/\/[a-z0-9-]+\.trycloudflare\.com/.exec(line)?.[0] ?? null,
+    url: (line) => quickTunnelUrl(line),
     error: (line) => (/\bERR\b/.test(line) ? line.replace(/^\S+\s+ERR\s+/, '').trim() : null),
     install: 'Install cloudflared to open the dashboard on your phone: brew install cloudflared (macOS), or see developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads',
   },
@@ -59,7 +68,7 @@ const TUNNELS: Record<Exclude<TunnelChoice, 'ssh'>, TunnelKind> = {
 };
 
 /** An SSH destination as `ssh` takes one: a host or a `~/.ssh/config` alias, with a user; never an option (`-o…`). */
-const SSH_HOST = /^(?:[A-Za-z0-9._-]+@)?[A-Za-z0-9_][A-Za-z0-9._-]*$/;
+const SSH_HOST = /^(?:[A-Za-z0-9_][A-Za-z0-9._-]*@)?[A-Za-z0-9_][A-Za-z0-9._-]*$/;
 /** Your server's address: https, a host name, no path. */
 const SERVER_URL = /^https:\/\/[^/\s]+\/?$/;
 /** How long `ssh -R` must keep running for its forward to count as up: it exits at once when the server refuses it. */
@@ -75,7 +84,7 @@ function serverTunnel(s: ServerTunnel): TunnelKind | string {
   return {
     label: `ssh to ${s.host}`,
     command: 'ssh',
-    args: (port) => ['-N', '-T', '-o', 'BatchMode=yes', '-o', 'ExitOnForwardFailure=yes', '-o', 'ServerAliveInterval=30', '-o', 'ServerAliveCountMax=3', '-R', `127.0.0.1:${s.port}:127.0.0.1:${port}`, s.host],
+    args: (port) => ['-N', '-T', '-o', 'BatchMode=yes', '-o', 'ExitOnForwardFailure=yes', '-o', 'ServerAliveInterval=30', '-o', 'ServerAliveCountMax=3', '-R', `127.0.0.1:${s.port}:127.0.0.1:${port}`, '--', s.host],
     url: () => null,
     fixed: { url: s.url.replace(/\/$/, ''), afterMs: SSH_SETTLE_MS },
     // ssh prints only what went wrong ("Permission denied (publickey).", "remote port forwarding failed …").

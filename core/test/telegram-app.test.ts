@@ -329,6 +329,9 @@ test('tunnel: the address cloudflared prints is the app’s; when it ends, there
   await new Promise((r) => setImmediate(r));
   assert.deepEqual(started[0], ['/opt/homebrew/bin/cloudflared', 'tunnel', '--no-autoupdate', '--url', 'http://127.0.0.1:4321']);
   procs[0]!.say('2026-12-01T10:00:00Z INF Requesting new quick Tunnel on trycloudflare.com...');
+  procs[0]!.say('2026-12-01T10:00:00Z ERR failed to request quick Tunnel: Post \"https://api.trycloudflare.com/tunnel\": dial tcp: lookup api.trycloudflare.com: no such host');
+  procs[0]!.say('2026-12-01T10:00:00Z INF see https://fancy-words-here.trycloudflare.com for details');
+  assert.equal(tunnel.url, null, 'an address in an error, or in a sentence, is not the tunnel’s');
   procs[0]!.say('2026-12-01T10:00:01Z INF |  https://fancy-words-here.trycloudflare.com  |');
   assert.equal(tunnel.url, 'https://fancy-words-here.trycloudflare.com');
   procs[0]!.exit(1);
@@ -382,11 +385,12 @@ test('tunnel: ngrok’s address is the one its log says it started; when it fail
 test('tunnel: your own server is reached with ssh -R, and its address is the app’s once the forward holds', async () => {
   assert.equal(typeof serverTunnel({ host: '', url: 'https://cs.example.com', port: 8787 }), 'string', 'no host yet');
   assert.equal(typeof serverTunnel({ host: '-oProxyCommand=evil', url: 'https://cs.example.com', port: 8787 }), 'string', 'an option is no host');
+  assert.equal(typeof serverTunnel({ host: '-v@203.0.113.5', url: 'https://cs.example.com', port: 8787 }), 'string', 'an option as the user is none either');
   assert.equal(typeof serverTunnel({ host: 'root@203.0.113.5', url: 'http://cs.example.com', port: 8787 }), 'string', 'not https');
   assert.equal(typeof serverTunnel({ host: 'root@203.0.113.5', url: 'https://cs.example.com/app', port: 8787 }), 'string', 'a path');
   assert.equal(tunnelKind('ngrok', { host: '', url: '', port: 8787 }), TUNNELS.ngrok);
   const kind = serverTunnel({ host: 'root@203.0.113.5', url: 'https://cs.example.com/', port: 8787 }) as TunnelKind;
-  assert.deepEqual(kind.args(51234), ['-N', '-T', '-o', 'BatchMode=yes', '-o', 'ExitOnForwardFailure=yes', '-o', 'ServerAliveInterval=30', '-o', 'ServerAliveCountMax=3', '-R', '127.0.0.1:8787:127.0.0.1:51234', 'root@203.0.113.5']);
+  assert.deepEqual(kind.args(51234), ['-N', '-T', '-o', 'BatchMode=yes', '-o', 'ExitOnForwardFailure=yes', '-o', 'ServerAliveInterval=30', '-o', 'ServerAliveCountMax=3', '-R', '127.0.0.1:8787:127.0.0.1:51234', '--', 'root@203.0.113.5']);
 
   const procs: ReturnType<typeof fakeProcess>[] = [];
   const urls: (string | null)[] = [];
