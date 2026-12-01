@@ -68,3 +68,24 @@ test('engine: Stop ends everything of a task that runs, and one that ended leave
   checks.release();
   assert.equal(engine.stoppableRunning(taskId), false);
 });
+
+test('engine: a run whose lease cannot be let go still ends here, and the task runs again', async () => {
+  const ws = workspace(['api'], 'repos:\n  api: {}\n');
+  const h = await harness(ws, { FAKE_REPOS: 'api' });
+  const logs: string[] = [];
+  h.engine.on('log', (l: { message: string }) => logs.push(l.message));
+  const take = h.engine.svc.takeLease.bind(h.engine.svc);
+  h.engine.svc.takeLease = async (id) => {
+    const lease = await take(id);
+    return lease.ok ? { ok: true, release: async () => (await lease.release(), Promise.reject(new Error('EACCES'))) } : lease;
+  };
+  try {
+    const { taskId } = await h.engine.start({ text: 'Do a thing' });
+    await h.engine.run(taskId);
+    assert.equal(h.engine.isRunning(taskId), false);
+    assert.ok(logs.some((m) => /could not let go of everything: EACCES/.test(m)), logs.join('\n'));
+    await h.engine.run(taskId);
+  } finally {
+    h.hooks.dispose();
+  }
+});

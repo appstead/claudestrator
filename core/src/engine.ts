@@ -1111,16 +1111,23 @@ class Engine extends EventEmitter {
         }
       }
     } finally {
-      await lease.release();
+      // What this process knows of the run goes first: a lease or a service that fails to let go must not leave the
+      // task "already running" here until a reload.
       this.running.delete(taskId);
       this.runEnds.delete(taskId);
-      // Its services stay while it waits for you (a retry of its checks needs them), and go once it ended or stopped.
-      const end = await this.svc.state(taskId).catch(() => null);
-      if (!end || end.status !== 'waiting') await this.services.release(taskId);
-      ended();
       this.prepared.delete(taskId);
       this.setLive(taskId, null);
-      this.emit('changed', taskId);
+      try {
+        await lease.release();
+        // Its services stay while it waits for you (a retry of its checks needs them), and go once it ended or stopped.
+        const end = await this.svc.state(taskId).catch(() => null);
+        if (!end || end.status !== 'waiting') await this.services.release(taskId);
+      } catch (e) {
+        this.log('warn', `the end of the run could not let go of everything: ${(e as Error).message}`, taskId);
+      } finally {
+        ended();
+        this.emit('changed', taskId);
+      }
     }
   }
 
