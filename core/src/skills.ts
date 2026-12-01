@@ -3,7 +3,7 @@
 // find them. Their text lives here, so every host ships it with the engine and an update brings its new version.
 import * as fs from 'fs';
 import * as path from 'path';
-import { exists, writeAtomic } from './files';
+import { exists, writeBelow } from './files';
 import type { SkillPlace, SkillScope, SkillView } from './wire';
 
 interface BundledSkill {
@@ -528,9 +528,8 @@ async function listSkills({ userDir, projectDir }: { userDir: string; projectDir
 async function addSkill({ name, skillsDir }: { name: string; skillsDir: string }): Promise<void> {
   const skill = skillOf(name);
   for (const [file, text] of Object.entries(skill.files)) {
-    const target = path.join(skillsDir, skill.name, file);
-    await fs.promises.mkdir(path.dirname(target), { recursive: true });
-    await writeAtomic(target, text);
+    // A skills folder comes with a clone (`.claude/skills`): a link in it must not lead a skill's files elsewhere.
+    await writeBelow({ base: skillsDir, rel: path.join(skill.name, file), text });
   }
 }
 

@@ -49,6 +49,39 @@ async function writeReplacing(file: string, text: string): Promise<void> {
   }
 }
 
+/** A path with its links followed as far as it exists: the nearest existing ancestor's real path, then what is left as written. */
+async function realpathLoose(p: string): Promise<string> {
+  const rest: string[] = [];
+  for (let cur = path.resolve(p); ; ) {
+    try {
+      return path.join(await fs.promises.realpath(cur), ...rest);
+    } catch {
+      const parent = path.dirname(cur);
+      if (parent === cur) return path.resolve(p);
+      rest.unshift(path.basename(cur));
+      cur = parent;
+    }
+  }
+}
+
+/**
+ * Writes `rel` below `base` (the folder a project, a library or a skills folder keeps its files in: it may be a link
+ * itself, to dotfiles say) so that nothing below it leads the text elsewhere. A folder in `rel` that is a link (a
+ * checked-in `.claude/skills/x -> ~/.ssh`, a `prompts/sub` planted in a clone) would let a write land where the path
+ * does not say, so the folder is resolved first and refused when it is not where `rel` names it; the file itself is
+ * replaced, never written through (`writeReplacing`).
+ */
+async function writeBelow({ base, rel, text }: { base: string; rel: string; text: string }): Promise<void> {
+  const dir = path.dirname(path.join(base, rel));
+  const expected = path.join(await realpathLoose(base), path.dirname(rel));
+  const same = (a: string, b: string): boolean => (process.platform === 'darwin' || process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
+  if (!same(await realpathLoose(dir), expected)) throw new Error(`${path.join(base, rel)} is not written: a folder on its way is a link that leads somewhere else`);
+  await fs.promises.mkdir(expected, { recursive: true });
+  // Made just now, under the real path: a link put there since would show here.
+  if (!same(await fs.promises.realpath(expected), expected)) throw new Error(`${path.join(base, rel)} is not written: a folder on its way changed while it was made`);
+  await writeReplacing(path.join(expected, path.basename(rel)), text);
+}
+
 /** A file's size and change time, '' when it is not there: whether it changed since it was read. */
 const signature = (file: string): Promise<string> =>
   fs.promises.stat(file).then(
@@ -88,4 +121,4 @@ async function ownTemp(prefix: string): Promise<string> {
   return fs.promises.mkdtemp(path.join(await ensureOwnTempRoot(), prefix));
 }
 
-export { exists, ownTemp, ownTempRoot, signature, writeAtomic, writeReplacing };
+export { exists, ownTemp, ownTempRoot, realpathLoose, signature, writeAtomic, writeBelow, writeReplacing };
