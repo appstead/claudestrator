@@ -1,5 +1,6 @@
 // Forges: GitHub and GitLab, reached through their own CLIs (gh, glab) under your login, never by an agent. Their issues
 // are tasks' sources; their pull and merge requests are where a task's branches go.
+import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { bitbucketRequests, postBitbucketReview, readBitbucketPullRequest, type BitbucketClient } from './bitbucket';
@@ -446,7 +447,19 @@ interface PostArgs {
   bitbucket: BitbucketClient | null;
   /** Claudestrator's own temp folder, where the requests' bodies are written. */
   tmp: string;
+  /** The line comments an earlier try already posted, so a try again after a failure does not post them twice. */
+  already?: PostedComments | undefined;
 }
+
+/** Which line comments of a review are on the pull request already, and where a new one is written down as it lands. */
+interface PostedComments {
+  /** `commentKey`s of the comments that are there. */
+  done: ReadonlySet<string>;
+  record(key: string): Promise<void>;
+}
+
+/** What tells a line comment from another: its place and its words. */
+const commentKey = (c: InlineComment): string => `${c.path}:${c.line}:${crypto.createHash('sha1').update(c.body).digest('hex').slice(0, 12)}`;
 
 /** Where the review is, and how many of its comments landed on lines. */
 interface Posted {
@@ -460,10 +473,25 @@ interface Posted {
  * which): then each line comment goes on its own, and the review carries the summary, which lists the ones refused.
  * On GitLab and Bitbucket each line comment on its own, then the summary, which lists the ones a line refused.
  */
-async function postReview({ src, pr, post, run, bitbucket, tmp }: PostArgs): Promise<Posted> {
+async function postReview({ src, pr, post, run, bitbucket, tmp, already }: PostArgs): Promise<Posted> {
+  // A try again after a failure (the summary, a refused request) goes on where the last one stopped.
+  const posted = already?.done ?? new Set<string>();
+  const fresh = post.inline.filter((c) => !posted.has(commentKey(c)));
+  const landed = (c: InlineComment): Promise<void> => (already ? already.record(commentKey(c)) : Promise.resolve());
+  const kept = post.inline.length - fresh.length;
   if (src.forge === 'bitbucket') {
     if (!bitbucket) throw new ForgeError('forge_auth', `${prRef(src)} is on Bitbucket, posted to with an API token: save one in Integrations → Bitbucket`);
-    return postBitbucketReview(bitbucket, src.project, src.number, post);
+    // Each line comment that the API takes is written down at once, whatever the summary does after it.
+    const recording = Object.create(bitbucket) as BitbucketClient;
+    recording.request = async (method, endpoint, body) => {
+      const res = await bitbucket.request(method, endpoint, body);
+      const sent = obj(body);
+      const at = obj(sent.inline);
+      if (typeof at.path === 'string' && typeof at.to === 'number') await landed({ path: at.path, line: at.to, body: str(obj(sent.content).raw) });
+      return res;
+    };
+    const res = await postBitbucketReview(recording, src.project, src.number, { ...post, inline: fresh });
+    return { ...res, inline: res.inline + kept };
   }
   const input = async (name: string, body: unknown): Promise<string> => {
     const file = path.join(tmp, name);
@@ -475,26 +503,31 @@ async function postReview({ src, pr, post, run, bitbucket, tmp }: PostArgs): Pro
     const gh = async (endpoint: string, file: string, body: unknown): Promise<ExecResult> => run('gh', ['api', '--hostname', src.host, '--method', 'POST', '--header', 'Content-Type: application/json', '--input', await input(file, body), endpoint], { timeoutMs: 120000 });
     const line = (c: InlineComment) => ({ path: c.path, line: c.line, side: 'RIGHT', body: c.body });
     const review = (inline: InlineComment[], missed: InlineComment[]): Promise<ExecResult> => gh(`${pulls}/reviews`, `review-${inline.length}.json`, { commit_id: pr.headSha, event: 'COMMENT', body: post.summary(missed), comments: inline.map(line) });
-    let res = await review(post.inline, []);
+    let res = await review(fresh, []);
     let missed: InlineComment[] = [];
     // A line GitHub will not take (it moved, it is not in the diff it has) fails the whole review: nothing was posted.
-    if (res.code !== 0 && post.inline.length && /\b422\b|Unprocessable|could not be resolved|pull_request_review_thread/i.test(`${res.stderr}${res.stdout}`)) {
-      for (const [i, c] of post.inline.entries()) {
+    if (res.code !== 0 && fresh.length && /\b422\b|Unprocessable|could not be resolved|pull_request_review_thread/i.test(`${res.stderr}${res.stdout}`)) {
+      for (const [i, c] of fresh.entries()) {
         const one = await gh(`${pulls}/comments`, `line-${i}.json`, { commit_id: pr.headSha, ...line(c) });
         if (one.code !== 0) missed = [...missed, c];
+        else await landed(c);
       }
       res = await review([], missed);
+    } else if (res.code === 0) {
+      // Posted whole: written down before anything else can fail, so a try again after that does not post the lines twice.
+      for (const c of fresh) await landed(c);
     }
     if (res.code !== 0) throw failure('github', res, `post the review to ${prRef(src)}`);
     return { url: str(obj(parseJson(res, 'github', 'post the review')).html_url) || pr.url, inline: post.inline.length - missed.length };
   }
   const base = `${gitlabProject(src.project)}/merge_requests/${src.number}`;
   const missed: InlineComment[] = [];
-  for (const c of post.inline) {
+  for (const c of fresh) {
     // A line the PR did not change is named by both its numbers; an added one by its new number only.
     const position = { position_type: 'text', base_sha: pr.baseSha, start_sha: pr.startSha, head_sha: pr.headSha, new_path: c.path, old_path: c.oldPath ?? c.path, new_line: c.line, ...(c.oldLine !== undefined && { old_line: c.oldLine }) };
     const res = await glabApi(run, src.host, ['--method', 'POST', '--header', 'Content-Type: application/json', '--input', await input(`line-${missed.length}-${c.line}.json`, { body: c.body, position }), `${base}/discussions`], { timeoutMs: 120000 });
     if (res.code !== 0) missed.push(c);
+    else await landed(c);
   }
   const res = await glabApi(run, src.host, ['--method', 'POST', '--header', 'Content-Type: application/json', '--input', await input('summary.json', { body: post.summary(missed) }), `${base}/notes`], { timeoutMs: 120000 });
   if (res.code !== 0) throw failure('gitlab', res, `post the review to ${prRef(src)}`);
@@ -503,5 +536,5 @@ async function postReview({ src, pr, post, run, bitbucket, tmp }: PostArgs): Pro
   return { url: note ? `${pr.url}#note_${note}` : pr.url, inline: post.inline.length - missed.length };
 }
 
-export type { ChangeRequestItem, ChangeRequests, CreateArgs, ForgeIssue, ForgeIssueRead, ForgePullRequest, Outcome, Posted, Remote, Run };
-export { CLI, ForgeError, changeRequests, forgeOfHost, issueLine, issueRef, parseRemote, postReview, prFetchRef, prRef, readIssue, readPullRequest };
+export type { ChangeRequestItem, ChangeRequests, CreateArgs, ForgeIssue, ForgeIssueRead, ForgePullRequest, Outcome, Posted, PostedComments, Remote, Run };
+export { CLI, ForgeError, changeRequests, commentKey, forgeOfHost, issueLine, issueRef, parseRemote, postReview, prFetchRef, prRef, readIssue, readPullRequest };

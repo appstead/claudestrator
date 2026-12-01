@@ -7,7 +7,7 @@ import { EngineError } from './errors';
 import { ownTemp } from './files';
 import { getChildEnv, taskRepos, SLOW_GIT_MS, type TaskRepo } from './git';
 import { runShell, sandboxNote, withoutCredentials } from './gates';
-import { changeRequests, ForgeError, issueLine, postReview, prRef, type Remote, type Run } from './forge';
+import { changeRequests, ForgeError, issueLine, postReview, prRef, type PostedComments, type Remote, type Run } from './forge';
 import { branchName } from './machine';
 import { commitSubject, prBody, prTitle } from './pr';
 import { sourceRef } from './intake';
@@ -32,7 +32,7 @@ interface Stoppable {
 /** What publishing needs of the engine. */
 interface PublishHost {
   workspace: string;
-  svc: Pick<TaskService, 'state' | 'record' | 'dir'>;
+  svc: Pick<TaskService, 'state' | 'record' | 'dir' | 'events'>;
   /** How gh and glab run, as the engine has it now. */
   cli(): Run;
   config(): Promise<Config>;
@@ -252,9 +252,19 @@ class Publisher {
     const post = await host.reviewToPost(s, config);
     host.setLive(s.taskId, { phase: 'publishing', text: `Posting the review to ${prRef(src)}` });
     const tmp = await ownTemp('review-');
+    // What an earlier try already put on the pull request is in the task's log, a line comment at a time.
+    const marker = 'Review comment posted: ';
+    const done = new Set((await host.svc.events(s.taskId)).flatMap((e) => (e.type === 'note' && e.message.startsWith(marker) ? [e.message.slice(marker.length)] : [])));
+    const already: PostedComments = {
+      done,
+      record: async (key) => {
+        done.add(key);
+        await host.svc.record(s.taskId, { type: 'note', message: `${marker}${key}` });
+      },
+    };
     let posted;
     try {
-      posted = await postReview({ src, pr: s.spec!.pr!, post, run: host.cli(), bitbucket: host.bitbucket(), tmp });
+      posted = await postReview({ src, pr: s.spec!.pr!, post, run: host.cli(), bitbucket: host.bitbucket(), tmp, already });
     } catch (e) {
       throw e instanceof ForgeError ? new EngineError('post_failed', e.message) : e;
     } finally {

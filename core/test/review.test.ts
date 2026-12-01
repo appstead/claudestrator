@@ -7,7 +7,7 @@ import * as os from 'os';
 import * as path from 'path';
 
 import { changedLines, placeFindings, postPreview, reviewPost } from '../src/review';
-import { postReview, prFetchRef, prRef, readPullRequest, type Run } from '../src/forge';
+import { postReview, prFetchRef, prRef, readPullRequest, type PostedComments, type Run } from '../src/forge';
 import { BitbucketClient } from '../src/bitbucket';
 import { classifyInput, deriveTaskId, sourceRef } from '../src/intake';
 import { replay, transition, nextAction } from '../src/machine';
@@ -230,4 +230,56 @@ test('machine: a pull request reviewed waits for you to post it; posting is reco
 test('pipeline: a pull request review ends with your decision and the review posted to it', () => {
   assert.deepEqual(outline(STAGES, { pr: true }).map((o) => o.text), ['reviewer', 'you decide', 'review posted to the PR']);
   assert.deepEqual(outline(STAGES).map((o) => o.text), ['reviewer']);
+});
+
+test('review: a try again after the summary failed does not post the line comments twice', async () => {
+  const lines: string[] = [];
+  let summaryFails = true;
+  const run: Run = async (cmd, args) => {
+    const endpoint = args[args.length - 1]!;
+    const body = JSON.parse(fs.readFileSync(args[args.indexOf('--input') + 1]!, 'utf8')) as { body: string };
+    if (endpoint.endsWith('/discussions')) {
+      lines.push(body.body);
+      return ok({ id: 1 });
+    }
+    if (summaryFails) return { code: 1, stdout: '', stderr: '502 Bad Gateway' };
+    return ok({ id: 77 });
+  };
+  const post = { inline: [{ path: 'src/a.ts', line: 3, body: 'one' }, { path: 'src/b.ts', line: 9, body: 'two' }], summary: () => 'summary' };
+  const done = new Set<string>();
+  const already: PostedComments = { done, record: async (key) => void done.add(key) };
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-review-'));
+  await assert.rejects(() => postReview({ src: GL, pr: GL_PR, post, run, bitbucket: null, tmp, already }), /502/);
+  assert.deepEqual(lines, ['one', 'two']);
+  assert.equal(done.size, 2, 'each comment was written down as it landed');
+
+  summaryFails = false;
+  const posted = await postReview({ src: GL, pr: GL_PR, post, run, bitbucket: null, tmp, already });
+  assert.deepEqual(lines, ['one', 'two'], 'the second try posted no line again');
+  assert.deepEqual(posted, { url: `${GL_PR.url}#note_77`, inline: 2 }, 'and still counts the ones that are there');
+});
+
+test('review: on GitHub a review whose line comments went one by one and whose summary failed is not repeated whole', async () => {
+  const GH: Extract<Source, { kind: 'pr' }> = { kind: 'pr', forge: 'github', host: 'github.com', project: 'acme/api', number: 12 };
+  const sent: string[] = [];
+  let reviewFails = 0;
+  const run: Run = async (cmd, args) => {
+    const endpoint = args[args.length - 1]!;
+    const body = JSON.parse(fs.readFileSync(args[args.indexOf('--input') + 1]!, 'utf8')) as { comments?: unknown[]; body: string };
+    sent.push(`${endpoint.split('/').pop()}:${body.comments ? body.comments.length : body.body}`);
+    if (endpoint.endsWith('/comments')) return ok({ id: 1 });
+    // The first review is refused for a line (422), the next (with the summary alone) for a bad gateway, the third goes through.
+    if (body.comments && body.comments.length) return { code: 1, stdout: '', stderr: 'HTTP 422 Unprocessable Entity' };
+    return reviewFails++ === 0 ? { code: 1, stdout: '', stderr: 'HTTP 502' } : ok({ html_url: 'https://github.com/acme/api/pull/12#pullrequestreview-1' });
+  };
+  const post = { inline: [{ path: 'a.ts', line: 1, body: 'one' }, { path: 'b.ts', line: 2, body: 'two' }], summary: () => 'summary' };
+  const done = new Set<string>();
+  const already: PostedComments = { done, record: async (key) => void done.add(key) };
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-review-'));
+  await assert.rejects(() => postReview({ src: GH, pr: GL_PR, post, run, bitbucket: null, tmp, already }), /502/);
+  assert.deepEqual(sent, ['reviews:2', 'comments:one', 'comments:two', 'reviews:0'], 'a review of both, then each alone, then the summary');
+  sent.length = 0;
+  const posted = await postReview({ src: GH, pr: GL_PR, post, run, bitbucket: null, tmp, already });
+  assert.deepEqual(sent, ['reviews:0'], 'the retry posts the summary only, no line comment');
+  assert.equal(posted.inline, 2);
 });
