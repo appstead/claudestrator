@@ -184,6 +184,46 @@ interface ServiceStatus {
   log: string;
 }
 
+/** The longest pattern of `ready.log` that is read as a regular expression, and the part of a line it is run on. */
+const READY_REGEX_MAX = 200;
+const READY_LINE_MAX = 2048;
+
+/**
+ * Whether a `ready.log` pattern is a regular expression that cannot take exponential time: short, valid, with no
+ * back-reference, at most two unbounded repeats, and no quantifier on a group that has a quantifier or an alternative
+ * inside (`(a+)+`, `(a|aa)*`).
+ * It is a rough test that refuses more than it must; what it refuses is still matched as plain text.
+ */
+function safeRegex(pattern: string): RegExp | null {
+  if (pattern.length > READY_REGEX_MAX || /\\[1-9k]/.test(pattern)) return null;
+  // A group, with what is inside it that repeats or chooses, followed by a quantifier.
+  if (/\((?:[^()\\]|\\.)*(?:[+*]|\{[\d,]*\}|\|)(?:[^()\\]|\\.)*\)(?:[+*]|\{[\d,]*\})/.test(pattern)) return null;
+  // Time grows with the line's length to the power of the unbounded repeats in it (`a.*b.*c.*d`).
+  if ((pattern.replace(/\\./g, '').match(/[+*]|\{\d+,\}/g) ?? []).length > 2) return null;
+  // Lookaheads and nested groups are not worth the doubt.
+  if (/\((?:[^()\\]|\\.)*\(/.test(pattern)) return null;
+  try {
+    return new RegExp(pattern);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * What a service's `ready.log` says, as a test of one line of its output. A project's config is not trusted to run an
+ * expensive regular expression on the engine's event loop for every line a service prints: the pattern is first a plain
+ * substring of the line (`listening on`, which is what almost every one is), and also a regular expression when
+ * `safeRegex` accepts it (`ready in \d+ms`). One that is not accepted (invalid, long, `(a+)+`) is only the substring;
+ * a long line is cut before it is tested.
+ */
+function readyLineMatcher(pattern: string): (line: string) => boolean {
+  const re = safeRegex(pattern);
+  return (line) => {
+    const head = line.length > READY_LINE_MAX ? line.slice(0, READY_LINE_MAX) : line;
+    return head.includes(pattern) || (re !== null && re.test(head));
+  };
+}
+
 /**
  * Whether a service is ready, or why it is not: its port takes a connection, or its output has printed the line, in
  * time; it ended before, or the time ran out. Shared by the tasks that wait for it: no one task's Stop ends it.
@@ -194,8 +234,8 @@ async function waitReady({ proc, service, runner }: { proc: ServiceProc; service
   void proc.exited.then((code) => (exited = code));
   const ready = service.ready;
   if ('log' in ready) {
-    const re = new RegExp(ready.log);
-    const seen = (): boolean => proc.output().split(/\r?\n/).some((l) => re.test(l));
+    const matches = readyLineMatcher(ready.log);
+    const seen = (): boolean => proc.output().split(/\r?\n/).some(matches);
     if (seen()) return null;
     return new Promise<string | null>((resolve) => {
       const timer = setTimeout(() => resolve(`it printed no line like /${ready.log}/ in ${service.timeout}s`), Math.max(0, deadline - Date.now()));
@@ -301,4 +341,4 @@ class Services {
 }
 
 export type { ServiceProc, ServiceRunner, ServiceState, ServiceStatus };
-export { Services, ServiceApprovals, approvalHash, approvalNeeded, processRunner, waitReady };
+export { readyLineMatcher, Services, ServiceApprovals, approvalHash, approvalNeeded, processRunner, waitReady };
