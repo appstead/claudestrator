@@ -1487,8 +1487,24 @@ const AGENT_GIT = new Set<string>([
   'stash', 'worktree', 'reflog', 'lfs',
 ]);
 const AGENT_GIT_READ_ONLY: Record<string, string[]> = { stash: ['list', 'show'], worktree: ['list'], reflog: ['show'], lfs: ['ls-files', 'status', 'env', 'version'] };
-/** Options that run a program or write a file: `--upload-pack=cmd`, `grep -O<cmd>`, `--output=<file>`. */
-const AGENT_GIT_OPTIONS = /^(--upload-pack|--receive-pack|--exec|--output|--open-files-in-pager|-O)(=|$)|^-O./;
+/** Long options that run a program or write a file: `--upload-pack=cmd`, `--output=<file>`, `--open-files-in-pager=cmd`. */
+const AGENT_GIT_LONG_OPTIONS = ['--upload-pack', '--receive-pack', '--exec', '--output', '--open-files-in-pager', '--ext-diff'];
+
+/**
+ * The option of an agent's git command that runs a program or writes a file, or undefined. Git takes any unambiguous
+ * prefix of a long option (`--upl=cmd` is `--upload-pack=cmd`, `--outpu=f` is `--output=f`), so every prefix of a
+ * forbidden name is refused, not only the whole name (an ambiguous one is an error in git anyway). `grep -O<cmd>`
+ * is the short one, alone or at the end of a cluster (`-nOsh`).
+ */
+function agentGitOption(args: string[], sub: string | undefined): string | undefined {
+  return args.find((a) => {
+    if (a.startsWith('--')) {
+      const name = a.split('=')[0]!;
+      return name.length > 2 && AGENT_GIT_LONG_OPTIONS.some((long) => long.startsWith(name));
+    }
+    return /^-O/.test(a) || (sub === 'grep' && /^-[A-Za-z]+O/.test(a));
+  });
+}
 
 async function checkGit(all: string[], cwd: Dir, ctx: GuardContext): Promise<Verdict> {
   let dir = cwd;
@@ -1514,7 +1530,7 @@ async function checkGit(all: string[], cwd: Dir, ctx: GuardContext): Promise<Ver
     if (sub && !AGENT_GIT.has(sub) && !AGENT_GIT_WRITES.has(sub)) return deny(`agents do not run git ${sub}; they read git, stage and apply patches, and Claudestrator owns the rest`);
     const readOnly = sub ? AGENT_GIT_READ_ONLY[sub] : undefined;
     if (readOnly && sub !== 'stash' && sub !== 'worktree' && args[0] !== undefined && !args[0].startsWith('-') && !readOnly.includes(args[0])) return deny(`agents only read with git ${sub} (${readOnly.join(', ')})`);
-    const option = args.find((a) => AGENT_GIT_OPTIONS.test(a));
+    const option = agentGitOption(args, sub);
     if (option) return deny(`git ${sub} ${option.split('=')[0]} runs a program or writes a file; redirect the output instead`);
     if (sub === 'config' && !gitConfigReads(args)) return deny('agents only read git config (--get, --list, get, list, or a key alone); Claudestrator owns git');
     const action = sub === 'remote' ? plainWords(args, [])[0] : undefined;
