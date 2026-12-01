@@ -598,22 +598,36 @@ class TaskService {
       }
     }
     leasesHere.set(file, this);
+    // One check at a time, and none once the lease is lost or released: a slow read must not let two checks both
+    // find the lease gone (told twice), nor one in flight at `release` take the file it removed for a loss.
+    let checking = false;
+    let over = false;
     const renew = setInterval(() => {
+      if (checking || over) return;
+      checking = true;
       void (async () => {
-        if ((await fs.promises.readFile(file, 'utf8').catch(() => null)) !== mine) {
-          clearInterval(renew);
-          if (leasesHere.get(file) === this) leasesHere.delete(file);
-          onLost?.();
-          return;
+        try {
+          if ((await fs.promises.readFile(file, 'utf8').catch(() => null)) !== mine) {
+            if (over) return;
+            over = true;
+            clearInterval(renew);
+            if (leasesHere.get(file) === this) leasesHere.delete(file);
+            onLost?.();
+            return;
+          }
+          if (over) return;
+          const now = new Date();
+          await fs.promises.utimes(file, now, now).catch(() => undefined);
+        } finally {
+          checking = false;
         }
-        const now = new Date();
-        await fs.promises.utimes(file, now, now).catch(() => undefined);
       })();
     }, this.#leaseRenewMs);
     renew.unref();
     return {
       ok: true,
       release: async () => {
+        over = true;
         clearInterval(renew);
         if (leasesHere.get(file) === this) leasesHere.delete(file);
         await removeIfHeld(file, mine).catch(() => undefined);

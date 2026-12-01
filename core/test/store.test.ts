@@ -316,6 +316,28 @@ test('store: a transcript write that fails for another reason than a deleted tas
   assert.deepEqual(fs.readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l).text), ['one', 'two']);
 });
 
+test("store: a lease released while a renewal is in flight is no loss, and a loss is told once however slow the file is", async () => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-lost2-'));
+  const svc = new TaskService({ workspace: ws, leaseRenewMs: 1 });
+  fs.mkdirSync(svc.dir('T-1'), { recursive: true });
+  let lost = 0;
+  for (let i = 0; i < 20; i++) {
+    const held = await svc.takeLease('T-1', () => void lost++);
+    assert.ok(held.ok);
+    await new Promise((r) => setTimeout(r, 3));
+    if (held.ok) await held.release();
+  }
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(lost, 0, 'a released lease is never told as lost');
+  const file = path.join(svc.dir('T-1'), 'run.lease');
+  const held = await svc.takeLease('T-1', () => void lost++);
+  assert.ok(held.ok);
+  fs.writeFileSync(file, `${process.ppid} theirs\n`);
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(lost, 1, 'told once, with a renewal every millisecond');
+  if (held.ok) await held.release();
+});
+
 test("store: a run whose lease another process took over is told, and does not remove the new holder's", async () => {
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-lost-'));
   const svc = new TaskService({ workspace: ws, leaseRenewMs: 20 });
