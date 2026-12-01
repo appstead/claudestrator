@@ -695,6 +695,15 @@ test("panel: a task of another machine is answered there; an answer that sends s
   }
 });
 
+test("panel: an answer from the page reaches the engine as the person's own, so a push is not refused there", async () => {
+  const calls: unknown[][] = [];
+  const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, {
+    orch: { ensureReady: async () => {}, engine: { answer: async (...args: unknown[]) => void calls.push(args) } },
+  });
+  await p.$answer({ taskId: 'T-1', checkpointId: 'confirm-push', option: 'push', at: 'A' });
+  assert.deepEqual(calls, [['T-1', 'confirm-push', 'push', { feedback: undefined, at: 'A', omit: undefined, confirmed: true }]]);
+});
+
 /** A panel over a workspace folder, whose config names these repos' gates; `ask` answers the dialog, and what it was asked is returned. */
 function confirmingPanel({ gates, answer }: { gates: Record<string, { name: string; cmd: string; dir?: string }[]>; answer: string | undefined }) {
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-confirm-'));

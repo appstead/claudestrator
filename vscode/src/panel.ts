@@ -494,7 +494,9 @@ class PageSession implements RpcHandlers {
 
   async $answer({ taskId, checkpointId, option, feedback, at, omit }: Rpc['answer']['params']) {
     await this.orch.ensureReady();
-    await this.engine.answer(taskId, checkpointId, option, { feedback, at, omit });
+    // The page is the person's own: its button is the yes. The phone's page reaches this only after the server asked
+    // for `confirmed` (core/src/remote/server.ts), and the engine refuses a publishing answer without it for every other caller.
+    await this.engine.answer(taskId, checkpointId, option, { feedback, at, omit, confirmed: true });
   }
 
   async $postReport({ taskId }: { taskId: string }) {
@@ -997,16 +999,21 @@ class PageSession implements RpcHandlers {
    * Pulls origin's default branch into each named repo, side by side, and finds its merged branches. The run is kept
    * for the deletion that follows: the page names what to delete by id, and only what this run found can go.
    */
+  /** Whether a task is not finished (its branch is not for Sync to delete), as of the engine at hand. */
+  taskUnfinished(): (taskId: string) => Promise<boolean> {
+    const engine = this.engine;
+    return async (taskId) => {
+      const s = await engine.svc.state(taskId).catch(() => null);
+      return Boolean(s && s.status !== 'done');
+    };
+  }
+
   async $syncRepos({ repos }: { repos: string[] }): Promise<SyncRun> {
     const r = await this.orch.config();
     if (!r.ok) throw new Error(`The config has errors: ${r.errors.map((e) => e.message).join('; ')}`);
     const unknown = repos.filter((name) => !r.config.repos[name]);
     if (unknown.length) throw new Error(`${unknown.join(', ')} ${unknown.length === 1 ? 'is' : 'are'} not configured here`);
-    const engine = this.engine;
-    const taskUnfinished = async (taskId: string): Promise<boolean> => {
-      const s = await engine.svc.state(taskId).catch(() => null);
-      return Boolean(s && s.status !== 'done');
-    };
+    const taskUnfinished = this.taskUnfinished();
     const results = await Promise.all(repos.map((name) => syncRepo({ repo: name, dir: path.resolve(this.root, r.config.repos[name]!.path) }, { taskUnfinished })));
     this.syncRun = { runId: crypto.randomUUID(), repos: results };
     return this.syncRun;
@@ -1021,9 +1028,11 @@ class PageSession implements RpcHandlers {
   async $syncDelete({ runId, ids }: { runId: string; ids: string[] }): Promise<Deleted[]> {
     const run = this.syncRunOf(runId);
     const out: Deleted[] = [];
+    // Checked again now: a task may have taken a branch between the sync and this delete.
+    const taskUnfinished = this.taskUnfinished();
     for (const repo of run.repos) {
       const chosen = repo.merged.filter((b) => ids.includes(b.id));
-      if (chosen.length) out.push(...(await deleteMerged(repo.dir, chosen)));
+      if (chosen.length) out.push(...(await deleteMerged(repo.dir, chosen, { taskUnfinished })));
     }
     // What is gone is not offered again.
     const gone = new Set(out.filter((d) => d.ok).map((d) => d.id));
