@@ -47,6 +47,7 @@ import { ReviewInputs } from './engine-review';
 import { ProtectedChanges, type KeepProposalsArgs, type Proposal } from './engine-protected';
 import { StepSessions, type StartSessionArgs } from './engine-step-session';
 import { StepEnd, type CompleteStepArgs } from './engine-step-end';
+import { Stops } from './engine-stop';
 import { blockedBy, type ReadReport, type StepAgent, type StepRun, type StepSession } from './engine-step-types';
 import { Turns, type ProgressArgs, type RecordStoppedArgs } from './engine-turns';
 import { RepoChecks,type PrepareServicesArgs, type ServiceEnv } from './engine-services';
@@ -127,11 +128,7 @@ class Engine extends EventEmitter {
   sessions: Map<string, ClaudeSession[]>;
   /** The first pause before a turn that failed on the API side is tried again; it doubles each time. */
   retryDelayMs = RETRY_DELAY_MS;
-  /**
-   * What Stop ends besides the agent: the checks of a step, a commit hook, a pre-push hook, a pause before a retry. Each
-   * of its own: the members of a parallel group each pause and check, and one ending does not take another's away.
-   */
-  readonly #stoppables = new Map<string, Set<AbortController>>();
+  readonly #stops = new Stops(this);
   readonly #policy = new Permissions(this);
   readonly #sandbox = new AgentSandbox(this);
   readonly #checks = new RepoChecks(this);
@@ -271,31 +268,15 @@ class Engine extends EventEmitter {
   }
 
   /**
-   * Registers something Stop ends for the task (a step's checks, a hook, a pause): its signal, and its end, after which
-   * Stop no longer reaches it. Each has its own: one ending leaves the others of the task where Stop finds them.
+   * Registers something Stop ends for the task besides its agents (a step's checks, a hook, a pause): its signal, and its
+   * end, after which Stop no longer reaches it.
    */
   stoppable(taskId: string): Stoppable {
-    const abort = new AbortController();
-    const all = this.#stoppables.get(taskId) ?? new Set<AbortController>();
-    all.add(abort);
-    this.#stoppables.set(taskId, all);
-    return {
-      signal: abort.signal,
-      release: () => {
-        all.delete(abort);
-        if (!all.size && this.#stoppables.get(taskId) === all) this.#stoppables.delete(taskId);
-      },
-    };
+    return this.#stops.stoppable(taskId);
   }
 
-  /** Whether Stop would end something of the task besides its agents now (its checks, a hook, a pause). */
   stoppableRunning(taskId: string): boolean {
-    return this.#stoppables.has(taskId);
-  }
-
-  /** Ends what Stop ends of the task besides its agents. */
-  #abortStoppables(taskId: string): void {
-    for (const abort of this.#stoppables.get(taskId) ?? []) abort.abort();
+    return this.#stops.stoppableRunning(taskId);
   }
 
   async dispatch(taskId: string, body: EventBody): Promise<Extract<DispatchResult, { ok: true }>> {
@@ -520,7 +501,7 @@ class Engine extends EventEmitter {
       lease = await this.svc.takeLease(taskId, () => {
         this.#leaseLost.add(taskId);
         this.log('error', `${taskId}: another process took the run lease over, so this run ends instead of working beside it`, taskId);
-        void this.#abortRun(taskId, 'another process took over the task');
+        void this.#stops.abortRun(taskId, 'another process took over the task');
       });
       if (!lease.ok) throw new EngineError('running_elsewhere', lease.pid === process.pid ? `${taskId} still runs in this window, from before its workspace folder changed; wait for it, or stop it` : `${taskId} runs in another window (process ${lease.pid}); it goes on there`);
     } catch (e) {
@@ -833,9 +814,8 @@ class Engine extends EventEmitter {
     }
   }
 
-  /** Whether the task was stopped (in its log: here, in another window, or by the CLI). */
-  async stopped(taskId: string): Promise<boolean> {
-    return (await this.svc.state(taskId)).status === 'stopped';
+  stopped(taskId: string): Promise<boolean> {
+    return this.#stops.stopped(taskId);
   }
 
   stepAgent(s: TaskState, step: Step, config: Config): StepAgent | undefined {
@@ -1040,43 +1020,16 @@ class Engine extends EventEmitter {
   }
 
   /** Stops the running agent (if any) and the task; resuming later re-runs the same step. */
-  async stop(taskId: string, reason = 'stopped by you'): Promise<void> {
-    const s = await this.svc.state(taskId);
-    if (s.status !== 'stopped' && s.status !== 'done') await this.dispatch(taskId, { type: 'stopped', reason });
-    this.denyPermissions(taskId, 'the task was stopped');
-    this.#abortStoppables(taskId);
-    await Promise.all((this.sessions.get(taskId) ?? []).map((x) => x.interrupt()));
-    if (!this.running.has(taskId)) await this.services.release(taskId);
+  stop(taskId: string, reason?: string): Promise<void> {
+    return this.#stops.stop(taskId, reason);
   }
 
-  /**
-   * Another process wrote this task's log: a Stop in another window (or the CLI) of a task this one runs stops its
-   * agent here too, instead of at its next tool call.
-   */
-  async changedElsewhere(taskId: string): Promise<void> {
-    if (!this.running.has(taskId) || (await this.svc.state(taskId)).status !== 'stopped') return;
-    await this.#abortRun(taskId, 'the task was stopped');
+  changedElsewhere(taskId: string): Promise<void> {
+    return this.#stops.changedElsewhere(taskId);
   }
 
-  /** Ends what the task's run is doing now: its permission questions, its checks and pauses, its agents. */
-  async #abortRun(taskId: string, why: string): Promise<void> {
-    this.denyPermissions(taskId, why);
-    this.#abortStoppables(taskId);
-    await Promise.all((this.sessions.get(taskId) ?? []).map((x) => x.interrupt()));
-  }
-
-  /**
-   * Stops every task this process runs, for a window or an engine that closes. Its host ends it soon after, so an agent
-   * that has not ended within a few seconds is killed with its process group then, not by a timer that never fires.
-   */
-  async stopAll(graceMs = 2500, reason = 'the window closed its workspace'): Promise<void> {
-    const ids = [...this.running];
-    const sessions = ids.flatMap((id) => this.sessions.get(id) ?? []);
-    await Promise.all(ids.map((id) => this.stop(id, reason).catch(() => {})));
-    await Promise.all(sessions.map((x) => x.terminate(graceMs)));
-    // Then a moment for each run to record how its session ended (its cost, where to resume it).
-    await Promise.all(ids.map((id) => this.settled(id, graceMs)));
-    await this.services.stopAll();
+  stopAll(graceMs?: number, reason?: string): Promise<void> {
+    return this.#stops.stopAll(graceMs, reason);
   }
 
   /** What a human needs to decide a checkpoint: `{ format: 'markdown'|'log', text, files? }`. */
@@ -1187,42 +1140,16 @@ class Engine extends EventEmitter {
     return removeWorktrees(this.workspace, s, r.ok ? r.config : null, force);
   }
 
-  /** Waits `ms`, unless the task is stopped meanwhile: true when it was. */
-  async pause(taskId: string, ms: number): Promise<boolean> {
-    const run = this.stoppable(taskId);
-    try {
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, ms);
-        run.signal.addEventListener('abort', () => (clearTimeout(timer), resolve()), { once: true });
-      });
-      return run.signal.aborted || (await this.svc.state(taskId)).status === 'stopped';
-    } finally {
-      run.release();
-    }
+  pause(taskId: string, ms: number): Promise<boolean> {
+    return this.#stops.pause(taskId, ms);
   }
 
-  /** Once the task's run here has ended (after a Stop: its agent and checks are gone), or after `timeoutMs`. */
-  async settled(taskId: string, timeoutMs = 15000): Promise<void> {
-    const end = this.runEnds.get(taskId);
-    if (!end) return;
-    let timer: NodeJS.Timeout | undefined;
-    await Promise.race([end, new Promise<void>((resolve) => (timer = setTimeout(resolve, timeoutMs)))]);
-    clearTimeout(timer);
+  settled(taskId: string, timeoutMs?: number): Promise<void> {
+    return this.#stops.settled(taskId, timeoutMs);
   }
 
-  async remove(taskId: string): Promise<void> {
-    this.pushContext.delete(taskId);
-    const elsewhere = await this.svc.runsElsewhere(taskId);
-    if (elsewhere !== null) throw new EngineError('running_elsewhere', `${taskId} runs in another window (process ${elsewhere}); stop it there first`);
-    if (this.running.has(taskId)) {
-      await this.stop(taskId);
-      await this.settled(taskId);
-    }
-    await this.svc.remove(taskId);
-    await this.services.release(taskId);
-    this.serviceWaits.delete(taskId);
-    this.errors.delete(taskId);
-    this.emit('changed', taskId);
+  remove(taskId: string): Promise<void> {
+    return this.#stops.remove(taskId);
   }
 
   /** Runs one repo's gates on its current changes, outside any task. */
