@@ -22,12 +22,13 @@ test('markdown: text cannot give the links it makes attributes of its own', () =
     '\u00000\u0000 [a](https://x.example/`code`)',
   ]) {
     const html = render(src);
-    const odd = attributes(html).filter((a) => !['a href', 'a data-href', 'div class', 'span class', 'button class', 'button data-action', 'button title'].includes(a));
+    const odd = attributes(html).filter((a) => !['a data-href', 'a tabindex', 'a role', 'div class', 'span class', 'button class', 'button data-action', 'button title'].includes(a));
     assert.deepEqual(odd, [], `${src}\n→ ${html}`);
-    assert.doesNotMatch(html, /href="[^"]*<(em|strong|a|code)/, `nothing is made inside an address: ${html}`);
+    assert.doesNotMatch(html, /data-href="[^"]*<(em|strong|a|code)/, `nothing is made inside an address: ${html}`);
+    assert.doesNotMatch(html, /\shref=/, `a link carries no href, so nothing but the page's own handler navigates: ${html}`);
   }
-  assert.match(render('[**bold** label](https://x.example/p)'), /<a href="https:\/\/x\.example\/p" data-href="https:\/\/x\.example\/p"><strong>bold<\/strong> label<\/a>/);
-  assert.match(render('see https://x.example/a_b_c.'), /<a href="https:\/\/x\.example\/a_b_c" data-href="https:\/\/x\.example\/a_b_c">https:\/\/x\.example\/a_b_c<\/a>\./);
+  assert.match(render('[**bold** label](https://x.example/p)'), /<a data-href="https:\/\/x\.example\/p" tabindex="0" role="link"><strong>bold<\/strong> label<\/a>/);
+  assert.match(render('see https://x.example/a_b_c.'), /<a data-href="https:\/\/x\.example\/a_b_c" tabindex="0" role="link">https:\/\/x\.example\/a_b_c<\/a>\./);
   assert.equal(render('`a` and `<b>`'), '<p><code>a</code> and <code>&lt;b&gt;</code></p>');
 });
 
@@ -71,7 +72,7 @@ test('markdown: a long line or a long report renders in time that grows with its
     render(text);
     assert.ok(Date.now() - started < 200, `${what}: ${Date.now() - started} ms`);
   }
-  assert.match(render('[docs](https://a.example/b?c[]=1&d=[::1])'), /<a href="https:\/\/a\.example\/b\?c\[\]=1&amp;d=\[::1\]" data-href="[^"]*">docs<\/a>/, 'an address keeps its brackets');
+  assert.match(render('[docs](https://a.example/b?c[]=1&d=[::1])'), /<a data-href="https:\/\/a\.example\/b\?c\[\]=1&amp;d=\[::1\]" tabindex="0" role="link">docs<\/a>/, 'an address keeps its brackets');
   assert.equal(strip('## Plan\n\nDo it.\n\n```json\n{"a": 1}\n```\n'), '## Plan\n\nDo it.');
   assert.equal(strip('Text with ```json inline and no block'), 'Text with ```json inline and no block');
   assert.equal(strip('No block at all'), 'No block at all');

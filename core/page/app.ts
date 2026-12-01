@@ -2693,6 +2693,12 @@ interface Views {
   });
   document.addEventListener('keydown', (e) => {
     const t = e.target instanceof HTMLElement ? e.target : null;
+    // A link has no href of its own (nothing navigates the page itself): Enter on a focused one opens it, as a click does.
+    if (e.key === 'Enter' && t && t.matches('a[data-href]')) {
+      e.preventDefault();
+      call('openExternal', { url: t.dataset.href ?? '' });
+      return;
+    }
     if (e.key === 'Escape' && $('.shell.nav-open')) {
       setNavOpen(false);
       $<HTMLElement>('.topbar [data-action="toggle-nav"]')?.focus();

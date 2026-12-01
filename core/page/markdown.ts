@@ -15,7 +15,7 @@
   /**
    * Code spans and links become placeholders (NUL, number, NUL) as soon as they are made: no later step reads their
    * HTML again. An autolink found inside a link's address, or an `_` of an address made into <em>, would otherwise end
-   * the href attribute early and let the text add attributes of its own (a style laying a link over the whole screen).
+   * the data-href attribute early and let the text add attributes of its own (a style laying a link over the whole screen).
    */
   function inline(text: string) {
     const held: string[] = [];
@@ -29,9 +29,9 @@
     // address was read to the end of the line, in time growing with its square (seconds at a few hundred KB). Now each
     // character is read as part of one label and one address at most. An address with `(` was cut at its `)` before.
     // eslint-disable-next-line no-control-regex -- an address never takes in a placeholder
-    s = s.replace(/\[([^[\]\n]{1,300})\]\((https?:\/\/[^()\s\u0000]+)\)/g, (_, label: string, url: string) => hold(`<a href="${url}" data-href="${url}">${emphasis(label)}</a>`));
+    s = s.replace(/\[([^[\]\n]{1,300})\]\((https?:\/\/[^()\s\u0000]+)\)/g, (_, label: string, url: string) => hold(`<a data-href="${url}" tabindex="0" role="link">${emphasis(label)}</a>`));
     // eslint-disable-next-line no-control-regex -- an address never takes in a placeholder
-    s = s.replace(/(^|[\s(])(https?:\/\/[^\s<)\u0000]+[^\s<).,;:!?\u0000])/g, (_, pre: string, url: string) => `${pre}${hold(`<a href="${url}" data-href="${url}">${url}</a>`)}`);
+    s = s.replace(/(^|[\s(])(https?:\/\/[^\s<)\u0000]+[^\s<).,;:!?\u0000])/g, (_, pre: string, url: string) => `${pre}${hold(`<a data-href="${url}" tabindex="0" role="link">${url}</a>`)}`);
     s = emphasis(s);
     // eslint-disable-next-line no-control-regex -- NUL marks the placeholders
     const restore = (x: string): string => x.replace(/\u0000(\d+)\u0000/g, (_, i: string) => restore(held[Number(i)] ?? ''));
