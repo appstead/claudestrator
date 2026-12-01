@@ -13,6 +13,9 @@ import type { HealthReport, HostMessage, SettingsData, TranscriptItem } from '..
 /* eslint-disable @typescript-eslint/no-require-imports */
 /** Settings a test sets, as VS Code's configuration answers them. */
 const settingValues = new Map<string, unknown>();
+/** What hears of a changed setting, as VS Code tells it. */
+const configListeners = new Set<(e: { affectsConfiguration(s: string): boolean }) => void>();
+const settingChanged = (): void => configListeners.forEach((fn) => fn({ affectsConfiguration: () => true }));
 /** VS Code's event emitter, as far as the terminals use it. */
 class Emitter<T> {
   private readonly fns = new Set<(e: T) => void>();
@@ -26,7 +29,7 @@ class Emitter<T> {
 }
 const vscodeStub = {
   window: { onDidCloseTerminal: () => ({ dispose() {} }) } as Record<string, unknown>,
-  workspace: { onDidChangeConfiguration: () => ({ dispose() {} }), getConfiguration: () => ({ get: (k: string) => settingValues.get(k), update: async (k: string, v: unknown) => void settingValues.set(k, v) }) },
+  workspace: { onDidChangeConfiguration: (fn: (e: { affectsConfiguration(s: string): boolean }) => void) => (configListeners.add(fn), { dispose: () => void configListeners.delete(fn) }), getConfiguration: () => ({ get: (k: string) => settingValues.get(k), update: async (k: string, v: unknown) => void settingValues.set(k, v) }) },
   Uri: { file: (fsPath: string) => ({ fsPath }) },
   ThemeIcon: class {},
   EventEmitter: Emitter,
@@ -162,9 +165,13 @@ test('panel: a task that needs you or finishes plays the sound the setting asks 
     assert.deepEqual(sounds(), [], 'off unless you turn it on');
     settingValues.set('sound', 'needsYou');
     engine!(checkpoint);
+    assert.deepEqual(sounds(), [], 'the setting is read when it changes, not on every event');
+    settingChanged();
+    engine!(checkpoint);
     engine!(finished);
     assert.deepEqual(sounds(), ['needsYou'], 'a finished task is quiet at needsYou');
     settingValues.set('sound', 'all');
+    settingChanged();
     engine!(finished);
     assert.deepEqual(sounds(), ['needsYou', 'done']);
   } finally {

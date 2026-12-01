@@ -17,7 +17,7 @@ import * as libraries from '../../core/src/library';
 import { buildPipeline, fixedFlow, outline, scenarioPipeline, taskPipeline, fitsScenario } from '../../core/src/pipeline';
 import { editableFrom } from '../../core/src/machine';
 import { flowOf } from '../../core/src/flow';
-import { soundFor, soundLevel } from '../../core/src/sounds';
+import { soundFor, soundLevel, type SoundLevel } from '../../core/src/sounds';
 import { snapshotTime } from '../../core/src/snapshots';
 import { taskRepos, taskDiff } from '../../core/src/git';
 import { findRepos, describeRepo, reposFromFolders, repoLayerOf, WORKSPACE_MAP, safeName } from '../../core/src/setup';
@@ -81,6 +81,8 @@ class PageSession implements RpcHandlers {
   outputTimer: NodeJS.Timeout | undefined;
   /** Steps (task and key) whose text pieces went unposted while the panel was hidden: none goes until their message ends. */
   missedText = new Set<string>();
+  /** The `sound` setting, read when the panel starts listening and again when a setting changes, not on every event. */
+  sound: SoundLevel = 'off';
 
   /** Whether the page has asked where to start: before that, a screen to show is where it starts. */
   booted = false;
@@ -120,8 +122,9 @@ class PageSession implements RpcHandlers {
    */
   listen(): void {
     const orch = this.orch;
+    this.sound = soundLevel(settings().get('sound'));
     orch.onEngine((e) => {
-      const sound = soundFor(e, soundLevel(settings().get('sound')));
+      const sound = soundFor(e, this.sound);
       if (sound) void this.post({ type: 'sound', kind: sound });
       switch (e.name) {
         case 'output':
@@ -156,7 +159,11 @@ class PageSession implements RpcHandlers {
       else this.missedChange = true;
     }, null, this.disposables);
     orch.onDidChangeConfig(() => this.post({ type: 'config' }), null, this.disposables);
-    vscode.workspace.onDidChangeConfiguration((e) => e.affectsConfiguration('claudestrator') && this.post({ type: 'config' }), null, this.disposables);
+    vscode.workspace.onDidChangeConfiguration((e) => {
+      if (!e.affectsConfiguration('claudestrator')) return;
+      this.sound = soundLevel(settings().get('sound'));
+      void this.post({ type: 'config' });
+    }, null, this.disposables);
   }
 
   /**
