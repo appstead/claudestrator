@@ -11,35 +11,33 @@ import { loadConfig, pendingProjectApproval, approveProjectConfig } from './conf
 import { publishes } from './protocol';
 import { fixedFlow, taskPipeline, fitsScenario, onRepos } from './pipeline';
 import { nextAction, groupPending, runOf, artifactPath, branchName, sameStep, editableFrom, spentOf, stepRepos, unknownRepos, onlyHumanFindings, TASK_FILES, type NextAction, type RunAction } from './machine';
-import { contentAfter, humanFinding, isInstructionsOnly, isProtectedFile, refusedSettings } from './protected';
+import { humanFinding, isInstructionsOnly } from './protected';
 import { type Remote, type Run } from './forge';
 import { placeFindings, postPreview, type ReviewPost } from './review';
 import type { BitbucketClient } from './bitbucket';
 import { TaskService, type DispatchResult } from './store';
-import { AS_TEXT, exec, getChildEnv, GitRepo, taskRepos, prepareRepos, removeWorktrees, worktreeDir, atStart } from './git';
+import { AS_TEXT, exec, getChildEnv, GitRepo, taskRepos, prepareRepos, removeWorktrees, worktreeDir } from './git';
 import { runGates } from './gates';
 import { Services, ServiceApprovals, processRunner, type ServiceRunner, type ServiceStatus } from './services';
-import { inGitMetadata, inside } from './guard';
-import { buildAgentPrompt, parseStageReport, withStepInstructions, workReport, workTurn, type PromptRepo, type StageReport } from './prompt';
+import { inGitMetadata } from './guard';
+import { parseStageReport, type PromptRepo, type StageReport } from './prompt';
 import { renderReport, jiraText } from './report';
 import type { Live, PendingService, PermissionRequest, RepoStatus } from './wire';
 import type { ClaudeRunner, ClaudeSession, SessionRequest, TurnResult } from './runner';
 import { type HookServer, type Decision, type ToolCall } from './hookserver';
 import { GITHUB_TOKENS } from './settings';
 import { sandboxLauncher, type Launcher, type SandboxPolicy } from './sandbox';
-import { REPORT_SCHEMAS } from './schemas';
 import { scanDiff } from './secrets';
 import { EngineError } from './errors';
 import { LiveTracker } from './live';
-import { JiraCommenter, CLAUDE_AUTH, type HelperSession } from './jira-comment';
+import { JiraCommenter, type HelperSession } from './jira-comment';
 import { Publisher, type Stoppable } from './publisher';
-import { filterAsync, realInside, realPath, type Propose } from './tool-policy';
 import type { AtlassianClient, Classified } from './intake';
 import type { StageSource } from './pipeline';
 import type { RepoGates } from './gates';
 import type { StartPoint } from './git';
 import type { BlockedRepo, CheckpointContext, CommentResult, ComposerArgs, Preview, TranscriptItem } from './wire';
-import type { Checkpoint, Config, EventBody, EventOf, GatesStatus, Pipeline, PlanMeta, PlanRepo, ProtectedChange, Source, Spec, Stage, Step, StepRef, TaskGroup, TaskInstruction, TaskState, WorkReport } from './types';
+import type { Checkpoint, Config, EventBody, EventOf, GatesStatus, Pipeline, PlanMeta, PlanRepo, ProtectedChange, Source, Spec, Stage, Step, StepRef, TaskGroup, TaskInstruction, TaskState } from './types';
 import type { Holds } from './explain';
 import { SeenTasks, memorySeen } from './seen';
 import { Permissions, type DecideArgs, type PendingPermission } from './engine-permissions';
@@ -49,20 +47,17 @@ import { Repos } from './engine-repos';
 import { Tickets } from './engine-intake';
 import { ReviewInputs } from './engine-review';
 import { ProtectedChanges, type KeepProposalsArgs, type Proposal } from './engine-protected';
+import { StepSessions, type StartSessionArgs } from './engine-step-session';
+import { REPORT_OUTPUTS, blockedBy, type ReadReport, type StepAgent, type StepRun, type StepSession } from './engine-step-types';
 import { Turns, type ProgressArgs, type RecordStoppedArgs } from './engine-turns';
 import { RepoChecks,type PrepareServicesArgs, type ServiceEnv } from './engine-services';
 import { stepLabel, transcriptKey, usedUpWindow, type EngineLimits, type McpIntake, type PermissionAnswer, type Tracker, type TurnWatch } from './engine-shared';
 
-const REPORT_OUTPUTS = new Set(['readiness', 'audit']);
 const REPORT_RETRIES = 2;
 /** An agent that shows no sign of work this long is stopped. Longer than any one tool call (Bash allows 10 minutes). */
 const STALL_MS = 20 * 60000;
-/** How often a turn that failed on the API side (overloaded, a dropped connection) is tried again, and the first pause. */
-const TRANSIENT_RETRIES = 2;
+/** The first pause before a turn that failed on the API side is tried again; it doubles each time. */
 const RETRY_DELAY_MS = 20000;
-/** What an API error that passes looks like; not a sign-in, a used-up limit, the budget or the turns, which do not. */
-const TRANSIENT = /\b(529|overloaded|50[0234]|internal server error|bad gateway|service unavailable|gateway timeout|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ECONNREFUSED|socket hang up|connection error|request timed out|network error|fetch failed)\b/i;
-const transientError = (error: string | undefined): boolean => Boolean(error && TRANSIENT.test(error) && !CLAUDE_AUTH.test(error) && !/limit is used up|budget|maxTurns|schema/i.test(error));
 
 
 /**
@@ -111,42 +106,6 @@ export interface TaskLauncher {
 
 
 
-/** A run of an agent's step, as `runStep` works through it: what each of its phases reads and writes. */
-interface StepRun {
-  s: TaskState;
-  /** The task's state as the step's session starts. */
-  state: TaskState;
-  taskId: string;
-  step: Step;
-  stage: Stage;
-  config: Config;
-  label: string;
-  /** The step's transcript key. */
-  key: string;
-  member: boolean;
-  /** Its repo (a per-repo stage), or the repos it works in (a `repos` stage). */
-  repoDir: string | undefined;
-  workRepos: { name: string; dir: string }[];
-  live(l: Live | null): void;
-  emitItem(item: TranscriptItem): void;
-  fail(error: string, opts?: { blocked?: boolean }): Promise<unknown>;
-  /** The changes to the repos' settings the step made, kept for you. */
-  kept(): Promise<ProtectedChange[]>;
-}
-
-/** A report that reads as its step's output says. */
-type ReadReport = Extract<StageReport, { ok: true }>;
-
-/** A step's agent session as it runs: the latest turn, the next turn, and a message into it. */
-interface StepSession {
-  session: ClaudeSession;
-  /** The last turn's result. */
-  t: TurnResult;
-  /** The agent's next turn; null when the task was stopped meanwhile. */
-  turn(): Promise<TurnResult | null>;
-  say(text: string): void;
-}
-
 /**
  * Events: 'changed' (taskId), 'output' ({ taskId, key, item }), 'live' ({ taskId, live }),
  * 'log' ({ level, message, taskId }), 'checkpoint' ({ taskId, checkpoint, title }), 'finished' ({ taskId, state }),
@@ -184,6 +143,7 @@ class Engine extends EventEmitter {
   readonly #tickets = new Tickets(this);
   readonly #review = new ReviewInputs(this);
   readonly #protected = new ProtectedChanges(this);
+  readonly #sessions = new StepSessions(this);
   /** What the agents of the running tasks are doing now. */
   readonly tracker: LiveTracker;
   readonly #account: () => string;
@@ -740,23 +700,8 @@ class Engine extends EventEmitter {
     return this.#sandbox.agentEnv(hookEnv, config, sandbox);
   }
 
-  /**
-   * Why this step's attempt before failed, for its retry: the error it ended with, or the checks still red after the
-   * attempts it had. A fresh session knows nothing of the one before.
-   */
-  async lastFailure(taskId: string, step: Step): Promise<string | null> {
-    const events = await this.svc.events(taskId);
-    for (let i = events.length - 1; i >= 0; i--) {
-      const e = events[i]!;
-      if (e.type === 'stage_failed' && sameStep(e, step)) return e.error;
-      if (e.type === 'gates_ran' && e.agent === step.agent && (e.repo ?? undefined) === step.repo) return e.status === 'fail' ? `Checks were still red after ${e.attempt} attempt${e.attempt === 1 ? '' : 's'}:\n${e.summary}` : null;
-      // Run again after it tried to change the settings with a command: what to do differently.
-      const tried = e.type === 'stage_completed' && sameStep(e, step) ? (e.protectedChanges ?? []).filter((c) => !c.artifact) : [];
-      if (tried.length) return `Your last attempt changed ${tried.map((c) => `${c.repo}/${c.file}`).join(', ')} with a shell command, which the sandbox refused, so nothing of it was kept. Make those changes with the Write or Edit tool: Claudestrator refuses the write, keeps the change and puts it to the user.`;
-      // An attempt that ended well (its checks too): what failed before it is not this retry's.
-      if (e.type === 'stage_completed' && sameStep(e, step) && e.gates !== 'fail') return null;
-    }
-    return null;
+  lastFailure(taskId: string, step: Step): Promise<string | null> {
+    return this.#sessions.lastFailure(taskId, step);
   }
 
   redChecks(s: TaskState): Promise<string | null> {
@@ -894,15 +839,8 @@ class Engine extends EventEmitter {
     return (await this.svc.state(taskId)).status === 'stopped';
   }
 
-  /** The step's agent as the task runs it: its scenario's or the composer's model, effort and instructions on top of the config's. */
-  stepAgent(s: TaskState, step: Step, config: Config): Config['agents'][string] | undefined {
-    const configured = config.agents[step.agent];
-    if (!configured) return undefined;
-    const effort = s.effort && s.effort[step.agent];
-    const model = s.model && s.model[step.agent];
-    // What the scenario's step adds goes after the agent's own instructions, as the task started with it.
-    const extra = s.stepInstructions && s.stepInstructions[step.agent];
-    return { ...configured, ...(effort && { effort }), ...(model && { model }), ...(extra && { instructions: withStepInstructions(configured.instructions, extra, s.scenarioLabel) }) };
+  stepAgent(s: TaskState, step: Step, config: Config): StepAgent | undefined {
+    return this.#sessions.stepAgent(s, step, config);
   }
 
   /** Where a step works: its repo (prepared on the task branch first), or every repo of a `repos` stage's pass. */
@@ -918,178 +856,12 @@ class Engine extends EventEmitter {
     return { repoDir: undefined, workRepos: taskRepos(this.workspace, s, config, stepRepos(s, step)).map((r) => ({ name: r.name, dir: r.dir })) };
   }
 
-  /**
-   * The repos a step's agent reads besides the ones it writes: a planner names the repos its plan works in, and
-   * readiness and audit agents read them, so each gets every configured repo, where it is (also outside the workspace
-   * folder), by the name the plan must use; a pull request's reviewers read its repo where its head is checked out.
-   */
-  async readRepos(run: StepRun): Promise<PromptRepo[]> {
-    const { state, config, stage, step, taskId } = run;
-    const pr = state.spec && state.spec.pr;
-    const prRepo = pr && config.repos[pr.repo];
-    const repos: PromptRepo[] =
-      REPORT_OUTPUTS.has(stage.output) || stage.output === 'plan'
-        ? Object.values(config.repos).map((r) => ({ name: r.name, dir: path.resolve(this.workspace, r.path), baseBranch: r.baseBranch, ...(r.role && { role: r.role }) }))
-        : pr
-          ? [{ name: pr.repo, dir: worktreeDir(this.workspace, taskId, pr.repo), baseBranch: pr.base, ...(prRepo && prRepo.role && { role: prRepo.role }) }]
-          : [];
-    // A planner before the task works in its repos reads them as they are checked out, and the task branch starts from
-    // origin's base later: it is told where that is and whether the checkout is it. After the work, the checkouts are
-    // the task's (branch mode) and that is what a planner reads.
-    if (stage.output === 'plan' && repos.length && !pr && !(await this.workedOnRepos(state))) {
-      run.live({ phase: 'preparing', step, text: 'Fetching where the task branches start' });
-      const points = await this.startPoints(state, config, repos.map((r) => r.name));
-      for (const r of repos) {
-        const p = points.get(r.name);
-        if (p) Object.assign(r, { baseBranch: p.base, start: p.start });
-      }
-      const apart = repos.filter((r) => r.start && !atStart(r.start));
-      if (apart.length) await this.svc.record(taskId, { type: 'note', message: `Planned with ${apart.map((r) => `${r.name} on ${r.start!.branch || 'a detached HEAD'}`).join(', ')}, not where the task branch starts (${apart.map((r) => r.start!.ref).filter((x, i, a) => a.indexOf(x) === i).join(', ')}); the planner was told to read the start` });
-    }
-    return repos;
+  readRepos(run: StepRun): Promise<PromptRepo[]> {
+    return this.#sessions.readRepos(run);
   }
 
-  /**
-   * Starts the step's agent session: its prompt, its guard (what it may write, and the settings changes it proposes),
-   * its sandbox and its budget. Null when it did not start: the step failed, to retry.
-   */
-  async startStepSession(
-    run: StepRun,
-    { agent, next, review, budgetUsd, proposals, tried }: { agent: NonNullable<ReturnType<Engine['stepAgent']>>; next: RunAction | Extract<NextAction, { kind: 'running' }>; review: { diffPath: string; redChecks: string | undefined } | undefined; budgetUsd: number | undefined; proposals: Map<string, Proposal>; tried: Map<string, ProtectedChange> }
-  ): Promise<(StepSession & { cwd: string; end(): void }) | null> {
-    const { taskId, step, stage, config, label, key, state, repoDir, workRepos } = run;
-    const readRepos = await this.readRepos(run);
-    let prsPath: string | undefined;
-    if (stage.output === 'readiness' && (run.s.source.kind === 'jira' || run.s.source.kind === 'linear') && readRepos.length) {
-      run.live({ phase: 'preparing', step, text: `Listing the PRs and MRs for ${run.s.source.key}` });
-      prsPath = await this.listPrs(taskId, run.s.source.key, readRepos, config);
-    }
-    const action = next.kind === 'run' ? next : runOf(state, step);
-    const failed = action.mode === 'retry' ? await this.lastFailure(taskId, step) : null;
-    const pr = state.spec && state.spec.pr;
-    const prompt = buildAgentPrompt({ state, next: action, taskDir: this.svc.dir(taskId), language: config.language, ...(repoDir && { repoDir }), ...(workRepos.length && { workRepos }), ...(review && { diffPath: review.diffPath }), ...(prsPath && { prsPath }), ...(next.kind === 'running' && { rerun: true }), ...(readRepos.length && { repos: readRepos }), ...(pr && { pullRequest: { url: pr.url, repo: pr.repo, base: pr.base, head: pr.head } }), ...(failed && { failed }), ...(review && review.redChecks && { redChecks: review.redChecks }), ...(config.policy.sandbox && { sandboxed: true }), ...(config.policy.checkEnv.length > 0 && { checkEnv: config.policy.checkEnv }) });
-    // A stage that writes starts in the repo it writes (the first of them for a stage across repos): Claude Code's
-    // sandbox lets a session write its working directories, so the workspace around the repos is never one of them.
-    const cwd = repoDir || (workRepos.length ? workRepos[0]!.dir : this.workspace);
-    // A rerun of an interrupted step says so in its transcript too.
-    run.emitItem({ type: 'prompt', text: prompt });
-
-    const writeRoots = stage.scope === 'repo' ? [repoDir as string] : workRepos.map((r) => r.dir);
-    // The folders the agent's own config names come on top of the stage's repos: a report agent writes only there.
-    const allowWrite = [...writeRoots, ...(agent.writable ?? [])];
-    const sandboxed = config.policy.sandbox && agent.sandbox !== false;
-    const gated = (stage.scope === 'repo' ? [step.repo] : workRepos.map((r) => r.name)).some((n) => n && config.repos[n] && config.repos[n]!.gates.length);
-    if (gated) await this.ensureSandbox(config);
-    const runsOutside = await this.runsOutside(writeRoots);
-    const webHosts = await this.webHosts(state, config);
-    // The file tools' changes, as each file would read after them.
-    const workDirs = stage.scope === 'repo' ? [{ name: step.repo as string, dir: repoDir as string }] : workRepos;
-    const propose: Propose = async (outside, abs, tool, input) => {
-      const repo = workDirs.find((r) => path.dirname(outside) === r.dir);
-      if (!repo) return false;
-      const rel = path.relative(await realPath(outside), await realPath(abs));
-      const file = [path.basename(outside), ...(rel ? rel.split(path.sep) : [])].join('/');
-      if (!isProtectedFile(file) || file.split('/').includes('..')) return false;
-      const id = `${repo.name}/${file}`;
-      const was = proposals.get(id);
-      const now = was ? was.content : await fs.promises.readFile(abs, 'utf8').catch(() => null);
-      const content = contentAfter(tool, input, now);
-      if (content === null) return false;
-      proposals.set(id, { repo: repo.name, dir: repo.dir, file, content });
-      return true;
-    };
-    /** A failed command's output that names a settings file the sandbox refused (`git apply`, `cp` into `.claude/`). */
-    const noteRefused = (output: string): void => {
-      for (const named of refusedSettings(output)) {
-        const abs = path.resolve(cwd, named);
-        const repo = workDirs.find((r) => inside(abs, r.dir));
-        const file = repo && path.relative(repo.dir, abs).split(path.sep).join('/');
-        if (repo && file && isProtectedFile(file)) tried.set(`${repo.name}/${file}`, { repo: repo.name, file });
-      }
-    };
-    await this.guardListening();
-    const hook = this.hooks.register((call) => {
-      // A tool call is a sign of work, also one of a subagent the agent started.
-      this.tracker.touch(taskId, key);
-      return this.decide({ taskId, step, writeRoots: allowWrite, runsOutside, webHosts, config, call, emitItem: run.emitItem, propose });
-    });
-    let session: ClaudeSession;
-    try {
-      session = await this.runner.start({
-        agent,
-        prompt,
-        cwd,
-        settings: this.agentSettings({ writeRoots: allowWrite, cwd, config, runsOutside, sandbox: sandboxed, envFiles: await this.envFiles([...writeRoots, ...Object.values(config.repos).map((r) => path.resolve(this.workspace, r.path))]) }),
-        ...(REPORT_SCHEMAS[stage.output] && { jsonSchema: REPORT_SCHEMAS[stage.output] }),
-        // The code of a pull request is someone else's: its own settings (hooks, env, an MCP file) are not loaded.
-        ...(state.source.kind === 'pr' && { settingSources: ['user'] }),
-        // Only the repos a stage writes are working directories; it reads the task folder, the workspace and other repos
-        // through the guard, which allows reading.
-        additionalDirectories: await filterAsync([...new Set(allowWrite)], async (d) => !(await realInside(cwd, d))),
-        env: this.agentEnv(hook.env, config, sandboxed),
-        name: `claudestrator ${taskId} · ${label}`,
-        ...this.progress(taskId, {
-          agent: step.agent,
-          transcript: key,
-          cwd,
-          onOutput: (item) => {
-            run.emitItem(item);
-            if (item.type === 'tool_result' && item.isError) noteRefused(item.text);
-          },
-        }),
-        onActivity: () => this.tracker.touch(taskId, key),
-        onWarn: (message) => this.log('warn', `${label}: ${message}`, taskId),
-        // The account the session started under: switching accounts meanwhile does not move its limits to the other.
-        onLimits: ((account) => (limits: EngineLimits) => {
-          this.limitsBy.set(account, limits);
-          this.emit('limits', limits);
-        })(this.account()),
-        ...(budgetUsd !== undefined && { maxBudgetUsd: Math.max(0.01, budgetUsd) }),
-      });
-    } catch (e) {
-      // It did not start (a CLI too old to be guarded, its MCP config not written): a failed step to retry, not a task
-      // left "running" with its guard token still registered.
-      this.hooks.unregister(hook.token);
-      await run.fail(`the agent did not start: ${(e as Error).message}`);
-      return null;
-    }
-    this.addSession(taskId, session);
-    run.live({ phase: 'agent', step, key, text: `${label} is working` });
-    const ss: StepSession & { cwd: string; end(): void } = {
-      session,
-      cwd,
-      t: { ok: false, report: '' },
-      /** A message from Claudestrator into the session. One whose CLI has ended is not sent: the next turn says why it ended. */
-      say: (text) => {
-        try {
-          session.send(text, { from: 'orchestrator' });
-        } catch {
-          // the session ended; its turn() returns the reason
-        }
-      },
-      /**
-       * The agent's turn; null when the task was stopped meanwhile. An overloaded API or a dropped connection, past
-       * Claude Code's own retries, goes on in the same session after a pause (its context kept, and cached), on any
-       * turn: the first, one fixing red checks or one correcting its report.
-       */
-      turn: async () => {
-        let r = await this.turnOf(taskId, session, { key, step });
-        if (await this.stopped(taskId)) return null;
-        for (let n = 1; !r.ok && n <= TRANSIENT_RETRIES && transientError(r.error) && !session.ended; n++) {
-          const wait = this.retryDelayMs * 2 ** (n - 1);
-          this.log('warn', `${label}: ${r.error}; trying again in ${Math.round(wait / 1000)}s`, taskId);
-          run.live({ phase: 'agent', step, key, text: `${label} waits ${Math.round(wait / 1000)}s after an API error` });
-          if (await this.pause(taskId, wait)) return null;
-          ss.say('The last request failed on the API side. Continue where you left off; what you did before it is kept.');
-          r = await this.turnOf(taskId, session, { key, step });
-          if (await this.stopped(taskId)) return null;
-        }
-        ss.t = workTurn(stage.output, r);
-        return ss.t;
-      },
-      end: () => this.hooks.unregister(hook.token),
-    };
-    return ss;
+  startStepSession(run: StepRun, args: StartSessionArgs): Promise<(StepSession & { cwd: string; end(): void }) | null> {
+    return this.#sessions.startStepSession(run, args);
   }
 
   /**
@@ -1618,15 +1390,6 @@ class Engine extends EventEmitter {
   repoStatus(): Promise<RepoStatus[]> {
     return this.#repos.repoStatus();
   }
-}
-
-/**
- * Why a code or tests step says it cannot go on (its report's `blocked`), or null: a report that does not read as one
- * says nothing of it.
- */
-function blockedBy({ stage, label }: Pick<StepRun, 'stage' | 'label'>, t: TurnResult): string | null {
-  const w: WorkReport | null = stage.output === 'code' || stage.output === 'tests' ? workReport(t.report, t.structured) : null;
-  return w && w.status === 'blocked' ? `${label} reports it cannot go on${w.blockers.length ? `: ${w.blockers.join('; ')}` : ''}` : null;
 }
 
 export type { CheckpointContext, ComposerArgs, EngineOptions, Live, McpIntake, PermissionRequest };
