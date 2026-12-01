@@ -35,7 +35,7 @@ async function policy(configYaml: string) {
 
 test('policy: an agent with MCP servers reads through them, and changes nothing through them unless its tools say so', async () => {
   const may = await policy('repos:\n  api: {}\nagents:\n  developer: { mcp: true }\n');
-  for (const tool of ['mcp__gitlab__get_merge_request', 'mcp__github__get_workflow_run', 'mcp__github__list_commits', 'mcp__github__get_pull_request_comments', 'mcp__github__list_deploy_keys', 'mcp__Atlassian__getJiraIssue', 'mcp__Atlassian__searchJiraIssuesUsingJql', 'mcp__github__get_file_contents', 'mcp__github__list_pull_requests', 'mcp__claude_ai_Atlassian_MCP__executeRead', 'mcp__Atlassian__atlassianUserInfo', 'mcp__filesystem__read_file']) {
+  for (const tool of ['mcp__gitlab__get_merge_request', 'mcp__github__get_workflow_run', 'mcp__github__list_commits', 'mcp__github__get_pull_request_comments', 'mcp__github__list_deploy_keys', 'mcp__Atlassian__getJiraIssue', 'mcp__Atlassian__searchJiraIssuesUsingJql', 'mcp__github__get_file_contents', 'mcp__github__list_pull_requests', 'mcp__claude_ai_Atlassian_MCP__executeRead', 'mcp__Atlassian__atlassianUserInfo', 'mcp__filesystem__read_file', 'mcp__my_srv__list_items']) {
     assert.equal(await may('planner', tool), true, `planner: ${tool}`);
   }
   for (const [agent, tool] of [
@@ -50,6 +50,8 @@ test('policy: an agent with MCP servers reads through them, and changes nothing 
     ['planner', 'mcp__jira__getOrCreateIssue'],
     ['planner', 'mcp__fs__read_and_write_file'],
     ['auditor', 'mcp__db__get_or_delete_rows'],
+    ['planner', 'mcp__srv__delete__list'],
+    ['planner', 'mcp__my_srv__get__then__drop_table'],
   ]) {
     assert.equal(await may(agent!, tool!), false, `${agent}: ${tool}`);
   }
@@ -157,6 +159,37 @@ test('policy: a link in the repo does not lead a write into git metadata or Clau
   assert.equal(await write('Edit', 'README.md'), null);
   assert.equal(await write('Write', 'src/new.ts'), null);
   assert.equal(fs.readFileSync(path.join(api, '.git', 'config'), 'utf8').includes('fsmonitor'), false);
+});
+
+test('policy: a link swapped in the repo while a file tool call is checked does not lead the write out of it', async () => {
+  const ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-policy-')));
+  const outside = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-outside-')));
+  const api = path.join(ws, 'api');
+  fs.mkdirSync(path.join(api, 'real'), { recursive: true });
+  fs.mkdirSync(path.join(ws, '.claudestrator'));
+  fs.writeFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'repos:\n  api: {}\n');
+  fs.symlinkSync(path.join(api, 'real'), path.join(api, 'swap'));
+  const engine = new Engine({ workspace: ws, home: ws, runner: {} as EngineOptions['runner'], hooks: {} as EngineOptions['hooks'] });
+  const config = await engine.config();
+  const write = async (file: string): Promise<string | null> => {
+    const d = await engine.decide({ taskId: 'T-1', step: { stage: 1, agent: 'developer', repo: 'api' }, writeRoots: [api], config, call: { tool: 'Write', input: { file_path: file }, cwd: api }, emitItem: () => {} });
+    return d.allow ? null : (d.reason ?? 'refused');
+  };
+  assert.equal(await write(path.join(api, 'swap', 'a.ts')), null, 'a link to a folder of the repo is the repo');
+  // The agent's command re-points the link after the first checks (here: when the file is looked at).
+  const stat = fs.promises.stat;
+  fs.promises.stat = (async (...args: Parameters<typeof stat>) => {
+    if (args[0] === path.join(api, 'swap', 'a.ts')) {
+      fs.rmSync(path.join(api, 'swap'));
+      fs.symlinkSync(outside, path.join(api, 'swap'));
+    }
+    return stat(...args);
+  }) as typeof stat;
+  try {
+    assert.match((await write(path.join(api, 'swap', 'a.ts'))) ?? 'allowed', /changed while it was checked/);
+  } finally {
+    fs.promises.stat = stat;
+  }
 });
 
 test("policy: what runs outside the sandbox from a repo (husky's hooks folder, Claude Code's settings) no agent and no check writes", async () => {
