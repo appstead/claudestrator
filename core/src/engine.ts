@@ -2931,22 +2931,20 @@ class Engine extends EventEmitter {
     return this.services.status();
   }
 
-  async repoStatus() {
+  /** Each configured repo as it stands: there, a repo, its branch, its changes and how it stands against its base. */
+  async repoStatus(): Promise<RepoStatus[]> {
     const config = await this.config();
-    const out: RepoStatus[] = [];
-    for (const repo of Object.values(config.repos)) {
-      const dir = path.resolve(this.workspace, repo.path);
-      const git = new GitRepo(dir);
-      const isRepo = await git.isRepo();
-      out.push({
-        name: repo.name,
-        dir,
-        exists: await exists(dir),
-        isRepo,
-        ...(isRepo && { branch: await git.branch(), dirty: (await git.dirty()).length, last: await git.lastCommit(), sync: await git.aheadBehind(repo.baseBranch) }),
-      });
-    }
-    return out;
+    // Each repo's git calls at once, and the repos at once: the Repos page waits for the slowest repo, not their sum.
+    return Promise.all(
+      Object.values(config.repos).map(async (repo): Promise<RepoStatus> => {
+        const dir = path.resolve(this.workspace, repo.path);
+        const git = new GitRepo(dir);
+        const [there, isRepo] = await Promise.all([exists(dir), git.isRepo()]);
+        if (!isRepo) return { name: repo.name, dir, exists: there, isRepo };
+        const [branch, dirty, last, sync] = await Promise.all([git.branch(), git.dirty(), git.lastCommit(), git.aheadBehind(repo.baseBranch)]);
+        return { name: repo.name, dir, exists: there, isRepo, branch, dirty: dirty.length, last, sync };
+      })
+    );
   }
 }
 
