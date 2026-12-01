@@ -3,22 +3,18 @@
 //
 // Beside it: what a tool call may do (tool-policy.ts), what the running agents do now (live.ts), commits, pushes and
 // PRs (publisher.ts), Jira comments (jira-comment.ts).
-import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { EventEmitter } from 'events';
 import { loadConfig, pendingProjectApproval, approveProjectConfig } from './config';
-import { publishes } from './protocol';
 import { fixedFlow, taskPipeline, fitsScenario } from './pipeline';
-import { branchName, editableFrom, onlyHumanFindings, TASK_FILES } from './machine';
-import { isInstructionsOnly } from './protected';
+import { editableFrom, TASK_FILES } from './machine';
 import { type Remote, type Run } from './forge';
-import { placeFindings, postPreview, type ReviewPost } from './review';
+import { type ReviewPost } from './review';
 import type { BitbucketClient } from './bitbucket';
 import { TaskService, type DispatchResult } from './store';
-import { AS_TEXT, exec, getChildEnv, taskRepos, removeWorktrees, worktreeDir } from './git';
+import { exec, getChildEnv, removeWorktrees } from './git';
 import { Services, ServiceApprovals, processRunner, type ServiceRunner, type ServiceStatus } from './services';
-import { inGitMetadata } from './guard';
 import { type PromptRepo, type StageReport } from './prompt';
 import { renderReport, jiraText } from './report';
 import type { Live, PendingService, PermissionRequest, RepoStatus } from './wire';
@@ -26,7 +22,6 @@ import type { ClaudeRunner, ClaudeSession, SessionRequest, TurnResult } from './
 import { type HookServer, type Decision, type ToolCall } from './hookserver';
 import { GITHUB_TOKENS } from './settings';
 import { sandboxLauncher, type Launcher, type SandboxPolicy } from './sandbox';
-import { scanDiff } from './secrets';
 import { EngineError } from './errors';
 import { LiveTracker } from './live';
 import { JiraCommenter, type HelperSession } from './jira-comment';
@@ -48,6 +43,7 @@ import { ProtectedChanges, type KeepProposalsArgs } from './engine-protected';
 import { StepSessions, type StartSessionArgs } from './engine-step-session';
 import { StepEnd, type CompleteStepArgs } from './engine-step-end';
 import { Stops } from './engine-stop';
+import { Checkpoints, type AnswerArgs } from './engine-checkpoint';
 import { Steps, type StepReposArgs, type StepWorkRepos } from './engine-step';
 import { Runs, type RunFailure } from './engine-run';
 import type { ReadReport, RunStepOptions, StepAgent, StepNext, StepRun, StepSession } from './engine-step-types';
@@ -60,18 +56,6 @@ const STALL_MS = 20 * 60000;
 /** The first pause before a turn that failed on the API side is tried again; it doubles each time. */
 const RETRY_DELAY_MS = 20000;
 
-
-/**
- * An answer's words, the question it answers (`at`), and for a review's post the findings left out. `confirmed` is the
- * user's own yes to an answer that sends something out (a push, a review on a PR, a Jira comment): only the path a
- * person acts on sets it, never a script, an agent or a request that was not asked of the user.
- */
-interface AnswerArgs {
-  feedback?: string | undefined;
-  at?: string | undefined;
-  omit?: string[] | undefined;
-  confirmed?: boolean | undefined;
-}
 
 interface EngineOptions {
   workspace: string;
@@ -144,6 +128,7 @@ class Engine extends EventEmitter {
   readonly #sessions = new StepSessions(this);
   readonly #stepEnd = new StepEnd(this);
   readonly #steps = new Steps(this);
+  readonly #checkpoints = new Checkpoints(this);
   /** What the agents of the running tasks are doing now. */
   readonly tracker: LiveTracker;
   readonly #account: () => string;
@@ -721,27 +706,9 @@ class Engine extends EventEmitter {
     return this.#protected.writeProtected(dir, file, content);
   }
 
-  /**
-   * Answers the open question. With `at` (when the question you saw was asked) it answers that one only: a page that
-   * had not caught up with a new plan must not approve one you never read.
-   */
-  async answer(taskId: string, checkpointId: string, option: string, { feedback, at, omit, confirmed = false }: AnswerArgs = {}): Promise<void> {
-    let s = await this.svc.state(taskId);
-    // What goes out of this machine is the user's to say: an answer that is not marked as theirs is refused, not applied.
-    if (!confirmed && (publishes(checkpointId, option) || (s.checkpoint && publishes(s.checkpoint.id, option)))) {
-      throw new EngineError(checkpointId === 'post-review' ? 'post_not_confirmed' : 'push_not_confirmed', `"${option}" sends something out of this machine, so only you may give it: confirm it where you see the question`);
-    }
-    if (at !== undefined && s.checkpoint && s.checkpoint.at !== at) throw new EngineError('stale_checkpoint', 'The question changed since this page showed it (a new plan, say): look at it again and answer that one');
-    // The changes go into the repos before the answer is recorded: one that cannot be written leaves the question open.
-    if (checkpointId === 'protected-changes' && option === 'apply' && s.checkpoint && s.checkpoint.id === checkpointId) await this.applyProposed(s);
-    if (s.status === 'stopped' && s.checkpoint) s = (await this.dispatch(taskId, { type: 'resumed' })).state;
-    const r = await this.dispatch(taskId, { type: 'checkpoint_answered', id: checkpointId, option, ...(feedback && { feedback }), ...(checkpointId === 'post-review' && omit && omit.length && { omit }) });
-    if (option === 'approve-post') {
-      const ctx = await this.checkpointContext(s, s.checkpoint);
-      // Posted while the task goes on; how it went is in the task's log (`comment` never rejects).
-      void this.comment(r.state, `Plan approved.\n\n${(ctx.text || '').slice(0, 20000)}`, 'plan');
-    }
-    if (r.state.status === 'active') this.launch(taskId);
+  /** Answers the open question (engine-checkpoint.ts). */
+  answer(taskId: string, checkpointId: string, option: string, args?: AnswerArgs): Promise<void> {
+    return this.#checkpoints.answer(taskId, checkpointId, option, args);
   }
 
   sendMessage(taskId: string, text: string): void {
@@ -762,105 +729,8 @@ class Engine extends EventEmitter {
   }
 
   /** What a human needs to decide a checkpoint: `{ format: 'markdown'|'log', text, files? }`. */
-  async checkpointContext(s: TaskState, cp: Checkpoint | null): Promise<CheckpointContext> {
-    if (!cp) return { format: 'markdown', text: '' };
-    const read = async (rel?: string): Promise<string> => (rel ? this.svc.readArtifact(s.taskId, rel) : '');
-    switch (cp.id) {
-      case 'approve-step': {
-        // What the step wrote this round (each repo's, for a per-repo step), under what the scenario asks you to look at.
-        const step = cp.step!;
-        const ask = s.pipeline.stages[step.stage]!.approve?.text;
-        // After a Parallel: every member's report.
-        const group = s.pipeline.stages[step.stage]!.group;
-        const agents = group === undefined ? [step.agent] : s.pipeline.stages.filter((st) => st.group === group).map((st) => st.agent);
-        // A step run again ("Run it again") counts with its latest report only.
-        const mine = s.artifacts.filter((a, i, all) => agents.includes(a.agent) && a.round === s.review.round && !all.slice(i + 1).some((b) => b.agent === a.agent && b.repo === a.repo && b.round === a.round));
-        const texts = await Promise.all(mine.map((a) => read(a.path)));
-        const last = mine[mine.length - 1];
-        return { format: 'markdown', text: `${ask ? `**${ask}**\n\n` : ''}${texts.join('\n\n---\n\n')}`, ...(last && { file: last.path }) };
-      }
-      case 'approve-plan': {
-        const plans = s.artifacts.filter((a) => a.output === 'plan');
-        const last = plans[plans.length - 1];
-        return { format: 'markdown', text: await read(last && last.path), file: last && last.path };
-      }
-      case 'review-limit': {
-        const yours = onlyHumanFindings(s.review.verdicts);
-        return {
-          format: 'markdown',
-          text: (await Promise.all(s.artifacts.filter((a) => a.output === 'verdict' && a.round === s.review.round).map((a) => read(a.path)))).join('\n\n---\n\n'),
-          ...(yours && { humanFiles: yours }),
-        };
-      }
-      case 'protected-changes': {
-        const config = await this.config();
-        const changes = await Promise.all(
-          (s.proposed ?? []).map(async (c) => {
-            const repo = taskRepos(this.workspace, s, config, [c.repo])[0];
-            const before = repo ? await fs.promises.readFile(path.join(repo.dir, ...c.file.split('/')), 'utf8').catch(() => null) : null;
-            return { repo: c.repo, file: c.file, before, after: c.artifact ? await read(c.artifact) : null, instructionsOnly: isInstructionsOnly(c.file) };
-          })
-        );
-        return { format: 'markdown', text: '', protectedChanges: changes, canApply: config.policy.protectedChanges !== 'off' };
-      }
-      case 'split':
-        return { format: 'markdown', text: '', children: s.children ?? [] };
-      case 'gate-failure': {
-        const gates = (await this.svc.events(s.taskId)).filter((e): e is EventOf<'gates_ran'> => e.type === 'gates_ran');
-        const g = gates[gates.length - 1];
-        const services = this.serviceWaits.get(s.taskId);
-        return { format: 'log', text: g ? g.summary : cp.reason || '', ...(services && services.length && { services }) };
-      }
-      case 'confirm-push': {
-        // Several git calls per repo, asked again on every refresh of the task screen; nothing they read changes while
-        // the same question is open.
-        const hit = this.pushContext.get(s.taskId);
-        if (hit && hit.at === cp.at) return hit.value;
-        const config = await this.config();
-        const parts: string[] = [];
-        const repos: { name: string; branch: string | null; base: string; files: number; dir: string }[] = [];
-        const secrets: NonNullable<CheckpointContext['secrets']> = [];
-        const hooks: NonNullable<CheckpointContext['hooks']> = [];
-        const branch = branchName(s) as string;
-        for (const r of taskRepos(this.workspace, s, config, s.repos.map((x) => x.name))) {
-          // What will be pushed is the task branch, whatever is checked out now.
-          const files = await r.git.branchChanges(r.base, branch);
-          const range = `${await r.git.baseRef(r.base, branch)}..${branch}`;
-          const log = await r.git.git('--no-pager', 'log', '--stat', '--format=%h %s', range);
-          repos.push({ name: r.name, branch, base: r.base, files: files.length, dir: r.dir });
-          parts.push(`${r.name} (${branch} → ${r.base})\n${log.stdout.trim() || 'no commits'}`);
-          // What the push would publish: a credential an agent wrote, or a hook that runs when you use git here.
-          const hooksAt = await r.git.hooksDir();
-          const relHooks = hooksAt && !inGitMetadata(hooksAt) ? path.relative(r.dir, hooksAt).split(path.sep).join('/') : undefined;
-          const scan = scanDiff((await r.git.git('--no-pager', 'diff', ...AS_TEXT, '--no-color', range)).stdout, { hooksDir: relHooks && !relHooks.startsWith('..') ? relHooks : undefined });
-          secrets.push(...scan.secrets.map((f) => ({ repo: r.name, ...f })));
-          hooks.push(...scan.hooks.map((file) => ({ repo: r.name, file })));
-        }
-        const value: CheckpointContext = { format: 'log', text: parts.join('\n\n'), repos, ...(secrets.length && { secrets }), ...(hooks.length && { hooks }) };
-        this.pushContext.set(s.taskId, { at: cp.at, value });
-        return value;
-      }
-      case 'post-review': {
-        const config = await this.config();
-        const pr = s.spec!.pr!;
-        const post = await this.reviewToPost(s, config);
-        const diff = await this.svc.readArtifact(s.taskId, `reviews/r${s.review.round}/diff.patch`).catch(() => '');
-        // Each finding where it would go, for you to leave any out before it does.
-        const items = placeFindings({ verdicts: s.review.verdicts, diff, repo: pr.repo, dir: worktreeDir(this.workspace, s.taskId, pr.repo) }).map((i) => ({
-          id: i.id,
-          agent: i.agent,
-          severity: i.finding.severity,
-          problem: i.finding.problem,
-          ...(i.finding.fix && { fix: i.finding.fix }),
-          ...(i.path && { path: i.path }),
-          ...(i.finding.line !== undefined && { line: i.finding.line }),
-          inline: i.inline,
-        }));
-        return { format: 'markdown', text: postPreview(post, pr.url), review: { url: pr.url, repo: pr.repo, head: pr.head, items } };
-      }
-      default:
-        return { format: 'log', text: cp.reason || '' };
-    }
+  checkpointContext(s: TaskState, cp: Checkpoint | null): Promise<CheckpointContext> {
+    return this.#checkpoints.context(s, cp);
   }
 
   async cleanup(taskId: string, force?: boolean) {
