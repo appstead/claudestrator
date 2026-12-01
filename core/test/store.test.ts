@@ -168,3 +168,24 @@ test('store: a lease another engine of this process holds counts as elsewhere, s
   assert.equal(again.ok, true);
   if (again.ok) await again.release();
 });
+
+test('store: a lock held past its staleness and taken over is not removed by its first holder', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-lock-'));
+  const lock = path.join(dir, '.lock');
+  let release: () => void = () => {};
+  const slow = withLock(lock, () => new Promise<string>((resolve) => (release = () => resolve('slow'))), { timeoutMs: 2000, staleMs: 60000 });
+  await new Promise((r) => setTimeout(r, 30));
+  // A holder that stays longer than another waiter's staleness is taken over.
+  let second: () => void = () => {};
+  const taken = new Promise<void>((resolve) => (second = resolve));
+  let hold: () => void = () => {};
+  const fast = withLock(lock, () => (second(), new Promise<string>((resolve) => (hold = () => resolve('fast')))), { timeoutMs: 2000, staleMs: 1 });
+  await taken;
+  const theirs = fs.readFileSync(lock, 'utf8');
+  release();
+  assert.equal(await slow, 'slow');
+  assert.equal(fs.readFileSync(lock, 'utf8'), theirs, "the first holder's end leaves the lock that took it over");
+  hold();
+  assert.equal(await fast, 'fast');
+  assert.ok(!fs.existsSync(lock), 'and that one goes with its own end');
+});
