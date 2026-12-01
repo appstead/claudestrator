@@ -21,8 +21,10 @@
 // Usage (from the repo root): node scripts/release.mjs [build|test|live] [<target>…] [--dry-run] [--force]
 //   build      build and verify what is due (the default)
 //   test       typecheck, lint and every test first (core, the extension, and the sidecar and plugin if due), then build
-//   live       the tests, then two real Claudestrator tasks on haiku at low effort (npm run test:live: a delivery and a
-//              scenario with Parallel, You approve and Branch; a few cents), then build
+//   live       the tests, then real Claudestrator tasks on haiku at low effort (a few cents): core's npm run test:live (a
+//              delivery, a scenario with Parallel, You approve and Branch, a Parallel under a budget stopped and resumed…)
+//              and the extension's (a task in the background engine, driven by the command line; another machine over a
+//              real sshd of its own, skipped without one), then build
 //   <target>   vsix (the VS Code extension), jetbrains (the plugin), desktop (the desktop app: needs hutch, see
 //              desktop/README.md), or all; several may be named. None: all of them.
 //   --dry-run  build and verify, then put the version files back: no commit, no tag
@@ -501,7 +503,10 @@ function runTests(opts, due) {
       step('Typecheck the desktop app', hutch, ['run', 'typecheck'], { cwd: DESKTOP, env });
       step('Test the desktop app', hutch, ['run', 'test'], { cwd: DESKTOP, env });
     }
-    if (opts.mode === 'live') step('Run two real tasks on haiku, low effort (npm run test:live)', npm, ['run', 'test:live'], { cwd: CORE, env });
+    if (opts.mode === 'live') {
+      step('Run real tasks on haiku, low effort (core: npm run test:live)', npm, ['run', 'test:live'], { cwd: CORE, env });
+      step('Run a task in the background engine, and another machine over ssh (vscode: npm run test:live)', npm, ['run', 'test:live'], { cwd: EXTENSION, env });
+    }
   });
 }
 

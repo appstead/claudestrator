@@ -393,11 +393,13 @@ The source is [github.com/yurii-bondar/claudestrator](https://github.com/yurii-b
 ```bash
 (cd core && npm install)    # the engine and the page; the extension compiles them into its own build
 (cd core && npm test)       # state machine, config, guard, intake, the page's screens, and the engine end to end against a fake Claude CLI and real git repos
-(cd core && npm run test:live)         # one small task on haiku against your installed Claude Code: guard, sandbox, commit (a few cents)
+(cd core && npm run test:live)         # small tasks on haiku against your installed Claude Code: guard, sandbox, commit, a Parallel under a budget stopped and resumed (a few cents)
 (cd core && npm run test:live:forges)  # the real gh, glab, Bitbucket and Linear, each when its LIVE_* variables are set (see test/live/forges.ts); creates nothing
 (cd core && npm run eval)   # the agents' instructions against cases with a known answer (below)
 (cd vscode && npm install)
 (cd vscode && npm test)     # the extension's host: orchestrator, dashboard panel, contributed settings
+(cd vscode && npm run test:live)       # a task in the background engine on your Claude Code, driven by the command line (a few cents), then test:live:ssh
+(cd vscode && npm run test:live:ssh)   # another machine over a real OpenSSH client and an sshd it starts as you, with throwaway keys (free; skipped without sshd)
 (cd vscode && npm run preview)  # the dashboard in a browser at http://127.0.0.1:4780, on the real engine with a fake agent
 (cd vscode && npm run test:ui)  # the dashboard in headless Chrome over the preview: issue sources in the composer, the tools, Bitbucket (CHROME=… if not found)
 ```
