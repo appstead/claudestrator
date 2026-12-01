@@ -2412,16 +2412,16 @@ class Engine extends EventEmitter {
 
   /**
    * Posts a comment on the task's Jira issue: over REST with an API token, else through the account's Atlassian MCP
-   * server (a short session that may call only the add-comment tool). Never throws; the outcome is recorded as a
-   * `jira_comment` event the task screen shows. `what`: plan, prs or report.
+   * server (a short session that may call only the add-comment tool). Never throws, also when the token or the MCP
+   * servers cannot be asked: the outcome is recorded as a `jira_comment` event the task screen shows. `what`: plan,
+   * prs or report.
    */
   async comment(s: TaskState, text: string, what = 'note'): Promise<CommentResult> {
     if (s.source.kind !== 'jira') return { ok: false, error: 'the task is not a Jira issue' };
-    const key = s.source.key;
-    // The API token's site only: the same key on another site is another issue.
-    const token = this.atlassian();
-    const client = token && !otherSite(s.source, token.site) ? token : null;
-    const via = client ? null : await this.mcpIntake('atlassian');
+    const source = s.source;
+    const key = source.key;
+    let client: AtlassianClient | null = null;
+    let via: McpIntake | null = null;
     const record = async (r: CommentResult): Promise<CommentResult> => {
       try {
         await this.svc.record(s.taskId, { type: 'jira_comment', key, what, ok: r.ok, via: client ? 'api' : via ? `mcp:${via.server}` : 'none', ...(r.error && { error: r.error }), ...(r.id && { commentId: r.id }), text });
@@ -2431,12 +2431,16 @@ class Engine extends EventEmitter {
       if (!r.ok) this.log('warn', `Jira comment on ${key} failed: ${r.error}`, s.taskId);
       return r;
     };
-    if (!client && !via) return record({ ok: false, error: token ? `${key} is on ${otherSite(s.source, token.site)}, and the API token is for ${token.site}; sign in to an Atlassian MCP server (MCP tab) to comment there` : 'Jira is not connected: sign in to an Atlassian MCP server (MCP tab) or add an API token (Settings → Jira & Confluence)' });
-    const usedUp = client ? null : usedUpWindow(this.limits, Date.now());
-    if (usedUp) return record({ ok: false, error: usedUp });
     try {
-      if (client) return record({ ok: true, id: await client.addComment(key, text) });
-      return record(await this.commentViaMcp(s, via!, text));
+      // The API token's site only: the same key on another site is another issue.
+      const token = this.atlassian();
+      client = token && !otherSite(source, token.site) ? token : null;
+      via = client ? null : await this.mcpIntake('atlassian');
+      if (!client && !via) return await record({ ok: false, error: token ? `${key} is on ${otherSite(source, token.site)}, and the API token is for ${token.site}; sign in to an Atlassian MCP server (MCP tab) to comment there` : 'Jira is not connected: sign in to an Atlassian MCP server (MCP tab) or add an API token (Settings → Jira & Confluence)' });
+      if (client) return await record({ ok: true, id: await client.addComment(key, text) });
+      const usedUp = usedUpWindow(this.limits, Date.now());
+      if (usedUp) return await record({ ok: false, error: usedUp });
+      return await record(await this.commentViaMcp(s, via!, text));
     } catch (e) {
       return record({ ok: false, error: (e as Error).message || String(e) });
     }
@@ -2612,7 +2616,8 @@ class Engine extends EventEmitter {
     const r = await this.dispatch(taskId, { type: 'checkpoint_answered', id: checkpointId, option, ...(feedback && { feedback }), ...(checkpointId === 'post-review' && omit && omit.length && { omit }) });
     if (option === 'approve-post') {
       const ctx = await this.checkpointContext(s, s.checkpoint);
-      this.comment(r.state, `Plan approved.\n\n${(ctx.text || '').slice(0, 20000)}`, 'plan');
+      // Posted while the task goes on; how it went is in the task's log (`comment` never rejects).
+      void this.comment(r.state, `Plan approved.\n\n${(ctx.text || '').slice(0, 20000)}`, 'plan');
     }
     if (r.state.status === 'active') this.launch(taskId);
   }

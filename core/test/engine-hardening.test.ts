@@ -2,8 +2,23 @@
 // posted, Stop with several things running, a run whose end fails to let go, a question asked by one member of a group.
 import test from 'node:test';
 import * as assert from 'node:assert/strict';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 
-import { CLI_FLAGS, harness, workspace } from './helpers/e2e';
+import { Engine, type EngineOptions } from '../src/engine';
+import { CLI_FLAGS, harness, only, workspace } from './helpers/e2e';
+
+const TASK = { input: 'x', auto: false, pipeline: { mode: 'auto' as const, stages: [], reviewLoop: null }, config: { limits: { reviewRounds: 1, gateAttempts: 1 }, repos: {}, context: [], git: { mode: 'branch' as const } } };
+
+/** An engine over an empty workspace with this config, no agent runner and no guard server. */
+function bare(configYaml = '', opts: Partial<EngineOptions> = {}): Engine {
+  const ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-hard-')));
+  fs.mkdirSync(path.join(ws, 'api'));
+  fs.mkdirSync(path.join(ws, '.claudestrator'));
+  fs.writeFileSync(path.join(ws, '.claudestrator', 'config.yaml'), configYaml);
+  return new Engine({ workspace: ws, home: ws, runner: {} as EngineOptions['runner'], hooks: {} as EngineOptions['hooks'], ...opts });
+}
 
 test('engine: the members of a Parallel share what is left of the budget, not each spend all of it', async () => {
   const ws = workspace(['api'], `limits: { budgetUsd: 1 }
@@ -28,4 +43,14 @@ scenarios:
   } finally {
     h.hooks.dispose();
   }
+});
+
+test('engine: a Jira comment whose MCP servers cannot be asked fails in the log, and answering the plan goes on', async () => {
+  const engine = bare('', { mcpIntake: async () => Promise.reject(new Error('the MCP list could not be read')) });
+  const { taskId, state } = await engine.svc.start({ ...TASK, source: { kind: 'jira', key: 'CP-1' } });
+  const r = await engine.comment(state, 'Plan approved.', 'plan');
+  assert.deepEqual(r, { ok: false, error: 'the MCP list could not be read' });
+  const comments = only(await engine.svc.events(taskId), 'jira_comment');
+  assert.equal(comments.length, 1);
+  assert.equal(comments[0]!.ok, false);
 });
