@@ -3,6 +3,7 @@
 import test from 'node:test';
 import * as assert from 'node:assert/strict';
 import * as fs from 'fs';
+import * as net from 'net';
 import * as path from 'path';
 
 import { BridgeServer, engineOps, handleMessage, settledAt, TOOLS, type BridgeOps } from '../src/bridge';
@@ -10,6 +11,7 @@ import { bridgeMcpConfig, scenarioLines, terminalAgents, terminalArgs, terminalP
 import { approveProjectConfig, loadConfig } from '../src/config';
 import { harness, workspace } from './helpers/e2e';
 import type { Config } from '../src/types';
+import type { Engine } from '../src/engine';
 
 /** Operations that record what they were asked, and answer as a workspace with one task would. */
 function fakeOps() {
@@ -99,6 +101,54 @@ test('bridge: only a session with its token reaches it, over the loopback, and n
     assert.equal((await fetch(url, { headers: auth })).status, 405, 'no stream of its own');
     assert.equal((await server.listen()).url, url, 'one server, however many terminals');
   } finally {
+    server.dispose();
+  }
+});
+
+test('bridge: a session cannot answer what sends something out (a push, a review, a Jira comment): that is the user’s', async () => {
+  const answered: unknown[] = [];
+  const at = (id: string, options: string[]) => ({ checkpoint: { id, options, at: 'A' } });
+  let state = at('confirm-push', ['push', 'push-comment', 'local']);
+  const engine = { svc: { state: async () => state }, answer: async (...args: unknown[]) => void answered.push(args) };
+  const ops = engineOps(() => engine as unknown as Engine);
+  await assert.rejects(ops.answer({ taskId: 'T-1', option: 'push' }), /sends this out.*the user answers it themselves/);
+  await assert.rejects(ops.answer({ taskId: 'T-1', option: 'push-comment', at: 'A' }), /sends this out/);
+  assert.deepEqual(answered, [], 'the engine was not asked');
+  await ops.answer({ taskId: 'T-1', option: 'local' });
+  await ops.answer({ taskId: 'T-1', option: 'push', confirmed: true });
+  assert.deepEqual(answered.map((a) => (a as unknown[])[2]), ['local', 'push'], 'what keeps things here goes; a pushed one, with the person’s yes');
+  state = at('post-review', ['post', 'close']);
+  await assert.rejects(ops.answer({ taskId: 'T-1', option: 'post' }), /sends this out/);
+  state = at('approve-plan', ['approve', 'approve-post', 'change']);
+  await ops.answer({ taskId: 'T-1', option: 'approve' });
+  await assert.rejects(ops.answer({ taskId: 'T-1', option: 'approve-post' }), /sends this out/);
+
+  // The session's tool call never carries the person's yes.
+  const fake: BridgeOps = { ...fakeOps().ops, answer: ops.answer };
+  const r = (await handleMessage(fake, call('answer_checkpoint', { taskId: 'T-1', option: 'approve-post', confirmed: true }))) as { result: { isError?: boolean } };
+  assert.equal(r.result.isError, true, 'even when it says confirmed');
+  assert.equal(answered.length, 3, 'and nothing more reached the engine');
+});
+
+test('bridge: a session that hangs up in the middle of a request is no unhandled rejection', async () => {
+  const server = new BridgeServer(fakeOps().ops);
+  const { url, token } = await server.listen();
+  const failures: unknown[] = [];
+  const onRejection = (e: unknown): void => void failures.push(e);
+  process.on('unhandledRejection', onRejection);
+  try {
+    const { port } = new URL(url);
+    const socket = net.connect(Number(port), '127.0.0.1');
+    await new Promise<void>((resolve) => socket.once('connect', resolve));
+    socket.write(`POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: Bearer ${token}\r\nContent-Type: application/json\r\nContent-Length: 500\r\n\r\n{"jsonrpc"`);
+    await new Promise((r) => setTimeout(r, 30));
+    socket.destroy();
+    await new Promise((r) => setTimeout(r, 100));
+    assert.deepEqual(failures, []);
+    const ok = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }) });
+    assert.equal(ok.status, 200, 'the server goes on');
+  } finally {
+    process.off('unhandledRejection', onRejection);
     server.dispose();
   }
 });
