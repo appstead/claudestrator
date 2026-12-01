@@ -394,10 +394,14 @@ class ClaudeSession {
     this.proc.stdin.write(`${JSON.stringify({ type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null, session_id: this.sessionId || '', uuid })}\n`);
   }
 
-  /** Resolves when the agent has answered every message sent so far. */
+  /**
+   * Resolves when the agent has answered every message sent so far. One caller waits at a time: a second would take
+   * the first one's answer from it, so it is refused.
+   */
   turn(): Promise<TurnResult> {
     if (this.results.length) return Promise.resolve(this.results.shift()!);
     if (this.ended) return Promise.resolve({ ok: false, report: '', error: this.endReason || 'the agent session ended' });
+    if (this.waiter) return Promise.reject(new Error('a turn of this session is awaited already'));
     return new Promise((resolve) => (this.waiter = resolve));
   }
 

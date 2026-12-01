@@ -162,3 +162,14 @@ test("runner: a subagent's messages are a sign the session is alive, though they
     s.close();
   }
 });
+
+test('runner: a second wait for the same turn is refused, and the first still gets its answer', async () => {
+  const { s } = session('uuids', 'implement the plan', 80);
+  try {
+    const first = s.turn();
+    await assert.rejects(() => s.turn(), /awaited already/);
+    assert.equal((await first).report, 'answer to: implement the plan');
+  } finally {
+    s.close();
+  }
+});
