@@ -7,30 +7,27 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write # push release commits and tags
-  issues: write # semantic-release comments on released issues
-  pull-requests: write # ...and on released PRs
+  contents: read
 
 concurrency:
   group: release
   cancel-in-progress: false
 
 jobs:
-  release:
+  # Installs every dependency and runs the tests with a read-only token and no secrets:
+  # an install script or a test cannot push or publish.
+  test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          fetch-depth: 0 # semantic-release needs the full history and tags
+          persist-credentials: false
 
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24
           cache: npm
           cache-dependency-path: '**/package-lock.json'
-
-      - name: Install release tooling
-        run: npm ci
 
       - name: Install dependencies and run tests
         run: |
@@ -38,6 +35,31 @@ jobs:
           npm ci --prefix vscode
           npm test --prefix core
           npm test --prefix vscode
+
+  release:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # push release commits and tags
+      issues: write # semantic-release comments on released issues
+      pull-requests: write # ...and on released PRs
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0 # semantic-release needs the full history and tags
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: '**/package-lock.json'
+
+      # The tests passed in the job above; these are what building the release needs.
+      - name: Install release tooling and dependencies
+        run: |
+          npm ci
+          npm ci --prefix core
+          npm ci --prefix vscode
 
       # Extensions are released one after another in the same checkout, so each
       # release commit lands on top of the previous one and pushes never race.
