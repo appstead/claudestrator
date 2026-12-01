@@ -1,5 +1,6 @@
 import * as readline from 'node:readline';
 import type { Incoming, Outgoing } from './protocol';
+import { parseIncoming } from './incoming';
 
 // stdout is the protocol; the engine and its libraries log with console.*, so those go to stderr.
 const writeOut = process.stdout.write.bind(process.stdout);
@@ -38,11 +39,9 @@ function onMessage(fn: (msg: Incoming) => void): void {
 
 readline.createInterface({ input: process.stdin }).on('line', (line) => {
   if (!line.trim()) return;
-  let msg: Incoming;
-  try {
-    msg = JSON.parse(line) as Incoming;
-  } catch {
-    console.error('[sidecar] not JSON:', line.slice(0, 200));
+  const msg = parseIncoming(line);
+  if (!msg) {
+    console.error('[sidecar] not a message:', line.slice(0, 200));
     return;
   }
   if (msg.type === 'res') {

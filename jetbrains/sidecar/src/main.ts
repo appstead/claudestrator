@@ -188,4 +188,6 @@ onMessage((msg) => {
     }
   });
 });
+// One failed callback must not take the engine, and the agents it runs, down with it: logged to stderr (the plugin's log).
 process.on('unhandledRejection', (e) => console.error('[sidecar] unhandled rejection', e));
+process.on('uncaughtException', (e) => console.error('[sidecar] uncaught exception', e));
