@@ -1055,6 +1055,11 @@ class PageSession implements RpcHandlers {
       gates: (layer.gates || []).filter((g) => g.name && g.cmd).map((g) => ({ name: g.name, cmd: g.cmd, ...(g.dir && { dir: g.dir }), ...(g.when && { when: g.when }), ...(g.timeout !== undefined && { timeout: g.timeout }) })),
     };
     if (!clean.gates!.length) delete clean.gates;
+    const before = await this.orch.config();
+    const added = newCommands({ before: before.ok ? before.config.repos[oldName || name]?.gates ?? [] : [], after: clean.gates ?? [] });
+    if (added.length) {
+      await this.confirmRun({ message: `Run ${added.length === 1 ? 'this check' : 'these checks'} in ${name}?`, detail: `${added.join('\n')}\n\nThe checks run on your machine when an agent finishes.` });
+    }
     await cfg.setRepo(this.root, name, clean, oldName);
   }
 
@@ -1173,9 +1178,21 @@ class PageSession implements RpcHandlers {
     };
   }
 
+  /**
+   * What the machine would run is changed here only with your yes, in VS Code's own dialog: a page that a ticket's
+   * text or a report got into must not be able to say yes for you. Without it nothing is saved.
+   */
+  async confirmRun({ message, detail }: { message: string; detail: string }): Promise<void> {
+    const yes = 'Allow';
+    if ((await vscode.window.showWarningMessage(message, { modal: true, detail }, yes)) !== yes) throw new Error('Not saved: you did not allow it');
+  }
+
   async $updateSetting({ key, value }: { key: string; value: unknown }) {
     const issues = validateSetting(key, value);
     if (issues.length) throw new Error(`invalid setting: ${issues.join('; ')}`);
+    if (key === 'claudePath' && typeof value === 'string' && value.trim() && value !== settings().get<string>('claudePath')) {
+      await this.confirmRun({ message: `Run ${value} as Claude Code?`, detail: 'Every agent starts this program, with your permissions.' });
+    }
     await settings().update(key, value, vscode.ConfigurationTarget.Global);
     if (key === 'claudePath') await this.orch.refreshHealth();
     else if (key === 'settingSources') this.orch.runAside(this.orch.refreshDefaults(true), 'Reading the models and defaults');
@@ -1280,6 +1297,13 @@ ${tags}
 </body>
 </html>`;
   }
+}
+
+/** The commands of `after` that `before` did not have (or had in another folder), as they would be typed. */
+function newCommands({ before, after }: { before: readonly { cmd: string; dir?: string | undefined }[]; after: readonly { cmd: string; dir?: string | undefined }[] }): string[] {
+  const key = (g: { cmd: string; dir?: string | undefined }): string => `${g.dir ?? ''}\0${g.cmd}`;
+  const had = new Set(before.map(key));
+  return after.filter((g) => !had.has(key(g))).map((g) => (g.dir ? `${g.dir}: ${g.cmd}` : g.cmd));
 }
 
 // What the dashboard and the sidebar's commands both do; a command does it without opening the dashboard.
