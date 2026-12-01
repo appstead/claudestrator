@@ -69,10 +69,9 @@ class TaskTree implements vscode.TreeDataProvider<TreeNode> {
   /** Reads the tasks again. A refresh that finishes after a later one started leaves the later one's cards. */
   async refresh(): Promise<void> {
     const n = ++this.refreshes;
-    const engine = this.orch.engine;
     let cards: view.Card[] = [];
     try {
-      cards = engine ? await Promise.all((await this.orch.list()).map((entry) => view.summary(engine, entry))) : [];
+      cards = await this.orch.cards();
     } catch {
       // a task deleted while it was read; the next refresh lists the rest
       return;

@@ -29,10 +29,14 @@ import { spawn } from 'child_process';
 import { projectConfigFile, loadConfig, type ResolveResult } from '../../core/src/config';
 import type { Defaults } from '../../core/src/defaults';
 import type { Probe, StatuslineSnapshot } from '../../core/src/env';
+import * as view from '../../core/src/view';
 import type { TaskEntry } from '../../core/src/view';
 import type { Diagnostic } from '../../core/src/types';
 import type { Account, AccountEntry, AwakeTool, EngineEvent, LimitWindow, StoredLimits, PermissionRequest } from '../../core/src/wire';
 import type { FromDaemon, HostSettings, Secrets } from '../../core/src/daemon/protocol';
+
+/** How long one reading of the tasks serves the task list, the dashboard and the quick pick that refresh together. */
+const CARDS_MS = 1000;
 
 /** Which account the agents use and why: from settings and the environment, without reading a file. */
 type AccountChoice = Pick<Account, 'dir' | 'shownDir' | 'label' | 'source' | 'sourceText'>;
@@ -555,8 +559,33 @@ class Orchestrator {
     if (this.fireTimer) return;
     this.fireTimer = setTimeout(() => {
       this.fireTimer = null;
+      this.#changes++;
       this._onDidChange.fire();
     }, 120);
+  }
+
+  /** How many refreshes have been fired: cards read before the latest are not reused. */
+  #changes = 0;
+  /** The cards read for the latest refresh, while they are fresh enough to share. */
+  #cards: { engine: Engine; changes: number; at: number; value: Promise<view.Card[]> } | null = null;
+
+  /**
+   * Every task as a card. The task list, the dashboard and the quick pick all refresh on one change: they share one
+   * reading of the tasks, for CARDS_MS, rather than each list every task and summarise it again.
+   */
+  cards(): Promise<view.Card[]> {
+    const engine = this.engine;
+    if (!engine) return Promise.resolve([]);
+    const hit = this.#cards;
+    if (hit && hit.engine === engine && hit.changes === this.#changes && Date.now() - hit.at < CARDS_MS) return hit.value;
+    const value = this.list().then((entries) => Promise.all(entries.map((entry) => view.summary(engine, entry))));
+    const entry = { engine, changes: this.#changes, at: Date.now(), value };
+    this.#cards = entry;
+    // A reading that failed (a task deleted while it was read) is not shared: the next caller reads again.
+    value.catch(() => {
+      if (this.#cards === entry) this.#cards = null;
+    });
+    return value;
   }
 
   /** The config folder of the agents' account (where its status-line snapshots live). */

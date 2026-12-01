@@ -307,8 +307,7 @@ class DashboardPanel implements RpcHandlers {
   }
 
   async $overview() {
-    const engine = this.orch.engine;
-    const tasks = engine ? await Promise.all((await this.orch.list()).map((entry) => view.summary(engine, entry))) : [];
+    const tasks = await this.orch.cards();
     return {
       root: this.root,
       rootName: this.root ? path.basename(this.root) : null,

@@ -22,9 +22,8 @@ function open(context: vscode.ExtensionContext, route?: Route): DashboardPanel {
 }
 
 async function pickTask(placeHolder: string, filter: (card: view.Card) => boolean = () => true): Promise<string | undefined> {
-  const engine = orch.engine;
-  if (!engine) return undefined;
-  const cards = (await Promise.all((await orch.list()).map((e) => view.summary(engine, e)))).filter(filter);
+  if (!orch.engine) return undefined;
+  const cards = (await orch.cards()).filter(filter);
   if (!cards.length) {
     vscode.window.showInformationMessage('No matching tasks.');
     return undefined;
