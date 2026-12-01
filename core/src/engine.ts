@@ -10,7 +10,7 @@ import { EventEmitter } from 'events';
 import { loadConfig, pendingProjectApproval, approveProjectConfig } from './config';
 import { publishes } from './protocol';
 import { fixedFlow, taskPipeline, fitsScenario, onRepos } from './pipeline';
-import { nextAction, groupPending, runOf, branchName, sameStep, editableFrom, spentOf, stepRepos, onlyHumanFindings, TASK_FILES, type NextAction, type RunAction } from './machine';
+import { branchName, sameStep, editableFrom, stepRepos, onlyHumanFindings, TASK_FILES, type NextAction, type RunAction } from './machine';
 import { isInstructionsOnly } from './protected';
 import { type Remote, type Run } from './forge';
 import { placeFindings, postPreview, type ReviewPost } from './review';
@@ -48,7 +48,8 @@ import { ProtectedChanges, type KeepProposalsArgs, type Proposal } from './engin
 import { StepSessions, type StartSessionArgs } from './engine-step-session';
 import { StepEnd, type CompleteStepArgs } from './engine-step-end';
 import { Stops } from './engine-stop';
-import { blockedBy, type ReadReport, type StepAgent, type StepRun, type StepSession } from './engine-step-types';
+import { Runs, type RunFailure } from './engine-run';
+import { blockedBy, type ReadReport, type StepAgent, type StepNext, type StepRun, type StepSession } from './engine-step-types';
 import { Turns, type ProgressArgs, type RecordStoppedArgs } from './engine-turns';
 import { RepoChecks,type PrepareServicesArgs, type ServiceEnv } from './engine-services';
 import { stepLabel, transcriptKey, usedUpWindow, type EngineLimits, type McpIntake, type PermissionAnswer, type Tracker, type TurnWatch } from './engine-shared';
@@ -129,6 +130,7 @@ class Engine extends EventEmitter {
   /** The first pause before a turn that failed on the API side is tried again; it doubles each time. */
   retryDelayMs = RETRY_DELAY_MS;
   readonly #stops = new Stops(this);
+  readonly #runs = new Runs(this, this.#stops);
   readonly #policy = new Permissions(this);
   readonly #sandbox = new AgentSandbox(this);
   readonly #checks = new RepoChecks(this);
@@ -153,8 +155,6 @@ class Engine extends EventEmitter {
   runEnds = new Map<string, Promise<void>>();
   /** The tasks asked to run while their run was still there: each goes on once it ended, if there is something to do. */
   readonly runAgain = new Set<string>();
-  /** The tasks whose run lost its lease to another process: the run ends instead of working beside it. */
-  readonly #leaseLost = new Set<string>();
   running: Set<string>;
   /** The background engine's process, once the host has heard from it: a task its lease names runs there. */
   backgroundPid: number | null = null;
@@ -402,208 +402,45 @@ class Engine extends EventEmitter {
 
   /** Runs in this process, in the background, and reports failures as events instead of throwing. */
   runHere(taskId: string): void {
-    if (this.running.has(taskId)) {
-      // The run may be at its end, letting go of its lease and services, past the last look at the task's state: what
-      // was asked now (a resume, an answer) is run once it has ended, if the task still has something to do.
-      this.runAgain.add(taskId);
-      return;
-    }
-    this.errors.delete(taskId);
-    this.run(taskId).then(
-      async () => {
-        if (!this.runAgain.delete(taskId)) return;
-        const s = await this.svc.state(taskId).catch(() => null);
-        if (s && !['done', 'stopped', 'checkpoint'].includes(nextAction(s).kind)) this.runHere(taskId);
-      },
-      (e) => this.runFailed(taskId, e)
-    );
+    this.#runs.runHere(taskId);
   }
 
-  /** What a run that threw leaves: nothing for a Stop or another window's run, else the error on the task screen and in its log. */
-  async runFailed(taskId: string, e: { code?: string; message?: string; blocked?: BlockedRepo[] }): Promise<void> {
-    this.runAgain.delete(taskId);
-    // Stopped mid-step: what the step did next was refused, which is the point of stopping.
-    if (e.code === 'stopped' || e.code === 'task_stopped') return;
-    // Another window runs it: the task screen says so, and nothing failed.
-    if (e.code === 'running_elsewhere') {
-      this.log('info', e.message ?? '', taskId);
-      this.emit('changed', taskId);
-      return;
-    }
-    const err = { code: e.code || 'internal', message: e.message || String(e), ...(e.blocked && { blocked: e.blocked }), at: new Date().toISOString() };
-    this.errors.set(taskId, err);
-    try {
-      await this.svc.record(taskId, { type: 'note', message: `Run failed: ${err.message}` });
-    } catch {
-      // the task folder may be gone
-    }
-    this.log('error', err.message, taskId);
-    this.emit('changed', taskId);
+  runFailed(taskId: string, e: RunFailure): Promise<void> {
+    return this.#runs.runFailed(taskId, e);
   }
 
-  /** Branch mode switches your checkouts, so two tasks with repo stages cannot run at once: what runs that this one would share them with. */
-  async exclusiveHold(taskId: string): Promise<string | null> {
-    const touchesRepos = (st: TaskState): boolean => st.gitMode === 'branch' && st.pipeline.stages.some(onRepos);
-    if (!touchesRepos(await this.svc.state(taskId))) return null;
-    // Here, and in another window (or the background engine) on this workspace: its tasks switch the same checkouts.
-    for (const other of new Set([...this.running, ...(await this.svc.runningElsewhere())])) {
-      if (other === taskId) continue;
-      const s = await this.svc.state(other).catch(() => null);
-      if (s && touchesRepos(s)) return `${other} is running${this.running.has(other) ? '' : ' in another window'} and branch mode shares your checkouts. Wait for it, or switch Git mode to worktrees in Settings.`;
-    }
-    return null;
+  exclusiveHold(taskId: string): Promise<string | null> {
+    return this.#runs.exclusiveHold(taskId);
   }
 
-  async checkExclusive(taskId: string): Promise<void> {
-    const hold = await this.exclusiveHold(taskId);
-    if (hold) throw new EngineError('busy', hold);
+  checkExclusive(taskId: string): Promise<void> {
+    return this.#runs.checkExclusive(taskId);
   }
 
-  /** `limits.parallelTasks` caps how many tasks run agents at once; one more waits until you resume it. What holds it, if that cap does. */
-  async capacityHold(taskId: string, config?: Config): Promise<string | null> {
-    const cap = (config ?? (await this.config())).limits.parallelTasks;
-    if (cap === undefined) return null;
-    const others = [...new Set([...this.running, ...(await this.svc.runningElsewhere())])].filter((id) => id !== taskId);
-    return others.length >= cap ? `${others.join(', ')} ${others.length === 1 ? 'is' : 'are'} running, as many tasks as limits.parallelTasks (${cap}) allows; resume ${taskId} when one of them finishes` : null;
+  capacityHold(taskId: string, config?: Config): Promise<string | null> {
+    return this.#runs.capacityHold(taskId, config);
   }
 
-  async checkCapacity(taskId: string): Promise<void> {
-    const hold = await this.capacityHold(taskId);
-    if (hold) throw new EngineError('busy', hold);
+  checkCapacity(taskId: string): Promise<void> {
+    return this.#runs.checkCapacity(taskId);
   }
 
-  /**
-   * What holds the task back beside its state, for `explain`: a quiet agent, the account's used-up window, a task that
-   * keeps a Resume from running, its budget. A config that does not load says nothing of the budget or the cap: the
-   * task's run says so itself.
-   */
-  async holds(taskId: string): Promise<Holds> {
-    // A running task's screen refreshes with every step of its agents: what only a Resume would run into is not read.
-    if (this.running.has(taskId)) return { quietMs: this.tracker.quietFor(taskId), stallMs: this.stallMs, usedUp: null, busy: null, budget: null };
-    const config = await this.config().catch(() => null);
-    const budgetUsd = config ? config.limits.budgetUsd : undefined;
-    return {
-      quietMs: null,
-      stallMs: this.stallMs,
-      usedUp: usedUpWindow(this.limits, Date.now()),
-      busy: (await this.exclusiveHold(taskId)) ?? (config ? await this.capacityHold(taskId, config) : null),
-      budget: budgetUsd ? { limit: budgetUsd, spent: await this.spentUsd(taskId) } : null,
-    };
+  /** What holds the task back beside its state, for `explain`. */
+  holds(taskId: string): Promise<Holds> {
+    return this.#runs.holds(taskId);
   }
 
   /** Drives the task until it is done, stopped or waiting for you. */
-  async run(taskId: string): Promise<TaskState | undefined> {
-    if (this.running.has(taskId)) throw new EngineError('already_running', `task ${taskId} is already running`);
-    // Taken before the first await: two launches of one task never both pass the check.
-    this.running.add(taskId);
-    let lease: Awaited<ReturnType<TaskService['takeLease']>>;
-    try {
-      lease = await this.svc.takeLease(taskId, () => {
-        this.#leaseLost.add(taskId);
-        this.log('error', `${taskId}: another process took the run lease over, so this run ends instead of working beside it`, taskId);
-        void this.#stops.abortRun(taskId, 'another process took over the task');
-      });
-      if (!lease.ok) throw new EngineError('running_elsewhere', lease.pid === process.pid ? `${taskId} still runs in this window, from before its workspace folder changed; wait for it, or stop it` : `${taskId} runs in another window (process ${lease.pid}); it goes on there`);
-    } catch (e) {
-      this.running.delete(taskId);
-      throw e;
-    }
-    try {
-      await this.checkExclusive(taskId);
-      await this.checkCapacity(taskId);
-    } catch (e) {
-      this.running.delete(taskId);
-      await lease.release();
-      throw e;
-    }
-    let ended!: () => void;
-    this.runEnds.set(taskId, new Promise<void>((resolve) => (ended = resolve)));
-    this.emit('changed', taskId);
-    try {
-      for (;;) {
-        if (this.#leaseLost.has(taskId)) throw new EngineError('running_elsewhere', `${taskId} is run by another process now (it took the lease over); this run ends`);
-        const s = await this.svc.state(taskId);
-        const next = nextAction(s);
-        switch (next.kind) {
-          case 'done':
-            // A reviewed pull request's worktree has done its job: its code is the forge's.
-            if (s.source.kind === 'pr') await this.cleanup(taskId, true).catch((e: Error) => this.log('warn', `the review's worktree stays: ${e.message}`, taskId));
-            this.emit('finished', { taskId, state: s });
-            return s;
-          case 'stopped':
-            return s;
-          case 'checkpoint':
-            this.emit('checkpoint', { taskId, checkpoint: next.checkpoint, title: s.spec ? s.spec.title : taskId });
-            return s;
-          case 'intake':
-            await this.intake(s);
-            break;
-          case 'run':
-          case 'running': {
-            const group = this.groupRuns(s, next);
-            if (group.length > 1) await this.runGroup(s, group);
-            else await this.runStep(s, next);
-            break;
-          }
-          case 'commit':
-            await this.commit(s);
-            break;
-          case 'publish':
-            await this.publish(s);
-            break;
-          case 'post-review':
-            await this.postPr(s);
-            break;
-        }
-      }
-    } finally {
-      try {
-        await lease.release();
-        // Its services stay while it waits for you (a retry of its checks needs them), and go once it ended or stopped.
-        const end = await this.svc.state(taskId).catch(() => null);
-        if (!end || end.status !== 'waiting') await this.services.release(taskId);
-      } catch (e) {
-        this.log('warn', `the end of the run could not let go of everything: ${(e as Error).message}`, taskId);
-      } finally {
-        // Once nothing is awaited any more: a lease or a service that fails to let go does not leave the task "already
-        // running" here, and a run that failed is not told as ended before its failure is known (`runHere` records it
-        // as the run's promise settles, right after this).
-        this.running.delete(taskId);
-        this.runEnds.delete(taskId);
-        this.#leaseLost.delete(taskId);
-        this.prepared.delete(taskId);
-        this.tracker.set(taskId, null);
-        ended();
-        this.emit('changed', taskId);
-      }
-    }
+  run(taskId: string): Promise<TaskState | undefined> {
+    return this.#runs.run(taskId);
   }
 
-  /**
-   * The runs of a parallel group that are due with `next`: the members that run (again, after a stop or a reload) and
-   * the ones still to start. Just `next` outside a group.
-   */
-  groupRuns(s: TaskState, next: RunAction | Extract<NextAction, { kind: 'running' }>): (RunAction | Extract<NextAction, { kind: 'running' }>)[] {
-    if (s.pipeline.stages[next.step.stage]!.group === undefined) return [next];
-    const again = next.kind === 'running' ? s.running.map((step) => ({ kind: 'running' as const, step })) : [next];
-    const start = groupPending(s).filter((m) => !again.some((r) => sameStep(r.step, m))).map((m) => runOf(s, m));
-    return [...again, ...start];
+  groupRuns(s: TaskState, next: StepNext): StepNext[] {
+    return this.#runs.groupRuns(s, next);
   }
 
-  /**
-   * The members of a parallel group, each in its own session at the same time. Each records its own start and end;
-   * an error of one (it did not start) is thrown once the others ended.
-   */
-  async runGroup(s: TaskState, runs: (RunAction | Extract<NextAction, { kind: 'running' }>)[]): Promise<void> {
-    const budget = (await this.config()).limits.budgetUsd;
-    const spent = budget !== undefined ? await this.spentUsd(s.taskId) : 0;
-    if (budget !== undefined && spent >= budget) return this.stopOnBudget(s.taskId, { budget, spent });
-    // What is left of the budget is shared: each member spending all of it would spend it as many times over.
-    const share = budget !== undefined ? (budget - spent) / runs.length : undefined;
-    this.log('info', `${runs.map((r) => stepLabel(r.step)).join(', ')} work at once`, s.taskId);
-    const ended = await Promise.allSettled(runs.map((r) => this.runStep(s, r, { member: true, ...(share !== undefined && { budgetUsd: share }) }).finally(() => this.tracker.setMember(s.taskId, stepLabel(r.step), null))));
-    const failed = ended.find((r): r is PromiseRejectedResult => r.status === 'rejected');
-    if (failed) throw failed.reason;
+  runGroup(s: TaskState, runs: StepNext[]): Promise<void> {
+    return this.#runs.runGroup(s, runs);
   }
 
   /** Reads the task's source into its ticket (engine-intake.ts). */
@@ -688,8 +525,8 @@ class Engine extends EventEmitter {
     return this.#review.redChecks(s);
   }
 
-  async spentUsd(taskId: string): Promise<number> {
-    return spentOf(await this.svc.events(taskId));
+  spentUsd(taskId: string): Promise<number> {
+    return this.#runs.spentUsd(taskId);
   }
 
   reviewDiff(s: TaskState, config: Config): Promise<{ path: string; empty: boolean }> {
@@ -704,10 +541,8 @@ class Engine extends EventEmitter {
     return this.#review.reviewToPost(s, config);
   }
 
-  /** The task's budget is spent: it stops, and no agent starts. */
-  async stopOnBudget(taskId: string, { budget, spent }: { budget: number; spent: number }): Promise<void> {
-    this.log('warn', `Budget of $${budget} spent ($${spent.toFixed(2)}); the task stopped`, taskId);
-    await this.dispatch(taskId, { type: 'stopped', reason: `budget of $${budget} spent` });
+  stopOnBudget(taskId: string, args: { budget: number; spent: number }): Promise<void> {
+    return this.#runs.stopOnBudget(taskId, args);
   }
 
   /**
