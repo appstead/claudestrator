@@ -173,3 +173,36 @@ test('intake: child issues an agent hands back are narrowed: a Jira key each, on
   ]);
   assert.deepEqual(childIssues('PROJ-1'), []);
 });
+
+test('atlassian: a body that times out while it is read is retried like a request that did, and one that is not JSON says so', async () => {
+  const sleep = async (): Promise<void> => undefined;
+  let calls = 0;
+  const stalls = (async () => {
+    calls++;
+    if (calls < 3) return { ok: true, status: 200, headers: new Headers(), json: async () => Promise.reject(named('TimeoutError')) } as unknown as Response;
+    return new Response(JSON.stringify({ displayName: 'Dev', emailAddress: 'dev@example.com' }), { status: 200 });
+  }) as unknown as typeof globalThis.fetch;
+  assert.deepEqual(await new AtlassianClient(AUTH, { fetch: stalls, sleep }).myself(), { name: 'Dev', email: 'dev@example.com' });
+  assert.equal(calls, 3);
+
+  calls = 0;
+  const always = (async () => (calls++, { ok: true, status: 200, headers: new Headers(), json: async () => Promise.reject(named('TimeoutError')) }) as unknown as Response) as unknown as typeof globalThis.fetch;
+  await assert.rejects(new AtlassianClient(AUTH, { fetch: always, sleep, timeoutMs: 5000 }).myself(), /no answer in 5s/);
+  assert.equal(calls, 3, 'gives up after three attempts');
+
+  const html = (async () => new Response('<html>', { status: 200 })) as unknown as typeof globalThis.fetch;
+  await assert.rejects(new AtlassianClient(AUTH, { fetch: html, sleep }).myself(), /answered with something that is not JSON/);
+});
+
+test("atlassian: an epic's children are read page by page until the search says it is last", async () => {
+  const issue = (n: number) => ({ key: `PROJ-${n}`, fields: { summary: `s${n}`, issuetype: { name: 'Story' }, status: { statusCategory: { key: 'new' } } } });
+  const found = scripted([
+    { status: 200, body: { issues: [issue(1), issue(2)], isLast: false, nextPageToken: 'tok 2' } },
+    { status: 200, body: { issues: [issue(3)], isLast: true } },
+  ]);
+  const children = await new AtlassianClient(AUTH, { fetch: found.fetch }).children('PROJ-100');
+  assert.deepEqual(children.map((c) => c.key), ['PROJ-1', 'PROJ-2', 'PROJ-3']);
+  assert.equal(found.calls.length, 2);
+  assert.match(found.calls[1]!.url, /&nextPageToken=tok%202$/, 'the second page is asked for with the first one\'s token');
+  assert.doesNotMatch(found.calls[0]!.url, /nextPageToken/);
+});
