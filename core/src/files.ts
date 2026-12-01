@@ -58,17 +58,34 @@ const signature = (file: string): Promise<string> =>
 
 /**
  * The folder Claudestrator's own temporary files live in: the sandbox's settings, commit messages, PR bodies, a copy of
- * a repo's index. It sits in the system temp folder, which checks and git hooks may write on macOS (`mktemp` writes
- * there whatever TMPDIR says), so every sandbox keeps them out of this one: a check could otherwise change the
- * sandbox of the command after it, or the message of the next commit. One per user: /tmp is shared on Linux.
+ * a repo's index. It sits in the system temp folder (the user's own runtime folder, `XDG_RUNTIME_DIR`, when there is
+ * one), which checks and git hooks may write on macOS (`mktemp` writes there whatever TMPDIR says), so every sandbox
+ * keeps them out of this one: a check could otherwise change the sandbox of the command after it, or the message of
+ * the next commit. One per user: /tmp is shared on Linux, and its name is predictable (see `ownTemp`).
  */
-const ownTempRoot = (): string => path.join(os.tmpdir(), `claudestrator-${process.getuid ? process.getuid() : 'user'}`);
+const ownTempRoot = (): string => path.join(process.env.XDG_RUNTIME_DIR || os.tmpdir(), `claudestrator-${process.getuid ? process.getuid() : 'user'}`);
+
+/**
+ * Creates the folder of `ownTempRoot` and makes sure it is ours: its name is predictable and /tmp is shared, so
+ * another user could have made it first, or put a link there to a folder of theirs. A real folder, owned by this user,
+ * that nobody else can enter; a mode too open on our own folder is closed, anything else throws.
+ */
+async function ensureOwnTempRoot(): Promise<string> {
+  const root = ownTempRoot();
+  await fs.promises.mkdir(path.dirname(root), { recursive: true });
+  await fs.promises.mkdir(root, { mode: 0o700 }).catch((e: NodeJS.ErrnoException) => {
+    if (e.code !== 'EEXIST') throw e;
+  });
+  const st = await fs.promises.lstat(root);
+  if (!st.isDirectory()) throw new Error(`${root} is not a folder of ours (it is ${st.isSymbolicLink() ? 'a link' : 'not a folder'}): remove it`);
+  if (process.getuid && st.uid !== process.getuid()) throw new Error(`${root} belongs to another user: remove it`);
+  if (process.platform !== 'win32' && (st.mode & 0o077) !== 0) await fs.promises.chmod(root, 0o700);
+  return root;
+}
 
 /** A new folder of Claudestrator's own for temporary files, `prefix` and a random suffix. */
 async function ownTemp(prefix: string): Promise<string> {
-  const root = ownTempRoot();
-  await fs.promises.mkdir(root, { recursive: true, mode: 0o700 });
-  return fs.promises.mkdtemp(path.join(root, prefix));
+  return fs.promises.mkdtemp(path.join(await ensureOwnTempRoot(), prefix));
 }
 
 export { exists, ownTemp, ownTempRoot, signature, writeAtomic, writeReplacing };
