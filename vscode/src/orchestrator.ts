@@ -520,6 +520,32 @@ class Orchestrator {
     this.watch(root);
     this.attachBackground();
     this.fire();
+    this.runAside(this.askConfigApproval(engine), 'Checking the project config');
+  }
+
+  /** What a project's config asked for that was already put to you in this window, by folder and wording: it is not asked twice. */
+  private readonly askedApproval = new Set<string>();
+
+  /**
+   * A repo someone else wrote can carry a config that loosens the sandbox or runs checks. None of it counts before you
+   * say yes; until then the safe defaults apply and the dashboard says what waits.
+   */
+  async askConfigApproval(engine: Engine): Promise<void> {
+    const pending = await engine.pendingConfigApproval();
+    if (!pending.length || engine !== this.engine) return;
+    const key = `${this.root}\n${pending.join('\n')}`;
+    if (this.askedApproval.has(key)) return;
+    this.askedApproval.add(key);
+    const approve = 'Approve';
+    const pick = await vscode.window.showWarningMessage(
+      "Apply what this project's config loosens or runs?",
+      { modal: true, detail: `${pending.join('\n')}\n\nThese would be allowed or run on your machine with your permissions. Until you approve them, the safe defaults apply.` },
+      approve,
+    );
+    if (pick !== approve) return;
+    await engine.approveConfig();
+    this._onDidChangeConfig.fire();
+    this.fire();
   }
 
   /**
@@ -713,6 +739,7 @@ class Orchestrator {
       ctimer = setTimeout(() => {
         this._onDidChangeConfig.fire();
         this.runAside(this.refreshDefaults(), 'Reading the models and defaults');
+        if (this.engine) this.runAside(this.askConfigApproval(this.engine), 'Checking the project config');
       }, 200);
     };
     const cfg = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(base, '.claudestrator/**'));
