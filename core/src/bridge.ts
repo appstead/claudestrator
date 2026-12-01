@@ -14,14 +14,16 @@ interface TaskReport {
   title: string;
   scenario: string;
   status: string;
+  /** Its status's key, as `TaskLine.state`. */
+  state: string;
   phase: string;
   branch: string | null;
   prs: Record<string, string>;
   costUsd: number;
   taskDir: string;
   steps: { agent: string; repo?: string; status: string }[];
-  /** The question it waits at: its options, and what the dashboard shows with it. */
-  checkpoint: { id: string; options: string[]; text: string } | null;
+  /** The question it waits at: its options, what the dashboard shows with it, and when it was asked (an answer may name it). */
+  checkpoint: { id: string; options: string[]; text: string; at: string } | null;
   error: string | null;
   /** Why it is where it is: what it waits for, what holds it back, what a resume would run into. */
   why: string[];
@@ -33,7 +35,8 @@ interface BridgeOps {
   tasks(): Promise<TaskLine[]>;
   task(taskId: string): Promise<TaskReport>;
   start(args: { text: string; scenario?: string; auto?: boolean }): Promise<{ taskId: string; created: boolean }>;
-  answer(args: { taskId: string; option: string; feedback?: string }): Promise<void>;
+  /** With `at`, only the question asked then is answered: one asked since (a new plan) is not. */
+  answer(args: { taskId: string; option: string; feedback?: string; at?: string }): Promise<void>;
   stop(taskId: string): Promise<void>;
   resume(taskId: string): Promise<void>;
   /** Waits until the task is at one of `until`, or `timeoutMs` passed: `matched` says which, null on a timeout. */
@@ -103,13 +106,14 @@ function engineOps(engineOf: () => Engine | null): BridgeOps {
         title: d.title,
         scenario: d.scenarioLabel || d.scenario,
         status: d.status.label,
+        state: d.status.key,
         phase: d.phase,
         branch: d.branch,
         prs: d.prs,
         costUsd: d.cost,
         taskDir: d.taskDir,
         steps: d.steps.filter((x) => x.agent).map((x) => ({ agent: x.agent!, ...(x.repo && { repo: x.repo }), status: x.status })),
-        checkpoint: cp ? { id: cp.id, options: cp.options, text: ((context && context.text) || cp.reason || '').slice(0, CHECKPOINT_TEXT) } : null,
+        checkpoint: cp ? { id: cp.id, options: cp.options, text: ((context && context.text) || cp.reason || '').slice(0, CHECKPOINT_TEXT), at: cp.at } : null,
         error: d.error && d.error.message ? d.error.message : null,
         why: d.why.map((r) => r.text),
       };
@@ -120,12 +124,12 @@ function engineOps(engineOf: () => Engine | null): BridgeOps {
       e.launch(r.taskId);
       return r;
     },
-    async answer({ taskId, option, feedback }) {
+    async answer({ taskId, option, feedback, at }) {
       const e = engine();
       const cp = (await e.svc.state(taskId)).checkpoint;
       if (!cp) throw new Error(`${taskId} waits for no answer now`);
       if (!cp.options.includes(option)) throw new Error(`${option} is not an answer to ${cp.id}; choose one of ${cp.options.join(', ')}`);
-      await e.answer(taskId, cp.id, option, { ...(feedback && { feedback }), at: cp.at });
+      await e.answer(taskId, cp.id, option, { ...(feedback && { feedback }), at: at ?? cp.at });
     },
     async stop(taskId) {
       await engine().stop(taskId);
