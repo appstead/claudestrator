@@ -329,7 +329,7 @@ test('tunnel: the address cloudflared prints is the app’s; when it ends, there
   await new Promise((r) => setImmediate(r));
   assert.deepEqual(started[0], ['/opt/homebrew/bin/cloudflared', 'tunnel', '--no-autoupdate', '--url', 'http://127.0.0.1:4321']);
   procs[0]!.say('2026-12-01T10:00:00Z INF Requesting new quick Tunnel on trycloudflare.com...');
-  procs[0]!.say('2026-12-01T10:00:00Z ERR failed to request quick Tunnel: Post \"https://api.trycloudflare.com/tunnel\": dial tcp: lookup api.trycloudflare.com: no such host');
+  procs[0]!.say('2026-12-01T10:00:00Z ERR failed to request quick Tunnel: Post "https://api.trycloudflare.com/tunnel": dial tcp: lookup api.trycloudflare.com: no such host');
   procs[0]!.say('2026-12-01T10:00:00Z INF see https://fancy-words-here.trycloudflare.com for details');
   assert.equal(tunnel.url, null, 'an address in an error, or in a sentence, is not the tunnel’s');
   procs[0]!.say('2026-12-01T10:00:01Z INF |  https://fancy-words-here.trycloudflare.com  |');
