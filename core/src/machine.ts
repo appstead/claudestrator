@@ -97,13 +97,21 @@ function transition(state: TaskState | null, event: OrchEvent): Transition {
   }
 }
 
-/** Folds a whole event log. A log that does not replay is corrupt, so this throws. */
-function replay(events: OrchEvent[]): TaskState {
+/**
+ * Folds a whole event log. A log whose first event is no task is corrupt, so this throws. Any later event was accepted
+ * when it was written; with `onSkip`, one the rules (since tightened) no longer accept is skipped and reported, so a task
+ * does not become unreadable for a rule that changed after it ran.
+ */
+function replay(events: OrchEvent[], onSkip?: (event: OrchEvent, message: string) => void): TaskState {
   let state = null as TaskState | null;
   events.forEach((event, i) => {
     const r = transition(state, event);
-    if (!r.ok) throw new Error(`event #${i + 1} (${event.type}) does not replay: ${r.error.message}`);
-    state = r.state;
+    if (r.ok) {
+      state = r.state;
+      return;
+    }
+    if (!state || !onSkip) throw new Error(`event #${i + 1} (${event.type}) does not replay: ${r.error.message}`);
+    onSkip(event, r.error.message);
   });
   if (!state) throw new Error('empty event log');
   return state;

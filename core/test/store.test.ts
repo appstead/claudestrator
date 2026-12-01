@@ -124,8 +124,12 @@ test('store: a task another live process runs is not run here, and a lease nobod
   assert.equal(await svc.runsElsewhere('T-1'), process.ppid);
   assert.deepEqual(await svc.runningElsewhere(), ['T-1']);
 
-  // That window stopped renewing it (hung, or its pid went to another program).
-  const old = new Date(Date.now() - 60000);
+  // A minute without a renewal is a laptop that slept, not a dead window: still its run.
+  const slept = new Date(Date.now() - 60000);
+  fs.utimesSync(lease, slept, slept);
+  assert.equal(await svc.runsElsewhere('T-1'), process.ppid);
+  // That window stopped renewing it for minutes (hung, or its pid went to another program).
+  const old = new Date(Date.now() - 11 * 60000);
   fs.utimesSync(lease, old, old);
   assert.equal(await svc.runsElsewhere('T-1'), null);
   const taken = await svc.takeLease('T-1');
@@ -224,4 +228,107 @@ test('store: a transcript read while an agent streams ends, with every line once
   assert.ok(texts.length > 0);
   assert.deepEqual(texts, Array.from({ length: texts.length }, (_, i) => `line ${i}`), 'no line lost, doubled or out of order');
   await svc.flushTranscripts();
+});
+
+const TASK: Parameters<TaskService['start']>[0] = { input: 'x', source: { kind: 'text', text: 'x' }, auto: false, pipeline: { mode: 'auto', stages: [], reviewLoop: null }, config: { limits: { reviewRounds: 1, gateAttempts: 1 }, repos: {}, context: [], git: { mode: 'branch' } } };
+
+test('store: two descriptions made in one minute are two tasks, also when made at the same moment', async () => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-same-'));
+  const svc = new TaskService({ workspace: ws, now: () => new Date('2026-03-04T05:06:07Z') });
+  const made = await Promise.all([svc.start(TASK), svc.start(TASK), svc.start(TASK)]);
+  assert.ok(made.every((m) => m.created), 'none of them was dropped as the first one again');
+  assert.deepEqual(made.map((m) => m.taskId).sort(), ['T-20260304-0506', 'T-20260304-0506-2', 'T-20260304-0506-3']);
+});
+
+test('store: a corrupt line in the middle is skipped and said so, the rest is read, and the next event has a number of its own', async () => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-skip-'));
+  const logged: string[] = [];
+  const svc = new TaskService({ workspace: ws, log: (level, message) => void logged.push(`${level}: ${message}`) });
+  const { taskId } = await svc.start(TASK);
+  await svc.record(taskId, { type: 'note', message: 'a' });
+  const file = path.join(svc.dir(taskId), 'events.ndjson');
+  const [first, second] = fs.readFileSync(file, 'utf8').trim().split('\n');
+  fs.writeFileSync(file, `${first}\n\n{"seq":2,"type":"no\n${second}\n`);
+  const fresh = new TaskService({ workspace: ws, log: (level, message) => void logged.push(`${level}: ${message}`) });
+  assert.deepEqual((await fresh.events(taskId)).map((e) => e.seq), [1, 2]);
+  assert.ok(logged.some((l) => l.includes('events.ndjson:3: not valid JSON, skipped')), `the line number is the line's own: ${logged.join('|')}`);
+  const next = await fresh.record(taskId, { type: 'note', message: 'b' });
+  assert.equal(next.seq, 3);
+});
+
+test('store: an event the rules no longer accept is skipped on replay and reported, not a corrupt task', async () => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-tight-'));
+  const logged: string[] = [];
+  const svc = new TaskService({ workspace: ws, log: (level, message) => void logged.push(`${level}: ${message}`) });
+  const { taskId } = await svc.start(TASK);
+  const file = path.join(svc.dir(taskId), 'events.ndjson');
+  // A step that was never started ends: what an older, looser engine may have let through.
+  fs.appendFileSync(file, `${JSON.stringify({ seq: 2, type: 'stage_failed', agent: 'ghost', error: 'x', at: '2026-01-01T00:00:00.000Z' })}\n`);
+  const fresh = new TaskService({ workspace: ws, log: (level, message) => void logged.push(`${level}: ${message}`) });
+  assert.equal((await fresh.state(taskId)).taskId, taskId);
+  assert.ok(logged.some((l) => l.includes('stage_failed #2 no longer applies')), logged.join('|'));
+});
+
+test('store: a listener of the log that throws does not fail the append that was written', async () => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-listener-'));
+  const logged: string[] = [];
+  const svc = new TaskService({
+    workspace: ws,
+    onAppend: () => {
+      throw new Error('listener broke');
+    },
+    log: (level, message) => void logged.push(`${level}: ${message}`),
+  });
+  const made = await svc.start(TASK);
+  assert.ok(made.created);
+  const note = await svc.record(made.taskId, { type: 'note', message: 'a' });
+  assert.equal(note.seq, 2);
+  assert.equal((await svc.events(made.taskId)).length, 2);
+  assert.ok(logged.some((l) => l.includes('listener broke')));
+});
+
+test('store: events stay in the cache without copying the log for each one, and the state is still a new object', async () => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-inplace-'));
+  const svc = new TaskService({ workspace: ws });
+  const { taskId } = await svc.start(TASK);
+  const before = await svc.events(taskId);
+  const state = await svc.state(taskId);
+  await svc.record(taskId, { type: 'note', message: 'a' });
+  const after = await svc.events(taskId);
+  assert.equal(after, before, 'the same array, grown');
+  assert.equal(after.length, 2);
+  assert.notEqual(await svc.state(taskId), state, 'what is derived from a state is cached by it, so a new log has a new one');
+});
+
+test('store: a transcript write that fails for another reason than a deleted task is kept for the next try', async () => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-retry-'));
+  const logged: string[] = [];
+  const svc = new TaskService({ workspace: ws, log: (level, message) => void logged.push(`${level}: ${message}`) });
+  const file = svc.transcriptFile('T-1', '0001-dev');
+  fs.mkdirSync(file, { recursive: true }); // a directory where the file goes: the append fails with EISDIR
+  svc.appendTranscript('T-1', '0001-dev', { type: 'text', text: 'one' });
+  await svc.flushTranscripts();
+  assert.ok(logged.some((l) => l.startsWith('warn: a transcript could not be written')), logged.join('|'));
+  assert.equal(svc.queued.get(file)?.length, 1, 'the line is still queued');
+  fs.rmSync(file, { recursive: true });
+  svc.appendTranscript('T-1', '0001-dev', { type: 'text', text: 'two' });
+  await svc.flushTranscripts();
+  assert.deepEqual(fs.readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l).text), ['one', 'two']);
+});
+
+test("store: a run whose lease another process took over is told, and does not remove the new holder's", async () => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-lost-'));
+  const svc = new TaskService({ workspace: ws, leaseRenewMs: 20 });
+  fs.mkdirSync(svc.dir('T-1'), { recursive: true });
+  const file = path.join(svc.dir('T-1'), 'run.lease');
+  let lost = 0;
+  const held = await svc.takeLease('T-1', () => void lost++);
+  assert.ok(held.ok);
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(lost, 0, 'renewing its own lease is no loss');
+  fs.writeFileSync(file, `${process.ppid} theirs\n`);
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(lost, 1, 'told once');
+  if (held.ok) await held.release();
+  assert.equal(fs.readFileSync(file, 'utf8'), `${process.ppid} theirs\n`, "the other holder's lease stays");
 });
