@@ -10,7 +10,7 @@ import type { MainRequest } from '../shared/protocol';
 import type { SettingsStore } from './settings';
 import type { TerminalSpec, Terminals } from './terminal';
 
-/** Secrets (the Atlassian and Bitbucket tokens), in the system's keychain. */
+/** Secrets (the Atlassian, Bitbucket and Telegram bot tokens), in the system's keychain. */
 export interface SecretStore {
   get(key: string): Promise<string | null>;
   set(key: string, value: string): Promise<void>;
