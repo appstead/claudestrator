@@ -19,6 +19,7 @@ type OwnErrorCode =
   | 'config_invalid'
   | 'empty_pipeline'
   | 'fetch_failed'
+  | 'forge_host_unknown'
   | 'guard_unavailable'
   | 'invalid_event'
   | 'issue_ambiguous'

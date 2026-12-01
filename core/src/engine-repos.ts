@@ -60,6 +60,17 @@ export class Repos {
     return one.forge === 'github' ? { kind: 'github', host: one.host, repo: one.project, number: classified.number } : { kind: 'gitlab', host: one.host, project: one.project, number: classified.number };
   }
 
+  /**
+   * Whether gh or glab may read an issue on this host under your login: the forge's own (github.com, gitlab.com), or
+   * one a repo of this workspace has its origin on. A link names any host it likes (`/-/issues/12` on any of them is
+   * GitLab's), and the CLIs send a token to a host they have none for (GH_ENTERPRISE_TOKEN, GITLAB_TOKEN).
+   */
+  async forgeHostKnown(forge: 'github' | 'gitlab', host: string, config: Config): Promise<boolean> {
+    const h = host.toLowerCase();
+    if (h === `${forge}.com`) return true;
+    return (await this.remotes(config)).some((x) => x.remote.forge === forge && x.remote.host === h);
+  }
+
   /** The workspace's repo whose origin a pull request is on, or null. */
   async repoOfPr(src: Extract<Source, { kind: 'pr' }>, config: Config): Promise<string | null> {
     const hit = (await this.remotes(config)).find((x) => x.remote.forge === src.forge && x.remote.host === src.host.toLowerCase() && x.remote.project.toLowerCase() === src.project.toLowerCase());

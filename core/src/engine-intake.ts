@@ -74,6 +74,7 @@ export interface TicketsContext extends Logs {
   turnOf(taskId: string, session: Pick<ClaudeSession, 'turn' | 'interrupt'>, by: TurnWatch): Promise<TurnResult>;
   webHosts(s: TaskState, config: Config): Promise<string[]>;
   repoOfPr: Repos['repoOfPr'];
+  forgeHostKnown: Repos['forgeHostKnown'];
   planWithoutPlanner(s: TaskState, spec: Spec): Promise<PlanMeta | undefined>;
   create(args: ComposerArgs, extrasOf: (config: Config) => { group?: TaskGroup; instructions: TaskInstruction[]; title?: string }): Promise<{ taskId: string; created: boolean }>;
 }
@@ -143,8 +144,12 @@ export class Tickets {
     const src = s.source;
     switch (src.kind) {
       case 'text':
+        return runIntake(s.taskId, src, { run: this.ctx.cli });
       case 'github':
       case 'gitlab':
+        if (!(await this.ctx.forgeHostKnown(src.kind, src.host, await this.ctx.config()))) {
+          throw new EngineError('forge_host_unknown', `${src.host} is neither ${src.kind}.com nor where a repo of this workspace has its origin: ${src.kind === 'github' ? 'gh' : 'glab'} would send your login there. Add a repo from it in Repos & checks, then start again`);
+        }
         return runIntake(s.taskId, src, { run: this.ctx.cli });
       case 'linear': {
         const via = await this.ctx.mcpIntake('linear');

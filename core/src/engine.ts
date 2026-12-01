@@ -287,6 +287,10 @@ class Engine extends EventEmitter {
     return this.#repos.repoOfPr(src, config);
   }
 
+  forgeHostKnown(forge: 'github' | 'gitlab', host: string, config: Config): Promise<boolean> {
+    return this.#repos.forgeHostKnown(forge, host, config);
+  }
+
   prProblem(source: Source, pipeline: Pick<Pipeline, 'stages'>, scenario: string, config: Config): Promise<string | null> {
     return this.#composer.prProblem(source, pipeline, scenario, config);
   }

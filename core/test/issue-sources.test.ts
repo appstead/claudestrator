@@ -123,6 +123,28 @@ test('engine: a GitLab issue link becomes a task whose draft MR closes it, opene
   }
 });
 
+test('engine: an issue link on a host that is not the forge\'s own nor a repo\'s origin is not read: gh and glab would send your login there', async () => {
+  const ws = workspace(['api'], 'pipeline: [planner, developer]\nrepos:\n  api: {}\n');
+  origin(ws, 'api', 'git@gitlab.com:acme/api.git');
+  const h = await harness(ws, { FAKE_REPOS: 'api' });
+  const called: string[] = [];
+  h.engine.cli = async (cmd, args) => {
+    called.push([cmd, ...args].join(' '));
+    return { code: 1, stdout: '', stderr: 'not here' };
+  };
+  try {
+    for (const link of ['https://gitlab-login.example.net/acme/api/-/issues/3', 'https://example.net/acme/api/-/issues/4', 'https://github.example.net/acme/api/issues/5']) {
+      const { taskId } = await h.engine.start({ text: link });
+      h.engine.launch(taskId);
+      await waitFor(async () => h.engine.lastError(taskId));
+      assert.equal(h.engine.lastError(taskId)!.code, 'forge_host_unknown', link);
+    }
+    assert.deepEqual(called, [], 'gh and glab are not asked');
+  } finally {
+    h.hooks.dispose();
+  }
+});
+
 test("engine: a Linear issue is read through Linear's MCP server, read-only and on its own host; without one the task says how", async () => {
   const ws = workspace(['api'], 'repos:\n  api: {}\npipeline: [planner]\n');
   const h = await harness(ws, { FAKE_REPOS: 'api' });
@@ -209,6 +231,12 @@ test('engine: repos.<name>.forge names the forge of an origin whose host does no
   assert.equal(r.config.repos.web!.forge, 'gitlab');
   assert.deepEqual(await engine.remoteOf('web', path.join(ws, 'web'), r.config), { forge: 'gitlab', host: 'git.acme.com', project: 'team/web' });
   assert.deepEqual(await engine.resolveSource({ kind: 'issue', number: 5 }, r.config), { kind: 'gitlab', host: 'git.acme.com', project: 'team/web', number: 5 });
+  // The hosts gh and glab are asked about issues on: the forge's own, and those of the repos' origins.
+  assert.equal(await engine.forgeHostKnown('gitlab', 'git.acme.com', r.config), true);
+  assert.equal(await engine.forgeHostKnown('gitlab', 'gitlab.com', r.config), true);
+  assert.equal(await engine.forgeHostKnown('github', 'github.com', r.config), true);
+  assert.equal(await engine.forgeHostKnown('github', 'git.acme.com', r.config), false, 'the origin is GitLab\'s');
+  assert.equal(await engine.forgeHostKnown('gitlab', 'gitlab.acme.com.example.net', r.config), false);
 
   // The Repos page writes the entry as it has it, which has no forge: the one written stays.
   await setRepo(ws, 'web', { role: 'Web app', gates: [{ name: 'lint', cmd: 'npm run lint' }] });
