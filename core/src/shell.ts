@@ -49,8 +49,23 @@ function ansiC(line: string, i: number): [string, number] {
   return [out, i + 1];
 }
 
-/** `{a,b}` and `{1..3}` as the shell expands them, outside quotes; anything else stays as written. */
+/** The most calls the expansion of one word may take: nested lists multiply, and the limit on words is only checked as they come out. */
+const MAX_WORK = 20 * MAX_EXPANSION;
+
+/** `{a,b}` and `{1..3}` as the shell expands them, outside quotes; anything else stays as written (too much work too). */
 function expandBraces(w: Ch[]): Ch[][] {
+  try {
+    return expandWithin(w, { left: MAX_WORK });
+  } catch (error) {
+    if (error === OUT_OF_WORK) return [w];
+    throw error;
+  }
+}
+
+const OUT_OF_WORK = new Error('too many brace expansions');
+
+function expandWithin(w: Ch[], budget: { left: number }): Ch[][] {
+  if (--budget.left < 0) throw OUT_OF_WORK;
   for (let i = 0; i < w.length; i++) {
     if (w[i]!.q || w[i]!.c !== '{') continue;
     let depth = 0;
@@ -85,8 +100,13 @@ function expandBraces(w: Ch[]): Ch[][] {
       }
     }
     if (!alts) continue; // `{}`, `{x}`: as written
-    const out = alts.flatMap((alt) => expandBraces([...pre, ...alt, ...post]));
-    return out.length > MAX_EXPANSION ? [w] : out;
+    // Stop at the first alternative that takes it past the limit: `{a,b}` forty times would be 2^40 words to count.
+    const out: Ch[][] = [];
+    for (const alt of alts) {
+      out.push(...expandWithin([...pre, ...alt, ...post], budget));
+      if (out.length > MAX_EXPANSION) return [w];
+    }
+    return out;
   }
   return [w];
 }
@@ -139,7 +159,7 @@ function tokenize(line: string): string[] {
     }
   }
   if (has) words.push(cur);
-  return words.flatMap(expandBraces).map((w) => w.map((x) => x.c).join(''));
+  return words.flatMap((w) => expandBraces(w)).map((w) => w.map((x) => x.c).join(''));
 }
 
 /** The words of a simple command, as the shell splits them (or at whitespace if they do not parse). */
