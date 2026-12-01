@@ -8,7 +8,7 @@ import * as os from 'os';
 import * as path from 'path';
 import * as crypto from 'crypto';
 import { EventEmitter } from 'events';
-import { loadConfig, configPaths } from './config';
+import { loadConfig, configPaths, pendingProjectApproval, approveProjectConfig } from './config';
 import { exists, ownTempRoot } from './files';
 import { BRANCH_PATTERN, EFFORTS, REPO_NAME, SCENARIOS, publishes } from './protocol';
 import { buildPipeline, fixedFlow, scenarioKind, taskPipeline, fitsScenario, onRepos, reposBeforePlan } from './pipeline';
@@ -371,6 +371,19 @@ class Engine extends EventEmitter {
     const r = await loadConfig({ workspace: this.workspace, ...(this.home && { home: this.home }), flags });
     if (!r.ok) throw new EngineError('config_invalid', r.errors.map((e) => e.message).join('\n'));
     return r.config;
+  }
+
+  /**
+   * What the workspace's config (and the libraries it lists) loosens or brings that is not applied yet, in words: a repo
+   * someone else wrote can carry that file, so none of it counts before the user approved it. Empty: nothing waits.
+   */
+  pendingConfigApproval(): Promise<string[]> {
+    return pendingProjectApproval({ workspace: this.workspace, ...(this.home && { home: this.home }) });
+  }
+
+  /** The user's yes to what `pendingConfigApproval` lists, as the config says it now; how many settings it approved. */
+  approveConfig(): Promise<number> {
+    return approveProjectConfig({ workspace: this.workspace, ...(this.home && { home: this.home }) });
   }
 
   log(level: string, message: string, taskId?: string): void {

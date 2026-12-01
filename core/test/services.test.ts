@@ -168,6 +168,8 @@ test('services: the checks get a service’s variables; one the project names, o
     execFileSync('git', ['-C', path.join(ws, 'api'), 'checkout', '-q', '--', 'compose.yml']);
     fs.mkdirSync(path.join(ws, '.claudestrator'), { recursive: true });
     fs.writeFileSync(path.join(ws, '.claudestrator', 'config.yaml'), `repos:\n  api:\n    ${gate.replace('postgres://mine', 'postgres://theirs')}\n    services:\n${svc('theirs')}`);
+    // The changed check is the project's too: approved as a config, so that what waits for a yes below is the service.
+    await h.engine.approveConfig();
     const theirs = await h.engine.runGatesNow('api', true);
     assert.match(theirs.results[0]!.unfixable!, /service theirs .* waits for your approval: the project's config names it/);
     assert.equal(h.engine.serviceStatus().length, 0, 'nothing ran before your yes');

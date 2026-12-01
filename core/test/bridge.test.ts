@@ -7,7 +7,7 @@ import * as path from 'path';
 
 import { BridgeServer, engineOps, handleMessage, settledAt, TOOLS, type BridgeOps } from '../src/bridge';
 import { bridgeMcpConfig, scenarioLines, terminalAgents, terminalArgs, terminalPrompt } from '../src/terminal';
-import { loadConfig } from '../src/config';
+import { approveProjectConfig, loadConfig } from '../src/config';
 import { harness, workspace } from './helpers/e2e';
 import type { Config } from '../src/types';
 
@@ -156,6 +156,7 @@ test('bridge: a task started from a terminal runs in the engine, stops at its pl
 
 test('terminal: the session is told the repos, agents, scenarios and tasks, and given the agents as subagents', async () => {
   const ws = workspace(['api'], 'repos:\n  api: { role: the bets API }\nagents:\n  watcher: { extends: auditor, description: Reads the dashboards., model: haiku, mcp: true, mcpServers: [Grafana], tools: [Read, "WebFetch(domain:grafana.acme.com)", mcp__Grafana__get_dashboard_by_uid] }\n');
+  await approveProjectConfig({ workspace: ws, home: path.join(ws, 'home') });
   const r = await loadConfig({ workspace: ws, home: path.join(ws, 'home') });
   assert.ok(r.ok);
   const config: Config = r.config;
