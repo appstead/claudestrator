@@ -21,7 +21,7 @@ import type { BitbucketClient } from './bitbucket';
 import { TaskService, type DispatchResult } from './store';
 import { AS_TEXT, exec, getChildEnv, GitRepo, taskRepos, prepareRepos, taskDiff, removeWorktrees, worktreeDir, atStart, SLOW_GIT_MS } from './git';
 import { runGates } from './gates';
-import { Services, ServiceApprovals, approvalHash, approvalNeeded, processRunner, type ServiceRunner, type ServiceStatus } from './services';
+import { Services, ServiceApprovals, processRunner, type ServiceRunner, type ServiceStatus } from './services';
 import { inGitMetadata, inside } from './guard';
 import { buildAgentPrompt, parseStageReport, lastJsonBlock, withStepInstructions, workReport, workTurn, type PromptRepo, type StageReport } from './prompt';
 import { renderReport, jiraText } from './report';
@@ -42,11 +42,12 @@ import type { StageSource } from './pipeline';
 import type { RepoGates } from './gates';
 import type { StartPoint } from './git';
 import type { BlockedRepo, CheckpointContext, CommentResult, ComposerArgs, Preview, TranscriptItem } from './wire';
-import type { AgentStoppedPayload, Checkpoint, Config, Effort, RepoConfig, EventBody, EventOf, GatesStatus, Pipeline, PlanMeta, PlanRepo, ProtectedChange, ProtectedMode, Source, Spec, Stage, Step, StepRef, TaskGroup, TaskInstruction, TaskState, WorkReport } from './types';
+import type { AgentStoppedPayload, Checkpoint, Config, Effort, EventBody, EventOf, GatesStatus, Pipeline, PlanMeta, PlanRepo, ProtectedChange, ProtectedMode, Source, Spec, Stage, Step, StepRef, TaskGroup, TaskInstruction, TaskState, WorkReport } from './types';
 import type { Holds } from './explain';
 import { SeenTasks, memorySeen } from './seen';
 import { Permissions, type DecideArgs, type PendingPermission } from './engine-permissions';
 import { AgentSandbox, type AgentSettingsArgs } from './engine-sandbox';
+import { RepoChecks, type PrepareServicesArgs, type ServiceEnv } from './engine-services';
 import { stepLabel, transcriptKey, usedUpWindow, type EngineLimits, type PermissionAnswer, type TurnWatch } from './engine-shared';
 
 const REPORT_OUTPUTS = new Set(['readiness', 'audit']);
@@ -57,8 +58,6 @@ const INTAKE_WATCH: TurnWatch = { key: INTAKE_KEY, step: { agent: 'intake' } };
 const INTAKE_MAX_TURNS = 40;
 /** An agent that shows no sign of work this long is stopped. Longer than any one tool call (Bash allows 10 minutes). */
 const STALL_MS = 20 * 60000;
-/** How much of what the agents changed in a service's files its approval shows. */
-const SERVICE_DIFF_CHARS = 8000;
 /** How often a turn that failed on the API side (overloaded, a dropped connection) is tried again, and the first pause. */
 const TRANSIENT_RETRIES = 2;
 const RETRY_DELAY_MS = 20000;
@@ -234,6 +233,7 @@ class Engine extends EventEmitter {
   readonly #stoppables = new Map<string, Set<AbortController>>();
   readonly #policy = new Permissions(this);
   readonly #sandbox = new AgentSandbox(this);
+  readonly #checks = new RepoChecks(this);
   /** What the agents of the running tasks are doing now. */
   readonly tracker: LiveTracker;
   readonly #account: () => string;
@@ -2316,68 +2316,20 @@ class Engine extends EventEmitter {
   }
 
   /** Runs one repo's gates on its current changes, outside any task. */
-  async runGatesNow(repoName: string, force?: boolean) {
-    const config = await this.config();
-    const repo = config.repos[repoName];
-    if (!repo) throw new EngineError('unknown_repo', `no repo "${repoName}" in the config`);
-    const dir = path.resolve(this.workspace, repo.path);
-    await this.ensureSandbox(config);
-    // Its services run for this one run of its checks, as for a task of their own.
-    const user = `checks:${repoName}`;
-    try {
-      const services = await this.prepareServices({ taskId: user, repo, dir });
-      if ('problem' in services) return { repo: repoName, status: 'fail' as const, results: [{ repo: repoName, gate: '(services)', status: 'fail' as const, unfixable: services.problem }], summary: `FAIL ${repoName} services: ${services.problem}` };
-      return await runGates({ repo, dir, logDir: path.join(this.workspace, '.orch', 'gates'), force, launch: this.sandboxFor(config, [dir], { runsOutside: await this.runsOutside([dir]) }), keepEnv: config.policy.checkEnv, env: services.env });
-    } finally {
-      await this.services.release(user);
-    }
+  runGatesNow(repoName: string, force?: boolean) {
+    return this.#checks.runGatesNow(repoName, force);
   }
 
-  /**
-   * Starts the repo's services for the task, each once you let it run as it is, and waits until they are ready. Their
-   * variables for the checks, or why they cannot run: waiting for your approval (kept for the task screen in
-   * `serviceWaits`), or one that did not start. `repo.baseBranch` is where the task started: a file of a service that
-   * changed since is one the agents changed.
-   */
-  async prepareServices({ taskId, repo, dir, signal }: { taskId: string; repo: RepoConfig; dir: string; signal?: AbortSignal | undefined }): Promise<{ env: Record<string, string> } | { problem: string }> {
-    this.serviceWaits.delete(taskId);
-    if (!repo.services.length) return { env: {} };
-    const changed = repo.services.some((s) => s.inputs.length) ? new Set(await new GitRepo(dir).changedFiles(repo.baseBranch).catch(() => [] as string[])) : new Set<string>();
-    const waits: PendingService[] = [];
-    for (const service of repo.services) {
-      const inputs: Record<string, string | null> = {};
-      for (const f of service.inputs) inputs[f] = await fs.promises.readFile(path.join(dir, f), 'utf8').catch(() => null);
-      const hash = approvalHash(repo.name, service, inputs);
-      const changedInputs = service.inputs.filter((f) => changed.has(f.replace(/\\/g, '/').replace(/^(\.\/)+/, '')));
-      const reason = approvalNeeded({ service, changedInputs, approved: await this.serviceApprovals.has(hash) });
-      if (!reason) continue;
-      const git = new GitRepo(dir);
-      const diff = changedInputs.length ? (await git.git('diff', '--no-color', await git.baseRef(repo.baseBranch), '--', ...changedInputs).catch(() => null))?.stdout ?? '' : '';
-      waits.push({ repo: repo.name, name: service.name, run: service.run, ...(service.stop && { stop: service.stop }), inputs: changedInputs, ...(diff && { diff: diff.length > SERVICE_DIFF_CHARS ? `${diff.slice(0, SERVICE_DIFF_CHARS)}\n[… cut]` : diff }), reason, hash });
-    }
-    if (waits.length) {
-      this.serviceWaits.set(taskId, waits);
-      return { problem: waits.map((w) => `service ${w.name} runs outside the sandbox and waits for your approval: ${w.reason}. Approve it, then retry the checks.`).join('\n') };
-    }
-    const env: Record<string, string> = {};
-    for (const service of repo.services) {
-      const why = await this.services.acquire({ taskId, repo: repo.name, dir, service, signal });
-      if (why) return { problem: `service ${service.name} did not start: ${why}` };
-      Object.assign(env, service.env);
-    }
-    return { env };
+  prepareServices(args: PrepareServicesArgs): Promise<ServiceEnv> {
+    return this.#checks.prepareServices(args);
   }
 
-  /** You let the services a task's checks wait for run as they are: the next run of its checks starts them. */
-  async approveServices(taskId: string): Promise<void> {
-    for (const w of this.serviceWaits.get(taskId) ?? []) await this.serviceApprovals.add(w.hash);
-    this.serviceWaits.delete(taskId);
-    this.emit('changed', taskId);
+  approveServices(taskId: string): Promise<void> {
+    return this.#checks.approveServices(taskId);
   }
 
-  /** The services that run now, for the Repos page. */
   serviceStatus(): ServiceStatus[] {
-    return this.services.status();
+    return this.#checks.serviceStatus();
   }
 
   /** Each configured repo as it stands: there, a repo, its branch, its changes and how it stands against its base. */
