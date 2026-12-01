@@ -74,6 +74,8 @@
     "lint": "eslint .",
     "test": "npm run build && node --test dist/vscode/test/*.test.js",
     "test:ui": "node --test --test-timeout=240000 test/ui/*.mjs",
+    "test:live": "npm run build && node dist/vscode/test/live/background.js && node dist/vscode/test/live/ssh.js",
+    "test:live:ssh": "npm run build && node dist/vscode/test/live/ssh.js",
     "package": "npx @vscode/vsce package",
     "preview": "npm run build && node dist/vscode/test/harness/server.js",
     "vscode:prepublish": "npm run build"
