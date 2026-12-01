@@ -74,7 +74,7 @@ test('engine: a member of a group that hangs is stopped while the other one work
       mate({ type: 'text_delta', text: '.' });
       elsewhere({ type: 'text_delta', text: '.' });
     }, 50);
-    engine.permissions.set('r-mate', { request: { requestId: 'r-mate', taskId: 'T-1', agent: 'reviewer', tool: 'Bash', input: {}, at: 0 }, resolve: () => {} });
+    engine.permissions.set('r-mate', { request: { requestId: 'r-mate', taskId: 'T-1', agent: 'reviewer', tool: 'Bash', input: {}, at: 0 }, resolve: () => {}, timer: setTimeout(() => {}, 0) });
     let interrupted = false;
     let end: (r: { ok: boolean; report: string }) => void = () => {};
     const turn = new Promise<{ ok: boolean; report: string }>((resolve) => (end = resolve));

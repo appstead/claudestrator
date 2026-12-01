@@ -455,7 +455,7 @@ class Engine extends EventEmitter {
   pushContext = new Map<string, { at: string; value: CheckpointContext }>();
   lives: Map<string, Live>;
   errors: Map<string, { code: string; message: string; blocked?: BlockedRepo[]; at: string }>;
-  permissions: Map<string, { request: PermissionRequest; resolve: (a: PermissionAnswer) => void }>;
+  permissions: Map<string, { request: PermissionRequest; resolve: (a: PermissionAnswer) => void; timer: NodeJS.Timeout }>;
   /** The cost so far of each session a task runs now, by its transcript key: recorded once the session ends. */
   liveCost: Map<string, Map<string, number>>;
   liveUsage: Map<string, UsageItem & { key: string }>;
@@ -2188,19 +2188,36 @@ class Engine extends EventEmitter {
       if (strange.length) return blocked(`${tool} names ${strange.join(', ')}: an MCP server may fetch it, outside the sandbox. Add the host to policy.network, or name the tool in the ${step.agent} agent's tools (tools: [${tool}])`);
     } else if (!agent.tools || !named(tool)) return blocked(`${tool} is not one of the ${step.agent} agent's tools`);
     if (!this.askPermissions()) return { allow: true };
+    const answer = await this.ask(taskId, step, call);
+    return answer.allow ? { allow: true } : { allow: false, reason: answer.message || 'denied by the user' };
+  }
+
+  /**
+   * Puts a tool call to you, and waits for your answer: denied unanswered before Claude Code gives up on the guard. The
+   * step's live line says it asks meanwhile, and goes back to what it said, unless the step moved on since.
+   */
+  async ask(taskId: string, step: Step, { tool, input }: ToolCall): Promise<PermissionAnswer> {
     const requestId = crypto.randomUUID();
     const request: PermissionRequest = { requestId, taskId, agent: step.agent, ...(step.repo && { repo: step.repo }), tool, input: summarizeInput(tool, input), at: Date.now() };
-    const prev = this.live(taskId);
-    this.setLive(taskId, { ...(prev || {}), phase: 'permission', step, text: `${stepLabel(step)} asks to use ${tool}` });
+    // A member of a parallel group says it on its own line; the others' stay.
+    const label = stepLabel(step);
+    const member = this.memberLives.get(taskId)?.has(label) ?? false;
+    const lineOf = (): Live | null => (member ? (this.memberLives.get(taskId)?.get(label) ?? null) : this.live(taskId));
+    const setLine = (l: Live): void => (member ? this.setMemberLive(taskId, label, l) : this.setLive(taskId, l));
+    const prev = lineOf();
+    const asking: Live = { ...(prev || {}), phase: 'permission', step, text: `${label} asks to use ${tool}` };
+    setLine(asking);
     this.emit('changed', taskId);
     const answer = await new Promise<PermissionAnswer>((resolve) => {
-      this.permissions.set(requestId, { request, resolve });
+      const timer = setTimeout(() => this.permissionReply(requestId, false, `no answer in ${Math.round(PERMISSION_TIMEOUT_MS / 60000)} minutes`), PERMISSION_TIMEOUT_MS);
+      timer.unref();
+      this.permissions.set(requestId, { request, resolve, timer });
       this.emit('permission', request);
-      // Unanswered, the question is denied before Claude Code gives up on the guard.
-      setTimeout(() => this.permissionReply(requestId, false, `no answer in ${Math.round(PERMISSION_TIMEOUT_MS / 60000)} minutes`), PERMISSION_TIMEOUT_MS).unref();
     });
-    if (prev) this.setLive(taskId, prev);
-    return answer.allow ? { allow: true } : { allow: false, reason: answer.message || 'denied by the user' };
+    // Only the line this question set goes back: a step that moved on meanwhile keeps its own.
+    const now = lineOf();
+    if (prev && now && now.phase === 'permission' && now.text === asking.text) setLine(prev);
+    return answer;
   }
 
   pendingPermissions(taskId?: string): PermissionRequest[] {
@@ -2211,6 +2228,7 @@ class Engine extends EventEmitter {
     const p = this.permissions.get(requestId);
     if (!p) return false;
     this.permissions.delete(requestId);
+    clearTimeout(p.timer);
     p.resolve({ allow, ...(message && { message }) });
     this.emit('permissionDone', requestId);
     return true;

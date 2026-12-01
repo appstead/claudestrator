@@ -8,6 +8,7 @@ import * as path from 'path';
 
 import { Engine, type EngineOptions } from '../src/engine';
 import { CLI_FLAGS, harness, only, workspace } from './helpers/e2e';
+import type { PermissionRequest } from '../src/wire';
 
 const TASK = { input: 'x', auto: false, pipeline: { mode: 'auto' as const, stages: [], reviewLoop: null }, config: { limits: { reviewRounds: 1, gateAttempts: 1 }, repos: {}, context: [], git: { mode: 'branch' as const } } };
 
@@ -88,4 +89,22 @@ test('engine: a run whose lease cannot be let go still ends here, and the task r
   } finally {
     h.hooks.dispose();
   }
+});
+
+test("engine: a question of one member of a group is on that member's line, which goes back once answered", async () => {
+  const engine = bare('repos:\n  api: {}\n', { askPermissions: () => true });
+  const config = await engine.config();
+  const ws = engine.workspace;
+  engine.setMemberLive('T-1', 'developer @ api', { phase: 'agent', text: 'developer @ api is working' });
+  engine.setMemberLive('T-1', 'other', { phase: 'agent', text: 'other is working' });
+  let seen = '';
+  engine.on('permission', (req: PermissionRequest) => {
+    seen = engine.live('T-1')!.text;
+    engine.permissionReply(req.requestId, true);
+  });
+  const d = await engine.decide({ taskId: 'T-1', step: { stage: 0, agent: 'developer', repo: 'api' }, writeRoots: [path.join(ws, 'api')], config, call: { tool: 'Bash', input: { command: 'ls' }, cwd: path.join(ws, 'api') }, emitItem: () => {} });
+  assert.equal(d.allow, true);
+  assert.equal(seen, 'developer @ api asks to use Bash · other is working');
+  assert.equal(engine.live('T-1')!.text, 'developer @ api is working · other is working');
+  assert.equal(engine.permissions.size, 0, 'answered: no timer left to deny it');
 });
