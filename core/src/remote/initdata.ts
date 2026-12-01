@@ -3,13 +3,15 @@
 // untrusted until then. https://core.telegram.org/bots/webapps#validating-data-received-via-the-mini-app
 import * as crypto from 'node:crypto';
 
-/** How old a launch may be: Telegram signs it when the Mini App opens, and a page open longer signs in again. */
-const MAX_AGE_S = 24 * 60 * 60;
+/** How old a launch may be: Telegram signs it when the Mini App opens; a page reopened later gets a fresh one. */
+const MAX_AGE_S = 15 * 60;
 
 interface Launch {
   userId: number;
   /** When Telegram signed it, in seconds. */
   authDate: number;
+  /** Its signature: a launch is good for one sign-in, and the server remembers this until it is too old. */
+  hash: string;
 }
 
 /** The signature `initData` must carry for this bot: HMAC-SHA256 of its fields, keyed with HMAC("WebAppData", token). */
@@ -19,7 +21,7 @@ function signInitData(fields: ReadonlyMap<string, string>, botToken: string): st
   return crypto.createHmac('sha256', secret).update(check).digest('hex');
 }
 
-/** The person a launch is from, when Telegram signed it for this bot within a day; null otherwise. */
+/** The person a launch is from, when Telegram signed it for this bot within MAX_AGE_S; null otherwise. */
 function checkInitData({ initData, botToken, now }: { initData: string; botToken: string; now: number }): Launch | null {
   if (!initData || initData.length > 8192) return null;
   const fields = new Map<string, string>();
@@ -41,7 +43,7 @@ function checkInitData({ initData, botToken, now }: { initData: string; botToken
   }
   const id = typeof user === 'object' && user !== null ? (user as Record<string, unknown>).id : null;
   if (typeof id !== 'number' || !Number.isInteger(id)) return null;
-  return { userId: id, authDate };
+  return { userId: id, authDate, hash };
 }
 
 export type { Launch };

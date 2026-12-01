@@ -6,6 +6,16 @@
   window.__csHost = 'telegram';
   const tg = window.Telegram?.WebApp;
   const STATE_KEY = 'claudestrator.state';
+  const SESSION_KEY = 'claudestrator.session';
+
+  /** The session this page signed in with before a reload or a folder switch; empty when it has none. */
+  function remembered(): string {
+    try {
+      return sessionStorage.getItem(SESSION_KEY) || '';
+    } catch {
+      return '';
+    }
+  }
 
   // ---------- the theme: Telegram's colours under the names the page reads (core/page/app.css) ----------
 
@@ -117,18 +127,53 @@
     if (here(message)) return;
     if (!session) return void waiting.push(message);
     void fetch('/rpc', { method: 'POST', headers: { ...HEADERS, 'x-cs-session': session }, body: JSON.stringify(message) }).then((res) => {
-      // The session ended (12 hours, or the computer's Claudestrator restarted): a new one, from the start.
+      // The session ended (two idle hours, or the computer's Claudestrator restarted): a new one, from the start.
       if (res.status === 401) location.reload();
     });
   };
 
-  function listen(token: string): void {
-    const events = new EventSource(`/events?s=${encodeURIComponent(token)}`);
-    events.onmessage = (e: MessageEvent<string>) => window.dispatchEvent(new MessageEvent('message', { data: JSON.parse(e.data) as unknown }));
-    // A dropped stream reconnects by itself; one the server refused (the session is gone) does not.
-    events.onerror = () => {
-      if (events.readyState === EventSource.CLOSED) location.reload();
-    };
+  /** What the server says down a stream: its `data:` lines are the page's messages, the rest (comments, retry) is not. */
+  function hear(block: string): void {
+    const line = block.split('\n').find((l) => l.startsWith('data: '));
+    if (!line) return;
+    try {
+      window.dispatchEvent(new MessageEvent('message', { data: JSON.parse(line.slice(6)) as unknown }));
+    } catch {
+      // a line that is no JSON is not the page's
+    }
+  }
+
+  /**
+   * The server-sent events, read from a fetch so the session goes in a header: an address is logged by tunnels and
+   * proxies, and an EventSource can only carry the token in one. A dropped stream is opened again; one the server
+   * refused (the session is gone) starts the page over.
+   */
+  async function listen(token: string): Promise<void> {
+    for (;;) {
+      try {
+        const res = await fetch('/events', { headers: { ...HEADERS, 'x-cs-session': token } });
+        if (res.status === 401) return location.reload();
+        if (res.ok && res.body) {
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          let text = '';
+          for (;;) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            text += decoder.decode(value, { stream: true });
+            let at = text.indexOf('\n\n');
+            while (at >= 0) {
+              hear(text.slice(0, at));
+              text = text.slice(at + 2);
+              at = text.indexOf('\n\n');
+            }
+          }
+        }
+      } catch {
+        // the phone lost the tunnel: try again
+      }
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+    }
   }
 
   async function signIn(): Promise<void> {
@@ -136,19 +181,27 @@
     const query = new URLSearchParams(location.search);
     const task = query.get('task') || tg.initDataUnsafe.start_param || '';
     const workspace = query.get('ws') || '';
+    // Telegram's launch data signs in once (and for a quarter of an hour): to switch folders or reload, the page's own
+    // session, if it still holds, stands in for it.
+    const previous = remembered();
     let res: Response;
     try {
-      res = await fetch('/auth', { method: 'POST', headers: HEADERS, body: JSON.stringify({ initData: tg.initData, ...(task && { task }), ...(workspace && { workspace }) }) });
+      res = await fetch('/auth', { method: 'POST', headers: HEADERS, body: JSON.stringify({ initData: tg.initData, ...(previous && { session: previous }), ...(task && { task }), ...(workspace && { workspace }) }) });
     } catch {
       return cannot('Claudestrator on your computer is not reachable. Is it running, and the computer awake?');
     }
     const body = (await res.json().catch(() => null)) as { token?: unknown; error?: unknown; workspace?: unknown; workspaces?: unknown } | null;
     if (!res.ok || !body || typeof body.token !== 'string') return cannot(body && typeof body.error === 'string' ? body.error : 'Claudestrator did not let this page in.');
     session = body.token;
+    try {
+      sessionStorage.setItem(SESSION_KEY, session);
+    } catch {
+      // blocked storage: a reload signs in with Telegram's launch data, if that is still good
+    }
     // The folders open on the computer: the page offers to switch between them.
     const list = Array.isArray(body.workspaces) ? body.workspaces.filter((w): w is { id: string; name: string } => typeof w === 'object' && w !== null && typeof (w as { id?: unknown }).id === 'string' && typeof (w as { name?: unknown }).name === 'string') : [];
     if (typeof body.workspace === 'string') window.__csWorkspaces = { current: body.workspace, list: list.map((w) => ({ id: w.id, name: w.name })) };
-    listen(session);
+    void listen(session);
     for (const message of waiting.splice(0)) send(message);
   }
 
@@ -171,7 +224,7 @@
     },
   });
 
-  // Another folder: the page of it, signed in anew. The hash is Telegram's launch data: it stays.
+  // Another folder: the page of it, signed in anew with the session this one has. The hash is Telegram's launch data: it stays.
   window.__csSwitchWorkspace = (id: string) => location.replace(`/?${new URLSearchParams({ ws: id }).toString()}${location.hash}`);
 
   void signIn();

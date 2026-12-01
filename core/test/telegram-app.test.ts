@@ -3,6 +3,7 @@
 import test from 'node:test';
 import * as assert from 'node:assert/strict';
 import { promises as fs } from 'node:fs';
+import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
@@ -19,19 +20,24 @@ import type { Route } from '../src/wire';
 
 const TOKEN = '123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw0';
 const NOW = 1_800_000_000_000;
+let launches = 0;
 
 /** `initData` as Telegram would sign it for this bot. */
 function launch({ userId = 42, authDate = NOW / 1000, token = TOKEN, extra = {} }: { userId?: number; authDate?: number; token?: string; extra?: Record<string, string> } = {}): string {
-  const fields = new Map<string, string>([['auth_date', String(authDate)], ['query_id', 'AAH'], ['user', JSON.stringify({ id: userId, first_name: 'Ada' })], ...Object.entries(extra)]);
+  const fields = new Map<string, string>([['auth_date', String(authDate)], ['query_id', `AAH${++launches}`], ['user', JSON.stringify({ id: userId, first_name: 'Ada' })], ...Object.entries(extra)]);
   fields.set('hash', signInitData(fields, token));
   return new URLSearchParams([...fields]).toString();
 }
 
 test('mini app: a launch Telegram signed for this bot names its person; anything else names no one', () => {
-  assert.deepEqual(checkInitData({ initData: launch(), botToken: TOKEN, now: NOW }), { userId: 42, authDate: NOW / 1000 });
+  const ok = checkInitData({ initData: launch(), botToken: TOKEN, now: NOW });
+  assert.deepEqual({ ...ok, hash: undefined }, { userId: 42, authDate: NOW / 1000, hash: undefined });
+  assert.match(ok!.hash, /^[0-9a-f]{64}$/);
   assert.equal(checkInitData({ initData: launch({ token: '987654321:BBHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw0' }), botToken: TOKEN, now: NOW }), null, 'signed for another bot');
   assert.equal(checkInitData({ initData: launch().replace('%22id%22%3A42', '%22id%22%3A7'), botToken: TOKEN, now: NOW }), null, 'someone else’s id, not signed');
   assert.equal(checkInitData({ initData: launch({ authDate: NOW / 1000 - 2 * 86400 }), botToken: TOKEN, now: NOW }), null, 'two days old');
+  assert.equal(checkInitData({ initData: launch({ authDate: NOW / 1000 - 16 * 60 }), botToken: TOKEN, now: NOW }), null, 'a quarter of an hour old');
+  assert.ok(checkInitData({ initData: launch({ authDate: NOW / 1000 - 14 * 60 }), botToken: TOKEN, now: NOW }), 'fourteen minutes old');
   assert.equal(checkInitData({ initData: launch({ authDate: NOW / 1000 + 3600 }), botToken: TOKEN, now: NOW }), null, 'from the future');
   assert.equal(checkInitData({ initData: `${launch()}&user=x`, botToken: TOKEN, now: NOW }), null, 'a field twice');
   assert.equal(checkInitData({ initData: '', botToken: TOKEN, now: NOW }), null);
@@ -73,16 +79,17 @@ async function endpoint() {
 async function served(owner: number | null = 42) {
   const { files, folders, opened } = await endpoint();
   const logs: string[] = [];
-  const server = new PageServer({ files, workspaces: () => folders, botToken: TOKEN, owner: async () => owner, now: () => NOW, log: (_l, m) => logs.push(m) });
+  const clock = { now: NOW };
+  const server = new PageServer({ files, workspaces: () => folders, botToken: TOKEN, owner: async () => owner, now: () => clock.now, log: (_l, m) => logs.push(m) });
   const base = `http://127.0.0.1:${await server.listen()}`;
-  const auth = (initData: string, task?: string, workspace?: string) => fetch(`${base}/auth`, { method: 'POST', body: JSON.stringify({ initData, ...(task && { task }), ...(workspace && { workspace }) }) });
+  const auth = (initData: string, task?: string, workspace?: string, session?: string) => fetch(`${base}/auth`, { method: 'POST', body: JSON.stringify({ initData, ...(session && { session }), ...(task && { task }), ...(workspace && { workspace }) }) });
   const rpc = (session: string, msg: unknown) => fetch(`${base}/rpc`, { method: 'POST', headers: { 'x-cs-session': session }, body: JSON.stringify(msg) });
-  return { server, base, opened, folders, logs, auth, rpc };
+  return { server, base, opened, folders, logs, auth, rpc, clock };
 }
 
-/** The first `n` events of a stream. */
-async function events(url: string, n: number): Promise<unknown[]> {
-  const res = await fetch(url);
+/** The first `n` events of the stream of a session. */
+async function events(base: string, token: string, n: number): Promise<unknown[]> {
+  const res = await fetch(`${base}/events`, { headers: { 'x-cs-session': token } });
   assert.equal(res.status, 200);
   const reader = res.body!.getReader();
   const got: unknown[] = [];
@@ -166,14 +173,15 @@ test('mini app: a session asks only what the phone may; the answers come down it
     // Told while no stream listened: kept, and sent when one does. The page is in view once it listens.
     assert.equal(s.visible(), false);
     s.post({ type: 'res', id: 1, ok: true, data: 'cards' });
-    const got = await events(`${t.base}/events?s=${token}`, 3);
+    const got = await events(t.base, token, 3);
     assert.deepEqual(got, [
       { type: 'res', id: 2, ok: false, error: 'Not from the phone: do this at the computer' },
       { type: 'res', id: 3, ok: false, error: 'Not from the phone: do this at the computer' },
       { type: 'res', id: 1, ok: true, data: 'cards' },
     ]);
     assert.equal(s.shown, 1);
-    assert.equal((await fetch(`${t.base}/events?s=nope`)).status, 401);
+    assert.equal((await fetch(`${t.base}/events`, { headers: { 'x-cs-session': 'nope' } })).status, 401);
+    assert.equal((await fetch(`${t.base}/events?s=${token}`)).status, 401, 'a token in the address is no session');
   } finally {
     t.server.close();
   }
@@ -191,6 +199,79 @@ test('mini app: the phone may not write config, approve services or delete a tas
     const refused = ['setValue', 'updateAgent', 'saveScenario', 'saveGroup', 'saveInstruction', 'setScenario', 'setPipeline', 'restoreScenario', 'approveServices', 'deleteTask', 'saveRepo', 'runGates'];
     for (const [i, method] of refused.entries()) assert.equal((await t.rpc(token, { type: 'req', id: i + 1, method, params: { keyPath: ['policy', 'sandbox'], value: false } })).status, 204);
     assert.deepEqual(t.opened[0]!.asked, [], 'none of them reaches the session');
+  } finally {
+    t.server.close();
+  }
+});
+
+test('mini app: Telegram’s launch data signs in once; the page’s own session stands in for it to switch folders', async () => {
+  const t = await served();
+  try {
+    const data = launch();
+    const first = await t.auth(data);
+    assert.equal(first.status, 200);
+    const { token } = (await first.json()) as { token: string };
+    assert.equal((await t.auth(data)).status, 403, 'the same launch again');
+    assert.match(((await (await t.auth(data)).json()) as { error: string }).error, /open it again/);
+    assert.equal(t.server.sessions, 1);
+
+    const next = await t.auth(data, undefined, BLOG.id, token);
+    assert.equal(next.status, 200, 'its session, though the launch is used');
+    const body = (await next.json()) as { token: string; workspace: string };
+    assert.equal(body.workspace, BLOG.id);
+    assert.notEqual(body.token, token);
+    assert.equal(t.server.sessions, 1, 'the old session ended');
+    assert.equal(t.opened[0]!.disposed, true);
+    assert.equal((await t.rpc(token, { type: 'req', id: 1, method: 'overview' })).status, 401);
+    assert.equal((await t.auth(data, undefined, undefined, 'made-up')).status, 403, 'a session that is none');
+  } finally {
+    t.server.close();
+  }
+});
+
+test('mini app: a session ends after two idle hours, and at most five phones are signed in at once', async () => {
+  const t = await served();
+  try {
+    const { token } = (await (await t.auth(launch())).json()) as { token: string };
+    t.clock.now += 100 * 60_000;
+    assert.equal((await t.rpc(token, { type: 'req', id: 1, method: 'overview' })).status, 204, 'asking keeps it');
+    t.clock.now += 100 * 60_000;
+    assert.equal((await t.rpc(token, { type: 'req', id: 2, method: 'overview' })).status, 204, 'a long time since it began, not since it was asked');
+    t.clock.now += 121 * 60_000;
+    assert.equal((await t.rpc(token, { type: 'req', id: 3, method: 'overview' })).status, 401);
+    assert.equal(t.server.sessions, 0);
+
+    const tokens: string[] = [];
+    for (let i = 0; i < 6; i++) tokens.push(((await (await t.auth(launch({ authDate: t.clock.now / 1000 }))).json()) as { token: string }).token);
+    assert.equal(t.server.sessions, 5);
+    assert.equal((await t.rpc(tokens[0]!, { type: 'req', id: 1, method: 'overview' })).status, 401, 'the oldest made room');
+    assert.equal((await t.rpc(tokens[5]!, { type: 'req', id: 1, method: 'overview' })).status, 204);
+  } finally {
+    t.server.close();
+  }
+});
+
+test('mini app: what a page missed is kept only up to a size, and a stream nobody reads is closed', async () => {
+  const t = await served();
+  try {
+    const { token } = (await (await t.auth(launch())).json()) as { token: string };
+    const s = t.opened[0]!;
+    for (let id = 0; id < 5; id++) s.post({ type: 'res', id, ok: true, data: 'x'.repeat(600_000) });
+    const [first] = (await events(t.base, token, 1)) as { id: number }[];
+    assert.equal(first!.id, 2, 'the oldest went when the bytes passed their bound');
+
+    // A phone that does not read: its stream is closed once what it has not taken passes the bound.
+    const stalled = await new Promise<http.IncomingMessage>((resolve) => http.get(`${t.base}/events`, { headers: { 'x-cs-session': token } }, resolve));
+    stalled.pause();
+    assert.equal(s.visible(), true, 'listening');
+    for (let i = 0; i < 100 && s.visible(); i++) {
+      s.post({ type: 'res', id: 100 + i, ok: true, data: 'x'.repeat(500_000) });
+      await new Promise((r) => setTimeout(r, 2));
+    }
+    assert.equal(s.visible(), false, 'the server let go of the stream that was not read');
+    stalled.destroy();
+    s.post({ type: 'res', id: 1000, ok: true, data: 'later' });
+    assert.equal((await events(t.base, token, 1)).length, 1, 'a new stream goes on from there, with what was kept');
   } finally {
     t.server.close();
   }

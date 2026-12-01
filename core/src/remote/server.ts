@@ -10,7 +10,7 @@ import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import { REMOTE_METHODS } from '../requests';
 import type { Rpc } from '../wire';
-import { checkInitData } from './initdata';
+import { checkInitData, MAX_AGE_S } from './initdata';
 import type { Workspace, WorkspaceProvider } from './hub';
 
 /** A page session the host made for one phone: its requests in, and its end. */
@@ -38,22 +38,34 @@ interface PageServerArgs {
   log: (level: 'info' | 'warn', message: string) => void;
 }
 
+/** What came while no stream listened (a phone in a tunnel drops it now and then), sent when one does: bounded. */
+interface Backlog {
+  items: string[];
+  bytes: number;
+}
+
 interface Session {
   workspace: string;
+  /** The Telegram user it is for. */
+  userId: number;
   handle: PageHandle;
-  expiresAt: number;
   /** When the page last asked or listened: one gone a while is ended. */
   lastSeen: number;
   streams: Set<http.ServerResponse>;
-  /** What came while no stream listened (a phone in a tunnel drops it now and then), sent when one does. */
-  missed: string[];
+  missed: Backlog;
 }
 
-const SESSION_MS = 12 * 60 * 60_000;
+/** A session none asked from for this long is ended, a listening page or not. */
+const SESSION_IDLE_MS = 2 * 60 * 60_000;
+/** One with no stream listening ends sooner. */
 const IDLE_MS = 15 * 60_000;
+const MAX_SESSIONS = 5;
 const SWEEP_MS = 60_000;
 const HEARTBEAT_MS = 25_000;
 const MAX_MISSED = 500;
+const MAX_MISSED_BYTES = 2 * 1024 * 1024;
+/** A stream whose phone does not read (a tunnel that stalled) is closed past this much unsent: the page reconnects. */
+const MAX_STREAM_BUFFER = 4 * 1024 * 1024;
 const MAX_AUTH_BODY = 16 * 1024;
 const MAX_RPC_BODY = 1024 * 1024;
 /** The shim the Telegram page loads before the dashboard's scripts (core/page/telegram.ts). */
@@ -125,6 +137,8 @@ class PageServer {
   readonly #a: PageServerArgs;
   readonly #now: () => number;
   readonly #sessions = new Map<string, Session>();
+  /** The launches that signed in, by their signature, until they are too old to be good anyway. */
+  readonly #launches = new Map<string, number>();
   readonly #files: ReadonlySet<string>;
   #server: http.Server | null = null;
   #sweep: NodeJS.Timeout | undefined;
@@ -185,7 +199,7 @@ class PageServer {
     if (req.method === 'GET' && url.pathname.startsWith('/page/')) return this.#file(res, url.pathname.slice('/page/'.length));
     if (route === 'POST /auth') return this.#auth(req, res);
     if (route === 'POST /rpc') return this.#rpc(req, res);
-    if (route === 'GET /events') return this.#events(req, res, url.searchParams.get('s') ?? '');
+    if (route === 'GET /events') return this.#events(req, res);
     res.writeHead(404, COMMON_HEADERS).end();
   }
 
@@ -199,27 +213,45 @@ class PageServer {
 
   async #auth(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     const body = parseJson(await readBody(req, MAX_AUTH_BODY));
+    const reply = (status: number, error: string) => void res.writeHead(status, { ...COMMON_HEADERS, 'content-type': 'application/json' }).end(JSON.stringify({ error }));
     const initData = isRecord(body) && typeof body.initData === 'string' ? body.initData : '';
-    const launch = checkInitData({ initData, botToken: this.#a.botToken, now: this.#now() });
+    const before = isRecord(body) && typeof body.session === 'string' ? body.session : '';
+    // Who it is: the page's own session while it holds (switching folders, a reload), else what Telegram signed, once.
+    const previous = before ? this.#session(before) : null;
+    let userId: number;
+    if (previous) userId = previous.userId;
+    else {
+      const launch = checkInitData({ initData, botToken: this.#a.botToken, now: this.#now() });
+      if (!launch) return reply(403, 'This page’s sign-in is out of date: close it and open it again from the bot');
+      if (this.#launches.has(launch.hash)) return reply(403, 'This page’s sign-in was used already: close it and open it again from the bot');
+      userId = launch.userId;
+      this.#launches.set(launch.hash, this.#now() + MAX_AGE_S * 1000);
+    }
     const owner = await this.#a.owner();
-    if (!launch || owner === null || launch.userId !== owner) {
-      if (launch) this.#a.log('warn', `The phone's page: Telegram user ${launch.userId} tried to open it; the bot is not paired with them`);
-      return void res.writeHead(403, { ...COMMON_HEADERS, 'content-type': 'application/json' }).end(JSON.stringify({ error: 'This bot is not paired with you: pair it in Claudestrator’s settings' }));
+    if (owner === null || userId !== owner) {
+      this.#a.log('warn', `The phone's page: Telegram user ${userId} tried to open it; the bot is not paired with them`);
+      return reply(403, 'This bot is not paired with you: pair it in Claudestrator’s settings');
     }
     const task = isRecord(body) && typeof body.task === 'string' && TASK_ID.test(body.task) ? body.task : null;
     // The folder asked for, while it is open; else this process's.
     const open = this.#a.workspaces().filter((p): p is WorkspaceProvider & { page: NonNullable<WorkspaceProvider['page']> } => p.page !== null);
     const asked = isRecord(body) && typeof body.workspace === 'string' && WS_ID.test(body.workspace) ? body.workspace : null;
     const provider = open.find((p) => p.workspace.id === asked) ?? open[0];
-    if (!provider) return void res.writeHead(503, { ...COMMON_HEADERS, 'content-type': 'application/json' }).end(JSON.stringify({ error: 'No folder is open in Claudestrator on the computer' }));
+    if (!provider) return reply(503, 'No folder is open in Claudestrator on the computer');
+    if (previous) this.#end(before);
+    // The most phones at once: the one that signed in longest ago makes room.
+    while (this.#sessions.size >= MAX_SESSIONS) {
+      const oldest = this.#sessions.keys().next().value;
+      if (oldest === undefined) break;
+      this.#end(oldest);
+    }
     const token = crypto.randomBytes(32).toString('hex');
-    const now = this.#now();
     const streams = new Set<http.ServerResponse>();
-    const missed: string[] = [];
+    const missed: Backlog = { items: [], bytes: 0 };
     // A task of another folder is not this one's: the page starts at the start then.
     const route = task && (!asked || asked === provider.workspace.id) ? { name: 'task', taskId: task } : null;
     const handle = provider.page({ post: (msg) => this.#push({ streams, missed }, msg), visible: () => streams.size > 0, route });
-    this.#sessions.set(token, { workspace: provider.workspace.id, handle, expiresAt: now + SESSION_MS, lastSeen: now, streams, missed });
+    this.#sessions.set(token, { workspace: provider.workspace.id, userId, handle, lastSeen: this.#now(), streams, missed });
     const workspaces: Workspace[] = open.map((p) => p.workspace);
     res.writeHead(200, { ...COMMON_HEADERS, 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify({ token, workspace: provider.workspace.id, workspaces }));
   }
@@ -228,7 +260,7 @@ class PageServer {
   #session(token: string): Session | null {
     const s = token ? this.#sessions.get(token) : undefined;
     if (!s) return null;
-    if (s.expiresAt <= this.#now()) {
+    if (this.#now() - s.lastSeen > SESSION_IDLE_MS) {
       this.#end(token);
       return null;
     }
@@ -247,14 +279,18 @@ class PageServer {
     s.handle.onMessage(msg);
   }
 
-  #events(req: http.IncomingMessage, res: http.ServerResponse, token: string): void {
-    const s = this.#session(token);
+  /** The stream of a session: its token comes in a header, never in the address (which tunnels and proxies log). */
+  #events(req: http.IncomingMessage, res: http.ServerResponse): void {
+    const header = req.headers['x-cs-session'];
+    const s = this.#session(typeof header === 'string' ? header : '');
     if (!s) return void res.writeHead(401, COMMON_HEADERS).end();
     res.writeHead(200, { ...COMMON_HEADERS, 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive', 'x-accel-buffering': 'no' });
     res.write('retry: 3000\n\n');
     const wasHidden = s.streams.size === 0;
     s.streams.add(res);
-    for (const data of s.missed.splice(0)) res.write(data);
+    const backlog = s.missed.items.splice(0);
+    s.missed.bytes = 0;
+    for (const data of backlog) this.#write(s, res, data);
     if (wasHidden) s.handle.shown();
     req.on('close', () => {
       s.streams.delete(res);
@@ -262,24 +298,36 @@ class PageServer {
     });
   }
 
+  /** Writes to one stream; one that is not read (the phone's tunnel stalled) is closed rather than held in memory. */
+  #write(s: Pick<Session, 'streams'>, res: http.ServerResponse, data: string): void {
+    if (res.writableLength > MAX_STREAM_BUFFER) {
+      s.streams.delete(res);
+      res.destroy();
+      return;
+    }
+    res.write(data);
+  }
+
   #push(s: Pick<Session, 'streams' | 'missed'>, msg: unknown): void {
     const data = `data: ${JSON.stringify(msg)}\n\n`;
     if (!s.streams.size) {
-      s.missed.push(data);
-      if (s.missed.length > MAX_MISSED) s.missed.shift();
+      s.missed.items.push(data);
+      s.missed.bytes += data.length;
+      while (s.missed.items.length > MAX_MISSED || s.missed.bytes > MAX_MISSED_BYTES) s.missed.bytes -= s.missed.items.shift()?.length ?? s.missed.bytes;
       return;
     }
-    for (const res of s.streams) res.write(data);
+    for (const res of [...s.streams]) this.#write(s, res, data);
   }
 
   /** A comment now and then keeps a quiet stream open through the tunnel. */
   #beat(): void {
-    for (const s of this.#sessions.values()) for (const res of s.streams) res.write(': \n\n');
+    for (const s of this.#sessions.values()) for (const res of [...s.streams]) this.#write(s, res, ': \n\n');
   }
 
   #sweepSessions(): void {
     const now = this.#now();
-    for (const [token, s] of this.#sessions) if (s.expiresAt <= now || (!s.streams.size && now - s.lastSeen > IDLE_MS)) this.#end(token);
+    for (const [token, s] of this.#sessions) if (now - s.lastSeen > SESSION_IDLE_MS || (!s.streams.size && now - s.lastSeen > IDLE_MS)) this.#end(token);
+    for (const [hash, until] of this.#launches) if (until <= now) this.#launches.delete(hash);
   }
 
   #end(token: string): void {
