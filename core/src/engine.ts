@@ -6,7 +6,6 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import * as crypto from 'crypto';
 import { EventEmitter } from 'events';
 import { loadConfig, configPaths, pendingProjectApproval, approveProjectConfig } from './config';
 import { exists, ownTempRoot } from './files';
@@ -27,8 +26,8 @@ import { inGitMetadata, inside } from './guard';
 import { buildAgentPrompt, parseStageReport, lastJsonBlock, withStepInstructions, workReport, workTurn, type PromptRepo, type StageReport } from './prompt';
 import { renderReport, jiraText } from './report';
 import type { Live, PendingService, PermissionRequest, RepoStatus } from './wire';
-import type { ClaudeRunner, ClaudeSession, Limits, SessionRequest, TurnResult } from './runner';
-import { HOOK_TIMEOUT_S, TOKEN_ENV, type HookServer, type Decision, type ToolCall } from './hookserver';
+import type { ClaudeRunner, ClaudeSession, SessionRequest, TurnResult } from './runner';
+import { TOKEN_ENV, type HookServer, type Decision, type ToolCall } from './hookserver';
 import { sessionSettings, credentialVars, GITHUB_TOKENS, REGISTRIES, SECRET_PATHS } from './settings';
 import { probeSandbox, sandboxLauncher, sandboxProblem, type Launcher, type SandboxPolicy } from './sandbox';
 import { REPORT_SCHEMAS } from './schemas';
@@ -37,7 +36,7 @@ import { EngineError } from './errors';
 import { LiveTracker } from './live';
 import { JiraCommenter, CLAUDE_AUTH, type HelperSession, type McpServerRef } from './jira-comment';
 import { Publisher, type Stoppable } from './publisher';
-import { READ_TOOLS, checkToolCall, filterAsync, hostOf, mcpAction, mcpReads, realInside, realPath, strangeHosts, summarizeInput, type Propose } from './tool-policy';
+import { READ_TOOLS, filterAsync, hostOf, mcpAction, mcpReads, realInside, realPath, strangeHosts, type Propose } from './tool-policy';
 import type { AtlassianClient, Classified, Invocation } from './intake';
 import type { StageSource } from './pipeline';
 import type { RepoGates } from './gates';
@@ -46,20 +45,15 @@ import type { BlockedRepo, CheckpointContext, CommentResult, ComposerArgs, Previ
 import type { AgentStoppedPayload, Checkpoint, Config, Effort, RepoConfig, EventBody, EventOf, GatesStatus, Pipeline, PlanMeta, PlanRepo, ProtectedChange, ProtectedMode, Source, Spec, Stage, Step, StepRef, TaskGroup, TaskInstruction, TaskState, WorkReport } from './types';
 import type { Holds } from './explain';
 import { SeenTasks, memorySeen } from './seen';
+import { Permissions, type DecideArgs, type PendingPermission } from './engine-permissions';
+import { stepLabel, transcriptKey, usedUpWindow, type EngineLimits, type PermissionAnswer, type TurnWatch } from './engine-shared';
 
 const REPORT_OUTPUTS = new Set(['readiness', 'audit']);
 const REPORT_RETRIES = 2;
 const INTAKE_KEY = '0000-intake';
-/** Whose signs of work a turn is watched by: its session's transcript key, and the step whose questions count as work. */
-interface TurnWatch {
-  key: string;
-  step: StepRef;
-}
 const INTAKE_WATCH: TurnWatch = { key: INTAKE_KEY, step: { agent: 'intake' } };
 /** Turns that read a ticket (the issue, its comments and links, a cloud id) take, with room to spare: more means it is lost. */
 const INTAKE_MAX_TURNS = 40;
-/** An "Ask me" question gets this long, a little less than Claude Code waits for the guard (HOOK_TIMEOUT_S). */
-const PERMISSION_TIMEOUT_MS = (HOOK_TIMEOUT_S - 30) * 1000;
 /** An agent that shows no sign of work this long is stopped. Longer than any one tool call (Bash allows 10 minutes). */
 const STALL_MS = 20 * 60000;
 /** How much of what the agents changed in a service's files its approval shows. */
@@ -91,19 +85,6 @@ interface Proposal {
   /** Its path in the repo, with forward slashes. */
   file: string;
   content: string;
-}
-
-interface DecideArgs {
-  taskId: string;
-  step: Step;
-  writeRoots?: string[];
-  runsOutside?: string[];
-  webHosts?: string[];
-  config: Config;
-  call: ToolCall;
-  emitItem: (item: TranscriptItem) => void;
-  /** Keeps a file tool's change to the repo's settings (`outside`) for the user; false when it cannot be read as one. */
-  propose?: Propose | undefined;
 }
 
 /**
@@ -156,13 +137,6 @@ export interface TaskLauncher {
   launch(taskId: string): void;
 }
 
-interface PermissionAnswer {
-  allow: boolean;
-  message?: string;
-}
-
-type EngineLimits = Limits & { at: number };
-
 /** The ticket an intake session hands back, before it is checked. */
 interface RawTicket {
   title: string;
@@ -191,17 +165,7 @@ interface SessionUsage {
   tokens?: number | undefined;
 }
 
-const stepLabel = (s: { agent: string; repo?: string | undefined }): string => (s.repo ? `${s.agent} @ ${s.repo}` : s.agent);
 
-/** The account's window that Claude Code reported as used up and not yet reset: agents started now would fail at once. */
-function usedUpWindow(limits: EngineLimits | null, now: number): string | null {
-  if (!limits) return null;
-  for (const [label, w] of [['5-hour', limits.fiveHour], ['weekly', limits.sevenDay]] as const) {
-    if (w && w.status === 'rejected' && w.resetsAt && w.resetsAt * 1000 > now) return `the account's ${label} limit is used up until ${new Date(w.resetsAt * 1000).toLocaleString()}; resume the task then`;
-  }
-  return null;
-}
-const transcriptKey = (seq: number, step: { agent: string; repo?: string | undefined }): string => `${String(seq).padStart(4, '0')}-${step.agent}${step.repo ? `-${step.repo.replace(/[^A-Za-z0-9._-]/g, '_')}` : ''}`;
 
 /** A run of an agent's step, as `runStep` works through it: what each of its phases reads and writes. */
 interface StepRun {
@@ -267,6 +231,7 @@ class Engine extends EventEmitter {
    * of its own: the members of a parallel group each pause and check, and one ending does not take another's away.
    */
   readonly #stoppables = new Map<string, Set<AbortController>>();
+  readonly #policy = new Permissions(this);
   /** What the agents of the running tasks are doing now. */
   readonly tracker: LiveTracker;
   readonly #account: () => string;
@@ -291,7 +256,7 @@ class Engine extends EventEmitter {
   /** The confirm-push question's context per task, with the checkpoint it was made for (`at`). */
   pushContext = new Map<string, { at: string; value: CheckpointContext }>();
   errors: Map<string, { code: string; message: string; blocked?: BlockedRepo[]; at: string }>;
-  permissions: Map<string, { request: PermissionRequest; resolve: (a: PermissionAnswer) => void; timer: NodeJS.Timeout }>;
+  permissions: Map<string, PendingPermission>;
   /** Each account's latest 5-hour and weekly limits, as agents last saw them, by its config folder. */
   limitsBy = new Map<string, EngineLimits>();
   svc: TaskService;
@@ -2034,73 +1999,25 @@ class Engine extends EventEmitter {
     return await this.svc.writeArtifact(taskId, 'github/prs.md', text);
   }
 
-  /**
-   * The permission policy of an agent session (tool-policy.ts): the Bash guard, writes only inside the stage's repos,
-   * MCP and web tools as the agent's tools name them; then, with "Ask me" on, you.
-   */
-  async decide({ taskId, step, writeRoots = [], runsOutside = [], webHosts = [], config, call, emitItem, propose }: DecideArgs): Promise<Decision> {
-    const { tool, input } = call;
-    const blocked = (reason: string): Decision => {
-      emitItem({ type: 'blocked', tool, reason, input: summarizeInput(tool, input) });
-      this.log('info', `${stepLabel(step)}: ${tool} blocked: ${reason}`, taskId);
-      return { allow: false, reason: `Claudestrator: ${reason}` };
-    };
-    // A stopped task's agent is being interrupted: what it still asks for does not run.
-    if ((await this.svc.exists(taskId)) && (await this.svc.state(taskId)).status === 'stopped') return blocked('the task was stopped');
-    const verdict = await checkToolCall({ workspace: this.workspace, home: this.home, taskId, step, config, call, writeRoots, runsOutside, webHosts, propose });
-    if (!verdict.allow) return blocked(verdict.reason);
-    if (!verdict.ask || !this.askPermissions()) return { allow: true };
-    const answer = await this.ask(taskId, step, call);
-    return answer.allow ? { allow: true } : { allow: false, reason: answer.message || 'denied by the user' };
+  /** The permission policy of an agent session (engine-permissions.ts). */
+  decide(args: DecideArgs): Promise<Decision> {
+    return this.#policy.decide(args);
   }
 
-  /**
-   * Puts a tool call to you, and waits for your answer: denied unanswered before Claude Code gives up on the guard. The
-   * step's live line says it asks meanwhile, and goes back to what it said, unless the step moved on since.
-   */
-  async ask(taskId: string, step: Step, { tool, input }: ToolCall): Promise<PermissionAnswer> {
-    const requestId = crypto.randomUUID();
-    const request: PermissionRequest = { requestId, taskId, agent: step.agent, ...(step.repo && { repo: step.repo }), tool, input: summarizeInput(tool, input), at: Date.now() };
-    // A member of a parallel group says it on its own line; the others' stay.
-    const label = stepLabel(step);
-    const member = this.tracker.hasMember(taskId, label);
-    const prev = member ? this.tracker.member(taskId, label) : this.live(taskId);
-    const asking: Live = { ...(prev || {}), phase: 'permission', step, text: `${label} asks to use ${tool}` };
-    if (member) this.tracker.setMember(taskId, label, asking);
-    else this.tracker.set(taskId, asking);
-    this.emit('changed', taskId);
-    const answer = await new Promise<PermissionAnswer>((resolve) => {
-      const timer = setTimeout(() => this.permissionReply(requestId, false, `no answer in ${Math.round(PERMISSION_TIMEOUT_MS / 60000)} minutes`), PERMISSION_TIMEOUT_MS);
-      timer.unref();
-      this.permissions.set(requestId, { request, resolve, timer });
-      this.emit('permission', request);
-    });
-    // Only the line this question set goes back: a step that moved on meanwhile keeps its own.
-    const now = member ? this.tracker.member(taskId, label) : this.live(taskId);
-    if (prev && now && now.phase === 'permission' && now.text === asking.text) {
-      if (member) this.tracker.setMember(taskId, label, prev);
-      else this.tracker.set(taskId, prev);
-    }
-    return answer;
+  ask(taskId: string, step: Step, call: ToolCall): Promise<PermissionAnswer> {
+    return this.#policy.ask(taskId, step, call);
   }
 
   pendingPermissions(taskId?: string): PermissionRequest[] {
-    return [...this.permissions.values()].map((p) => p.request).filter((r) => !taskId || r.taskId === taskId);
+    return this.#policy.pending(taskId);
   }
 
   permissionReply(requestId: string, allow: boolean, message?: string): boolean {
-    const p = this.permissions.get(requestId);
-    if (!p) return false;
-    this.permissions.delete(requestId);
-    clearTimeout(p.timer);
-    p.resolve({ allow, ...(message && { message }) });
-    this.emit('permissionDone', requestId);
-    return true;
+    return this.#policy.reply(requestId, allow, message);
   }
 
-  /** Refuses the task's open questions about a tool: of one step (its session ended), or all of them. */
   denyPermissions(taskId: string, message: string, step?: StepRef): void {
-    for (const [id, p] of this.permissions) if (p.request.taskId === taskId && (!step || sameStep(p.request, step))) this.permissionReply(id, false, message);
+    this.#policy.deny(taskId, message, step);
   }
 
   addSession(taskId: string, session: ClaudeSession): void {
