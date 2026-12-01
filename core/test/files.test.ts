@@ -33,7 +33,7 @@ test('files: ownTemp makes the folder private to this user', { skip: !posix }, a
 });
 
 test('files: ownTemp closes a folder of ours that is open to others, and refuses a link planted at its name', { skip: !posix }, async () => {
-  await inTempFolder(async (tmp) => {
+  await inTempFolder(async () => {
     await fs.promises.mkdir(ownTempRoot(), { mode: 0o755 });
     await fs.promises.chmod(ownTempRoot(), 0o755);
     await ownTemp('x-');
