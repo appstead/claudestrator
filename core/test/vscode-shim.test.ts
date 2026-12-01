@@ -108,3 +108,26 @@ test('the extension context keeps global state in a file, and secrets with the h
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('global state: updates at once are written one after another, whole, and the last one wins', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shim-'));
+  try {
+    const ctx = shim.createContext({ storageDir: dir, extensionDir: '/app', version: '1', host: 'jetbrains' });
+    const big = 'x'.repeat(200_000);
+    await Promise.all([ctx.globalState.update('a', big), ctx.globalState.update('b', 1), ctx.globalState.update('a', 'last'), ctx.globalState.update('c', big)]);
+    const file = path.join(dir, 'global-state.json');
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { a: 'last', b: 1, c: big }, 'valid JSON with every update');
+    assert.deepEqual(fs.readdirSync(dir), ['global-state.json'], 'no half-written file is left beside it');
+
+    // A write that fails rejects once, and the next one still goes through.
+    const blocked = shim.createContext({ storageDir: path.join(dir, 'x'), extensionDir: '/app', version: '1', host: 'jetbrains' });
+    fs.rmSync(path.join(dir, 'x'), { recursive: true, force: true });
+    fs.writeFileSync(path.join(dir, 'x'), 'a file where the folder was');
+    await assert.rejects(blocked.globalState.update('k', 1));
+    fs.rmSync(path.join(dir, 'x'));
+    await blocked.globalState.update('k', 2);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'x', 'global-state.json'), 'utf8')), { k: 2 });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
