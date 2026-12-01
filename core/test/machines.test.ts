@@ -160,8 +160,8 @@ test('machines: each connects on its own; one down tries again later and later, 
     await assert.rejects(machines.stop('down', 'T-1'), /down is not connected/);
 
     box.kill();
-    await until(() => view('box').state === 'unreachable', 'box to notice its engine went away');
-    assert.equal(view('box').error, 'its engine went away');
+    await until(() => view('box').state === 'unreachable', 'box to notice its connection closed');
+    assert.equal(view('box').error, 'the connection to its engine closed: the ssh link dropped, or the engine stopped');
     clock.fire(2000);
     await until(() => view('box').state === 'connected', 'box to connect again');
     assert.ok(changes > 0);

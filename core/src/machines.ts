@@ -98,6 +98,9 @@ export const realClock: Clock = {
 };
 
 /** OpenSSH: never a password prompt (there is no terminal), and a dead link noticed within a minute. */
+/** What a machine says when its connection closes: the ssh link dropped, or its engine stopped. */
+const CONNECTION_CLOSED = 'the connection to its engine closed: the ssh link dropped, or the engine stopped';
+
 const SSH_OPTIONS = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3'];
 
 export function sshProcess(): Ssh {
@@ -242,7 +245,9 @@ class Machine {
       const conn = await openConnection({ socket: local, token: reach.token, client: 'cli', onPush: () => void this.#refresh() });
       if (this.#closed) return conn.close();
       this.#conn = conn;
-      conn.onClose(() => this.#conn === conn && this.#fail('its engine went away'));
+      // Seen from here, a dropped ssh link and an engine that stopped look the same: the connection closes, often before
+      // ssh itself has ended and could say why.
+      conn.onClose(() => this.#conn === conn && this.#fail(CONNECTION_CLOSED));
       this.#retryMs = RETRY_MS;
       await this.#refresh();
     } catch (e) {
