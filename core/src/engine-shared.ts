@@ -1,4 +1,5 @@
 // What the engine's modules share: the small types and helpers more than one of them reads. Imports no other engine module.
+import type { McpServerRef } from './jira-comment';
 import type { Limits } from './runner';
 import type { StepRef } from './types';
 
@@ -16,6 +17,12 @@ export interface TurnWatch {
   key: string;
   step: StepRef;
 }
+
+/** An MCP server to read tickets with: Atlassian's when there is no API token, Linear's for every Linear issue. */
+export type McpIntake = McpServerRef;
+
+/** Whose MCP server reads a ticket. */
+export type Tracker = 'atlassian' | 'linear';
 
 /** What the engine's modules need to say to the log. */
 export interface Logs {
