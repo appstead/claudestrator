@@ -5,7 +5,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-import { changeRequests, issueLine, parseRemote, readIssue, ForgeError, type Run } from '../src/forge';
+import { changeRequests, issueLine, parseRemote, readIssue, sameHost, ForgeError, type Run } from '../src/forge';
 import { classifyInput, deriveTaskId, planFromTicket, runIntake, sourceRef, IntakeError } from '../src/intake';
 import { forgeCli } from '../src/env';
 import { guardBash, type GuardContext } from '../src/guard';
@@ -37,6 +37,12 @@ function fakeCli(rules: [RegExp, ExecResult | ((args: readonly string[]) => Exec
 test('intake: GitHub, GitLab and Linear issue links and references', () => {
   assert.deepEqual(classifyInput('https://github.com/acme/api/issues/12'), { kind: 'github', host: 'github.com', repo: 'acme/api', number: 12 });
   assert.deepEqual(classifyInput('https://github.acme.io/team/api/issues/7/'), { kind: 'github', host: 'github.acme.io', repo: 'team/api', number: 7 }, 'GitHub Enterprise');
+  assert.deepEqual(classifyInput('https://www.github.com/acme/api/issues/12'), { kind: 'github', host: 'github.com', repo: 'acme/api', number: 12 }, 'www.github.com is github.com');
+  assert.deepEqual(classifyInput('https://www.gitlab.com/acme/api/-/issues/3'), { kind: 'gitlab', host: 'gitlab.com', project: 'acme/api', number: 3 });
+  // A link's host is a remote's with the web's port when the remote is reached over ssh, which keeps none.
+  assert.equal(sameHost('gitlab.acme.com:8443', 'gitlab.acme.com'), true);
+  assert.equal(sameHost('gitlab.acme.com:8443', 'gitlab.acme.com:9443'), false, 'an http remote keeps its port');
+  assert.equal(sameHost('gitlab.acme.com.evil.example', 'gitlab.acme.com'), false);
   assert.equal(classifyInput('https://github.com/acme/api/pull/12').kind, 'pr', 'a PR is not an issue: it is reviewed');
   assert.deepEqual(classifyInput('https://gitlab.com/acme/platform/api/-/issues/42'), { kind: 'gitlab', host: 'gitlab.com', project: 'acme/platform/api', number: 42 });
   assert.deepEqual(classifyInput('https://git.acme.com/team/web/-/work_items/5'), { kind: 'gitlab', host: 'git.acme.com', project: 'team/web', number: 5 }, "GitLab's /-/ path on any host");

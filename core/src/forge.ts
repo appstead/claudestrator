@@ -87,6 +87,12 @@ function parseRemote(url: string, forge?: ForgeOverride): Remote | null {
   return { forge: kind, host: host.toLowerCase(), project };
 }
 
+/**
+ * Whether a link's host is a remote's (both in lower case): the same, or the same with the web's port when the remote is
+ * reached over ssh, which keeps no port (`gitlab.acme.com:8443` and `git@gitlab.acme.com:group/x.git`).
+ */
+const sameHost = (link: string, remote: string): boolean => link === remote || (!remote.includes(':') && link.replace(/:\d+$/, '') === remote);
+
 /** `owner/name#12`: how a forge writes an issue of another project. */
 const issueRef = (src: ForgeIssue): string => `${src.kind === 'github' ? src.repo : src.project}#${src.number}`;
 
@@ -588,4 +594,4 @@ async function postReview({ src, pr, post, run, bitbucket, tmp, already }: PostA
 }
 
 export type { ChangeRequestItem, ChangeRequests, CreateArgs, ForgeIssue, ForgeIssueRead, ForgePullRequest, Outcome, Posted, PostedComments, Remote, Run };
-export { CLI, ForgeError, changeRequests, commentKey, forgeOfHost, issueLine, issueRef, parseRemote, postReview, prFetchRef, prRef, readIssue, readPullRequest };
+export { CLI, ForgeError, changeRequests, commentKey, forgeOfHost, issueLine, issueRef, parseRemote, postReview, prFetchRef, prRef, readIssue, readPullRequest, sameHost };
