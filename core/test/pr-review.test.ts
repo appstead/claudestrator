@@ -81,6 +81,7 @@ test('PR review: a pull request link is reviewed in a worktree at its head, and 
     assert.equal(p.problem, undefined);
 
     const { taskId } = await h.engine.start({ text: PR });
+    assert.equal((await view.detail(h.engine, taskId)).source!.url, PR, "linked to its pull request before reading it: a delivery's Review PRs finds it at once");
     let s = await runTask(h.engine, taskId);
     assert.equal(s.checkpoint && s.checkpoint.id, 'post-review', JSON.stringify(h.engine.lastError(taskId)));
     assert.equal(s.spec!.title, 'Cap bets at 100');

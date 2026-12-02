@@ -7,6 +7,7 @@ import { describeEvent, checkpointTitle } from './describe';
 import { transcriptKey } from './engine';
 import { resultOf } from './report';
 import { parseInvocation } from './intake';
+import { prPage } from './forge';
 import { explain, type Holds } from './explain';
 import type { SeenTasks } from './seen';
 import type { LiveTracker } from './live';
@@ -103,7 +104,7 @@ function sourceOf(s: TaskState | null | undefined): TaskSource | null {
   if (src.kind === 'linear') return { kind: 'linear', label: src.key, url: src.url };
   if (src.kind === 'github') return { kind: 'github', label: `${src.repo}#${src.number}`, url: (link && link.url) || `https://${src.host}/${src.repo}/issues/${src.number}` };
   if (src.kind === 'gitlab') return { kind: 'gitlab', label: `${src.project}#${src.number}`, url: (link && link.url) || `https://${src.host}/${src.project}/-/issues/${src.number}` };
-  if (src.kind === 'pr') return { kind: 'pr', label: `${src.project}${src.forge === 'gitlab' ? '!' : '#'}${src.number}`, url: (link && link.url) || undefined };
+  if (src.kind === 'pr') return { kind: 'pr', label: `${src.project}${src.forge === 'gitlab' ? '!' : '#'}${src.number}`, url: (link && link.url) || prPage(src) };
   return { kind: 'text', label: 'Description' };
 }
 
