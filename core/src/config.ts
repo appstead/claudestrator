@@ -68,6 +68,8 @@ export {
   configPaths,
   serviceWarnings,
   projectInstructionsProblem,
+  withoutServiceEnv,
+  layerWithoutServiceEnv,
 } from './config-resolve';
 export {
   pendingProjectApproval,
