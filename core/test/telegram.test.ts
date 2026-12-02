@@ -103,6 +103,18 @@ interface Call {
   params: Record<string, unknown>;
 }
 
+interface TextArgs {
+  text: string;
+  from?: { id: number; first_name: string; is_bot: boolean; } | undefined;
+  extra?: Record<string, unknown> | undefined;
+}
+
+interface PressArgs {
+  data: string;
+  messageId: number;
+  from?: { id: number; first_name: string; is_bot: boolean; } | undefined;
+}
+
 /** Telegram as the bot sees it: updates pushed by the test, every call recorded, messages numbered. */
 class FakeTelegram implements TelegramApi {
   calls: Call[] = [];
@@ -133,10 +145,10 @@ class FakeTelegram implements TelegramApi {
     this.#updates.push({ update_id: ++this.#updateId, ...update });
     this.#wake?.();
   }
-  text(text: string, from = ME, extra: Record<string, unknown> = {}): void {
+  text({ text, from = ME, extra = {} }: TextArgs): void {
     this.push({ message: { message_id: 1, chat: { id: from.id, type: 'private' }, from, text, ...extra } });
   }
-  press(data: string, messageId: number, from = ME): void {
+  press({ data, messageId, from = ME }: PressArgs): void {
     this.push({ callback_query: { id: `q${this.#updateId}`, data, from, message: { message_id: messageId, chat: { id: from.id, type: 'private' } } } });
   }
   sent(): Call[] {
@@ -165,7 +177,13 @@ const settle = async (): Promise<void> => {
 };
 
 const report = (over: Partial<TaskReport> = {}): TaskReport => ({ taskId: 'T-1', title: 'Cap bets', scenario: 'Deliver', status: 'Plan approval', state: 'waiting', phase: 'stages', branch: null, prs: {}, costUsd: 0, taskDir: '/t', steps: [], checkpoint: null, error: null, why: [], ...over });
-const checkpoint = (id: Checkpoint['id'], options: string[], at = '2026-12-01T10:00:00.000Z'): Checkpoint => ({ id, options, at });
+interface CheckpointArgs {
+  id: Checkpoint['id'];
+  options: string[];
+  at?: string | undefined;
+}
+
+const checkpoint = ({ id, options, at = '2026-12-01T10:00:00.000Z' }: CheckpointArgs): Checkpoint => ({ id, options, at });
 
 /** The folder the bot has; `more`: other folders open beside it. */
 const WS = { id: 'aaaaaaaaaaaa', name: 'shop' };
@@ -200,17 +218,17 @@ function setup({ paired = true, more = [], permissionReply }: { paired?: boolean
 
 test('bot: /start with the code pairs the person; a stranger is not answered after', async () => {
   const t = setup({ paired: false });
-  t.api.text('/tasks', { ...ME, id: 7 });
+  t.api.text({ text: '/tasks', from: { ...ME, id: 7 } });
   await settle();
   assert.equal(t.api.sent().length, 0, 'unpaired, a command gets no answer');
 
-  t.api.text('/start 123456');
+  t.api.text({ text: '/start 123456' });
   await settle();
   assert.deepEqual(t.state().paired, { botId: BOT, userId: 42, chatId: 42, name: 'Ada' });
   assert.match(String(t.api.sent().at(-1)!.params.text), /^Paired with Claudestrator/);
 
   const before = t.api.calls.length;
-  t.api.text('/tasks', { ...ME, id: 7, first_name: 'Eve' });
+  t.api.text({ text: '/tasks', from: { ...ME, id: 7, first_name: 'Eve' } });
   await settle();
   assert.equal(t.api.calls.length, before, 'someone else is ignored');
   t.bot.stop();
@@ -219,20 +237,20 @@ test('bot: /start with the code pairs the person; a stranger is not answered aft
 
 test('bot: a wrong code gets one answer, pending or not, and leaves the pending code until one person has tried too often', async () => {
   const t = setup({ paired: false });
-  t.api.text('/start 000000', { ...ME, id: 7 });
+  t.api.text({ text: '/start 000000', from: { ...ME, id: 7 } });
   await settle();
   assert.deepEqual(t.state().pending, { botId: BOT, code: '123456', expiresAt: 2_000_000 }, 'a stranger’s guess does not cancel the code');
   assert.match(String(t.api.sent().at(-1)!.params.text), /wrong or expired/);
-  for (let i = 0; i < 3; i++) t.api.text(`/start 00000${i + 1}`, { ...ME, id: 7 });
+  for (let i = 0; i < 3; i++) t.api.text({ text: `/start 00000${i + 1}`, from: { ...ME, id: 7 } });
   await settle();
   assert.notEqual(t.state().pending, null, 'four wrong ones from the same person');
-  t.api.text('/start 999999', { ...ME, id: 8 });
+  t.api.text({ text: '/start 999999', from: { ...ME, id: 8 } });
   await settle();
-  t.api.text('/start 000009', { ...ME, id: 7 });
+  t.api.text({ text: '/start 000009', from: { ...ME, id: 7 } });
   await settle();
   assert.equal(t.state().pending, null, 'the fifth from the same person ends it');
   assert.equal(t.state().paired, null);
-  t.api.text('/start 123456');
+  t.api.text({ text: '/start 123456' });
   await settle();
   assert.equal(t.state().paired, null, 'the code is gone, so is the pairing with it');
   const answers = t.api.sent().map((c) => String(c.params.text));
@@ -242,8 +260,8 @@ test('bot: a wrong code gets one answer, pending or not, and leaves the pending 
 
 test('bot: two people sending the code at once pair only the first', async () => {
   const t = setup({ paired: false });
-  t.api.text('/start 123456', { ...ME, id: 42 });
-  t.api.text('/start 123456', { ...ME, id: 7, first_name: 'Eve' });
+  t.api.text({ text: '/start 123456', from: { ...ME, id: 42 } });
+  t.api.text({ text: '/start 123456', from: { ...ME, id: 7, first_name: 'Eve' } });
   await settle();
   assert.equal(t.state().paired?.userId, 42, 'the first');
   assert.deepEqual(t.api.sent().map((c) => c.params.chat_id), [42], 'the other is not answered: someone is paired');
@@ -257,7 +275,7 @@ test('bot: an agent’s question comes with Allow and Deny; the answer reaches t
   const msg = t.api.sent().at(-1)!;
   assert.match(String(msg.params.text), /dev @ api asks to use Bash/);
   assert.match(String(msg.params.text), /asks to use Bash:\nrm -rf \/\nUnanswered, it is denied\./, 'what it would run is shown, as plain text');
-  t.api.press(button(msg, 'Allow'), t.api.lastMessageId());
+  t.api.press({ data: button(msg, 'Allow'), messageId: t.api.lastMessageId() });
   await settle();
   assert.deepEqual(t.replies, [['r1', true]]);
   assert.equal(t.api.last('editMessageText').params.text, '🔐 Allowed.');
@@ -281,17 +299,17 @@ test('bot: Allow says so only once the engine has it; a window that cannot be re
   reply = new Error('blog is no longer open');
   const first = await ask('r1');
   const edits = () => t.api.calls.filter((c) => c.method === 'editMessageText').length;
-  t.api.press(button(first, 'Allow'), t.api.lastMessageId());
+  t.api.press({ data: button(first, 'Allow'), messageId: t.api.lastMessageId() });
   await settle();
   assert.equal(edits(), 0, 'not said allowed: it did not reach the engine');
   assert.equal(t.api.last('answerCallbackQuery').params.text, 'blog is no longer open');
   reply = false;
-  t.api.press(button(first, 'Allow'), t.api.lastMessageId());
+  t.api.press({ data: button(first, 'Allow'), messageId: t.api.lastMessageId() });
   await settle();
   assert.equal(t.api.last('editMessageText').params.text, '🔐 It no longer waits for an answer.');
   reply = true;
   const second = await ask('r2');
-  t.api.press(button(second, 'Deny'), t.api.lastMessageId());
+  t.api.press({ data: button(second, 'Deny'), messageId: t.api.lastMessageId() });
   await settle();
   assert.equal(t.api.last('editMessageText').params.text, '🔐 Denied.');
   t.bot.stop();
@@ -311,15 +329,15 @@ test('bot: what a tool would do is one short plain line', () => {
 
 test('bot: an answer that sends something out reaches the engine only after Yes', async () => {
   const t = setup();
-  const cp = checkpoint('confirm-push', ['push', 'local']);
+  const cp = checkpoint({ id: 'confirm-push', options: ['push', 'local'] });
   t.bot.onEvent(WS, { name: 'checkpoint', data: { taskId: 'T-1', checkpoint: cp, title: 'Cap bets' } });
   await t.bot.idle;
   const msg = t.api.sent().at(-1)!;
-  t.api.press(button(msg, 'Push'), t.api.lastMessageId());
+  t.api.press({ data: button(msg, 'Push'), messageId: t.api.lastMessageId() });
   await settle();
   assert.deepEqual(t.answers, [], 'asked first');
   const sure = t.api.last('editMessageReplyMarkup');
-  t.api.press(button(sure, 'Yes: Push'), t.api.lastMessageId());
+  t.api.press({ data: button(sure, 'Yes: Push'), messageId: t.api.lastMessageId() });
   await settle();
   assert.deepEqual(t.answers, [{ taskId: 'T-1', option: 'push', at: cp.at, confirmed: true }]);
   t.bot.stop();
@@ -327,13 +345,13 @@ test('bot: an answer that sends something out reaches the engine only after Yes'
 
 test('bot: a checkpoint’s answers are buttons; an answer names the question it was shown for', async () => {
   const t = setup();
-  const cp = checkpoint('approve-step', ['approve', 'retry', 'stop']);
+  const cp = checkpoint({ id: 'approve-step', options: ['approve', 'retry', 'stop'] });
   t.bot.onEvent(WS, { name: 'checkpoint', data: { taskId: 'T-1', checkpoint: cp, title: 'Cap bets' } });
   await t.bot.idle;
   const msg = t.api.sent().at(-1)!;
   assert.match(String(msg.params.text), /Cap bets\nYour approval · T-1/);
   assert.deepEqual(buttons(msg).map((b) => b.text), ['Approve', 'Retry', 'Stop task']);
-  t.api.press(button(msg, 'Approve'), t.api.lastMessageId());
+  t.api.press({ data: button(msg, 'Approve'), messageId: t.api.lastMessageId() });
   await settle();
   assert.deepEqual(t.answers, [{ taskId: 'T-1', option: 'approve', at: cp.at }]);
   assert.match(String(t.api.last('editMessageText').params.text), /→ Approve$/);
@@ -342,15 +360,15 @@ test('bot: a checkpoint’s answers are buttons; an answer names the question it
 
 test('bot: a button of a question asked again is out of date', async () => {
   const t = setup();
-  t.bot.onEvent(WS, { name: 'checkpoint', data: { taskId: 'T-1', checkpoint: checkpoint('approve-plan', ['approve', 'change', 'stop'], 'A'), title: 'Cap bets' } });
+  t.bot.onEvent(WS, { name: 'checkpoint', data: { taskId: 'T-1', checkpoint: checkpoint({ id: 'approve-plan', options: ['approve', 'change', 'stop'], at: 'A' }), title: 'Cap bets' } });
   await t.bot.idle;
   const first = t.api.sent().at(-1)!;
   const firstId = t.api.lastMessageId();
-  t.bot.onEvent(WS, { name: 'checkpoint', data: { taskId: 'T-1', checkpoint: checkpoint('approve-plan', ['approve', 'change', 'stop'], 'B'), title: 'Cap bets' } });
+  t.bot.onEvent(WS, { name: 'checkpoint', data: { taskId: 'T-1', checkpoint: checkpoint({ id: 'approve-plan', options: ['approve', 'change', 'stop'], at: 'B' }), title: 'Cap bets' } });
   await t.bot.idle;
   const retired = t.api.calls.find((c) => c.method === 'editMessageText' && c.params.message_id === firstId);
   assert.ok(retired && !retired.params.reply_markup, 'the old question loses its buttons');
-  t.api.press(button(first, 'Approve'), firstId);
+  t.api.press({ data: button(first, 'Approve'), messageId: firstId });
   await settle();
   assert.deepEqual(t.answers, [], 'a new plan is never approved by the old button');
   assert.equal(t.api.last('answerCallbackQuery').params.show_alert, true);
@@ -359,17 +377,17 @@ test('bot: a button of a question asked again is out of date', async () => {
 
 test('bot: an answer that sends something out asks first', async () => {
   const t = setup();
-  t.bot.onEvent(WS, { name: 'checkpoint', data: { taskId: 'T-1', checkpoint: checkpoint('confirm-push', ['push', 'local']), title: 'Cap bets' } });
+  t.bot.onEvent(WS, { name: 'checkpoint', data: { taskId: 'T-1', checkpoint: checkpoint({ id: 'confirm-push', options: ['push', 'local'] }), title: 'Cap bets' } });
   await t.bot.idle;
   const id = t.api.lastMessageId();
-  t.api.press(button(t.api.sent().at(-1)!, 'Push'), id);
+  t.api.press({ data: button(t.api.sent().at(-1)!, 'Push'), messageId: id });
   await settle();
   assert.equal(t.answers.length, 0, 'not yet');
   const confirm = t.api.last('editMessageReplyMarkup');
-  t.api.press(button(confirm, 'Back'), id);
+  t.api.press({ data: button(confirm, 'Back'), messageId: id });
   await settle();
   assert.deepEqual(buttons(t.api.last('editMessageReplyMarkup')).map((b) => b.text), ['Push', 'Keep local'], 'Back shows the answers again');
-  t.api.press(button(confirm, 'Yes: Push'), id);
+  t.api.press({ data: button(confirm, 'Yes: Push'), messageId: id });
   await settle();
   assert.deepEqual(t.answers.map((a) => a.option), ['push']);
   t.bot.stop();
@@ -377,14 +395,14 @@ test('bot: an answer that sends something out asks first', async () => {
 
 test('bot: an answer that needs words asks for a reply, and the reply is its feedback', async () => {
   const t = setup();
-  const cp = checkpoint('approve-plan', ['approve', 'change', 'stop']);
+  const cp = checkpoint({ id: 'approve-plan', options: ['approve', 'change', 'stop'] });
   t.bot.onEvent(WS, { name: 'checkpoint', data: { taskId: 'T-1', checkpoint: cp, title: 'Cap bets' } });
   await t.bot.idle;
-  t.api.press(button(t.api.sent().at(-1)!, 'Request changes'), t.api.lastMessageId());
+  t.api.press({ data: button(t.api.sent().at(-1)!, 'Request changes'), messageId: t.api.lastMessageId() });
   await settle();
   const prompt = t.api.sent().at(-1)!;
   assert.deepEqual(prompt.params.reply_markup, { force_reply: true, input_field_placeholder: 'What to change' });
-  t.api.text('Keep the API backwards compatible', ME, { reply_to_message: { message_id: t.api.lastMessageId() } });
+  t.api.text({ text: 'Keep the API backwards compatible', from: ME, extra: { reply_to_message: { message_id: t.api.lastMessageId() } } });
   await settle();
   assert.deepEqual(t.answers, [{ taskId: 'T-1', option: 'change', at: cp.at, feedback: 'Keep the API backwards compatible' }]);
   t.bot.stop();
@@ -392,22 +410,22 @@ test('bot: an answer that needs words asks for a reply, and the reply is its fee
 
 test('bot: /tasks, /task with Stop, and /new with a scenario to pick', async () => {
   const t = setup();
-  t.api.text('/tasks');
+  t.api.text({ text: '/tasks' });
   await settle();
   const list = t.api.sent().at(-1)!;
   assert.match(String(list.params.text), /▶️ Cap bets\n {4}Running · T-1/);
-  t.api.press(button(list, '▶️ Cap bets'), t.api.lastMessageId());
+  t.api.press({ data: button(list, '▶️ Cap bets'), messageId: t.api.lastMessageId() });
   await settle();
   const detail = t.api.sent().at(-1)!;
-  t.api.press(button(detail, 'Stop'), t.api.lastMessageId());
+  t.api.press({ data: button(detail, 'Stop'), messageId: t.api.lastMessageId() });
   await settle();
   assert.deepEqual(t.did, ['stop T-1']);
 
-  t.api.text('/new Add a health endpoint');
+  t.api.text({ text: '/new Add a health endpoint' });
   await settle();
   const pick = t.api.sent().at(-1)!;
   assert.deepEqual(buttons(pick).map((b) => b.text), ['Deliver', 'Audit']);
-  t.api.press(button(pick, 'Audit'), t.api.lastMessageId());
+  t.api.press({ data: button(pick, 'Audit'), messageId: t.api.lastMessageId() });
   await settle();
   assert.deepEqual(t.did.at(-1), 'start audit: Add a health endpoint');
   assert.match(String(t.api.last('editMessageText').params.text), /Started: T-2/);
@@ -427,7 +445,7 @@ test('bot: a button pressed by someone else does nothing', async () => {
   const t = setup();
   t.bot.onEvent(WS, { name: 'permission', data: { requestId: 'r1', taskId: 'T-1', agent: 'dev', tool: 'Bash', input: {}, at: 0 } });
   await t.bot.idle;
-  t.api.press(button(t.api.sent().at(-1)!, 'Allow'), t.api.lastMessageId(), { ...ME, id: 7 });
+  t.api.press({ data: button(t.api.sent().at(-1)!, 'Allow'), messageId: t.api.lastMessageId(), from: { ...ME, id: 7 } });
   await settle();
   assert.deepEqual(t.replies, []);
   t.bot.stop();
@@ -436,13 +454,13 @@ test('bot: a button pressed by someone else does nothing', async () => {
 test('bot: polling ends when another process polls the bot, or the token is rejected', async () => {
   const conflict = setup();
   conflict.api.fail = new TelegramError({ code: 409, description: 'Conflict', retryAfter: null });
-  conflict.api.text('/tasks'); // wakes the poll
+  conflict.api.text({ text: '/tasks' }); // wakes the poll
   assert.equal(await conflict.running, 'conflict');
   assert.match(conflict.logs.join('\n'), /another process polls this bot/);
 
   const rejected = setup();
   rejected.api.fail = new TelegramError({ code: 401, description: 'Unauthorized', retryAfter: null });
-  rejected.api.text('/tasks');
+  rejected.api.text({ text: '/tasks' });
   assert.equal(await rejected.running, 'rejected');
 });
 

@@ -68,7 +68,7 @@ test('snapshots: a link planted under the next name is replaced, not written thr
 test('lines: a diff shows what changed with a few lines around it, and how many it left out', () => {
   const before = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j'].join('\n');
   const after = ['a', 'b', 'c', 'd', 'e', 'F', 'g', 'h', 'i', 'j', 'k'].join('\n');
-  assert.deepEqual(lineDiff(before, after, 1), [
+  assert.deepEqual(lineDiff({ before, after, context: 1 }), [
     { kind: 'gap', text: '4 unchanged lines' },
     { kind: 'same', text: 'e' },
     { kind: 'del', text: 'f' },
@@ -78,7 +78,7 @@ test('lines: a diff shows what changed with a few lines around it, and how many 
     { kind: 'same', text: 'j' },
     { kind: 'add', text: 'k' },
   ]);
-  assert.deepEqual(lineDiff('same\n', 'same\n'), [], 'nothing changed: nothing to show');
+  assert.deepEqual(lineDiff({ before: 'same\n', after: 'same\n' }), [], 'nothing changed: nothing to show');
 });
 
 test('config: the dashboard keeps the project config as it was before its change, and puts a snapshot back whole', async () => {

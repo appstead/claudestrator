@@ -72,18 +72,19 @@ function connect(socket: string) {
     async call(method: string, params: unknown = {}) {
       const n = ++id;
       c.write(`${JSON.stringify({ type: 'req', id: n, method, params })}\n`);
-      return until(() => got.find((m): m is Extract<FromDaemon, { type: 'res' }> => m.type === 'res' && m.id === n) ?? null);
+      // Longer than any `wait` the test asks the daemon for, so that its answer, not this, decides.
+      return until(() => got.find((m): m is Extract<FromDaemon, { type: 'res' }> => m.type === 'res' && m.id === n) ?? null, 90000);
     },
     end: () => c.destroy(),
   };
 }
 
 test('daemon: a notification is a command with its text as arguments, where the platform has one', () => {
-  const [cmd, args] = notifyCommand('darwin', 'T-1 needs you', 'say "hi"; rm -rf ~')!;
+  const [cmd, args] = notifyCommand({ platform: 'darwin', title: 'T-1 needs you', body: 'say "hi"; rm -rf ~' })!;
   assert.equal(cmd, 'osascript');
   assert.deepEqual(args.slice(-2), ['T-1 needs you', 'say "hi"; rm -rf ~'], 'never inside the script');
-  assert.deepEqual(notifyCommand('linux', 't', 'b'), ['notify-send', ['--app-name=Claudestrator', '--', 't', 'b']]);
-  assert.equal(notifyCommand('win32', 't', 'b'), null);
+  assert.deepEqual(notifyCommand({ platform: 'linux', title: 't', body: 'b' }), ['notify-send', ['--app-name=Claudestrator', '--', 't', 'b']]);
+  assert.equal(notifyCommand({ platform: 'win32', title: 't', body: 'b' }), null);
 });
 
 test('daemon: it runs a task a window hands it to its first question, tells the window, and exits once drained', { skip: process.platform === 'win32' && 'a named pipe; checked by hand' }, async () => {
@@ -128,12 +129,15 @@ test('daemon: it runs a task a window hands it to its first question, tells the 
       return st.checkpoint ? st : null;
     });
     assert.equal(s.checkpoint!.id, 'approve-plan', JSON.stringify(s.checkpoint));
-    assert.equal(await here.svc.runsElsewhere(taskId), null, 'its run let go of the task at the question');
+    // The question is told before the run lets go of its lease: under load the release comes a moment later.
+    await until(async () => (await here.svc.runsElsewhere(taskId)) === null).catch(() => assert.fail('its run let go of the task at the question'));
 
     const bad = await window.call('launch', {});
     assert.deepEqual(bad.ok ? null : bad.error, { code: 'bad_request', message: 'launch: taskId is missing' });
-    const status = await window.call('status');
-    assert.ok(status.ok && (status.value as { running: string[] }).running.length === 0);
+    await until(async () => {
+      const status = await window.call('status');
+      return status.ok && (status.value as { running: string[] }).running.length === 0;
+    }).catch(() => assert.fail('nothing runs once the task waits for its question'));
 
     // The bridge's operations, as the command line calls them.
     const started = await window.call('start', { text: 'Plan another feature' });

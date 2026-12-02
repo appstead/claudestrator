@@ -36,11 +36,17 @@ interface DiffLine {
   text: string;
 }
 
+interface LineDiffArgs {
+  before: string;
+  after: string;
+  context?: number | undefined;
+}
+
 /**
  * What changed from `before` to `after`, line by line, with `context` unchanged lines around each change and the rest
  * left out. Files too long to compare come back as all of one removed and all of the other added.
  */
-function lineDiff(before: string, after: string, context = 3): DiffLine[] {
+function lineDiff({ before, after, context = 3 }: LineDiffArgs): DiffLine[] {
   const a = before.split(/\r?\n/);
   const b = after.split(/\r?\n/);
   const pairs = commonLines(a, b) ?? [];

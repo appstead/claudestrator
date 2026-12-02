@@ -35,10 +35,16 @@ interface ServiceRunner {
   connect(port: number): Promise<boolean>;
 }
 
+interface StartShellArgs {
+  cmd: string;
+  cwd: string;
+  env: NodeJS.ProcessEnv;
+}
+
 /** The runner on this machine: a shell in a process group of its own, as the checks get, but outside the sandbox. */
 function processRunner(): ServiceRunner {
   const win = process.platform === 'win32';
-  const startShell = (cmd: string, cwd: string, env: NodeJS.ProcessEnv) => {
+  const startShell = ({ cmd, cwd, env }: StartShellArgs) => {
     // shellCommand is async only for finding bash once; the first service waits for it.
     return shellCommand(cmd).then(([file, args]) => spawn(file, args, { cwd, env, detached: !win, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }));
   };
@@ -61,7 +67,7 @@ function processRunner(): ServiceRunner {
         for (const fn of listeners) fn();
       };
       let pid: number | undefined;
-      const exited = startShell(cmd, cwd, env).then(
+      const exited = startShell({ cmd, cwd, env }).then(
         (child) =>
           new Promise<number | null>((resolve) => {
             pid = child.pid;
@@ -86,7 +92,7 @@ function processRunner(): ServiceRunner {
       };
     },
     async run({ cmd, cwd, env, timeoutMs }) {
-      const child = await startShell(cmd, cwd, env);
+      const child = await startShell({ cmd, cwd, env });
       child.stdout!.resume();
       child.stderr!.resume();
       await new Promise<void>((resolve) => {
@@ -112,8 +118,14 @@ function processRunner(): ServiceRunner {
 /** A service's definition as it runs: what a change of makes it another one (and its approval another). */
 const definitionOf = (repo: string, s: ServiceConfig): string => JSON.stringify({ repo, name: s.name, run: s.run, stop: s.stop ?? null, ready: s.ready });
 
+interface ApprovalHashArgs {
+  repo: string;
+  s: ServiceConfig;
+  inputs: Record<string, string | null>;
+}
+
 /** What an approval is for: the definition, and the text of each of its files as the checkout has them now. */
-function approvalHash(repo: string, s: ServiceConfig, inputs: Record<string, string | null>): string {
+function approvalHash({ repo, s, inputs }: ApprovalHashArgs): string {
   const files = Object.keys(inputs).sort().map((f) => [f, inputs[f]]);
   return crypto.createHash('sha256').update(JSON.stringify({ definition: definitionOf(repo, s), files })).digest('hex');
 }

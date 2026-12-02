@@ -6,6 +6,25 @@ import type { Live, TranscriptItem, UsageItem } from './wire';
 /** One session of a task, in the maps kept by task: a transcript key alone repeats across tasks. */
 const watchKey = (taskId: string, key: string): string => `${taskId}/${key}`;
 
+interface SetMemberArgs {
+  taskId: string;
+  member: string;
+  live: Live | null;
+}
+
+interface TouchArgs {
+  taskId: string;
+  key: string;
+  at?: number | undefined;
+}
+
+interface OutputArgs {
+  taskId: string;
+  key: string;
+  item: TranscriptItem;
+  at: number;
+}
+
 class LiveTracker {
   /** Each task's live line, with when its step started (`since`). */
   readonly #lives = new Map<string, Live>();
@@ -52,7 +71,7 @@ class LiveTracker {
     this.#onLive(taskId, this.#lives.get(taskId) || null);
   }
 
-  setMember(taskId: string, member: string, live: Live | null): void {
+  setMember({ taskId, member, live }: SetMemberArgs): void {
     const all = this.#members.get(taskId) ?? new Map<string, Live>();
     if (live) all.set(member, live);
     else all.delete(member);
@@ -65,7 +84,7 @@ class LiveTracker {
   }
 
   /** A sign of work of one session of the task. */
-  touch(taskId: string, key: string, at = Date.now()): void {
+  touch({ taskId, key, at = Date.now() }: TouchArgs): void {
     this.#activity.set(watchKey(taskId, key), at);
   }
 
@@ -75,8 +94,8 @@ class LiveTracker {
   }
 
   /** A transcript item of one of the task's sessions: a sign of work, and its usage or its turn's cost. */
-  output(taskId: string, key: string, item: TranscriptItem, at: number): void {
-    this.touch(taskId, key, at);
+  output({ taskId, key, item, at }: OutputArgs): void {
+    this.touch({ taskId, key, at });
     if (item.type === 'usage') this.#usage.set(taskId, { ...item, t: at, key });
     if (item.type === 'turn_end') this.#cost.set(taskId, new Map(this.#cost.get(taskId)).set(key, (item.costUsd as number | undefined) || 0));
   }

@@ -22,7 +22,13 @@ fs.chmodSync(FAKE, 0o755);
 const GIT_ENV = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
 const tmp = (prefix: string): string => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
 
-const until = async <T>(fn: () => Promise<T | null | false | undefined> | T | null | false | undefined, what: string, ms = 60000): Promise<T> => {
+interface UntilArgs<T> {
+  fn: () => Promise<T | null | false | undefined> | T | null | false | undefined;
+  what: string;
+  ms?: number | undefined;
+}
+
+const until = async <T>({ fn, what, ms = 60000 }: UntilArgs<T>): Promise<T> => {
   const start = Date.now();
   for (;;) {
     const v = await fn();
@@ -74,8 +80,8 @@ test('background: tasks outlive the window that started them; another window ans
     });
     engine.launcher = client;
     clients.push(client);
-    const pushed = <T extends FromDaemon['type']>(type: T, taskId: string) => until(() => pushes.find((m): m is Extract<FromDaemon, { type: T }> => m.type === type && 'taskId' in m && m.taskId === taskId), `${type} of ${taskId}`);
-    const asked = (taskId: string) => until(() => pushes.find((m): m is Extract<FromDaemon, { type: 'permission' }> => m.type === 'permission' && m.request.taskId === taskId), `a question of ${taskId}`);
+    const pushed = <T extends FromDaemon['type']>(type: T, taskId: string) => until({ fn: () => pushes.find((m): m is Extract<FromDaemon, { type: T }> => m.type === type && 'taskId' in m && m.taskId === taskId), what: `${type} of ${taskId}` });
+    const asked = (taskId: string) => until({ fn: () => pushes.find((m): m is Extract<FromDaemon, { type: 'permission' }> => m.type === 'permission' && m.request.taskId === taskId), what: `a question of ${taskId}` });
     return { engine, client, pushes, fellBack, pushed, asked };
   }
   const v1 = daemonPaths({ home, workspace: ws, host: 'vscode', version: '1.0.0' });
@@ -94,12 +100,13 @@ test('background: tasks outlive the window that started them; another window ans
 
     // Window B approves the plan; the engine goes on, and its agent's question reaches B, which answers it.
     const b = window('1.0.0');
-    await b.engine.answer(taskId, 'approve-plan', 'approve');
+    await b.engine.answer({ taskId, checkpointId: 'approve-plan', option: 'approve' });
     const q = await b.asked(taskId);
     assert.equal(b.engine.backgroundPid, old.pid);
     const shown = await view.detail(b.engine, taskId);
     assert.deepEqual([shown.status.label, shown.inBackground], ['Running in the background', true], 'B shows where it runs');
-    assert.equal(await b.client.call('permissionReply', { requestId: q.request.requestId, allow: true }), true);
+    assert.equal(await b.client.call({ method: 'permissionReply', params: { requestId: 'never-asked', allow: true } }), false, 'an unknown question is not confirmed');
+    assert.equal(await b.client.call({ method: 'permissionReply', params: { requestId: q.request.requestId, allow: true } }), true, 'a waiting one is, once the engine has the answer');
     await b.pushed('checkpoint', taskId);
     assert.equal((await b.engine.svc.state(taskId)).checkpoint!.id, 'confirm-push');
 
@@ -108,8 +115,8 @@ test('background: tasks outlive the window that started them; another window ans
     b.engine.launch(second.taskId);
     const q2 = await b.asked(second.taskId);
     await b.engine.stop(second.taskId);
-    await until(() => b.pushes.some((m) => m.type === 'permissionDone' && m.requestId === q2.request.requestId), 'the question to go');
-    await until(async () => (await b.engine.svc.runsElsewhere(second.taskId)) === null, 'the run to end');
+    await until({ fn: () => b.pushes.some((m) => m.type === 'permissionDone' && m.requestId === q2.request.requestId), what: 'the question to go' });
+    await until({ fn: async () => (await b.engine.svc.runsElsewhere(second.taskId)) === null, what: 'the run to end' });
     assert.equal((await b.engine.svc.state(second.taskId)).status, 'stopped');
     assert.deepEqual([...a.fellBack, ...b.fellBack], [], 'nothing ran in a window');
 
@@ -120,11 +127,11 @@ test('background: tasks outlive the window that started them; another window ans
     await c.pushed('checkpoint', third.taskId);
     const next = (await readInfo(v2))!;
     assert.notEqual(next.pid, old.pid);
-    await until(() => !alive(old.pid), 'the old engine to exit');
+    await until({ fn: () => !alive(old.pid), what: 'the old engine to exit' });
     assert.match(fs.readFileSync(v1.log, 'utf8'), /exits: drained/);
 
-    await c.client.call('drain', {});
-    await until(() => !alive(next.pid), 'the new engine to exit');
+    await c.client.call({ method: 'drain', params: {} });
+    await until({ fn: () => !alive(next.pid), what: 'the new engine to exit' });
   } finally {
     for (const c of clients) c.dispose();
     hooks.dispose();

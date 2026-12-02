@@ -31,7 +31,7 @@ test('bitbucket: bitbucket.org is Bitbucket Cloud; a Data Center host is not', (
   assert.deepEqual(remote, { forge: 'bitbucket', host: 'bitbucket.org', project: 'acme/api' });
   assert.deepEqual(parseRemote('https://dev@bitbucket.org/acme/api.git'), { forge: 'bitbucket', host: 'bitbucket.org', project: 'acme/api' });
   assert.equal(parseRemote('ssh://git@bitbucket.acme.com:7999/proj/api.git'), null, 'another API than Cloud');
-  assert.equal(issueLine({ kind: 'github', host: 'github.com', repo: 'acme/api', number: 1 }, remote, 1), undefined);
+  assert.equal(issueLine({ source: { kind: 'github', host: 'github.com', repo: 'acme/api', number: 1 }, remote, prs: 1 }), undefined);
 });
 
 test('bitbucket: finds an open PR, opens a draft, sets its description, lists those of a key', async () => {

@@ -27,26 +27,32 @@ const SCREENS: readonly (readonly [Screen, string, string])[] = [
 
 const divider = { type: 'divider' } as const;
 
+interface ItemArgs {
+  label: string;
+  action: MenuAction;
+  accelerator?: string | undefined;
+}
+
 /** Menu items carry their action as `data`; the click event hands it back. */
-const item = (label: string, action: MenuAction, accelerator?: string): ApplicationMenuItemConfig => ({ label, action: 'cs', data: action, ...(accelerator && { accelerator }) });
+const item = ({ label, action, accelerator }: ItemArgs): ApplicationMenuItemConfig => ({ label, action: 'cs', data: action, ...(accelerator && { accelerator }) });
 
 export function appMenu({ devTools }: { devTools: boolean }): ApplicationMenuItemConfig[] {
   return [
     {
       label: 'Claudestrator',
-      submenu: [{ role: 'about' }, divider, item('Settings…', { kind: 'go', screen: 'settings' }, ','), item('Switch Account…', { kind: 'go', screen: 'start' }), divider, { role: 'hide' }, { role: 'hideOthers' }, { role: 'showAll' }, divider, { role: 'quit' }],
+      submenu: [{ role: 'about' }, divider, item({ label: 'Settings…', action: { kind: 'go', screen: 'settings' }, accelerator: ',' }), item({ label: 'Switch Account…', action: { kind: 'go', screen: 'start' } }), divider, { role: 'hide' }, { role: 'hideOthers' }, { role: 'showAll' }, divider, { role: 'quit' }],
     },
     {
       label: 'File',
       submenu: [
-        item('New Task', { kind: 'newTask' }, 'n'),
+        item({ label: 'New Task', action: { kind: 'newTask' }, accelerator: 'n' }),
         divider,
-        item('Choose Claudestrator Directory…', { kind: 'command', command: 'pickRoot' }),
-        item('Reveal Claudestrator Directory', { kind: 'command', command: 'revealRoot' }),
-        item('Open config.yaml', { kind: 'command', command: 'openConfig' }),
-        item('Add Work Directories…', { kind: 'go', screen: 'repos' }),
+        item({ label: 'Choose Claudestrator Directory…', action: { kind: 'command', command: 'pickRoot' } }),
+        item({ label: 'Reveal Claudestrator Directory', action: { kind: 'command', command: 'revealRoot' } }),
+        item({ label: 'Open config.yaml', action: { kind: 'command', command: 'openConfig' } }),
+        item({ label: 'Add Work Directories…', action: { kind: 'go', screen: 'repos' } }),
         divider,
-        item('Install the Command-Line Tool', { kind: 'command', command: 'installCli' }),
+        item({ label: 'Install the Command-Line Tool', action: { kind: 'command', command: 'installCli' } }),
         divider,
         { role: 'close' },
       ],
@@ -58,16 +64,16 @@ export function appMenu({ devTools }: { devTools: boolean }): ApplicationMenuIte
     {
       label: 'View',
       submenu: [
-        ...SCREENS.map(([screen, label, key]) => item(label, { kind: 'go', screen }, key)),
+        ...SCREENS.map(([screen, label, key]) => item({ label, action: { kind: 'go', screen }, accelerator: key })),
         divider,
-        item('Reload', { kind: 'reload' }, 'r'),
-        ...(devTools ? [item('Developer Tools', { kind: 'devTools' })] : []),
+        item({ label: 'Reload', action: { kind: 'reload' }, accelerator: 'r' }),
+        ...(devTools ? [item({ label: 'Developer Tools', action: { kind: 'devTools' } })] : []),
         divider,
         { role: 'toggleFullScreen' },
       ],
     },
     { label: 'Window', submenu: [{ role: 'minimize' }, { role: 'zoom' }, divider, { role: 'bringAllToFront' }] },
-    { label: 'Help', submenu: [item('Show Log', { kind: 'showLog' }), item('Claudestrator on GitHub', { kind: 'help' })] },
+    { label: 'Help', submenu: [item({ label: 'Show Log', action: { kind: 'showLog' } }), item({ label: 'Claudestrator on GitHub', action: { kind: 'help' } })] },
   ];
 }
 

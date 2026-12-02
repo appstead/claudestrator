@@ -28,17 +28,17 @@ test('terminals: each hook event moves a session the way the table says', () => 
     ['working', { event: 'SessionEnd' }, 'ended'],
     ['ended', { event: 'UserPromptSubmit' }, 'ended'],
   ];
-  for (const [from, e, to] of rows) assert.equal(nextTermState(session(from), e, 5).state, to, `${from} + ${e.event}${'kind' in e ? `(${e.kind})` : ''}`);
+  for (const [from, e, to] of rows) assert.equal(nextTermState({ s: session(from), e, now: 5 }).state, to, `${from} + ${e.event}${'kind' in e ? `(${e.kind})` : ''}`);
 });
 
 test('terminals: a question keeps its text while blocked, and the time moves only when the state does', () => {
-  const blocked = nextTermState(session('working', { since: 1 }), ask, 7);
+  const blocked = nextTermState({ s: session('working', { since: 1 }), e: ask, now: 7 });
   assert.equal(blocked.note, 'Claude needs your permission to use Bash');
   assert.equal(blocked.since, 7);
-  const working = nextTermState(blocked, { event: 'PostToolUse' }, 9);
+  const working = nextTermState({ s: blocked, e: { event: 'PostToolUse' }, now: 9 });
   assert.equal(working.note, undefined, 'the question is answered');
   const same = session('working', { since: 3 });
-  assert.equal(nextTermState(same, { event: 'PostToolUse' }, 11), same, 'nothing changed: the same object, no refresh');
+  assert.equal(nextTermState({ s: same, e: { event: 'PostToolUse' }, now: 11 }), same, 'nothing changed: the same object, no refresh');
 });
 
 test('terminals: looking at a finished turn makes it idle; only a question or a new result needs you', () => {

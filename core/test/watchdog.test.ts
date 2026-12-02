@@ -27,7 +27,7 @@ test('watchdog: a question waiting for you does not count as a hung agent', asyn
   const h = await harness(ws, { FAKE_REPOS: 'api' });
   h.engine.stallMs = 1200;
   h.engine.askPermissions = () => true;
-  h.engine.on('permission', (req: PermissionRequest) => setTimeout(() => h.engine.permissionReply(req.requestId, true), 2500));
+  h.engine.on('permission', (req: PermissionRequest) => setTimeout(() => h.engine.permissionReply({ requestId: req.requestId, allow: true }), 2500));
   try {
     const { taskId } = await h.engine.start({ text: 'Do a thing', auto: true });
     const s = await runTask(h.engine, taskId);
@@ -68,9 +68,9 @@ test('watchdog: how long a task in a turn has been quiet is its liveliest sessio
   try {
     const now = 1_000_000;
     const tracker = h.engine.tracker;
-    tracker.touch('T-1', '0001-reviewer', now - 9 * 60000);
-    tracker.touch('T-1', '0002-appsec-reviewer', now - 2 * 60000);
-    tracker.touch('T-10', '0001-developer', now - 1000);
+    tracker.touch({ taskId: 'T-1', key: '0001-reviewer', at: now - 9 * 60000 });
+    tracker.touch({ taskId: 'T-1', key: '0002-appsec-reviewer', at: now - 2 * 60000 });
+    tracker.touch({ taskId: 'T-10', key: '0001-developer', at: now - 1000 });
     assert.equal(tracker.quietFor('T-1', now), null, 'no turn runs: nothing is quiet');
     tracker.turnStarted('T-1');
     tracker.turnStarted('T-1');

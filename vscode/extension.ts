@@ -18,7 +18,7 @@ const notify = (kind: string): boolean => {
 };
 
 function open(context: vscode.ExtensionContext, route?: Route): DashboardPanel {
-  return DashboardPanel.show(context, orch, route);
+  return DashboardPanel.show({ context, orch, route });
 }
 
 async function pickTask(placeHolder: string, filter: (card: view.Card) => boolean = () => true): Promise<string | undefined> {
@@ -91,6 +91,12 @@ async function updateLimits(item: vscode.StatusBarItem, o: Orchestrator): Promis
   item.show();
 }
 
+interface LineArgs {
+  ok: boolean | undefined;
+  name: string;
+  text?: string | undefined;
+}
+
 function activate(context: vscode.ExtensionContext) {
   orch = new Orchestrator(context);
   // What the engines report, every level with its task (Claudestrator: Show Log), from before the first engine starts.
@@ -158,8 +164,13 @@ function activate(context: vscode.ExtensionContext) {
       // A command the notification cannot show whole is allowed on the dashboard, where you read all of it.
       const { text, whole } = view.permissionNotice(p);
       const choice = await vscode.window.showWarningMessage(text, { detail: `Task ${p.taskId}` }, ...(whole ? ['Allow'] : []), 'Deny', 'Open');
-      if ((choice === 'Allow' || choice === 'Deny') && !orch.permissionReply(p.requestId, choice === 'Allow')) void vscode.window.showInformationMessage(view.plainNotice(`${p.agent}'s question was answered already: on the dashboard, or denied when nobody answered in time.`));
-      else if (choice === 'Open') open(context, { name: 'task', taskId: p.taskId });
+      if (choice === 'Allow' || choice === 'Deny') {
+        const answered = await orch.permissionReply({ requestId: p.requestId, allow: choice === 'Allow' }).catch((err: Error) => {
+          void vscode.window.showErrorMessage(view.plainNotice(err.message));
+          return true;
+        });
+        if (!answered) void vscode.window.showInformationMessage(view.plainNotice(`${p.agent}'s question was answered already: on the dashboard, or denied when nobody answered in time.`));
+      } else if (choice === 'Open') open(context, { name: 'task', taskId: p.taskId });
     }
   }, null, context.subscriptions);
 
@@ -258,8 +269,8 @@ function activate(context: vscode.ExtensionContext) {
     }),
     reg('claudestrator.checkHealth', async () => {
       const h = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Checking Claude Code, Git and GitHub CLI…' }, () => orch.refreshHealth());
-      const line = (ok: boolean | undefined, name: string, text?: string): string => `${ok ? '✓' : '✗'} ${name}${text ? `: ${text}` : ''}`;
-      const detail = [line(h.claude.ok, 'Claude Code', h.claude.version || h.claude.error), line(h.git.ok, 'Git', h.git.version), line(h.gh.ok, 'GitHub CLI', h.gh.ok ? h.gh.account || h.gh.version : h.gh.error)].join('\n');
+      const line = ({ ok, name, text }: LineArgs): string => `${ok ? '✓' : '✗'} ${name}${text ? `: ${text}` : ''}`;
+      const detail = [line({ ok: h.claude.ok, name: 'Claude Code', text: h.claude.version || h.claude.error }), line({ ok: h.git.ok, name: 'Git', text: h.git.version }), line({ ok: h.gh.ok, name: 'GitHub CLI', text: h.gh.ok ? h.gh.account || h.gh.version : h.gh.error })].join('\n');
       vscode.window.showInformationMessage(h.claude.ok && h.git.ok ? 'Claudestrator is ready.' : 'Claudestrator needs attention.', { modal: true, detail });
     }),
     reg('claudestrator.showLog', () => log.show()),

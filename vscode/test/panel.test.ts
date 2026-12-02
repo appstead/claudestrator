@@ -109,16 +109,22 @@ test('panel: a hidden panel gets no text pieces, and none of that message after 
   assert.deepEqual(posted.map((m) => (m.type === 'output' && 'text' in m.item ? [m.key, m.item.type, m.item.text] : null)), [['b', 'text_delta', 'Another step'], ['a', 'text', 'Half a sentence.'], ['a', 'text_delta', 'Next ']]);
 });
 
+interface OfArgs {
+  taskId: string;
+  key: string;
+  item: TranscriptItem;
+}
+
 test('panel: text missed while hidden holds back that step of that task only, until its message ends', async () => {
   const { p, posted, view } = panel();
-  const of = (taskId: string, key: string, item: TranscriptItem) => ({ type: 'output' as const, taskId, key, item });
+  const of = ({ taskId, key, item }: OfArgs) => ({ type: 'output' as const, taskId, key, item });
   view.visible = false;
-  p.queueOutput(of('A', 'k', { type: 'text_delta', text: 'Half ' }));
+  p.queueOutput(of({ taskId: 'A', key: 'k', item: { type: 'text_delta', text: 'Half ' } }));
   view.visible = true;
-  p.queueOutput(of('A', 'k', { type: 'text_delta', text: 'a sentence' }));
-  p.queueOutput(of('B', 'k', { type: 'text_delta', text: 'Another task, the same key' }));
-  p.queueOutput(of('A', 'k', { type: 'turn_end', ok: false, costUsd: 0, turns: 1 }));
-  p.queueOutput(of('A', 'k', { type: 'text_delta', text: 'Next turn' }));
+  p.queueOutput(of({ taskId: 'A', key: 'k', item: { type: 'text_delta', text: 'a sentence' } }));
+  p.queueOutput(of({ taskId: 'B', key: 'k', item: { type: 'text_delta', text: 'Another task, the same key' } }));
+  p.queueOutput(of({ taskId: 'A', key: 'k', item: { type: 'turn_end', ok: false, costUsd: 0, turns: 1 } }));
+  p.queueOutput(of({ taskId: 'A', key: 'k', item: { type: 'text_delta', text: 'Next turn' } }));
   await flushed();
   assert.deepEqual(posted.map((m) => (m.type === 'output' ? `${m.taskId}:${m.item.type}${'text' in m.item ? `:${m.item.text}` : ''}` : m.type)), ['B:text_delta:Another task, the same key', 'A:turn_end', 'A:text_delta:Next turn']);
 });
@@ -209,11 +215,11 @@ test('panel: Continue in terminal runs Claude itself, so no shell reads a path w
   const t = terminalsFor(accountChoice);
   try {
     for (const claude of ['C:\\Program Files\\Claude\\claude.exe', 'C:\\Users\\me\\AppData\\Roaming\\npm\\claude.cmd']) {
-      const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { engine: {}, root: 'C:\\ws', claudeCommand: () => claude, accountChoice, ...t } });
+      const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { engine: { svc: { state: async () => ({ source: { kind: 'text', text: 'x' } }) } }, root: 'C:\\ws', claudeCommand: () => claude, accountChoice, ...t } });
       await p.$resumeTerminal({ taskId: 'T-1', key: 'k' });
     }
     setShim('C:\\npm global\\claude.cmd', { file: 'C:\\Program Files\\nodejs\\node.exe', args: ['C:\\npm global\\node_modules\\@anthropic-ai\\claude-code\\cli.js'] });
-    const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { engine: {}, root: 'C:\\ws', claudeCommand: () => 'C:\\npm global\\claude.cmd', accountChoice, ...t } });
+    const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { engine: { svc: { state: async () => ({ source: { kind: 'text', text: 'x' } }) } }, root: 'C:\\ws', claudeCommand: () => 'C:\\npm global\\claude.cmd', accountChoice, ...t } });
     await p.$resumeTerminal({ taskId: 'T-1', key: 'k' });
     assert.deepEqual(
       t.terminals.list('T-1').map((s) => [s.kind, s.title, s.repo, s.state]),
@@ -293,6 +299,34 @@ test('panel: Fix in chat opens Claude in the repo of the failure, with it as the
     shown = { status: { key: 'failed' }, error: { code: 'claude_login', message: 'signed out' } };
     await assert.rejects(() => p.$fixInChat({ taskId: 'T-1' }), /no failure to fix/);
     assert.equal(opened.length, 3);
+  } finally {
+    viewModule.detail = detail;
+    t.close();
+  }
+});
+
+test("panel: a pull request's terminals load only the user's settings, as its agents do: its own hooks and env are not run here", async () => {
+  const opened: Record<string, unknown>[] = [];
+  vscodeStub.window.createTerminal = (options: Record<string, unknown>) => (opened.push(options), { show() {} });
+  const ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-pr-term-')));
+  fs.mkdirSync(path.join(ws, 'api'));
+  const viewModule = require('../../core/src/view') as { detail: unknown };
+  const detail = viewModule.detail;
+  const session = '0b7e1d7c-3f0e-4a8e-9d2b-5c1f6a7e8d90';
+  viewModule.detail = async () => ({ status: { key: 'failed' }, error: { code: 'wrong_branch', message: 'api is on main' }, title: 'Review', branch: 'pr/1', taskDir: path.join(ws, '.orch', 'tasks', 'T-1'), steps: [{ key: 'k', agent: 'reviewer', repo: 'api', sessionId: session }] });
+  const accountChoice = () => ({ dir: null });
+  const t = terminalsFor(accountChoice);
+  const panelOf = (source: unknown) =>
+    Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, {
+      orch: { engine: { svc: { state: async () => ({ taskId: 'T-1', source, gitMode: 'branch', repos: [{ name: 'api' }], checkpoint: null }) } }, root: ws, claudeCommand: () => '/usr/local/bin/claude', accountChoice, config: async () => ({ ok: false }), ...t },
+    });
+  const sourcesOf = (args: string[]): string[] => args.flatMap((a, i) => (args[i - 1] === '--setting-sources' ? [a] : []));
+  try {
+    await panelOf({ kind: 'pr', url: 'https://github.com/o/r/pull/1' }).$resumeTerminal({ taskId: 'T-1', key: 'k' });
+    await panelOf({ kind: 'pr', url: 'https://github.com/o/r/pull/1' }).$fixInChat({ taskId: 'T-1' });
+    await panelOf({ kind: 'text', text: 'x' }).$resumeTerminal({ taskId: 'T-1', key: 'k' });
+    await panelOf({ kind: 'text', text: 'x' }).$fixInChat({ taskId: 'T-1' });
+    assert.deepEqual(opened.map((o) => sourcesOf(o.shellArgs as string[])), [['user'], ['user'], [], []], "only a pull request's terminals are held to the user's settings");
   } finally {
     viewModule.detail = detail;
     t.close();
@@ -465,6 +499,20 @@ function integrationsPanel(orch: Record<string, unknown>) {
   return Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { ...base, root: '/ws', ...orch } });
 }
 
+test('panel: only an account the host found is chosen (a folder with settings.json runs hooks); none picks the default', async () => {
+  const chosen: (string | null | undefined)[] = [];
+  const listed = [{ dir: '/home/me/.claude', label: 'default' }, { dir: '/home/me/.claude-2', label: 'work' }];
+  const p = integrationsPanel({ accounts: async () => listed, setAccount: async (d?: string | null) => void chosen.push(d), account: async () => 'account' });
+  assert.equal(await p.$setAccount({ dir: '/home/me/.claude-2' }), 'account');
+  assert.equal(await p.$setAccount({ dir: '' }), 'account', 'the default');
+  await p.$setAccount({ dir: null });
+  await p.$setAccount({});
+  for (const dir of ['/tmp/evil', '/home/me/.claude-3', '/home/me/.claude-2/', '/home/me/../me/.claude-2', '/home/me/.claude/..']) {
+    await assert.rejects(() => p.$setAccount({ dir }), /not one of the Claude Code accounts/, dir);
+  }
+  assert.deepEqual(chosen, ['/home/me/.claude-2', '', null, undefined], 'nothing else was written');
+});
+
 test('panel: Settings say whether Bitbucket has a token, from storage or the environment, without the token', async () => {
   settingValues.clear();
   const env = process.env.BITBUCKET_API_TOKEN;
@@ -622,7 +670,7 @@ test('panel: Sync pulls the configured repos named, with the tasks still running
     return { repo, dir, base: 'main', pull: { kind: 'up-to-date', branch: 'main' }, merged: [branch('local', 'a'), branch('origin', 'a')], kept: [] };
   };
   const deleted: { dir: string; ids: string[] }[] = [];
-  sync.deleteMerged = async (dir: string, branches: { id: string }[]) => (deleted.push({ dir, ids: branches.map((b) => b.id) }), branches.map((b, i) => ({ id: b.id, ok: i === 0, ...(i > 0 && { note: 'refused' }) })));
+  sync.deleteMerged = async ({ dir, branches }: { dir: string; branches: { id: string }[] }) => (deleted.push({ dir, ids: branches.map((b) => b.id) }), branches.map((b, i) => ({ id: b.id, ok: i === 0, ...(i > 0 && { note: 'refused' }) })));
   const states: Record<string, string> = { 'T-run': 'active', 'T-stopped': 'stopped', 'T-done': 'done' };
   const engine = { svc: { state: async (id: string) => (states[id] ? { status: states[id] } : Promise.reject(new Error('no task'))) } };
   const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, {
@@ -696,12 +744,12 @@ test("panel: a task of another machine is answered there; an answer that sends s
 });
 
 test("panel: an answer from the page reaches the engine as the person's own, so a push is not refused there", async () => {
-  const calls: unknown[][] = [];
+  const calls: unknown[] = [];
   const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, {
-    orch: { ensureReady: async () => {}, engine: { answer: async (...args: unknown[]) => void calls.push(args) } },
+    orch: { ensureReady: async () => {}, engine: { answer: async (a: unknown) => void calls.push(a) } },
   });
   await p.$answer({ taskId: 'T-1', checkpointId: 'confirm-push', option: 'push', at: 'A' });
-  assert.deepEqual(calls, [['T-1', 'confirm-push', 'push', { feedback: undefined, at: 'A', omit: undefined, confirmed: true }]]);
+  assert.deepEqual(calls, [{ taskId: 'T-1', checkpointId: 'confirm-push', option: 'push', args: { feedback: undefined, at: 'A', omit: undefined, confirmed: true } }]);
 });
 
 /** A panel over a workspace folder, whose config names these repos' gates; `ask` answers the dialog, and what it was asked is returned. */

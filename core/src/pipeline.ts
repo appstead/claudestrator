@@ -45,7 +45,7 @@ function reposBeforePlan(stages: readonly { scope: Scope; output: Output }[]): b
 function buildPipeline(config: Config, opts: { scenario?: string | undefined; auto?: boolean | undefined } = {}): Pipeline {
   const scenario = opts.scenario || 'deliver';
   const custom = config.custom && config.custom[scenario];
-  if (custom) return scenarioPipeline(config, custom.agents, opts);
+  if (custom) return scenarioPipeline({ config, steps: custom.agents, opts });
   if (scenario !== 'deliver') return reportPipeline(config, scenario);
   const enabled = config.pipeline.map((n) => config.agents[n]).filter((a): a is Agent => Boolean(a && a.enabled));
   return routed(reviewersAtOnce(enabled.map(stageOf)), { auto: opts.auto, maxRounds: config.limits.reviewRounds });
@@ -65,11 +65,17 @@ function reviewersAtOnce(stages: PlainStage[]): PlainStage[] {
   });
 }
 
+interface ScenarioPipelineArgs {
+  config: Pick<Config, 'agents' | 'limits'>;
+  steps: readonly Pick<ScenarioStep, 'name' | 'parallel' | 'when' | 'loop' | 'approve'>[];
+  opts?: { auto?: boolean | undefined };
+}
+
 /**
  * What a custom scenario with these steps runs: the report its agents write, or a delivery routed by their outputs.
  * Turned-off agents are left out. Also what its editor shows of steps not saved yet.
  */
-function scenarioPipeline(config: Pick<Config, 'agents' | 'limits'>, steps: readonly Pick<ScenarioStep, 'name' | 'parallel' | 'when' | 'loop' | 'approve'>[], opts: { auto?: boolean | undefined } = {}): Pipeline {
+function scenarioPipeline({ config, steps, opts = {} }: ScenarioPipelineArgs): Pipeline {
   const known = steps.flatMap((st) => (config.agents[st.name] ? [{ st, a: config.agents[st.name]! }] : []));
   const report = known.find(({ a }) => REPORT_OUTPUTS.includes(a.output));
   const enabled = known.filter(({ a }) => a.enabled);
@@ -144,6 +150,12 @@ const fixedFlow = (p: Pick<StoredPipeline, 'stages' | 'reviewLoop'>): boolean =>
 /** Whether an agent with this output can join a task of this scenario. */
 const fitsScenario = (output: Output, scenario = 'deliver'): boolean => (scenario === 'deliver' ? !REPORT_OUTPUTS.includes(output) : output === scenario);
 
+interface WarnArgs {
+  code: string;
+  message: string;
+  agent?: string | undefined;
+}
+
 function routed(plain: PlainStage[], { auto, maxRounds, loop }: { auto?: boolean | undefined; maxRounds: number; loop?: OwnLoop | undefined }): Pipeline {
   const warnings: PipelineWarning[] = [];
   const stages: Stage[] = plain.map((st, i) => ({
@@ -156,31 +168,31 @@ function routed(plain: PlainStage[], { auto, maxRounds, loop }: { auto?: boolean
     for (let i = stages.length - 1; i >= 0; i--) if (pred(stages[i] as Stage)) return i;
     return -1;
   };
-  const warn = (code: string, message: string, agent?: string): void => void warnings.push({ level: 'warning', code, message, ...(agent && { agent }) });
+  const warn = ({ code, message, agent }: WarnArgs): void => void warnings.push({ level: 'warning', code, message, ...(agent && { agent }) });
 
   const plans = stages.filter((s) => s.output === 'plan');
-  if (plans.length > 1) warn('multiple_plans', `more than one plan stage: ${plans.map((s) => s.agent).join(', ')}; each re-plans from the previous plan`);
+  if (plans.length > 1) warn({ code: 'multiple_plans', message: `more than one plan stage: ${plans.map((s) => s.agent).join(', ')}; each re-plans from the previous plan` });
   const firstPlan = firstIndex((s) => s.output === 'plan');
-  if (firstPlan > 0) warn('plan_not_first', `plan stage "${stages[firstPlan]!.agent}" runs after other stages`, stages[firstPlan]!.agent);
+  if (firstPlan > 0) warn({ code: 'plan_not_first', message: `plan stage "${stages[firstPlan]!.agent}" runs after other stages`, agent: stages[firstPlan]!.agent });
 
   const firstCode = firstIndex((s) => s.output === 'code');
   const firstTests = firstIndex((s) => s.output === 'tests');
   // With no code stage at all, testing the existing branch is the point (Cover with tests); before one, it is a mistake.
   if (firstTests !== -1 && firstCode !== -1 && firstTests < firstCode) {
-    warn('tests_without_code', `"${stages[firstTests]!.agent}" tests code no stage before it wrote; it will test the existing branch`, stages[firstTests]!.agent);
+    warn({ code: 'tests_without_code', message: `"${stages[firstTests]!.agent}" tests code no stage before it wrote; it will test the existing branch`, agent: stages[firstTests]!.agent });
   }
 
   const lastVerdict = lastIndex((s) => s.output === 'verdict');
   const firstVerdict = firstIndex((s) => s.output === 'verdict');
   const lastWork = lastIndex((s) => isWork(s.output));
   if (lastVerdict !== -1 && lastWork > lastVerdict) {
-    warn('unreviewed_work', `"${stages[lastWork]!.agent}" runs after the last review, so its changes are never reviewed`, stages[lastWork]!.agent);
+    warn({ code: 'unreviewed_work', message: `"${stages[lastWork]!.agent}" runs after the last review, so its changes are never reviewed`, agent: stages[lastWork]!.agent });
   }
   if (firstVerdict !== -1 && firstCode !== -1 && firstVerdict < firstCode) {
-    warn('verdict_before_code', `"${stages[firstVerdict]!.agent}" reviews before any code is written; it reviews the existing branch`, stages[firstVerdict]!.agent);
+    warn({ code: 'verdict_before_code', message: `"${stages[firstVerdict]!.agent}" reviews before any code is written; it reviews the existing branch`, agent: stages[firstVerdict]!.agent });
   }
   if (reposBeforePlan(stages)) {
-    warn('no_plan', 'no plan stage before the agents that change code: they work in the repos the task names (--repos api,web), else in every configured repo, on a branch named after the ticket');
+    warn({ code: 'no_plan', message: 'no plan stage before the agents that change code: they work in the repos the task names (--repos api,web), else in every configured repo, on a branch named after the ticket' });
   }
 
   let reviewLoop: ReviewLoop | null = null;
@@ -192,8 +204,8 @@ function routed(plain: PlainStage[], { auto, maxRounds, loop }: { auto?: boolean
       reviewLoop = { restartAt: loop.from, end: loop.to, fixers: body.filter((s) => isWork(s.output)).map((s) => s.agent), reviewers: body.filter((s) => s.output === 'verdict').map((s) => s.agent), maxRounds: loop.rounds ?? maxRounds, explicit: true };
     } else if (stages[loop.to]!.output !== 'verdict') {
       // Config checks the Loop ends with a reviewer: here it is turned off.
-      warn('loop_without_review', `the Loop ends with "${stages[loop.to]!.agent}", as the reviewer at its end is turned off: no review ends it, so it runs once`);
-    } else warn('loop_without_work', 'the Loop has no agent that changes code before its review, so there is nothing to fix: it runs once');
+      warn({ code: 'loop_without_review', message: `the Loop ends with "${stages[loop.to]!.agent}", as the reviewer at its end is turned off: no review ends it, so it runs once` });
+    } else warn({ code: 'loop_without_work', message: 'the Loop has no agent that changes code before its review, so there is nothing to fix: it runs once' });
   } else {
     // A step of a branch may be skipped, so it never ends the loop the outputs make, nor opens it.
     const end = lastIndex((s) => s.output === 'verdict' && !s.when);

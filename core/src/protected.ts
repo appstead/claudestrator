@@ -72,11 +72,17 @@ function editInput(v: unknown): EditInput | null {
   return { old_string: x.old_string, new_string: x.new_string, ...(typeof x.replace_all === 'boolean' && { replace_all: x.replace_all }) };
 }
 
+interface ContentAfterArgs {
+  tool: string;
+  input: Record<string, unknown>;
+  now: string | null;
+}
+
 /**
  * The content a file tool's call gives a file, from what it holds now (null: no such file): Write's content, Edit's and
  * MultiEdit's changes in turn. Null when the call would not go through as given.
  */
-function contentAfter(tool: string, input: Record<string, unknown>, now: string | null): string | null {
+function contentAfter({ tool, input, now }: ContentAfterArgs): string | null {
   if (tool === 'Write') return typeof input.content === 'string' ? input.content : null;
   if (now === null) return null;
   if (tool === 'Edit') {

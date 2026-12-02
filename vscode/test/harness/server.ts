@@ -196,7 +196,7 @@ void (async () => {
     const { createProjectConfig } = require(path.join(DIST, 'core', 'src', 'config.js')) as typeof import('../../../core/src/config');
     // Checks run in the sandbox, which writes only in the repo and its own temp folder: the flaky gate's mark goes there.
     const flaky = `cs-flaky-${path.basename(ws)}`;
-    await createProjectConfig(ws, { repos: { api: { gates: [{ name: 'lint', cmd: 'true' }] }, web: { gates: [{ name: 'flaky', cmd: `test -f "\${TMPDIR:-/tmp}/${flaky}" || { touch "\${TMPDIR:-/tmp}/${flaky}"; echo "lint: 1 error in pages/index.vue"; exit 1; }` }] } } });
+    await createProjectConfig({ workspace: ws, layer: { repos: { api: { gates: [{ name: 'lint', cmd: 'true' }] }, web: { gates: [{ name: 'flaky', cmd: `test -f "\${TMPDIR:-/tmp}/${flaky}" || { touch "\${TMPDIR:-/tmp}/${flaky}"; echo "lint: 1 error in pages/index.vue"; exit 1; }` }] } } } });
   }
   // A page session without a webview: same handlers, messages go to the browser over SSE, a page always in view.
   const panel = new PageSession({ context, orch, view: { visible: true, post: async (m) => (broadcast(m), true) } });
@@ -210,6 +210,7 @@ void (async () => {
   const phone = new URLSearchParams(location.search).get('host') === 'telegram';
   if (phone) {
     window.__csHost = 'telegram';
+    window.__csMethods = new Set(${JSON.stringify([...REMOTE_METHODS])});
     document.body.classList.add('cs-phone');
   }
   window.acquireVsCodeApi = () => ({

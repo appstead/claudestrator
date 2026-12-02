@@ -113,8 +113,14 @@ function modelName(id: string | null | undefined, models: { model: string; value
   return /^[a-z]+$/.test(id) ? `${id[0]!.toUpperCase()}${id.slice(1)}` : id;
 }
 
+interface EffectiveForArgs {
+  agent: Pick<Agent, 'model' | 'effort'>;
+  defaults: Defaults | null | undefined;
+  taskEffort?: Effort | string | null | undefined;
+}
+
 /** What an agent runs with: `{ model, modelName, effort, effortIsDefault, modelIsDefault }`; null parts when unknown. */
-function effectiveFor(agent: Pick<Agent, 'model' | 'effort'>, defaults: Defaults | null | undefined, taskEffort?: Effort | string | null): Effective {
+function effectiveFor({ agent, defaults, taskEffort }: EffectiveForArgs): Effective {
   const d = defaults && (defaults.byModel[agent.model && agent.model !== 'inherit' ? agent.model : 'inherit'] || null);
   const model = (d && d.model) || (agent.model !== 'inherit' ? agent.model : null);
   const effort = taskEffort || agent.effort || (d ? d.effort : null);

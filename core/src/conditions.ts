@@ -39,8 +39,14 @@ function latestVerdict(s: TaskState, agent: string) {
   return find(s.review.verdicts) ?? find(s.review.lastVerdicts);
 }
 
+interface EvaluateCheckArgs {
+  s: TaskState;
+  on: string;
+  c: Check;
+}
+
 /** Whether one check holds for the result of `on`: null while `on` has reported nothing. */
-function evaluateCheck(s: TaskState, on: string, c: Check): boolean | null {
+function evaluateCheck({ s, on, c }: EvaluateCheckArgs): boolean | null {
   if ('verdict' in c || 'severity' in c) {
     const v = latestVerdict(s, on);
     if (!v) return null;
@@ -60,32 +66,38 @@ function evaluateCheck(s: TaskState, on: string, c: Check): boolean | null {
   return c.gates === 'fail' ? failed : !failed;
 }
 
+interface EvaluateArgs {
+  s: TaskState;
+  on: string;
+  c: Condition;
+}
+
 /**
  * Whether `c` holds, `on` being the step a check without its own looks at. Null while it cannot be told: a check whose
  * step has reported nothing (it has not run, it is turned off, its branch skipped it) is unknown, and joined checks are
  * unknown only while the known ones do not settle them (`any` with one true is true, `all` with one false is false).
  * A branch takes unknown as not holding.
  */
-function evaluate(s: TaskState, on: string, c: Condition): boolean | null {
+function evaluate({ s, on, c }: EvaluateArgs): boolean | null {
   if ('all' in c) {
-    const xs = c.all.map((x) => evaluate(s, on, x));
+    const xs = c.all.map((x) => evaluate({ s, on, c: x }));
     return xs.includes(false) ? false : xs.includes(null) ? null : true;
   }
   if ('any' in c) {
-    const xs = c.any.map((x) => evaluate(s, on, x));
+    const xs = c.any.map((x) => evaluate({ s, on, c: x }));
     return xs.includes(true) ? true : xs.includes(null) ? null : false;
   }
   if ('not' in c) {
-    const x = evaluate(s, on, c.not);
+    const x = evaluate({ s, on, c: c.not });
     return x === null ? null : !x;
   }
-  return evaluateCheck(s, c.on ?? on, c);
+  return evaluateCheck({ s, on: c.on ?? on, c });
 }
 
 /** Whether a step of a branch runs: its condition holds (an `else` step: it does not). A step of no branch always runs. */
 function stepRuns(s: TaskState, when: StepWhen | undefined): boolean {
   if (!when) return true;
-  const met = evaluate(s, when.on, when.if) === true;
+  const met = evaluate({ s, on: when.on, c: when.if }) === true;
   return when.else ? !met : met;
 }
 

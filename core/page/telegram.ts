@@ -84,15 +84,21 @@
   function confirmed(message: unknown): Promise<unknown> {
     if (typeof message !== 'object' || message === null) return Promise.resolve(message);
     const m = message as { type?: unknown; id?: unknown; method?: unknown; params?: { checkpointId?: unknown; option?: unknown } };
+    if (m.type !== 'req') return Promise.resolve(message);
     const { checkpointId, option } = m.params ?? {};
-    if (m.type !== 'req' || m.method !== 'answer' || typeof checkpointId !== 'string' || typeof option !== 'string' || !publishing[checkpointId]?.includes(option)) return Promise.resolve(message);
+    let question: string | null = null;
+    if (m.method === 'answer' && typeof checkpointId === 'string' && typeof option === 'string' && publishing[checkpointId]?.includes(option)) question = `“${option}” sends this out. Send it?`;
+    else if (m.method === 'postReport') question = 'Post this report on the Jira issue?';
+    else if (m.method === 'retryComment') question = 'Post this comment on the Jira issue again?';
+    if (!question) return Promise.resolve(message);
+    const ask = question;
     return new Promise((resolve) => {
       const yes = (ok: boolean): void => {
         if (!ok && typeof m.id === 'number') answer(m.id, 'Not sent');
         resolve(ok ? { ...m, params: { ...m.params, confirmed: true } } : null);
       };
-      if (tg) tg.showConfirm(`“${option}” sends this out. Send it?`, yes);
-      else yes(confirm(`“${option}” sends this out. Send it?`));
+      if (tg) tg.showConfirm(ask, yes);
+      else yes(confirm(ask));
     });
   }
 
@@ -168,9 +174,11 @@
     } catch {
       return cannot('Claudestrator on your computer is not reachable. Is it running, and the computer awake?');
     }
-    const body = (await res.json().catch(() => null)) as { token?: unknown; error?: unknown; workspace?: unknown; workspaces?: unknown; publishing?: unknown } | null;
+    const body = (await res.json().catch(() => null)) as { token?: unknown; error?: unknown; workspace?: unknown; workspaces?: unknown; publishing?: unknown; methods?: unknown } | null;
     if (!res.ok || !body || typeof body.token !== 'string') return cannot(body && typeof body.error === 'string' ? body.error : 'Claudestrator did not let this page in.');
     session = body.token;
+    // What the page may ask, as the server has it: the page draws no control of anything else. A server that says nothing allows nothing.
+    window.__csMethods = new Set(Array.isArray(body.methods) ? body.methods.filter((m): m is string => typeof m === 'string') : []);
     publishing = {};
     const told = body.publishing;
     if (typeof told === 'object' && told !== null) for (const [id, options] of Object.entries(told)) if (Array.isArray(options)) publishing[id] = options.filter((o): o is string => typeof o === 'string');

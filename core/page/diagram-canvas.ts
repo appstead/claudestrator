@@ -1,3 +1,32 @@
+interface AddMenuHtmlArgs {
+  i: number;
+  ctx: EdgeCtx;
+  d: DiagramDraft;
+  where: string;
+}
+
+interface FlowArgs {
+  action: string;
+  ic: string;
+  label: string;
+  hint: string;
+  why: string;
+}
+
+interface ItemHtmlArgs {
+  d: DiagramDraft;
+  i: number;
+  j: number;
+  base: Omit<EdgeCtx, 'at'>;
+  inLoop: boolean;
+}
+
+interface ArmArgs {
+  list: (readonly [ScenarioStep, number])[];
+  w: StepWhen;
+  at: number;
+}
+
 // The scenario diagram's canvas: the ticket, the steps and their blocks top to bottom, the arrows with their add menu,
 // and how it finishes. It draws the draft (diagram-model.ts) and keeps the arrows it drew, for the view to place by.
 
@@ -24,12 +53,12 @@ const dgCanvas = (function () {
     return `<div class="dg-edge ${end ? 'dg-edge-end' : ''}" data-i="${i}">${label ? `<span class="chip small dg-edge-label">${esc(label)}</span>` : ''}
       <span class="menu-wrap dg-add-wrap ${open ? 'open' : ''}">
         <button class="dg-add" data-action="dg-add" data-i="${i}" title="Add a step here" aria-label="Add a step ${esc(where)}">${icon('plus')}</button>
-        ${open ? addMenuHtml(i, ctx, d, where) : ''}
+        ${open ? addMenuHtml({ i, ctx, d, where }) : ''}
       </span>
     </div>`;
   }
 
-  function addMenuHtml(i: number, ctx: EdgeCtx, d: DiagramDraft, where: string) {
+  function addMenuHtml({ i, ctx, d, where }: AddMenuHtmlArgs) {
     const c = v().c;
     if (!c) return '';
     const mode = v().addMode;
@@ -39,7 +68,7 @@ const dgCanvas = (function () {
     const readOnly = mode === 'parallel' || ctx.parallel !== undefined;
     const branch = defaultWhen(d.steps, ctx.at);
     const canLoop = !d.steps.some((st) => st.loop) && Boolean(v().preview?.pipeline.reviewLoop);
-    const flow = (action: string, ic: string, label: string, hint: string, why: string) =>
+    const flow = ({ action, ic, label, hint, why }: FlowArgs) =>
       `<button data-action="${action}" data-i="${i}" ${why ? `disabled title="${esc(why)}"` : ''}>${icon(ic)}<span class="grow"><b>${label}</b><span class="muted small">${esc(why || hint)}</span></span></button>`;
     const title = mode === 'parallel' ? 'New Parallel: its first agent (add the others with + in it)' : mode === 'branch' && branch ? `New branch, when ${describeWhen(branch)}: its first step` : `Add a step ${where}`;
     return `<div class="menu dg-menu" role="menu">
@@ -55,12 +84,12 @@ const dgCanvas = (function () {
           .join('') || `<div class="muted small dg-menu-empty">${q ? 'No agent matches.' : 'Every agent is in this scenario already.'}</div>`}
       </div>
       <button class="dg-create" data-action="dg-create" data-i="${i}">${icon('plus')}Create agent…</button>
-      ${mode === 'agent' && ctx.parallel === undefined && ctx.when ? `<h4>Flow</h4>${flow('dg-approve-add', 'user', 'You approve', 'The task waits for you here, when this arm runs', approveWhy(d, ctx))}` : ''}
+      ${mode === 'agent' && ctx.parallel === undefined && ctx.when ? `<h4>Flow</h4>${flow({ action: 'dg-approve-add', ic: 'user', label: 'You approve', hint: 'The task waits for you here, when this arm runs', why: approveWhy(d, ctx) })}` : ''}
       ${mode === 'agent' && ctx.parallel === undefined && !ctx.when ? `<h4>Flow</h4>
-      ${flow('dg-mode-parallel', 'activity', 'Parallel', 'Start several read-only agents together', '')}
-      ${flow('dg-mode-branch', 'branch', 'Branch', 'Steps that run only when an earlier result holds', ctx.loop ? 'A Loop holds no branch' : branch ? '' : 'Needs a step before it that reports a result: a review, readiness, audit or checks')}
-      ${flow('dg-loop-on', 'refresh', 'Loop', 'Choose which steps run again, and how many rounds', canLoop ? '' : d.steps.some((st) => st.loop) ? 'This scenario has its Loop' : 'Needs an agent that changes code and a reviewer after it')}
-      ${flow('dg-approve-add', 'user', 'You approve', 'The task waits for you here', approveWhy(d, ctx))}` : ''}
+      ${flow({ action: 'dg-mode-parallel', ic: 'activity', label: 'Parallel', hint: 'Start several read-only agents together', why: '' })}
+      ${flow({ action: 'dg-mode-branch', ic: 'branch', label: 'Branch', hint: 'Steps that run only when an earlier result holds', why: ctx.loop ? 'A Loop holds no branch' : branch ? '' : 'Needs a step before it that reports a result: a review, readiness, audit or checks' })}
+      ${flow({ action: 'dg-loop-on', ic: 'refresh', label: 'Loop', hint: 'Choose which steps run again, and how many rounds', why: canLoop ? '' : d.steps.some((st) => st.loop) ? 'This scenario has its Loop' : 'Needs an agent that changes code and a reviewer after it' })}
+      ${flow({ action: 'dg-approve-add', ic: 'user', label: 'You approve', hint: 'The task waits for you here', why: approveWhy(d, ctx) })}` : ''}
     </div>`;
   }
 
@@ -98,7 +127,7 @@ const dgCanvas = (function () {
     let html = '';
     for (let i = from; i < to; ) {
       const j = Math.min(blockEnd(d.steps, i, inLoop), to);
-      html += itemHtml(d, i, j, base, inLoop);
+      html += itemHtml({ d, i, j, base, inLoop });
       if (j < to || tail) html += edgeHtml({ at: j, ...base }, d, { end: j === to });
       i = j;
     }
@@ -106,7 +135,7 @@ const dgCanvas = (function () {
   }
 
   /** One item of a chain: a step, a Parallel, a Branch or a Loop over steps `i..j`. */
-  function itemHtml(d: DiagramDraft, i: number, j: number, base: Omit<EdgeCtx, 'at'>, inLoop: boolean): string {
+  function itemHtml({ d, i, j, base, inLoop }: ItemHtmlArgs): string {
     const st = d.steps[i]!;
     if (st.loop && !inLoop) {
       const rounds = st.loop.rounds ?? v().c!.config.limits.reviewRounds;
@@ -121,14 +150,14 @@ const dgCanvas = (function () {
       const no = d.steps.slice(i, j).map((x, k) => [x, i + k] as const).filter(([x]) => x.when!.else);
       const when = { on: st.when.on, if: st.when.if };
       const loop = base.loop ? { loop: base.loop } : {};
-      const arm = (list: (readonly [ScenarioStep, number])[], w: StepWhen, at: number) =>
+      const arm = ({ list, w, at }: ArmArgs) =>
         `${list.map(([x, k], n) => stepHtml(x, k) + approveHtml(x, k) + (n < list.length - 1 ? edgeHtml({ at: k + 1, when: w, ...loop }, d) : '')).join('')}${edgeHtml({ at, when: w, ...loop }, d, { end: true })}`;
       const yesEnd = yes.length ? yes[yes.length - 1]![1] + 1 : no.length ? no[0]![1] : i;
       return `<div class="dg-branch ${blockSelected('branch', i) ? 'selected' : ''}">
         <div class="dg-branch-head" data-action="dg-block" data-kind="branch" data-i="${i}" role="button" tabindex="0">${icon('branch')}<b>Branch</b><span class="muted small">on ${esc(st.when.on)}</span></div>
         <div class="dg-arms">
-          <div class="dg-arm"><span class="chip small dg-yes">${esc(describeWhen(when))}</span>${arm(yes, when, yesEnd)}</div>
-          <div class="dg-arm"><span class="chip small">otherwise</span>${arm(no, { ...when, else: true }, j)}</div>
+          <div class="dg-arm"><span class="chip small dg-yes">${esc(describeWhen(when))}</span>${arm({ list: yes, w: when, at: yesEnd })}</div>
+          <div class="dg-arm"><span class="chip small">otherwise</span>${arm({ list: no, w: { ...when, else: true }, at: j })}</div>
         </div>
       </div>`;
     }
@@ -155,7 +184,7 @@ const dgCanvas = (function () {
         <div class="dg-first">
           ${icon('plus', 'big')}<b>Add the first step</b>
           <span class="muted small">A scenario is written to config.yaml with its first step.</span>
-          <div class="row"><span class="menu-wrap dg-add-wrap ${v().adding === first ? 'open' : ''}"><button class="btn sm" data-action="dg-add" data-i="${first}">${icon('users')}Pick an agent</button>${v().adding === first ? addMenuHtml(first, { at: 0 }, d, 'first') : ''}</span><button class="btn ghost sm" data-action="dg-create" data-i="${first}">${icon('plus')}Create agent</button></div>
+          <div class="row"><span class="menu-wrap dg-add-wrap ${v().adding === first ? 'open' : ''}"><button class="btn sm" data-action="dg-add" data-i="${first}">${icon('users')}Pick an agent</button>${v().adding === first ? addMenuHtml({ i: first, ctx: { at: 0 }, d, where: 'first' }) : ''}</span><button class="btn ghost sm" data-action="dg-create" data-i="${first}">${icon('plus')}Create agent</button></div>
         </div><div class="dg-line"></div>${finish}`;
     }
     // The loop outputs make, where the scenario has none of its own: a frame over the top-level items it spans.
@@ -169,7 +198,7 @@ const dgCanvas = (function () {
       const j = blockEnd(d.steps, i, false);
       if (loop && i === loopFrom) frame = `<div class="dg-loop" title="Made from the steps' outputs: code is reviewed, and changes requested send it back">
           <div class="dg-loop-head">${icon('refresh')}<b>Review loop</b><span class="muted small">until every reviewer approves · up to ${plural(loop.maxRounds, 'round')}</span><span class="grow"></span><span class="chip small">built from outputs</span></div>`;
-      const item = itemHtml(d, i, j, {}, false);
+      const item = itemHtml({ d, i, j, base: {}, inLoop: false });
       const own = d.steps[i]!.loop;
       if (frame !== null) {
         if (loopTo >= i && loopTo < j) {

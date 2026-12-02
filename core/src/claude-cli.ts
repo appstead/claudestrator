@@ -25,4 +25,13 @@ function parseFlags(helpText: string): Set<string> {
   return new Set((helpText.match(/--[a-z][a-z-]+/g) || []).map((f) => f));
 }
 
-export { MIN_CLAUDE_VERSION, parseFlags, versionProblem };
+/**
+ * The Claude Code settings a session loads for a task, when they are not the host's own choice: the code of a pull
+ * request is someone else's, so its `.claude/settings.json` (hooks, env, an MCP file) must not run here, and only the
+ * user's are loaded. Undefined: the host's setting stands.
+ */
+function settingSourcesFor(source: { kind: string }): string[] | undefined {
+  return source.kind === 'pr' ? ['user'] : undefined;
+}
+
+export { MIN_CLAUDE_VERSION, parseFlags, settingSourcesFor, versionProblem };

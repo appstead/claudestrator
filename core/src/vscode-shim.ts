@@ -207,8 +207,14 @@ interface MessageOptions {
   detail?: string;
 }
 
+interface ShowMessageArgs {
+  level: Level;
+  message: string;
+  args: unknown[];
+}
+
 /** `showWarningMessage(message, [options], ...items)`: the choice that was made, else undefined. */
-async function showMessage(level: Level, message: string, args: unknown[]): Promise<string | undefined> {
+async function showMessage({ level, message, args }: ShowMessageArgs): Promise<string | undefined> {
   const options: MessageOptions = args[0] && typeof args[0] === 'object' ? (args[0] as MessageOptions) : {};
   const items = args.filter((a): a is string => typeof a === 'string');
   return request<string | undefined>('showMessage', { level, message, modal: Boolean(options.modal), detail: options.detail, items });
@@ -364,9 +370,9 @@ const closeDashboard = (): void => panelDisposed?.();
 
 const window = {
   createWebviewPanel,
-  showInformationMessage: (message: string, ...args: unknown[]) => showMessage('info', message, args),
-  showWarningMessage: (message: string, ...args: unknown[]) => showMessage('warning', message, args),
-  showErrorMessage: (message: string, ...args: unknown[]) => showMessage('error', message, args),
+  showInformationMessage: (message: string, ...args: unknown[]) => showMessage({ level: 'info', message, args }),
+  showWarningMessage: (message: string, ...args: unknown[]) => showMessage({ level: 'warning', message, args }),
+  showErrorMessage: (message: string, ...args: unknown[]) => showMessage({ level: 'error', message, args }),
   showTextDocument: async (target: TextDocument | Uri, options?: { viewColumn?: number; preview?: boolean }): Promise<void> => {
     const doc = 'uri' in target ? target : { uri: target };
     await request('openFile', { path: doc.uri.fsPath, language: doc.languageId, beside: options?.viewColumn === ViewColumn.Beside });

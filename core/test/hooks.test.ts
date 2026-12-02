@@ -10,7 +10,13 @@ import type { TermEvent } from '../src/terminals';
 import { workspace, harness, runTask } from './helpers/e2e';
 import type { ToolCall } from '../src/hookserver';
 
-async function post(url: string, body: string, token?: string): Promise<{ status: number; decision?: string; reason?: string }> {
+interface PostArgs {
+  url: string;
+  body: string;
+  token?: string | undefined;
+}
+
+async function post({ url, body, token }: PostArgs): Promise<{ status: number; decision?: string; reason?: string }> {
   const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(token !== undefined && { Authorization: `Bearer ${token}` }) }, body });
   if (res.status !== 200) return { status: res.status };
   const out = (await res.json()) as { hookSpecificOutput: { hookEventName: string; permissionDecision: string; permissionDecisionReason: string } };
@@ -30,20 +36,20 @@ test('hooks: a session is asked about its own tool calls, and only with its toke
     });
     assert.deepEqual(Object.keys(a.env), [TOKEN_ENV]);
     const read = JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: { file_path: '/ws/a.ts' }, cwd: '/ws' });
-    assert.deepEqual(await post(server.url!, read, a.token), { status: 200, decision: 'allow', reason: 'allowed by Claudestrator' });
+    assert.deepEqual(await post({ url: server.url!, body: read, token: a.token }), { status: 200, decision: 'allow', reason: 'allowed by Claudestrator' });
     assert.deepEqual(calls, [{ tool: 'Read', input: { file_path: '/ws/a.ts' }, cwd: '/ws' }]);
-    assert.equal((await post(server.url!, JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'ls' } }), a.token)).reason, 'not here');
+    assert.equal((await post({ url: server.url!, body: JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'ls' } }), token: a.token })).reason, 'not here');
 
-    assert.equal((await post(server.url!, read, 'f'.repeat(48))).decision, 'deny', 'an unknown token');
-    assert.equal((await post(server.url!, read)).decision, 'deny', 'no token at all');
-    assert.equal((await post(server.url!, 'not json', a.token)).decision, 'deny', 'a malformed call');
+    assert.equal((await post({ url: server.url!, body: read, token: 'f'.repeat(48) })).decision, 'deny', 'an unknown token');
+    assert.equal((await post({ url: server.url!, body: read })).decision, 'deny', 'no token at all');
+    assert.equal((await post({ url: server.url!, body: 'not json', token: a.token })).decision, 'deny', 'a malformed call');
     server.unregister(a.token);
-    assert.match((await post(server.url!, read, a.token)).reason!, /no longer active/, 'a session that ended');
+    assert.match((await post({ url: server.url!, body: read, token: a.token })).reason!, /no longer active/, 'a session that ended');
 
     const broken = server.register(() => {
       throw new Error('boom');
     });
-    assert.match((await post(server.url!, read, broken.token)).reason!, /Claudestrator error: boom/, 'a failing policy denies');
+    assert.match((await post({ url: server.url!, body: read, token: broken.token })).reason!, /Claudestrator error: boom/, 'a failing policy denies');
     assert.equal((await fetch(server.url!.replace('/pretooluse', '/other'), { method: 'POST', body: '{}' })).status, 404);
     assert.equal((await fetch(server.url!)).status, 404, 'only POST');
   } finally {
@@ -64,6 +70,12 @@ test('hooks: the settings send every tool call to the server with the token from
   }
 });
 
+interface SendArgs {
+  event: string;
+  body: string;
+  token?: string | undefined;
+}
+
 test('hooks: a terminal session reports its state on its own path, with its own token, and decides nothing', async () => {
   const server = new HookServer();
   await server.listen();
@@ -77,29 +89,29 @@ test('hooks: a terminal session reports its state on its own path, with its own 
     const url = (event: string): string => (hook.url as string).replace(/Notification$/, event);
     assert.deepEqual(hook, { type: 'http', url: url('Notification'), headers: { Authorization: `Bearer $${TERMINAL_TOKEN_ENV}` }, allowedEnvVars: [TERMINAL_TOKEN_ENV], timeout: 5 }, 'it never blocks a session');
     assert.deepEqual(settings.sandbox, { network: { allowedDomains: [server.host()] } });
-    const send = async (event: string, body: string, token?: string): Promise<{ status: number; text: string }> => {
+    const send = async ({ event, body, token }: SendArgs): Promise<{ status: number; text: string }> => {
       const res = await fetch(url(event), { method: 'POST', headers: { 'Content-Type': 'application/json', ...(token !== undefined && { Authorization: `Bearer ${token}` }) }, body });
       return { status: res.status, text: await res.text() };
     };
 
-    assert.deepEqual(await send('PostToolUse', JSON.stringify({ tool_name: 'Write', tool_input: { content: 'x'.repeat(100000) } }), t.token), { status: 200, text: '{}' }, 'a tool call, its body unread');
-    assert.deepEqual(await send('Notification', JSON.stringify({ message: 'Claude needs your permission to use Bash', notification_type: 'permission_prompt' }), t.token), { status: 200, text: '{}' });
+    assert.deepEqual(await send({ event: 'PostToolUse', body: JSON.stringify({ tool_name: 'Write', tool_input: { content: 'x'.repeat(100000) } }), token: t.token }), { status: 200, text: '{}' }, 'a tool call, its body unread');
+    assert.deepEqual(await send({ event: 'Notification', body: JSON.stringify({ message: 'Claude needs your permission to use Bash', notification_type: 'permission_prompt' }), token: t.token }), { status: 200, text: '{}' });
     assert.deepEqual(events, [{ event: 'PostToolUse' }, { event: 'Notification', kind: 'ask', message: 'Claude needs your permission to use Bash' }]);
 
     events.length = 0;
     const guard = server.register(() => ({ allow: true }));
-    await send('Stop', '{}', guard.token);
-    await send('Stop', '{}', 'f'.repeat(48));
-    await send('Stop', '{}');
-    await send('PreToolUse', '{}', t.token);
-    await send('Notification', 'not json', t.token);
-    await send('Notification', JSON.stringify({ message: 'x'.repeat(20000) }), t.token);
+    await send({ event: 'Stop', body: '{}', token: guard.token });
+    await send({ event: 'Stop', body: '{}', token: 'f'.repeat(48) });
+    await send({ event: 'Stop', body: '{}' });
+    await send({ event: 'PreToolUse', body: '{}', token: t.token });
+    await send({ event: 'Notification', body: 'not json', token: t.token });
+    await send({ event: 'Notification', body: JSON.stringify({ message: 'x'.repeat(20000) }), token: t.token });
     assert.deepEqual(events, [], "the guard's token, none, an unknown event, a malformed or oversized notification: nothing");
     const asGuard = await fetch(server.url!, { method: 'POST', headers: { Authorization: `Bearer ${t.token}` }, body: JSON.stringify({ tool_name: 'Read', tool_input: {} }) });
     assert.match(await asGuard.text(), /"permissionDecision":"deny"/, "a terminal's token decides no tool call");
 
     server.unwatch(t.token);
-    await send('Stop', '{}', t.token);
+    await send({ event: 'Stop', body: '{}', token: t.token });
     assert.deepEqual(events, [], 'a closed session no longer reports');
   } finally {
     server.dispose();

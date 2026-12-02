@@ -44,8 +44,15 @@ function recordingOps(): { ops: BridgeOps; started: unknown[] } {
 /** One of Claudestrator's agents, as the config resolves it. */
 const agent = (name: string, fields: Partial<Agent>): Agent => ({ name, enabled: true, description: `The ${name}.`, model: MODEL, output: 'audit', instructions: '', instructionSources: [], layers: ['test'], ...fields });
 
+interface PrintArgs {
+  claude: string;
+  args: string[];
+  prompt: string;
+  env: NodeJS.ProcessEnv;
+}
+
 /** `claude -p` as the terminal button starts it, with one prompt; its output once it ends. */
-function print(claude: string, args: string[], prompt: string, env: NodeJS.ProcessEnv): Promise<{ code: number | null; out: string }> {
+function print({ claude, args, prompt, env }: PrintArgs): Promise<{ code: number | null; out: string }> {
   return new Promise((resolve) => {
     const child = spawn(claude, ['-p', prompt, '--model', MODEL, ...args], { env, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
@@ -54,6 +61,12 @@ function print(claude: string, args: string[], prompt: string, env: NodeJS.Proce
     const timer = setTimeout(() => child.kill(), 240000);
     child.on('close', (code) => (clearTimeout(timer), resolve({ code, out })));
   });
+}
+
+interface CheckArgs {
+  name: string;
+  ok: boolean;
+  detail?: string | undefined;
 }
 
 async function main(): Promise<void> {
@@ -67,7 +80,7 @@ async function main(): Promise<void> {
   console.log(`Claude Code ${version}\nfolder: ${dir}`);
 
   const results: [string, boolean, string][] = [];
-  const check = (name: string, ok: boolean, detail = ''): void => void results.push([name, ok, detail]);
+  const check = ({ name, ok, detail = '' }: CheckArgs): void => void results.push([name, ok, detail]);
   const { ops, started } = recordingOps();
   const bridge = new BridgeServer(ops);
   try {
@@ -83,11 +96,11 @@ async function main(): Promise<void> {
       '2) call mcp__claudestrator__start_task with text "count the zebras" and scenario "zebra-census", and give the taskId it returns;',
       '3) hand "count them" to your zebra-counter subagent, wait for it, and give its answer word for word.',
     ].join('\n');
-    const session = await print(claude, args, q, env);
-    check('the session ended on its own', session.code === 0, `exit ${session.code}`);
-    check('it read the scenarios through the bridge', /zebra-census/.test(session.out) && /deliver/.test(session.out), session.out.slice(-400));
-    check('it started a task through the bridge, as asked', JSON.stringify(started) === JSON.stringify([{ text: 'count the zebras', scenario: 'zebra-census' }]) && /T-42/.test(session.out), JSON.stringify(started));
-    check("Claudestrator's agent answered as its subagent", /ZEBRAS=7/.test(session.out), session.out.slice(-300));
+    const session = await print({ claude, args, prompt: q, env });
+    check({ name: 'the session ended on its own', ok: session.code === 0, detail: `exit ${session.code}` });
+    check({ name: 'it read the scenarios through the bridge', ok: /zebra-census/.test(session.out) && /deliver/.test(session.out), detail: session.out.slice(-400) });
+    check({ name: 'it started a task through the bridge, as asked', ok: JSON.stringify(started) === JSON.stringify([{ text: 'count the zebras', scenario: 'zebra-census' }]) && /T-42/.test(session.out), detail: JSON.stringify(started) });
+    check({ name: "Claudestrator's agent answered as its subagent", ok: /ZEBRAS=7/.test(session.out), detail: session.out.slice(-300) });
 
     // 2. An agent's MCP servers: started as the engine starts a step, through the runner.
     const runner = new ClaudeRunner({
@@ -113,9 +126,9 @@ async function main(): Promise<void> {
       return turn.report;
     };
     const denied = await sees(['decoy']);
-    check('an agent without the server is shown none of its tools', !/mcp__claudestrator__/.test(denied) && /NONE/i.test(denied), denied.slice(0, 300));
+    check({ name: 'an agent without the server is shown none of its tools', ok: !/mcp__claudestrator__/.test(denied) && /NONE/i.test(denied), detail: denied.slice(0, 300) });
     const given = await sees(['claudestrator']);
-    check('an agent given the server sees them', /mcp__claudestrator__list_scenarios/.test(given), given.slice(0, 300));
+    check({ name: 'an agent given the server sees them', ok: /mcp__claudestrator__list_scenarios/.test(given), detail: given.slice(0, 300) });
   } finally {
     bridge.dispose();
   }

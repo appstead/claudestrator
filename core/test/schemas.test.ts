@@ -72,10 +72,10 @@ test('schemas: every report schema accepts what its checker accepts and rejects 
     // The checker also wants the report's text (a plan's with a section per repo): the schema holds only the data.
     const repos = output === 'plan' ? (good as { repos: { name: string }[] }).repos : [];
     const prose = `The report.\n\n${repos.map((r) => `### ${r.name}\n- a step`).join('\n\n')}`;
-    assert.ok(parseStageReport(output as Output, prose, good).ok, `${output}: so does the checker`);
+    assert.ok(parseStageReport({ output: output as Output, text: prose, structured: good }).ok, `${output}: so does the checker`);
     for (const b of bad) {
       assert.ok(!valid(schema, b), `${output}: the schema refuses ${JSON.stringify(b)}`);
-      assert.ok(!parseStageReport(output as Output, prose, b).ok, `${output}: so does the checker`);
+      assert.ok(!parseStageReport({ output: output as Output, text: prose, structured: b }).ok, `${output}: so does the checker`);
     }
   }
 });
@@ -83,7 +83,7 @@ test('schemas: every report schema accepts what its checker accepts and rejects 
 test('schemas: the checker keeps the last word on what a schema cannot say', async () => {
   const verdict = { status: 'approved', summary: 'fine', findings: [{ severity: 'major', problem: 'no test for the new branch' }] };
   assert.ok(valid(REPORT_SCHEMAS.verdict!, verdict), 'the shape is right');
-  const r = parseStageReport('verdict', '', verdict);
+  const r = parseStageReport({ output: 'verdict', text: '', structured: verdict });
   assert.ok(!r.ok && /changes_requested exactly when/.test(r.error), 'but approved with a major finding is refused, and sent back');
 });
 
@@ -116,7 +116,7 @@ test('schemas: report stages hand their data over as structured output, and the 
     assert.equal((plan.match(/```json/g) || []).length, 1);
     const key = (await view.detail(h.engine, taskId)).steps.find((st) => st.agent === 'reviewer')!.key!;
     // What the agent handed over shows in its transcript: a report that came as data alone is seen there.
-    const handover = (await h.engine.svc.readTranscript(taskId, key)).find((i) => i.type === 'tool_use' && i.name === 'StructuredOutput');
+    const handover = (await h.engine.svc.readTranscript({ taskId, key })).find((i) => i.type === 'tool_use' && i.name === 'StructuredOutput');
     assert.ok(handover && handover.type === 'tool_use' && (handover.input as { status?: string }).status, 'the hand-over is shown, with its data');
   } finally {
     h.hooks.dispose();

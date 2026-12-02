@@ -36,13 +36,19 @@ function statusOf(s: TaskState, i: number): FlowStatus {
   const loop = s.pipeline.reviewLoop;
   const looped = Boolean(loop) && i >= loop!.restartAt && i <= loop!.end;
   const ran = s.artifacts.some((a) => a.agent === st.agent && (!looped || a.round === s.review.round));
-  if (st.when && evaluate(s, st.when.on, st.when.if) !== null && !stepRuns(s, st.when)) return 'skipped';
+  if (st.when && evaluate({ s, on: st.when.on, c: st.when.if }) !== null && !stepRuns(s, st.when)) return 'skipped';
   if (ran) return 'done';
   return s.phase === 'finish' || s.phase === 'done' ? 'skipped' : 'pending';
 }
 
+interface ApproveStatusArgs {
+  s: TaskState;
+  i: number;
+  node: FlowStatus;
+}
+
 /** You approve after stage `i`: waiting while its question is open, done once a later step began or the task is past them. */
-function approveStatus(s: TaskState, i: number, node: FlowStatus): FlowStatus {
+function approveStatus({ s, i, node }: ApproveStatusArgs): FlowStatus {
   const cp = s.checkpoint;
   if (cp && cp.id === 'approve-step' && cp.step && cp.step.stage === i) return 'waiting';
   if (node === 'skipped') return 'skipped';
@@ -58,12 +64,18 @@ function nodeOf(s: TaskState, i: number): FlowNode {
   const repos = st.scope === 'repo' ? [...new Set(s.artifacts.filter((a) => a.agent === st.agent && a.repo).map((a) => a.repo!))] : [];
   const node: FlowNode = { agent: st.agent, output: st.output, status };
   if (repos.length) node.repos = repos;
-  if (st.approve) node.approve = { ...(st.approve.text && { text: st.approve.text }), status: approveStatus(s, i, status) };
+  if (st.approve) node.approve = { ...(st.approve.text && { text: st.approve.text }), status: approveStatus({ s, i, node: status }) };
   return node;
 }
 
+interface ItemsOfArgs {
+  s: TaskState;
+  from: number;
+  to: number;
+}
+
 /** Stages `from..to` as items: a step, a Parallel, a Branch; You approve after a step or a Parallel. */
-function itemsOf(s: TaskState, from: number, to: number): FlowItem[] {
+function itemsOf({ s, from, to }: ItemsOfArgs): FlowItem[] {
   const stages = s.pipeline.stages;
   const out: FlowItem[] = [];
   const approveAfter = (node: FlowNode): void => {
@@ -76,7 +88,7 @@ function itemsOf(s: TaskState, from: number, to: number): FlowItem[] {
       while (j < to && sameBranch(stages[j]!.when, st.when)) j++;
       const nodes = stages.slice(i, j).map((x, k) => ({ x, node: nodeOf(s, i + k) }));
       const arm = (otherwise: boolean): FlowNode[] => nodes.filter((n) => Boolean(n.x.when!.else) === otherwise).map((n) => n.node);
-      const met = evaluate(s, st.when.on, st.when.if);
+      const met = evaluate({ s, on: st.when.on, c: st.when.if });
       const taken = met === null ? null : met ? 'then' : 'else';
       out.push({ kind: 'branch', on: st.when.on, condition: describeCondition(st.when.on, st.when.if), taken, then: arm(false), else: arm(true) });
     } else if (st.group !== undefined) {
@@ -98,11 +110,11 @@ function itemsOf(s: TaskState, from: number, to: number): FlowItem[] {
 function flowOf(s: TaskState): FlowItem[] {
   const n = s.pipeline.stages.length;
   const loop = s.pipeline.reviewLoop;
-  if (!loop) return itemsOf(s, 0, n);
-  const inner = itemsOf(s, loop.restartAt, loop.end + 1);
+  if (!loop) return itemsOf({ s, from: 0, to: n });
+  const inner = itemsOf({ s, from: loop.restartAt, to: loop.end + 1 });
   // You approve after the loop's last step comes after the loop, once its reviewers approved.
   const after = inner[inner.length - 1] && inner[inner.length - 1]!.kind === 'approve' ? [inner.pop()!] : [];
-  return [...itemsOf(s, 0, loop.restartAt), { kind: 'loop', explicit: Boolean(loop.explicit), round: s.review.round, maxRounds: s.review.maxRounds, items: inner }, ...after, ...itemsOf(s, loop.end + 1, n)];
+  return [...itemsOf({ s, from: 0, to: loop.restartAt }), { kind: 'loop', explicit: Boolean(loop.explicit), round: s.review.round, maxRounds: s.review.maxRounds, items: inner }, ...after, ...itemsOf({ s, from: loop.end + 1, to: n })];
 }
 
 export type { FlowItem, FlowNode, FlowStatus };

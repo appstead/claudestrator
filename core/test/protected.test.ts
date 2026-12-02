@@ -33,11 +33,11 @@ test('protected: an Edit as Claude Code applies it, and refuses what it would re
   assert.equal(applyEdit('a b a', { old_string: 'a', new_string: 'x' }), null, 'there twice');
   assert.equal(applyEdit('a b a', { old_string: 'a', new_string: 'x', replace_all: true }), 'x b x');
   assert.equal(applyEdit('a', { old_string: 'z', new_string: 'x' }), null, 'not there');
-  assert.equal(contentAfter('Write', { content: 'new' }, null), 'new');
-  assert.equal(contentAfter('Edit', { old_string: 'a', new_string: 'b' }, null), null, 'no file to edit');
-  assert.equal(contentAfter('MultiEdit', { edits: [{ old_string: 'a', new_string: 'b' }, { old_string: 'b c', new_string: 'd' }] }, 'a c'), 'd');
-  assert.equal(contentAfter('MultiEdit', { edits: [{ old_string: 'a', new_string: 'b' }, { old_string: 'zz', new_string: 'd' }] }, 'a c'), null, 'one edit that does not apply: none does');
-  assert.equal(contentAfter('NotebookEdit', {}, 'x'), null);
+  assert.equal(contentAfter({ tool: 'Write', input: { content: 'new' }, now: null }), 'new');
+  assert.equal(contentAfter({ tool: 'Edit', input: { old_string: 'a', new_string: 'b' }, now: null }), null, 'no file to edit');
+  assert.equal(contentAfter({ tool: 'MultiEdit', input: { edits: [{ old_string: 'a', new_string: 'b' }, { old_string: 'b c', new_string: 'd' }] }, now: 'a c' }), 'd');
+  assert.equal(contentAfter({ tool: 'MultiEdit', input: { edits: [{ old_string: 'a', new_string: 'b' }, { old_string: 'zz', new_string: 'd' }] }, now: 'a c' }), null, 'one edit that does not apply: none does');
+  assert.equal(contentAfter({ tool: 'NotebookEdit', input: {}, now: 'x' }), null);
 });
 
 test('protected: the settings files a command the sandbox refused names, as it names them', () => {
@@ -213,7 +213,7 @@ test('engine: what an agent writes of the settings is refused, kept and applied 
       ['.claude/rules/forms.md', null, FILES['.claude/rules/forms.md'], true],
       ['.mcp.json', null, FILES['.mcp.json'], false],
     ]);
-    await h.engine.answer(taskId, 'protected-changes', 'apply');
+    await h.engine.answer({ taskId, checkpointId: 'protected-changes', option: 'apply' });
     for (const [f, content] of Object.entries(FILES)) assert.equal(fs.readFileSync(path.join(api, f), 'utf8'), content, f);
     s = await waitFor(async () => {
       const st = await h.engine.svc.state(taskId);
@@ -246,7 +246,7 @@ test('engine: policy.protectedChanges rules applies a rule at once and asks abou
     const s = await runTask(o.engine, taskId);
     assert.equal(s.checkpoint!.id, 'protected-changes', 'you still hear of them');
     assert.equal((await o.engine.checkpointContext(s, s.checkpoint)).canApply, false);
-    await assert.rejects(o.engine.answer(taskId, 'protected-changes', 'apply'), /does not apply changes/);
+    await assert.rejects(o.engine.answer({ taskId, checkpointId: 'protected-changes', option: 'apply' }), /does not apply changes/);
     assert.ok(!fs.existsSync(path.join(off, 'api', '.mcp.json')));
     assert.equal((await o.engine.svc.state(taskId)).checkpoint!.id, 'protected-changes', 'the question stays open');
   } finally {
@@ -264,7 +264,7 @@ test('engine: a change tried with a command the sandbox refused comes up without
     assert.equal(s.checkpoint!.id, 'protected-changes', JSON.stringify(h.engine.lastError(taskId)));
     const ctx = await h.engine.checkpointContext(s, s.checkpoint);
     assert.deepEqual(ctx.protectedChanges!.map((c) => [c.file, c.after]), [['.mcp.json', '{}\n'], ['.claude/rules/forms.md', null]]);
-    await h.engine.answer(taskId, 'protected-changes', 'retry');
+    await h.engine.answer({ taskId, checkpointId: 'protected-changes', option: 'retry' });
     s = await waitFor(async () => {
       const st = await h.engine.svc.state(taskId);
       return !h.engine.isRunning(taskId) && st.checkpoint ? st : null;
@@ -300,16 +300,16 @@ test('engine: applying writes only in the repo, never through a link', { skip: p
     const api = path.join(ws, 'api');
     fs.mkdirSync(path.join(api, '.claude'));
     fs.symlinkSync(path.join(ws, 'elsewhere.json'), path.join(api, '.claude', 'settings.json'));
-    await assert.rejects(h.engine.writeProtected(api, '.claude/settings.json', '{}'), /leads out of the repo/);
+    await assert.rejects(h.engine.writeProtected({ dir: api, file: '.claude/settings.json', content: '{}' }), /leads out of the repo/);
     fs.writeFileSync(path.join(ws, 'inside.json'), '');
     fs.mkdirSync(path.join(api, '.vscode'));
     fs.symlinkSync('../README.md', path.join(api, '.vscode', 'settings.json'));
-    await assert.rejects(h.engine.writeProtected(api, '.vscode/settings.json', '{}'), /a link/, 'nor through one that stays in the repo');
+    await assert.rejects(h.engine.writeProtected({ dir: api, file: '.vscode/settings.json', content: '{}' }), /a link/, 'nor through one that stays in the repo');
     assert.equal(fs.readFileSync(path.join(api, 'README.md'), 'utf8'), '# api\n');
     assert.ok(!fs.existsSync(path.join(ws, 'elsewhere.json')));
-    await assert.rejects(h.engine.writeProtected(api, '.claude/../../x.md', 'x'), /not a file of the repo's settings/);
-    await assert.rejects(h.engine.writeProtected(api, 'src/a.ts', 'x'), /not a file of the repo's settings/);
-    await h.engine.writeProtected(api, '.claude/rules/web/forms.md', 'ok\n');
+    await assert.rejects(h.engine.writeProtected({ dir: api, file: '.claude/../../x.md', content: 'x' }), /not a file of the repo's settings/);
+    await assert.rejects(h.engine.writeProtected({ dir: api, file: 'src/a.ts', content: 'x' }), /not a file of the repo's settings/);
+    await h.engine.writeProtected({ dir: api, file: '.claude/rules/web/forms.md', content: 'ok\n' });
     assert.equal(fs.readFileSync(path.join(api, '.claude/rules/web/forms.md'), 'utf8'), 'ok\n');
   } finally {
     h.hooks.dispose();

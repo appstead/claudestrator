@@ -33,7 +33,13 @@ if (args.includes('-N')) {
 }
 `;
 
-const until = async <T>(fn: () => T | null | undefined | false, what: string, ms = 60000): Promise<T> => {
+interface UntilArgs<T> {
+  fn: () => T | null | undefined | false;
+  what: string;
+  ms?: number | undefined;
+}
+
+const until = async <T>({ fn, what, ms = 60000 }: UntilArgs<T>): Promise<T> => {
   const start = Date.now();
   for (;;) {
     const v = fn();
@@ -77,18 +83,18 @@ test('machines: over ssh, another machine’s engine is started, its task listed
       { name: 'box', ssh: 'box', workspace: ws, cli },
       { name: 'away', ssh: 'away', workspace: '/x', cli },
     ]);
-    await until(() => view('box')?.state === 'connected', `box to connect (${JSON.stringify(view('box'))})`);
-    await until(() => view('away')?.state === 'unreachable', 'away to fail');
+    await until({ fn: () => view('box')?.state === 'connected', what: `box to connect (${JSON.stringify(view('box'))})` });
+    await until({ fn: () => view('away')?.state === 'unreachable', what: 'away to fail' });
     assert.equal(view('away')!.error, 'ssh: Could not resolve hostname away');
 
     // A task started there (its own dashboard, its command line) shows here at its question.
     execFileSync(process.execPath, [CLI, 'start', 'Plan the feature', '--workspace', ws], { env: { ...process.env, CLAUDESTRATOR_CLI_VERSION: version }, stdio: 'pipe' });
-    const waiting = await until(() => view('box')!.tasks.find((t) => t.checkpoint && t.checkpoint.id === 'approve-plan'), 'the task at its plan');
+    const waiting = await until({ fn: () => view('box')!.tasks.find((t) => t.checkpoint && t.checkpoint.id === 'approve-plan'), what: 'the task at its plan' });
     assert.ok(waiting.checkpoint!.options.includes('approve'));
     assert.match(waiting.checkpoint!.text, /## Summary/, 'what it asks, to read here');
 
     await machines.answer({ machine: 'box', taskId: waiting.taskId, option: 'approve' });
-    await until(() => view('box')!.tasks.find((t) => t.taskId === waiting.taskId && t.checkpoint && t.checkpoint.id === 'confirm-push'), 'the task at its push');
+    await until({ fn: () => view('box')!.tasks.find((t) => t.taskId === waiting.taskId && t.checkpoint && t.checkpoint.id === 'confirm-push'), what: 'the task at its push' });
   } finally {
     machines.dispose();
     const info = await readInfo(paths).catch(() => null);

@@ -12,14 +12,14 @@ test('store: transcript lines are written asynchronously, in order, and readable
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-tr-'));
   const svc = new TaskService({ workspace: ws });
   fs.mkdirSync(svc.dir('T-1'), { recursive: true });
-  for (let i = 0; i < 500; i++) svc.appendTranscript('T-1', '0001-dev', { type: 'text', text: `line ${i}` });
-  assert.equal((await svc.readTranscript('T-1', '0001-dev')).length, 500, 'queued lines are part of what a reader sees');
+  for (let i = 0; i < 500; i++) svc.appendTranscript({ taskId: 'T-1', key: '0001-dev', item: { type: 'text', text: `line ${i}` } });
+  assert.equal((await svc.readTranscript({ taskId: 'T-1', key: '0001-dev' })).length, 500, 'queued lines are part of what a reader sees');
   await svc.flushTranscripts();
   const lines = fs.readFileSync(svc.transcriptFile('T-1', '0001-dev'), 'utf8').trim().split('\n');
   assert.deepEqual(lines.map((l) => JSON.parse(l).text), Array.from({ length: 500 }, (_, i) => `line ${i}`));
 
   fs.rmSync(svc.dir('T-1'), { recursive: true });
-  svc.appendTranscript('T-1', '0001-dev', { type: 'text', text: 'late' });
+  svc.appendTranscript({ taskId: 'T-1', key: '0001-dev', item: { type: 'text', text: 'late' } });
   await svc.flushTranscripts();
   assert.ok(!fs.existsSync(svc.dir('T-1')), 'a deleted task does not come back as a folder of transcripts');
 });
@@ -69,21 +69,21 @@ test('store: a transcript read while lines are being written has each line once,
   // An agent streams while the task screen reads its transcript again and again.
   const writer = (async () => {
     for (let i = 0; i < 400; i++) {
-      svc.appendTranscript('T-1', '0001-dev', { type: 'text', text: `${i}` });
+      svc.appendTranscript({ taskId: 'T-1', key: '0001-dev', item: { type: 'text', text: `${i}` } });
       written++;
       if (i % 20 === 0) await new Promise((r) => setImmediate(r));
     }
   })();
   for (let k = 0; k < 30; k++) {
     const seen = written;
-    const items = (await svc.readTranscript('T-1', '0001-dev', 10000)).map((i) => Number('text' in i ? i.text : -1));
+    const items = (await svc.readTranscript({ taskId: 'T-1', key: '0001-dev', limit: 10000 })).map((i) => Number('text' in i ? i.text : -1));
     assert.ok(items.length >= seen, `a read misses nothing written before it (${items.length} < ${seen})`);
     reads.push(items);
     await new Promise((r) => setImmediate(r));
   }
   await writer;
   await svc.flushTranscripts();
-  reads.push((await svc.readTranscript('T-1', '0001-dev', 10000)).map((i) => Number('text' in i ? i.text : -1)));
+  reads.push((await svc.readTranscript({ taskId: 'T-1', key: '0001-dev', limit: 10000 })).map((i) => Number('text' in i ? i.text : -1)));
   for (const items of reads) assert.deepEqual(items, Array.from({ length: items.length }, (_, i) => i), 'each line once, in order');
   assert.equal(reads.at(-1)!.length, 400);
 });
@@ -97,12 +97,12 @@ test('store: a long transcript is read from its end, whole lines only, also wher
   const lines: string[] = [];
   for (let i = 0; i < 20000; i++) lines.push(`${JSON.stringify({ type: 'text', text: `${i} ${'ї'.repeat(i % 97)}` })}\n`);
   fs.writeFileSync(file, lines.join(''));
-  const items = await svc.readTranscript('T-1', '0001-dev');
+  const items = await svc.readTranscript({ taskId: 'T-1', key: '0001-dev' });
   assert.equal(items.length, 1500);
   assert.deepEqual(items.map((i) => Number(String('text' in i ? i.text : '').split(' ')[0])), Array.from({ length: 1500 }, (_, k) => 18500 + k));
   assert.ok(items.every((i) => !String('text' in i ? i.text : '').includes('�')), 'no character cut in two');
-  assert.equal((await svc.readTranscript('T-1', '0001-dev', 30000)).length, 20000, 'a limit above the length reads it all');
-  assert.deepEqual(await svc.readTranscript('T-1', 'none'), [], 'no file yet');
+  assert.equal((await svc.readTranscript({ taskId: 'T-1', key: '0001-dev', limit: 30000 })).length, 20000, 'a limit above the length reads it all');
+  assert.deepEqual(await svc.readTranscript({ taskId: 'T-1', key: 'none' }), [], 'no file yet');
 });
 
 test('store: a task another live process runs is not run here, and a lease nobody holds any more is taken over', async () => {
@@ -219,10 +219,10 @@ test('store: a transcript read while an agent streams ends, with every line once
   fs.mkdirSync(svc.dir('T-1'), { recursive: true });
   let n = 0;
   const stream = setInterval(() => {
-    for (let i = 0; i < 20; i++) svc.appendTranscript('T-1', '0001-dev', { type: 'text', text: `line ${n++}` });
+    for (let i = 0; i < 20; i++) svc.appendTranscript({ taskId: 'T-1', key: '0001-dev', item: { type: 'text', text: `line ${n++}` } });
   }, 1);
   await new Promise((r) => setTimeout(r, 30));
-  const items = await svc.readTranscript('T-1', '0001-dev', 100000);
+  const items = await svc.readTranscript({ taskId: 'T-1', key: '0001-dev', limit: 100000 });
   clearInterval(stream);
   const texts = items.map((i) => (i as { text: string }).text);
   assert.ok(texts.length > 0);
@@ -306,14 +306,36 @@ test('store: a transcript write that fails for another reason than a deleted tas
   const svc = new TaskService({ workspace: ws, log: (level, message) => void logged.push(`${level}: ${message}`) });
   const file = svc.transcriptFile('T-1', '0001-dev');
   fs.mkdirSync(file, { recursive: true }); // a directory where the file goes: the append fails with EISDIR
-  svc.appendTranscript('T-1', '0001-dev', { type: 'text', text: 'one' });
+  svc.appendTranscript({ taskId: 'T-1', key: '0001-dev', item: { type: 'text', text: 'one' } });
   await svc.flushTranscripts();
   assert.ok(logged.some((l) => l.startsWith('warn: a transcript could not be written')), logged.join('|'));
   assert.equal(svc.queued.get(file)?.length, 1, 'the line is still queued');
   fs.rmSync(file, { recursive: true });
-  svc.appendTranscript('T-1', '0001-dev', { type: 'text', text: 'two' });
+  svc.appendTranscript({ taskId: 'T-1', key: '0001-dev', item: { type: 'text', text: 'two' } });
   await svc.flushTranscripts();
   assert.deepEqual(fs.readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l).text), ['one', 'two']);
+});
+
+test("store: a lease released while a renewal is in flight is no loss, and a loss is told once however slow the file is", async () => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-lost2-'));
+  const svc = new TaskService({ workspace: ws, leaseRenewMs: 1 });
+  fs.mkdirSync(svc.dir('T-1'), { recursive: true });
+  let lost = 0;
+  for (let i = 0; i < 20; i++) {
+    const held = await svc.takeLease('T-1', () => void lost++);
+    assert.ok(held.ok);
+    await new Promise((r) => setTimeout(r, 3));
+    if (held.ok) await held.release();
+  }
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(lost, 0, 'a released lease is never told as lost');
+  const file = path.join(svc.dir('T-1'), 'run.lease');
+  const held = await svc.takeLease('T-1', () => void lost++);
+  assert.ok(held.ok);
+  fs.writeFileSync(file, `${process.ppid} theirs\n`);
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(lost, 1, 'told once, with a renewal every millisecond');
+  if (held.ok) await held.release();
 });
 
 test("store: a run whose lease another process took over is told, and does not remove the new holder's", async () => {

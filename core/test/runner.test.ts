@@ -11,8 +11,15 @@ import type { TranscriptItem } from '../src/store';
 const FAKE = path.join(__dirname, 'fixtures', 'fake-stream.js');
 fs.chmodSync(FAKE, 0o755);
 
+interface SessionArgs {
+  modes: string;
+  prompt?: string | undefined;
+  delay?: number | undefined;
+  onWarn?: (message: string) => void | undefined;
+}
+
 /** A session of the fake CLI, with the modes it runs in. */
-function session(modes: string, prompt = 'implement the plan', delay = 100, onWarn?: (message: string) => void): { s: ClaudeSession; items: TranscriptItem[] } {
+function session({ modes, prompt = 'implement the plan', delay = 100, onWarn }: SessionArgs): { s: ClaudeSession; items: TranscriptItem[] } {
   const items: TranscriptItem[] = [];
   const opts: RunnerOptions = { command: () => FAKE, flags: () => new Set(), settingSources: () => null, env: () => ({ FAKE_STREAM: modes, FAKE_STREAM_DELAY: String(delay) }) };
   return { s: new ClaudeSession({ agent: { model: 'sonnet', instructions: '' }, prompt, cwd: __dirname, settings: {}, onOutput: (i) => void items.push(i), ...(onWarn && { onWarn }) }, opts), items };
@@ -20,7 +27,7 @@ function session(modes: string, prompt = 'implement the plan', delay = 100, onWa
 
 for (const modes of ['uuids', '']) {
   test(`runner: a message typed mid-turn is answered before the turn counts as done${modes ? ' (results name their messages)' : ' (results do not say which messages they answer)'}`, async () => {
-    const { s } = session(modes);
+    const { s } = session({ modes });
     try {
       setTimeout(() => s.send('reuse formatDate from utils'), 30);
       const first = await s.turn();
@@ -35,7 +42,7 @@ for (const modes of ['uuids', '']) {
 }
 
 test('runner: an answer to a message sent between turns never stands in for the next turn', async () => {
-  const { s } = session('uuids', 'implement the plan', 50);
+  const { s } = session({ modes: 'uuids', prompt: 'implement the plan', delay: 50 });
   try {
     assert.equal((await s.turn()).report, 'answer to: implement the plan');
     s.send('also update the README'); // typed while the gates run
@@ -48,7 +55,7 @@ test('runner: an answer to a message sent between turns never stands in for the 
 });
 
 test('runner: stopping an agent ends its turn cleanly, and a CLI that ignores that is terminated', async () => {
-  const clean = session('interrupt', 'implement the plan', 10000);
+  const clean = session({ modes: 'interrupt', prompt: 'implement the plan', delay: 10000 });
   const started = Date.now();
   setTimeout(() => void clean.s.interrupt(), 50);
   const t = await clean.s.turn();
@@ -57,7 +64,7 @@ test('runner: stopping an agent ends its turn cleanly, and a CLI that ignores th
   assert.ok(Date.now() - started < 2000, 'the interrupt ended the turn without a signal');
   clean.s.close();
 
-  const deaf = session('', 'implement the plan', 30000);
+  const deaf = session({ modes: '', prompt: 'implement the plan', delay: 30000 });
   setTimeout(() => void deaf.s.interrupt(), 50);
   const killed = await deaf.s.turn();
   assert.equal(killed.ok, false);
@@ -76,7 +83,7 @@ test('runner: a Claude Code older than the guard needs does not start', async ()
 });
 
 test('runner: text cut inside a multi-byte character by the pipe arrives intact', async () => {
-  const { s, items } = session('utf8', 'План готовий: перевірка критеріїв 🚀', 20);
+  const { s, items } = session({ modes: 'utf8', prompt: 'План готовий: перевірка критеріїв 🚀', delay: 20 });
   try {
     const t = await s.turn();
     assert.equal(t.report, 'answer to: План готовий: перевірка критеріїв 🚀');
@@ -88,7 +95,7 @@ test('runner: text cut inside a multi-byte character by the pipe arrives intact'
 });
 
 test('runner: with structured output the report is what the agent wrote after its last tool call', async () => {
-  const { s, items } = session('hang');
+  const { s, items } = session({ modes: 'hang' });
   try {
     const assistant = (content: unknown[]) => s.handle({ type: 'assistant', parent_tool_use_id: null, message: { content: content as never } });
     assistant([{ type: 'text', text: "I'll read calc.js first." }, { type: 'tool_use', id: 't1', name: 'Read', input: { file_path: 'calc.js' } }]);
@@ -110,7 +117,7 @@ test('runner: with structured output the report is what the agent wrote after it
 });
 
 test('runner: stopping an agent stops what it started in the background too', { skip: process.platform === 'win32' }, async () => {
-  const { s, items } = session('hang,child', 'start the dev server', 10000);
+  const { s, items } = session({ modes: 'hang,child', prompt: 'start the dev server', delay: 10000 });
   const alive = (pid: number): boolean => {
     try {
       process.kill(pid, 0);
@@ -164,7 +171,7 @@ test("runner: a subagent's messages are a sign the session is alive, though they
 });
 
 test('runner: a second wait for the same turn is refused, and the first still gets its answer', async () => {
-  const { s } = session('uuids', 'implement the plan', 80);
+  const { s } = session({ modes: 'uuids', prompt: 'implement the plan', delay: 80 });
   try {
     const first = s.turn();
     await assert.rejects(() => s.turn(), /awaited already/);
@@ -176,7 +183,7 @@ test('runner: a second wait for the same turn is refused, and the first still ge
 
 test('runner: a result written just before the CLI exits is read, not lost to the exit', async () => {
   for (let i = 0; i < 5; i++) {
-    const { s } = session('exit', 'implement the plan', 10);
+    const { s } = session({ modes: 'exit', prompt: 'implement the plan', delay: 10 });
     const t = await s.turn();
     assert.equal(t.report, 'answer to: implement the plan', `try ${i}: ${t.error ?? ''}`);
   }
@@ -184,7 +191,7 @@ test('runner: a result written just before the CLI exits is read, not lost to th
 
 test('runner: a line of output past the cap is dropped to its newline, and the lines after it are read', async () => {
   const warned: string[] = [];
-  const { s } = session('big', 'implement the plan', 10, (m) => void warned.push(m));
+  const { s } = session({ modes: 'big', prompt: 'implement the plan', delay: 10, onWarn: (m) => void warned.push(m) });
   try {
     assert.equal((await s.turn()).report, 'answer to: implement the plan');
     assert.ok(warned.some((m) => /passed 32 MB and was dropped/.test(m)), warned.join('|'));

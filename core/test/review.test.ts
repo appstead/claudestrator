@@ -50,7 +50,13 @@ deleted file mode 100644
 -x
 `;
 
-const verdict = (agent: string, findings: RecordedVerdict['findings'], status: RecordedVerdict['status'] = 'changes_requested'): RecordedVerdict => ({ agent, artifact: `reviews/r1/${agent}.md`, status, findings });
+interface VerdictArgs {
+  agent: string;
+  findings: RecordedVerdict['findings'];
+  status?: RecordedVerdict['status'] | undefined;
+}
+
+const verdict = ({ agent, findings, status = 'changes_requested' }: VerdictArgs): RecordedVerdict => ({ agent, artifact: `reviews/r1/${agent}.md`, status, findings });
 
 test('review: the lines a pull request shows, on its new side, with their numbers before it', () => {
   const files = changedLines(DIFF);
@@ -62,11 +68,11 @@ test('review: the lines a pull request shows, on its new side, with their number
 });
 
 test('review: a comment on a line the PR did not change names its old number too; you may leave findings out', () => {
-  const verdicts = [verdict('reviewer', [
-    { severity: 'minor', repo: 'api', file: 'src/old.js', line: 12, problem: 'context line' },
-    { severity: 'major', repo: 'api', file: 'src/after.js', line: 4, problem: 'renamed file' },
-    { severity: 'minor', repo: 'api', file: 'src/cap.js', line: 1, problem: 'added line' },
-  ])];
+  const verdicts = [verdict({ agent: 'reviewer', findings: [
+          { severity: 'minor', repo: 'api', file: 'src/old.js', line: 12, problem: 'context line' },
+          { severity: 'major', repo: 'api', file: 'src/after.js', line: 4, problem: 'renamed file' },
+          { severity: 'minor', repo: 'api', file: 'src/cap.js', line: 1, problem: 'added line' },
+        ] })];
   const items = placeFindings({ verdicts, diff: DIFF, repo: 'api' });
   assert.deepEqual(items.map((i) => [i.id, i.inline, i.oldLine ?? null, i.oldPath ?? null]), [['0.1', true, null, 'src/before.js'], ['0.0', true, 12, null], ['0.2', true, null, null]], 'ids stay as recorded; the most severe first');
   const post = reviewPost({ verdicts, summaries: [], diff: DIFF, repo: 'api', omit: ['0.2'] });
@@ -81,14 +87,14 @@ test('review: a comment on a line the PR did not change names its old number too
 test("review: a finding on a changed line is a comment there, the rest the summary's, the most severe first", () => {
   const post = reviewPost({
     verdicts: [
-      verdict('reviewer', [
-        { severity: 'minor', repo: 'api', file: 'api/README.md', line: 4, problem: 'no docs' },
-        { severity: 'major', repo: 'api', file: 'src/cap.js', line: 2, problem: 'no cap check', fix: 'check it' },
-        { severity: 'blocker', repo: 'api', file: '/ws/.orch/worktrees/T/api/src/old.js', line: 11, problem: 'added() throws' },
-        { severity: 'minor', problem: 'a general remark' },
-        { severity: 'minor', repo: 'api', file: 'src/old.js', line: 50, problem: 'off the diff' },
-      ]),
-      verdict('appsec-reviewer', [{ severity: 'major', repo: 'api', file: './src/cap.js', line: 2, problem: 'x is not validated\nat all' }]),
+      verdict({ agent: 'reviewer', findings: [
+                { severity: 'minor', repo: 'api', file: 'api/README.md', line: 4, problem: 'no docs' },
+                { severity: 'major', repo: 'api', file: 'src/cap.js', line: 2, problem: 'no cap check', fix: 'check it' },
+                { severity: 'blocker', repo: 'api', file: '/ws/.orch/worktrees/T/api/src/old.js', line: 11, problem: 'added() throws' },
+                { severity: 'minor', problem: 'a general remark' },
+                { severity: 'minor', repo: 'api', file: 'src/old.js', line: 50, problem: 'off the diff' },
+              ] }),
+      verdict({ agent: 'appsec-reviewer', findings: [{ severity: 'major', repo: 'api', file: './src/cap.js', line: 2, problem: 'x is not validated\nat all' }] }),
     ],
     summaries: [
       { agent: 'reviewer', status: 'changes_requested', summary: 'Two problems.\n\nCo-Authored-By: Claude <noreply@anthropic.com>' },
@@ -112,7 +118,7 @@ test("review: a finding on a changed line is a comment there, the rest the summa
   assert.match(post.summary([post.inline[0]!]), /1 comment on the changed lines\.[\s\S]*### On lines that could not take a comment\n\n- `src\/old\.js:11` \*\*Blocker:\*\* added\(\) throws/);
   assert.match(postPreview(post, 'https://github.com/acme/api/pull/12'), /^Posted to https:\/\/github\.com\/acme\/api\/pull\/12 as you choose, not before\.\n\n### On the changed lines\n\n\*\*`src\/old\.js:11`\*\*/);
 
-  const clean = reviewPost({ verdicts: [verdict('reviewer', [], 'approved')], summaries: [{ agent: 'reviewer', status: 'approved', summary: 'Fine.' }], diff: DIFF, repo: 'api' });
+  const clean = reviewPost({ verdicts: [verdict({ agent: 'reviewer', findings: [], status: 'approved' })], summaries: [{ agent: 'reviewer', status: 'approved', summary: 'Fine.' }], diff: DIFF, repo: 'api' });
   assert.deepEqual(clean.inline, []);
   assert.equal(clean.summary([]), '## Review\n\n**reviewer** (no blocking findings): Fine.\n');
 });
@@ -125,7 +131,7 @@ test('review: links and references name pull requests on the three forges', () =
   const gh: Source = { kind: 'pr', forge: 'github', host: 'github.com', project: 'acme/api', number: 12 };
   const gl: Source = { kind: 'pr', forge: 'gitlab', host: 'gitlab.com', project: 'group/web', number: 7 };
   const bb: Source = { kind: 'pr', forge: 'bitbucket', host: 'bitbucket.org', project: 'acme/shop', number: 3 };
-  assert.deepEqual([deriveTaskId(gh, new Date()), deriveTaskId(gl, new Date()), deriveTaskId(bb, new Date())], ['api-pr-12', 'web-mr-7', 'shop-pr-3']);
+  assert.deepEqual([deriveTaskId({ source: gh, now: new Date() }), deriveTaskId({ source: gl, now: new Date() }), deriveTaskId({ source: bb, now: new Date() })], ['api-pr-12', 'web-mr-7', 'shop-pr-3']);
   assert.deepEqual([sourceRef(gh), sourceRef(gl), prRef(bb)], ['acme/api#12', 'group/web!7', 'acme/shop#3']);
   assert.deepEqual([prFetchRef(gh, { head: 'f' }), prFetchRef(gl, { head: 'f' }), prFetchRef(bb, { head: 'feat/x' })], ['pull/12/head', 'merge-requests/7/head', 'refs/heads/feat/x']);
 });
@@ -148,7 +154,7 @@ test('review: a GitLab merge request is read with its diff refs, and its review 
     if (endpoint.endsWith('/notes?sort=asc&order_by=created_at&per_page=100')) return ok([{ body: 'merged main', system: true }, { body: 'looks risky', author: { username: 'bob' }, created_at: '2026-11-01' }]);
     return ok({ title: 'Dark mode', description: 'Adds it', web_url: GL_PR.url, target_branch: 'main', source_branch: 'feat/dark', sha: 'h', diff_refs: { base_sha: 'b', start_sha: 's', head_sha: 'h' } });
   };
-  const pr = await readPullRequest(GL, run, null);
+  const pr = await readPullRequest({ src: GL, run, bitbucket: null });
   assert.deepEqual({ ...pr, comments: pr.comments.length }, { title: 'Dark mode', url: GL_PR.url, body: 'Adds it', labels: [], comments: 1, base: 'main', head: 'feat/dark', headSha: 'h', baseSha: 'b', startSha: 's' });
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-review-'));
@@ -173,7 +179,7 @@ test('review: a Bitbucket pull request is read and reviewed over its API; withou
     return new Response(JSON.stringify({ id: 5, links: { html: { href: 'https://bitbucket.org/acme/shop/pull-requests/3/_/diff#comment-5' } } }), { status: 201 });
   }) as unknown as typeof globalThis.fetch;
   const client = new BitbucketClient({ email: 'dev@acme.com', token: 'tok-123456789' }, { fetch, sleep: async () => {} });
-  const pr = await readPullRequest(BB, async () => ({ code: 1, stdout: '', stderr: '' }), client);
+  const pr = await readPullRequest({ src: BB, run: async () => ({ code: 1, stdout: '', stderr: '' }), bitbucket: client });
   assert.deepEqual({ ...pr, comments: pr.comments.map((c) => c.body) }, { title: 'Promo codes', url: 'https://bitbucket.org/acme/shop/pull-requests/3', body: 'Adds them', labels: [], comments: ['ship it'], base: 'main', head: 'feat/promo', headSha: 'abc123def456' });
 
   const post = { inline: [{ path: 'src/a.ts', line: 3, body: 'one' }, { path: 'src/b.ts', line: 9, body: 'two' }], summary: (missed: { path: string }[]) => `missed ${missed.map((m) => m.path).join(',')}` };
@@ -183,7 +189,7 @@ test('review: a Bitbucket pull request is read and reviewed over its API; withou
   assert.deepEqual(comments[0]!.body, { content: { raw: 'one' }, inline: { path: 'src/a.ts', to: 3 } });
   assert.deepEqual(comments[2]!.body, { content: { raw: 'missed src/b.ts' } });
 
-  await assert.rejects(readPullRequest(BB, async () => ({ code: 1, stdout: '', stderr: '' }), null), /save one in Integrations → Bitbucket/);
+  await assert.rejects(readPullRequest({ src: BB, run: async () => ({ code: 1, stdout: '', stderr: '' }), bitbucket: null }), /save one in Integrations → Bitbucket/);
 });
 
 const at = (n: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, n)).toISOString();

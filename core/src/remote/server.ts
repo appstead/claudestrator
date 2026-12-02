@@ -58,6 +58,8 @@ interface Session {
 
 /** A session none asked from for this long is ended, a listening page or not. */
 const SESSION_IDLE_MS = 2 * 60 * 60_000;
+/** The requests that post on the task's Jira issue: they go only with the person's yes, which the page asks for (telegram.ts). */
+const POSTS_OUT: ReadonlySet<string> = new Set<keyof Rpc>(['postReport', 'retryComment']);
 /** One with no stream listening ends sooner. */
 const IDLE_MS = 15 * 60_000;
 const MAX_SESSIONS = 5;
@@ -133,6 +135,12 @@ const parseJson = (text: string): unknown => {
     return null;
   }
 };
+
+interface WriteArgs {
+  s: Pick<Session, 'streams'>;
+  res: http.ServerResponse;
+  data: string;
+}
 
 class PageServer {
   readonly #a: PageServerArgs;
@@ -254,7 +262,7 @@ class PageServer {
     const handle = provider.page({ post: (msg) => this.#push({ streams, missed }, msg), visible: () => streams.size > 0, route });
     this.#sessions.set(token, { workspace: provider.workspace.id, userId, handle, lastSeen: this.#now(), streams, missed });
     const workspaces: Workspace[] = open.map((p) => p.workspace);
-    res.writeHead(200, { ...COMMON_HEADERS, 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify({ token, workspace: provider.workspace.id, workspaces, publishing: PUBLISHING_ANSWERS }));
+    res.writeHead(200, { ...COMMON_HEADERS, 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify({ token, workspace: provider.workspace.id, workspaces, publishing: PUBLISHING_ANSWERS, methods: [...REMOTE_METHODS] }));
   }
 
   /** The session of a token, while it lasts; it counts as seen. */
@@ -283,6 +291,8 @@ class PageServer {
     if (msg.method === 'answer' && typeof p.checkpointId === 'string' && typeof p.option === 'string' && publishes(p.checkpointId, p.option) && p.confirmed !== true) {
       return this.#push(s, { type: 'res', id: msg.id, ok: false, error: `${p.option} sends this out: confirm it first` });
     }
+    // A report or a comment posted on the Jira issue is sent out too.
+    if (POSTS_OUT.has(msg.method) && p.confirmed !== true) return this.#push(s, { type: 'res', id: msg.id, ok: false, error: 'This posts on the Jira issue: confirm it first' });
     s.handle.onMessage(msg);
   }
 
@@ -297,7 +307,7 @@ class PageServer {
     s.streams.add(res);
     const backlog = s.missed.items.splice(0);
     s.missed.bytes = 0;
-    for (const data of backlog) this.#write(s, res, data);
+    for (const data of backlog) this.#write({ s, res, data });
     if (wasHidden) s.handle.shown();
     req.on('close', () => {
       s.streams.delete(res);
@@ -306,7 +316,7 @@ class PageServer {
   }
 
   /** Writes to one stream; one that is not read (the phone's tunnel stalled) is closed rather than held in memory. */
-  #write(s: Pick<Session, 'streams'>, res: http.ServerResponse, data: string): void {
+  #write({ s, res, data }: WriteArgs): void {
     if (res.writableLength > MAX_STREAM_BUFFER) {
       s.streams.delete(res);
       res.destroy();
@@ -323,12 +333,12 @@ class PageServer {
       while (s.missed.items.length > MAX_MISSED || s.missed.bytes > MAX_MISSED_BYTES) s.missed.bytes -= s.missed.items.shift()?.length ?? s.missed.bytes;
       return;
     }
-    for (const res of [...s.streams]) this.#write(s, res, data);
+    for (const res of [...s.streams]) this.#write({ s, res, data });
   }
 
   /** A comment now and then keeps a quiet stream open through the tunnel. */
   #beat(): void {
-    for (const s of this.#sessions.values()) for (const res of [...s.streams]) this.#write(s, res, ': \n\n');
+    for (const s of this.#sessions.values()) for (const res of [...s.streams]) this.#write({ s, res, data: ': \n\n' });
   }
 
   #sweepSessions(): void {

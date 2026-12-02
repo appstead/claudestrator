@@ -113,8 +113,14 @@ interface ForgeIssueRead {
 /** The most comments read of an issue: the latest say most, and every agent reads them. */
 const MAX_COMMENTS = 100;
 
+interface FailureArgs {
+  forge: CliForge;
+  res: ExecResult;
+  what: string;
+}
+
 /** What a failed CLI call means, in words that say what to do. */
-function failure(forge: CliForge, res: ExecResult, what: string): ForgeError {
+function failure({ forge, res, what }: FailureArgs): ForgeError {
   const cli = CLI[forge];
   if (res.code === 127) return new ForgeError('cli_missing', `${cli.name} is not installed: install it and run ${cli.cmd} auth login to ${what}`);
   const text = `${res.stderr}\n${res.stdout}`.trim();
@@ -123,7 +129,13 @@ function failure(forge: CliForge, res: ExecResult, what: string): ForgeError {
   return new ForgeError('forge_failed', `${cli.cmd} could not ${what}: ${last || `it exited with ${res.code}`}`);
 }
 
-function parseJson(res: ExecResult, forge: CliForge, what: string): unknown {
+interface ParseJsonArgs {
+  res: ExecResult;
+  forge: CliForge;
+  what: string;
+}
+
+function parseJson({ res, forge, what }: ParseJsonArgs): unknown {
   try {
     return JSON.parse(res.stdout);
   } catch {
@@ -138,8 +150,15 @@ const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 /** The project's path as GitLab's API takes it in a URL: `group%2Fsub%2Fname`. */
 const gitlabProject = (project: string): string => `projects/${encodeURIComponent(project)}`;
 
+interface GlabApiArgs {
+  run: Run;
+  host: string;
+  args: string[];
+  opts?: { cwd?: string; timeoutMs?: number; signal?: AbortSignal } | undefined;
+}
+
 /** A `glab api` call against the project's own host, which may be another than glab's default. */
-function glabApi(run: Run, host: string, args: string[], opts: { cwd?: string; timeoutMs?: number; signal?: AbortSignal } = {}): Promise<ExecResult> {
+function glabApi({ run, host, args, opts = {} }: GlabApiArgs): Promise<ExecResult> {
   return run('glab', ['api', '--hostname', host, ...args], { timeoutMs: 60000, ...opts });
 }
 
@@ -149,8 +168,8 @@ async function readIssue(src: ForgeIssue, run: Run): Promise<ForgeIssueRead> {
   if (src.kind === 'github') {
     const repo = src.host === 'github.com' ? src.repo : `${src.host}/${src.repo}`;
     const res = await run('gh', ['issue', 'view', String(src.number), '--repo', repo, '--json', 'title,body,url,labels,comments'], { timeoutMs: 60000 });
-    if (res.code !== 0) throw failure('github', res, what);
-    const data = obj(parseJson(res, 'github', what));
+    if (res.code !== 0) throw failure({ forge: 'github', res, what });
+    const data = obj(parseJson({ res, forge: 'github', what }));
     return {
       title: str(data.title),
       url: str(data.url) || `https://${src.host}/${src.repo}/issues/${src.number}`,
@@ -162,11 +181,11 @@ async function readIssue(src: ForgeIssue, run: Run): Promise<ForgeIssueRead> {
     };
   }
   const base = `${gitlabProject(src.project)}/issues/${src.number}`;
-  const [issue, notes] = await Promise.all([glabApi(run, src.host, [base]), glabApi(run, src.host, [`${base}/notes?sort=asc&order_by=created_at&per_page=${MAX_COMMENTS}`])]);
-  if (issue.code !== 0) throw failure('gitlab', issue, what);
-  const data = obj(parseJson(issue, 'gitlab', what));
+  const [issue, notes] = await Promise.all([glabApi({ run, host: src.host, args: [base] }), glabApi({ run, host: src.host, args: [`${base}/notes?sort=asc&order_by=created_at&per_page=${MAX_COMMENTS}`] })]);
+  if (issue.code !== 0) throw failure({ forge: 'gitlab', res: issue, what });
+  const data = obj(parseJson({ res: issue, forge: 'gitlab', what }));
   // Comments are a ticket's context, not the ticket: an issue whose notes cannot be read is still read.
-  const raw = notes.code === 0 ? list(parseJson(notes, 'gitlab', what)) : [];
+  const raw = notes.code === 0 ? list(parseJson({ res: notes, forge: 'gitlab', what })) : [];
   return {
     title: str(data.title),
     url: str(data.web_url) || `https://${src.host}/${src.project}/-/issues/${src.number}`,
@@ -269,15 +288,29 @@ function githubRequests(dir: string, run: Run): ChangeRequests {
   };
 }
 
+interface GitlabRequestsArgs {
+  remote: Remote;
+  dir: string;
+  run: Run;
+}
+
+interface SendArgs {
+  method: 'POST' | 'PUT';
+  endpoint: string;
+  bodyFile: string;
+  fields: Record<string, string>;
+  signal?: AbortSignal | undefined;
+}
+
 /**
  * GitLab, over its REST API through `glab api` on the project's host: no prompt to answer, and the same calls on every
  * glab version. A draft is an MR whose title starts with `Draft:`, which every GitLab reads.
  */
-function gitlabRequests(remote: Remote, dir: string, run: Run): ChangeRequests {
+function gitlabRequests({ remote, dir, run }: GitlabRequestsArgs): ChangeRequests {
   const project = gitlabProject(remote.project);
-  const api = (args: string[], opts: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<ExecResult> => glabApi(run, remote.host, args, { cwd: dir, ...opts });
+  const api = (args: string[], opts: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<ExecResult> => glabApi({ run, host: remote.host, args, opts: { cwd: dir, ...opts } });
   /** A JSON request body, written next to the Markdown file it is made from (Claudestrator's own temp folder). */
-  const send = async (method: 'POST' | 'PUT', endpoint: string, bodyFile: string, fields: Record<string, string>, signal?: AbortSignal): Promise<ExecResult> => {
+  const send = async ({ method, endpoint, bodyFile, fields, signal }: SendArgs): Promise<ExecResult> => {
     const description = await fs.promises.readFile(bodyFile, 'utf8');
     const input = `${bodyFile}.${method.toLowerCase()}.json`;
     await fs.promises.writeFile(input, JSON.stringify({ ...fields, description }));
@@ -298,8 +331,8 @@ function gitlabRequests(remote: Remote, dir: string, run: Run): ChangeRequests {
       }
     },
     async create({ base, head, title, bodyFile, draft, signal }) {
-      const res = await send('POST', `${project}/merge_requests`, bodyFile, { source_branch: head, target_branch: base, title: draft ? `Draft: ${title}` : title }, signal);
-      if (res.code !== 0) return { ok: false, error: failure('gitlab', res, `open a merge request from ${head}`).message };
+      const res = await send({ method: 'POST', endpoint: `${project}/merge_requests`, bodyFile, fields: { source_branch: head, target_branch: base, title: draft ? `Draft: ${title}` : title }, signal });
+      if (res.code !== 0) return { ok: false, error: failure({ forge: 'gitlab', res, what: `open a merge request from ${head}` }).message };
       try {
         const url = str(obj(JSON.parse(res.stdout)).web_url);
         if (url) return { ok: true, value: url };
@@ -311,12 +344,12 @@ function gitlabRequests(remote: Remote, dir: string, run: Run): ChangeRequests {
     async setBody(url, bodyFile) {
       const iid = url.match(/\/merge_requests\/(\d+)/);
       if (!iid) return { ok: false, error: `${url} is not a merge request's address` };
-      const res = await send('PUT', `${project}/merge_requests/${iid[1]}`, bodyFile, {});
+      const res = await send({ method: 'PUT', endpoint: `${project}/merge_requests/${iid[1]}`, bodyFile, fields: {} });
       return res.code === 0 ? { ok: true, value: true } : { ok: false, error: lastLines(res) || `glab exited with ${res.code}` };
     },
     async search(term) {
       const res = await api([`${project}/merge_requests?state=all&in=title,description&per_page=50&search=${encodeURIComponent(term)}`]);
-      if (res.code !== 0) return { ok: false, error: failure('gitlab', res, 'list merge requests').message };
+      if (res.code !== 0) return { ok: false, error: failure({ forge: 'gitlab', res, what: 'list merge requests' }).message };
       let data: unknown;
       try {
         data = JSON.parse(res.stdout);
@@ -350,9 +383,15 @@ interface ChangeRequestsArgs {
 
 /** A repo's PRs or MRs, by its origin: GitLab's, Bitbucket's, else GitHub's (as before there were others). */
 function changeRequests({ remote, dir, run, bitbucket }: ChangeRequestsArgs): ChangeRequests {
-  if (remote && remote.forge === 'gitlab') return gitlabRequests(remote, dir, run);
+  if (remote && remote.forge === 'gitlab') return gitlabRequests({ remote, dir, run });
   if (remote && remote.forge === 'bitbucket') return bitbucketRequests(remote, bitbucket ?? null);
   return githubRequests(dir, run);
+}
+
+interface IssueLineArgs {
+  source: Source;
+  remote: Remote | null;
+  prs: number;
 }
 
 /**
@@ -360,7 +399,7 @@ function changeRequests({ remote, dir, run, bitbucket }: ChangeRequestsArgs): Ch
  * from another project), which closes the issue when it merges. With several PRs it is `Refs`: the first to merge
  * would close an issue the others are still part of. Nothing for an issue elsewhere (its link is in the description).
  */
-function issueLine(source: Source, remote: Remote | null, prs: number): string | undefined {
+function issueLine({ source, remote, prs }: IssueLineArgs): string | undefined {
   if ((source.kind !== 'github' && source.kind !== 'gitlab') || !remote || remote.forge !== source.kind || remote.host !== source.host.toLowerCase()) return undefined;
   const project = source.kind === 'github' ? source.repo : source.project;
   const ref = project.toLowerCase() === remote.project.toLowerCase() ? `#${source.number}` : issueRef(source);
@@ -378,13 +417,19 @@ interface ForgePullRequest extends ForgeIssueRead {
   startSha?: string;
 }
 
+interface ReadPullRequestArgs {
+  src: PrSource;
+  run: Run;
+  bitbucket: BitbucketClient | null;
+}
+
 /** Reads a pull request with its forge's CLI, or Bitbucket's API. */
-async function readPullRequest(src: PrSource, run: Run, bitbucket: BitbucketClient | null): Promise<ForgePullRequest> {
+async function readPullRequest({ src, run, bitbucket }: ReadPullRequestArgs): Promise<ForgePullRequest> {
   const what = `read ${prRef(src)}`;
   if (src.forge === 'bitbucket') {
     if (!bitbucket) throw new ForgeError('forge_auth', `${prRef(src)} is on Bitbucket, read with an API token: save one in Integrations → Bitbucket`);
     try {
-      return await readBitbucketPullRequest(bitbucket, src.project, src.number);
+      return await readBitbucketPullRequest({ client: bitbucket, project: src.project, n: src.number });
     } catch (e) {
       throw new ForgeError('forge_failed', `Bitbucket could not ${what}: ${(e as Error).message}`);
     }
@@ -392,8 +437,8 @@ async function readPullRequest(src: PrSource, run: Run, bitbucket: BitbucketClie
   if (src.forge === 'github') {
     const repo = src.host === 'github.com' ? src.project : `${src.host}/${src.project}`;
     const res = await run('gh', ['pr', 'view', String(src.number), '--repo', repo, '--json', 'title,body,url,baseRefName,headRefName,headRefOid,comments'], { timeoutMs: 60000 });
-    if (res.code !== 0) throw failure('github', res, what);
-    const d = obj(parseJson(res, 'github', what));
+    if (res.code !== 0) throw failure({ forge: 'github', res, what });
+    const d = obj(parseJson({ res, forge: 'github', what }));
     return {
       title: str(d.title),
       url: str(d.url) || `https://${src.host}/${src.project}/pull/${src.number}`,
@@ -408,16 +453,16 @@ async function readPullRequest(src: PrSource, run: Run, bitbucket: BitbucketClie
     };
   }
   const base = `${gitlabProject(src.project)}/merge_requests/${src.number}`;
-  const [mr, notes] = await Promise.all([glabApi(run, src.host, [base]), glabApi(run, src.host, [`${base}/notes?sort=asc&order_by=created_at&per_page=${MAX_COMMENTS}`])]);
-  if (mr.code !== 0) throw failure('gitlab', mr, what);
-  const d = obj(parseJson(mr, 'gitlab', what));
+  const [mr, notes] = await Promise.all([glabApi({ run, host: src.host, args: [base] }), glabApi({ run, host: src.host, args: [`${base}/notes?sort=asc&order_by=created_at&per_page=${MAX_COMMENTS}`] })]);
+  if (mr.code !== 0) throw failure({ forge: 'gitlab', res: mr, what });
+  const d = obj(parseJson({ res: mr, forge: 'gitlab', what }));
   const refs = obj(d.diff_refs);
   return {
     title: str(d.title),
     url: str(d.web_url) || `https://${src.host}/${src.project}/-/merge_requests/${src.number}`,
     body: str(d.description),
     labels: list(d.labels).map(str).filter(Boolean),
-    comments: (notes.code === 0 ? list(parseJson(notes, 'gitlab', what)) : [])
+    comments: (notes.code === 0 ? list(parseJson({ res: notes, forge: 'gitlab', what })) : [])
       .map(obj)
       .filter((n) => n.system !== true)
       .map((n) => ({ author: str(obj(n.author).username) || 'unknown', created: str(n.created_at), body: str(n.body) })),
@@ -467,6 +512,12 @@ interface Posted {
   inline: number;
 }
 
+interface GhArgs {
+  endpoint: string;
+  file: string;
+  body: unknown;
+}
+
 /**
  * Posts a review: on GitHub one review (a comment, neither an approval nor a request for changes) on the commit that
  * was reviewed, with its line comments. GitHub refuses the whole review for one line it will not take (it does not say
@@ -490,7 +541,7 @@ async function postReview({ src, pr, post, run, bitbucket, tmp, already }: PostA
       if (typeof at.path === 'string' && typeof at.to === 'number') await landed({ path: at.path, line: at.to, body: str(obj(sent.content).raw) });
       return res;
     };
-    const res = await postBitbucketReview(recording, src.project, src.number, { ...post, inline: fresh });
+    const res = await postBitbucketReview({ client: recording, project: src.project, n: src.number, post: { ...post, inline: fresh } });
     return { ...res, inline: res.inline + kept };
   }
   const input = async (name: string, body: unknown): Promise<string> => {
@@ -500,15 +551,15 @@ async function postReview({ src, pr, post, run, bitbucket, tmp, already }: PostA
   };
   if (src.forge === 'github') {
     const pulls = `repos/${src.project}/pulls/${src.number}`;
-    const gh = async (endpoint: string, file: string, body: unknown): Promise<ExecResult> => run('gh', ['api', '--hostname', src.host, '--method', 'POST', '--header', 'Content-Type: application/json', '--input', await input(file, body), endpoint], { timeoutMs: 120000 });
+    const gh = async ({ endpoint, file, body }: GhArgs): Promise<ExecResult> => run('gh', ['api', '--hostname', src.host, '--method', 'POST', '--header', 'Content-Type: application/json', '--input', await input(file, body), endpoint], { timeoutMs: 120000 });
     const line = (c: InlineComment) => ({ path: c.path, line: c.line, side: 'RIGHT', body: c.body });
-    const review = (inline: InlineComment[], missed: InlineComment[]): Promise<ExecResult> => gh(`${pulls}/reviews`, `review-${inline.length}.json`, { commit_id: pr.headSha, event: 'COMMENT', body: post.summary(missed), comments: inline.map(line) });
+    const review = (inline: InlineComment[], missed: InlineComment[]): Promise<ExecResult> => gh({ endpoint: `${pulls}/reviews`, file: `review-${inline.length}.json`, body: { commit_id: pr.headSha, event: 'COMMENT', body: post.summary(missed), comments: inline.map(line) } });
     let res = await review(fresh, []);
     let missed: InlineComment[] = [];
     // A line GitHub will not take (it moved, it is not in the diff it has) fails the whole review: nothing was posted.
     if (res.code !== 0 && fresh.length && /\b422\b|Unprocessable|could not be resolved|pull_request_review_thread/i.test(`${res.stderr}${res.stdout}`)) {
       for (const [i, c] of fresh.entries()) {
-        const one = await gh(`${pulls}/comments`, `line-${i}.json`, { commit_id: pr.headSha, ...line(c) });
+        const one = await gh({ endpoint: `${pulls}/comments`, file: `line-${i}.json`, body: { commit_id: pr.headSha, ...line(c) } });
         if (one.code !== 0) missed = [...missed, c];
         else await landed(c);
       }
@@ -517,21 +568,21 @@ async function postReview({ src, pr, post, run, bitbucket, tmp, already }: PostA
       // Posted whole: written down before anything else can fail, so a try again after that does not post the lines twice.
       for (const c of fresh) await landed(c);
     }
-    if (res.code !== 0) throw failure('github', res, `post the review to ${prRef(src)}`);
-    return { url: str(obj(parseJson(res, 'github', 'post the review')).html_url) || pr.url, inline: post.inline.length - missed.length };
+    if (res.code !== 0) throw failure({ forge: 'github', res, what: `post the review to ${prRef(src)}` });
+    return { url: str(obj(parseJson({ res, forge: 'github', what: 'post the review' })).html_url) || pr.url, inline: post.inline.length - missed.length };
   }
   const base = `${gitlabProject(src.project)}/merge_requests/${src.number}`;
   const missed: InlineComment[] = [];
   for (const c of fresh) {
     // A line the PR did not change is named by both its numbers; an added one by its new number only.
     const position = { position_type: 'text', base_sha: pr.baseSha, start_sha: pr.startSha, head_sha: pr.headSha, new_path: c.path, old_path: c.oldPath ?? c.path, new_line: c.line, ...(c.oldLine !== undefined && { old_line: c.oldLine }) };
-    const res = await glabApi(run, src.host, ['--method', 'POST', '--header', 'Content-Type: application/json', '--input', await input(`line-${missed.length}-${c.line}.json`, { body: c.body, position }), `${base}/discussions`], { timeoutMs: 120000 });
+    const res = await glabApi({ run, host: src.host, args: ['--method', 'POST', '--header', 'Content-Type: application/json', '--input', await input(`line-${missed.length}-${c.line}.json`, { body: c.body, position }), `${base}/discussions`], opts: { timeoutMs: 120000 } });
     if (res.code !== 0) missed.push(c);
     else await landed(c);
   }
-  const res = await glabApi(run, src.host, ['--method', 'POST', '--header', 'Content-Type: application/json', '--input', await input('summary.json', { body: post.summary(missed) }), `${base}/notes`], { timeoutMs: 120000 });
-  if (res.code !== 0) throw failure('gitlab', res, `post the review to ${prRef(src)}`);
-  const id = obj(parseJson(res, 'gitlab', 'post the review')).id;
+  const res = await glabApi({ run, host: src.host, args: ['--method', 'POST', '--header', 'Content-Type: application/json', '--input', await input('summary.json', { body: post.summary(missed) }), `${base}/notes`], opts: { timeoutMs: 120000 } });
+  if (res.code !== 0) throw failure({ forge: 'gitlab', res, what: `post the review to ${prRef(src)}` });
+  const id = obj(parseJson({ res, forge: 'gitlab', what: 'post the review' })).id;
   const note = typeof id === 'number' || typeof id === 'string' ? String(id) : '';
   return { url: note ? `${pr.url}#note_${note}` : pr.url, inline: post.inline.length - missed.length };
 }

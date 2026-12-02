@@ -64,6 +64,12 @@ function parseHookRequest(body: string): ToolCall | null {
 /** What a PreToolUse hook answers. */
 const answer = (d: Decision): string => JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: d.allow ? 'allow' : 'deny', permissionDecisionReason: d.reason || (d.allow ? 'allowed by Claudestrator' : 'denied by Claudestrator') } });
 
+interface HandleTerminalArgs {
+  req: http.IncomingMessage;
+  res: http.ServerResponse;
+  name: string;
+}
+
 class HookServer {
   sessions = new Map<string, Decide>();
   /** Terminal sessions by token: what each of their hook events is handed to. */
@@ -146,7 +152,7 @@ class HookServer {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(answer(d));
     };
-    if (req.method === 'POST' && req.url && req.url.startsWith(TERMINAL_PATH)) return this.handleTerminal(req, res, req.url.slice(TERMINAL_PATH.length));
+    if (req.method === 'POST' && req.url && req.url.startsWith(TERMINAL_PATH)) return this.handleTerminal({ req, res, name: req.url.slice(TERMINAL_PATH.length) });
     if (req.method !== 'POST' || req.url !== HOOK_PATH) {
       res.writeHead(404).end();
       return;
@@ -182,7 +188,7 @@ class HookServer {
    * A terminal session's hook event. The answer is always empty: these hooks report, they never allow or deny. A body
    * is read only for an event that needs one, and only with a known token.
    */
-  async handleTerminal(req: http.IncomingMessage, res: http.ServerResponse, name: string): Promise<void> {
+  async handleTerminal({ req, res, name }: HandleTerminalArgs): Promise<void> {
     const done = (): void => {
       if (!res.headersSent) res.writeHead(200, { 'Content-Type': 'application/json' }).end('{}');
     };

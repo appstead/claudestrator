@@ -11,18 +11,18 @@ describe('where the window opens', () => {
 
   test('where it was, while that is on a display', () => {
     const saved = { x: 1000, y: -900, width: 1440, height: 900 };
-    expect(placeFrame(saved, [laptop, above], laptop)).toEqual(saved);
+    expect(placeFrame({ saved, workAreas: [laptop, above], primary: laptop })).toEqual(saved);
   });
 
   test('centred on the primary display when its display is gone, or nothing was saved', () => {
     const offscreen = { x: -822, y: -1050, width: 1440, height: 900 };
-    expect(placeFrame(offscreen, [laptop], laptop)).toEqual({ x: 144, y: 97, width: 1440, height: 900 });
-    expect(placeFrame(null, [laptop], laptop)).toEqual({ x: 144, y: 97, width: 1440, height: 900 });
+    expect(placeFrame({ saved: offscreen, workAreas: [laptop], primary: laptop })).toEqual({ x: 144, y: 97, width: 1440, height: 900 });
+    expect(placeFrame({ saved: null, workAreas: [laptop], primary: laptop })).toEqual({ x: 144, y: 97, width: 1440, height: 900 });
   });
 
   test('never larger than the display', () => {
     const small = { x: 0, y: 25, width: 1280, height: 775 };
-    expect(placeFrame(null, [small], small)).toEqual({ x: 0, y: 25, width: 1280, height: 775 });
+    expect(placeFrame({ saved: null, workAreas: [small], primary: small })).toEqual({ x: 0, y: 25, width: 1280, height: 775 });
   });
 
   test('a stored frame is read only when it is one, and never smaller than the page needs', () => {

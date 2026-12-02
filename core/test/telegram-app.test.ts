@@ -87,8 +87,14 @@ async function served(owner: number | null = 42) {
   return { server, base, opened, folders, logs, auth, rpc, clock };
 }
 
+interface EventsArgs {
+  base: string;
+  token: string;
+  n: number;
+}
+
 /** The first `n` events of the stream of a session. */
-async function events(base: string, token: string, n: number): Promise<unknown[]> {
+async function events({ base, token, n }: EventsArgs): Promise<unknown[]> {
   const res = await fetch(`${base}/events`, { headers: { 'x-cs-session': token } });
   assert.equal(res.status, 200);
   const reader = res.body!.getReader();
@@ -141,8 +147,9 @@ test('mini app: only the paired person signs in, and gets a session of their own
 
     const res = await t.auth(launch(), 'T-1');
     assert.equal(res.status, 200);
-    const { token } = (await res.json()) as { token: string };
+    const { token, methods } = (await res.json()) as { token: string; methods: string[] };
     assert.match(token, /^[0-9a-f]{64}$/);
+    assert.deepEqual(methods.sort(), [...REMOTE_METHODS].sort(), 'the page is told what it may ask, from the same set the server enforces');
     assert.equal(t.server.sessions, 1);
     assert.deepEqual(t.opened[0]!.route, { name: 'task', taskId: 'T-1' }, 'opened from a task’s button, it starts there');
     assert.equal((await t.auth(launch(), '../x')).status, 200);
@@ -173,7 +180,7 @@ test('mini app: a session asks only what the phone may; the answers come down it
     // Told while no stream listened: kept, and sent when one does. The page is in view once it listens.
     assert.equal(s.visible(), false);
     s.post({ type: 'res', id: 1, ok: true, data: 'cards' });
-    const got = await events(t.base, token, 3);
+    const got = await events({ base: t.base, token, n: 3 });
     assert.deepEqual(got, [
       { type: 'res', id: 2, ok: false, error: 'Not from the phone: do this at the computer' },
       { type: 'res', id: 3, ok: false, error: 'Not from the phone: do this at the computer' },
@@ -204,21 +211,52 @@ test('mini app: the phone may not write config, approve services or delete a tas
   }
 });
 
+interface AnswerArgs {
+  id: number;
+  option: string;
+  extra?: Record<string, unknown> | undefined;
+}
+
 test('mini app: an answer that sends something out goes only with the person’s yes, which the page says it got', async () => {
   const t = await served();
   try {
     const res = await t.auth(launch());
     const { token, publishing } = (await res.json()) as { token: string; publishing: Record<string, string[]> };
     assert.deepEqual(publishing['confirm-push'], ['push', 'push-comment'], 'the page is told which answers to ask about');
-    const answer = (id: number, option: string, extra: Record<string, unknown> = {}) => t.rpc(token, { type: 'req', id, method: 'answer', params: { taskId: 'T-1', checkpointId: 'confirm-push', option, at: 'A', ...extra } });
-    await answer(1, 'push');
-    await answer(2, 'push', { confirmed: 'yes' });
-    await answer(3, 'local');
-    await answer(4, 'push', { confirmed: true });
+    const answer = ({ id, option, extra = {} }: AnswerArgs) => t.rpc(token, { type: 'req', id, method: 'answer', params: { taskId: 'T-1', checkpointId: 'confirm-push', option, at: 'A', ...extra } });
+    await answer({ id: 1, option: 'push' });
+    await answer({ id: 2, option: 'push', extra: { confirmed: 'yes' } });
+    await answer({ id: 3, option: 'local' });
+    await answer({ id: 4, option: 'push', extra: { confirmed: true } });
     assert.deepEqual(t.opened[0]!.asked.map((m) => (m as { id: number }).id), [3, 4], 'the answer that keeps things here, and the confirmed one');
-    assert.deepEqual(await events(t.base, token, 2), [
+    assert.deepEqual(await events({ base: t.base, token, n: 2 }), [
       { type: 'res', id: 1, ok: false, error: 'push sends this out: confirm it first' },
       { type: 'res', id: 2, ok: false, error: 'push sends this out: confirm it first' },
+    ]);
+  } finally {
+    t.server.close();
+  }
+});
+
+interface AskArgs {
+  id: number;
+  method: string;
+  params: Record<string, unknown>;
+}
+
+test('mini app: a report or a comment posted on the Jira issue goes only with the person’s yes', async () => {
+  const t = await served();
+  try {
+    const { token } = (await (await t.auth(launch())).json()) as { token: string };
+    const ask = ({ id, method, params }: AskArgs) => t.rpc(token, { type: 'req', id, method, params });
+    await ask({ id: 1, method: 'postReport', params: { taskId: 'T-1' } });
+    await ask({ id: 2, method: 'retryComment', params: { taskId: 'T-1', seq: 3, confirmed: 'yes' } });
+    await ask({ id: 3, method: 'postReport', params: { taskId: 'T-1', confirmed: true } });
+    await ask({ id: 4, method: 'retryComment', params: { taskId: 'T-1', seq: 3, confirmed: true } });
+    assert.deepEqual(t.opened[0]!.asked.map((m) => (m as { id: number }).id), [3, 4], 'only the confirmed ones');
+    assert.deepEqual(await events({ base: t.base, token, n: 2 }), [
+      { type: 'res', id: 1, ok: false, error: 'This posts on the Jira issue: confirm it first' },
+      { type: 'res', id: 2, ok: false, error: 'This posts on the Jira issue: confirm it first' },
     ]);
   } finally {
     t.server.close();
@@ -278,7 +316,7 @@ test('mini app: what a page missed is kept only up to a size, and a stream nobod
     const { token } = (await (await t.auth(launch())).json()) as { token: string };
     const s = t.opened[0]!;
     for (let id = 0; id < 5; id++) s.post({ type: 'res', id, ok: true, data: 'x'.repeat(600_000) });
-    const [first] = (await events(t.base, token, 1)) as { id: number }[];
+    const [first] = (await events({ base: t.base, token, n: 1 })) as { id: number }[];
     assert.equal(first!.id, 2, 'the oldest went when the bytes passed their bound');
 
     // A phone that does not read: its stream is closed once what it has not taken passes the bound.
@@ -292,7 +330,7 @@ test('mini app: what a page missed is kept only up to a size, and a stream nobod
     assert.equal(s.visible(), false, 'the server let go of the stream that was not read');
     stalled.destroy();
     s.post({ type: 'res', id: 1000, ok: true, data: 'later' });
-    assert.equal((await events(t.base, token, 1)).length, 1, 'a new stream goes on from there, with what was kept');
+    assert.equal((await events({ base: t.base, token, n: 1 })).length, 1, 'a new stream goes on from there, with what was kept');
   } finally {
     t.server.close();
   }

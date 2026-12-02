@@ -64,18 +64,18 @@ instructions:
 
 test('config edits: a hand-written file keeps every line the edit did not change, long lines and flow maps too', async () => {
   const ws = workspace(HANDWRITTEN);
-  await config.setProjectValue(ws, ['limits', 'reviewRounds'], 5);
+  await config.setProjectValue({ workspace: ws, keyPath: ['limits', 'reviewRounds'], value: 5 });
   const edited = HANDWRITTEN.replace('reviewRounds: 2', 'reviewRounds: 5');
   assert.equal(projectText(ws), edited);
 
   // A key added after folded text and after an unindented list: only the new line is new.
-  await config.setProjectValue(ws, ['baseBranch'], 'develop');
-  await config.setProjectValue(ws, ['policy', 'allowNoVerify'], false);
+  await config.setProjectValue({ workspace: ws, keyPath: ['baseBranch'], value: 'develop' });
+  await config.setProjectValue({ workspace: ws, keyPath: ['policy', 'allowNoVerify'], value: false });
   assert.equal(projectText(ws), `${edited.replace('  draftPrsOnly: true\n', '  draftPrsOnly: true\n  allowNoVerify: false\n')}baseBranch: develop\n`);
 
   // An edit that changes nothing writes nothing.
   const before = fs.statSync(config.projectConfigFile(ws)).mtimeMs;
-  await config.setProjectValue(ws, ['limits', 'reviewRounds'], 5);
+  await config.setProjectValue({ workspace: ws, keyPath: ['limits', 'reviewRounds'], value: 5 });
   assert.equal(fs.statSync(config.projectConfigFile(ws)).mtimeMs, before);
 });
 
@@ -83,8 +83,8 @@ test('config edits: a long value the dashboard writes stays on one line, and Win
   const role = 'Public REST API (NestJS) that serves the mobile apps, the partner integrations and the internal back office tools';
   const cmd = 'npm run test:unit -- --runInBand --reporter=dot --coverage --coverageReporters=text-summary';
   const ws = workspace('repos:\r\n  api: { path: ./api }   # the backend\r\n');
-  await config.setProjectValue(ws, ['repos', 'api', 'role'], role);
-  await config.setProjectValue(ws, ['repos', 'web'], { gates: [{ name: 'test', cmd }] });
+  await config.setProjectValue({ workspace: ws, keyPath: ['repos', 'api', 'role'], value: role });
+  await config.setProjectValue({ workspace: ws, keyPath: ['repos', 'web'], value: { gates: [{ name: 'test', cmd }] } });
   const text = projectText(ws);
   assert.match(text, /^repos:\r\n {2}api: \{ path: \.\/api, role: "Public REST API .* tools" \} # the backend\r\n/);
   assert.ok(text.split('\r\n').some((line) => line.includes(cmd)), text);
@@ -92,7 +92,7 @@ test('config edits: a long value the dashboard writes stays on one line, and Win
 
   // A new config from the setup wizard is written with long lines whole too.
   const fresh = tmp('cs-cfg-');
-  await config.createProjectConfig(fresh, { repos: { api: { role, gates: [{ name: 'test', cmd }] } } });
+  await config.createProjectConfig({ workspace: fresh, layer: { repos: { api: { role, gates: [{ name: 'test', cmd }] } } } });
   assert.ok(projectText(fresh).split('\n').some((line) => line.endsWith(`role: ${role}`)), projectText(fresh));
   assert.ok(projectText(fresh).split('\n').some((line) => line.endsWith(`cmd: ${cmd}`)), projectText(fresh));
 });
@@ -100,7 +100,7 @@ test('config edits: a long value the dashboard writes stays on one line, and Win
 test('config edits: what the edit means is what is written, even where the file was laid out differently', async () => {
   // Four-space indentation throughout: the edited block is written the library's way, the rest as it was.
   const ws = workspace('limits:\n    reviewRounds: 2\n    gateAttempts: 3\nrepos:\n    api:\n        role: Backend   # mine\n');
-  await config.setProjectValue(ws, ['limits', 'gateAttempts'], 4);
+  await config.setProjectValue({ workspace: ws, keyPath: ['limits', 'gateAttempts'], value: 4 });
   const r = passed(await config.loadConfig({ workspace: ws, home: os.homedir() }));
   assert.equal(r.config.limits.gateAttempts, 4);
   assert.equal(r.config.limits.reviewRounds, 2);
@@ -124,11 +124,11 @@ const API_GATES = [
 test('config edits: saving a repo changes only its fields that changed; comments in it and flow-style checks stay', async () => {
   const ws = workspace(HANDWRITTEN);
   // What the Repos page sends: the whole repo, its role changed.
-  await config.setRepo(ws, 'api', { role: 'Backend', gates: API_GATES });
+  await config.setRepo({ workspace: ws, name: 'api', layer: { role: 'Backend', gates: API_GATES } });
   assert.equal(projectText(ws), HANDWRITTEN.replace(/role: Public REST API.*tools/, 'role: Backend'));
 
   // One check's command changed: that check stays where it is, with its comment.
-  await config.setRepo(ws, 'api', { role: 'Backend', gates: [{ name: 'lint', cmd: 'npm run lint -- --max-warnings 0' }, ...API_GATES.slice(1)] });
+  await config.setRepo({ workspace: ws, name: 'api', layer: { role: 'Backend', gates: [{ name: 'lint', cmd: 'npm run lint -- --max-warnings 0' }, ...API_GATES.slice(1)] } });
   assert.deepEqual(changedLines(HANDWRITTEN.replace(/role: Public REST API.*tools/, 'role: Backend'), projectText(ws)), {
     added: ['      - { name: lint, cmd: npm run lint -- --max-warnings 0 } # cached'],
     removed: ['      - { name: lint, cmd: npm run lint }   # cached'],
@@ -136,14 +136,14 @@ test('config edits: saving a repo changes only its fields that changed; comments
 
   // A check removed, another added: the ones that stay are untouched, the new one is written like its neighbours.
   const before = projectText(ws);
-  await config.setRepo(ws, 'api', { role: 'Backend', gates: [{ name: 'lint', cmd: 'npm run lint -- --max-warnings 0' }, API_GATES[2]!, { name: 'types', cmd: 'npm run typecheck' }] });
+  await config.setRepo({ workspace: ws, name: 'api', layer: { role: 'Backend', gates: [{ name: 'lint', cmd: 'npm run lint -- --max-warnings 0' }, API_GATES[2]!, { name: 'types', cmd: 'npm run typecheck' }] } });
   const { added, removed } = changedLines(before, projectText(ws));
   assert.deepEqual(removed, ['      - { name: test, cmd: "npm run test:unit -- --runInBand --reporter=dot --coverage --coverageReporters=text-summary", when: src/ }']);
   assert.deepEqual(added, ['      - { name: types, cmd: npm run typecheck }']);
   assert.match(projectText(ws), /# e2e needs the docker stack/);
 
   // Renamed: it stays where it was, with the comments in it.
-  await config.setRepo(ws, 'backend', { role: 'Backend', path: './api', gates: [{ name: 'lint', cmd: 'npm run lint' }] }, 'api');
+  await config.setRepo({ workspace: ws, name: 'backend', layer: { role: 'Backend', path: './api', gates: [{ name: 'lint', cmd: 'npm run lint' }] }, oldName: 'api' });
   const text = projectText(ws);
   assert.match(text, /repos:\n {2}backend:\n {4}role: Backend\n {4}# e2e needs the docker stack.*\n {4}gates:\n {6}- \{ name: lint, cmd: npm run lint \} # cached\n {4}path: \.\/api\n {2}web:\n/);
   const r = passed(await config.loadConfig({ workspace: ws, home: tmp('cs-home-') }));
@@ -180,14 +180,14 @@ test('config edits: scenarios, groups, instructions, agents and lists keep their
   const ws = workspace(TEAM);
   const home = tmp('cs-home-');
   const edits: [string, () => Promise<unknown>, string, string][] = [
-    ['scenario label', () => config.setCustomScenario(ws, 'hotfix', { label: 'Hot fix', agents: [{ name: 'developer' }, { name: 'reviewer', model: 'sonnet', effort: 'low' }] }), '    label: Hotfix   # what the menu shows', '    label: Hot fix # what the menu shows'],
-    ['a step of it', () => config.setCustomScenario(ws, 'hotfix', { label: 'Hot fix', agents: [{ name: 'developer' }, { name: 'reviewer', model: 'opus', effort: 'low' }] }), '      - { agent: reviewer, model: sonnet, effort: low }   # a quick look', '      - { agent: reviewer, model: opus, effort: low } # a quick look'],
+    ['scenario label', () => config.setCustomScenario({ workspace: ws, id: 'hotfix', def: { label: 'Hot fix', agents: [{ name: 'developer' }, { name: 'reviewer', model: 'sonnet', effort: 'low' }] } }), '    label: Hotfix   # what the menu shows', '    label: Hot fix # what the menu shows'],
+    ['a step of it', () => config.setCustomScenario({ workspace: ws, id: 'hotfix', def: { label: 'Hot fix', agents: [{ name: 'developer' }, { name: 'reviewer', model: 'opus', effort: 'low' }] } }), '      - { agent: reviewer, model: sonnet, effort: low }   # a quick look', '      - { agent: reviewer, model: opus, effort: low } # a quick look'],
     ['group label', () => config.saveGroup({ workspace: ws, home, id: 'checkout', type: 'epic', label: 'Checkout', jira: 'CP-123', defaultInstructions: ['no-new-deps'] }), '    label: Checkout revamp', '    label: Checkout'],
     ['instruction text', () => config.saveInstruction({ workspace: ws, home, id: 'no-new-deps', label: 'No new dependencies', text: 'Do not add npm packages.' }), '    text: Do not add packages.', '    text: Do not add npm packages.'],
-    ['agent layer', () => config.setAgentLayer(ws, 'reviewer', { model: 'opus', effort: 'max' }), '    effort: high', '    effort: max'],
-    ['agent field', () => config.updateAgentConfig(ws, 'developer', { model: 'opus' }), '  developer: { model: sonnet, mcp: true }   # MCP for the Jira reads', '  developer: { model: opus, mcp: true } # MCP for the Jira reads'],
+    ['agent layer', () => config.setAgentLayer({ workspace: ws, agent: 'reviewer', layer: { model: 'opus', effort: 'max' } }), '    effort: high', '    effort: max'],
+    ['agent field', () => config.updateAgentConfig({ workspace: ws, agent: 'developer', patch: { model: 'opus' } }), '  developer: { model: sonnet, mcp: true }   # MCP for the Jira reads', '  developer: { model: opus, mcp: true } # MCP for the Jira reads'],
     ['pipeline', () => config.setPipeline(ws, ['planner', 'developer', 'reviewer', 'tester']), 'pipeline: [planner, developer, tester, reviewer]   # tester stays', 'pipeline: [ planner, developer, reviewer, tester ] # tester stays'],
-    ['context', () => config.setProjectValue(ws, ['context'], ['./workspace.md', './api.md']), 'context: [./workspace.md]', 'context: [ ./workspace.md, ./api.md ]'],
+    ['context', () => config.setProjectValue({ workspace: ws, keyPath: ['context'], value: ['./workspace.md', './api.md'] }), 'context: [./workspace.md]', 'context: [ ./workspace.md, ./api.md ]'],
   ];
   for (const [what, edit, was, now] of edits) {
     const before = projectText(ws);
@@ -196,8 +196,8 @@ test('config edits: scenarios, groups, instructions, agents and lists keep their
   }
 
   // A scenario renamed keeps its place and comments; an agent layer without a field drops only that field.
-  await config.setCustomScenario(ws, 'quick', { label: 'Hot fix', agents: [{ name: 'developer' }, { name: 'reviewer', model: 'opus', effort: 'low' }] }, 'hotfix');
-  await config.setAgentLayer(ws, 'reviewer', { model: 'opus' });
+  await config.setCustomScenario({ workspace: ws, id: 'quick', def: { label: 'Hot fix', agents: [{ name: 'developer' }, { name: 'reviewer', model: 'opus', effort: 'low' }] }, oldId: 'hotfix' });
+  await config.setAgentLayer({ workspace: ws, agent: 'reviewer', layer: { model: 'opus' } });
   const text = projectText(ws);
   assert.match(text, /scenarios:\n {2}quick:\n {4}label: Hot fix # what the menu shows\n/);
   assert.match(text, / {2}reviewer:\n {4}model: opus {5}# the strongest one\npipeline:/);
@@ -249,7 +249,7 @@ test("config: a change that is undone puts back only what it wrote, never anothe
   await assert.rejects(
     () =>
       config.withConfigRollback(where, async () => {
-        await config.setProjectValue(ws, ['language'], 'German');
+        await config.setProjectValue({ workspace: ws, keyPath: ['language'], value: 'German' });
         fs.writeFileSync(file, theirs);
         throw new Error('boom');
       }),
@@ -324,7 +324,7 @@ test('config: a check has its own time limit in seconds, a whole number up to a 
   const gates = async () => passed(await config.loadConfig({ workspace: ws, home })).config.repos.api!.gates;
   assert.deepEqual(await gates(), [{ name: 'e2e', cmd: 'npm run e2e', timeout: 3600 }, { name: 'lint', cmd: 'npm run lint' }]);
   // Saved from the Repos page, which sends the checks as the config resolved them.
-  await config.setRepo(ws, 'api', { role: 'Backend', gates: await gates() });
+  await config.setRepo({ workspace: ws, name: 'api', layer: { role: 'Backend', gates: await gates() } });
   assert.match(projectText(ws), /- \{ name: e2e, cmd: npm run e2e, timeout: 3600 \} {3}# the stack is slow\n/);
 });
 
@@ -338,7 +338,7 @@ test("config: a repo's checks are named once each, since each writes its log und
 
   // The dashboard refuses to write it, and a hand-written one stops the config with the reason.
   const ws = workspace('repos:\n  api: {}\n');
-  await assert.rejects(() => config.setRepo(ws, 'api', { gates: [{ name: 'lint', cmd: 'a' }, { name: 'lint', cmd: 'b' }] }), /two checks are named "lint"/);
+  await assert.rejects(() => config.setRepo({ workspace: ws, name: 'api', layer: { gates: [{ name: 'lint', cmd: 'a' }, { name: 'lint', cmd: 'b' }] } }), /two checks are named "lint"/);
   fs.writeFileSync(config.projectConfigFile(ws), 'repos:\n  api:\n    gates:\n      - { name: lint, cmd: a }\n      - { name: lint, cmd: b }\n');
   const r = await config.loadConfig({ workspace: ws, home: tmp('cs-home-') });
   assert.equal(r.ok, false);
@@ -350,7 +350,7 @@ test('config: a check runs in a folder of its repo, never outside it', async () 
   for (const dir of ['..', '../infra', 'packages/../..', 'a/..', 'a\\..\\..\\b', '/etc', '\\\\server\\share', 'C:\\Windows', 'c:/x', '~/x', '']) {
     assert.ok(gateIssues({ dir }).some((m) => m.startsWith('repos.api.gates[0].dir:')), dir);
   }
-  await assert.rejects(() => config.setRepo(workspace('{}\n'), 'api', { gates: [{ name: 'e2e', cmd: 'make e2e', dir: '../infra' }] }), /dir is a folder of the repo/);
+  await assert.rejects(() => config.setRepo({ workspace: workspace('{}\n'), name: 'api', layer: { gates: [{ name: 'e2e', cmd: 'make e2e', dir: '../infra' }] } }), /dir is a folder of the repo/);
 });
 
 test('config: PRs open as drafts unless a config says otherwise, and a project that says so is warned about', async () => {
@@ -442,7 +442,7 @@ test("config edits: unsetting a field of an agent the project's config does not 
     ['agents:\n  planner: { effort: high }\nrepos:\n  api: {}\n', 'repos:\n  api: {}\n'],
   ]) {
     const ws = workspace(start!);
-    await config.updateAgentConfig(ws, 'planner', { effort: null, mcpServers: null });
+    await config.updateAgentConfig({ workspace: ws, agent: 'planner', patch: { effort: null, mcpServers: null } });
     assert.equal(fs.readFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'utf8'), end, start);
   }
 });
@@ -521,7 +521,7 @@ test("config: a switch you flip in the dashboard approves what it wrote, and not
   const saved = process.env.HOME;
   process.env.HOME = home; // where your approvals go when no other home is named
   try {
-    await config.setProjectValue(ws, ['policy', 'localPorts'], true);
+    await config.setProjectValue({ workspace: ws, keyPath: ['policy', 'localPorts'], value: true });
     const r = passed(await config.loadConfig({ workspace: ws, home }));
     assert.equal(r.config.policy.localPorts, true, 'your switch works');
     assert.equal(r.config.policy.sandbox, true, "the repo's own loosening still waits");

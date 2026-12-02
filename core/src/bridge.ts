@@ -135,7 +135,7 @@ function engineOps(engineOf: () => Engine | null): BridgeOps {
       if (!cp) throw new Error(`${taskId} waits for no answer now`);
       if (!cp.options.includes(option)) throw new Error(`${option} is not an answer to ${cp.id}; choose one of ${cp.options.join(', ')}`);
       if (publishes(cp.id, option) && !confirmed) throw new Error(`${option} sends this out (a push, a review or a Jira comment), so the user answers it themselves, in the dashboard or the bot: tell them ${taskId} waits for it`);
-      await e.answer(taskId, cp.id, option, { ...(feedback && { feedback }), at: at ?? cp.at, ...(confirmed && { confirmed: true }) });
+      await e.answer({ taskId, checkpointId: cp.id, option, args: { ...(feedback && { feedback }), at: at ?? cp.at, ...(confirmed && { confirmed: true }) } });
     },
     async stop(taskId) {
       await engine().stop(taskId);
@@ -245,16 +245,28 @@ const TOOLS: readonly ToolDef[] = [
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
+interface StrArgs {
+  args: Record<string, unknown>;
+  key: string;
+  optional?: boolean | undefined;
+}
+
 /** A string argument, required unless `optional`. */
-function str(args: Record<string, unknown>, key: string, optional = false): string | undefined {
+function str({ args, key, optional = false }: StrArgs): string | undefined {
   const v = args[key];
   if (v === undefined && optional) return undefined;
   if (typeof v !== 'string' || !v.trim()) throw new Error(`${key} must be a non-empty string`);
   return v.trim();
 }
 
+interface CallToolArgs {
+  ops: BridgeOps;
+  name: string;
+  args: Record<string, unknown>;
+}
+
 /** Runs a tool: its result as text, JSON for data. */
-async function callTool(ops: BridgeOps, name: string, args: Record<string, unknown>): Promise<string> {
+async function callTool({ ops, name, args }: CallToolArgs): Promise<string> {
   const json = (v: unknown): string => JSON.stringify(v, null, 2);
   switch (name) {
     case 'list_scenarios':
@@ -262,32 +274,32 @@ async function callTool(ops: BridgeOps, name: string, args: Record<string, unkno
     case 'list_tasks':
       return json(await ops.tasks());
     case 'task_status':
-      return json(await ops.task(str(args, 'taskId')!));
+      return json(await ops.task(str({ args, key: 'taskId' })!));
     case 'start_task': {
       const auto = args.auto;
       if (auto !== undefined && typeof auto !== 'boolean') throw new Error('auto must be true or false');
-      const scenario = str(args, 'scenario', true);
-      const r = await ops.start({ text: str(args, 'text')!, ...(scenario && { scenario }), ...(auto !== undefined && { auto }) });
+      const scenario = str({ args, key: 'scenario', optional: true });
+      const r = await ops.start({ text: str({ args, key: 'text' })!, ...(scenario && { scenario }), ...(auto !== undefined && { auto }) });
       return json({ ...r, note: r.created ? 'Started: it runs in Claudestrator, and its dashboard shows it. Follow it with task_status.' : 'A task for this already exists: it was not started again. See task_status.' });
     }
     case 'answer_checkpoint': {
-      const feedback = str(args, 'feedback', true);
-      const taskId = str(args, 'taskId')!;
-      await ops.answer({ taskId, option: str(args, 'option')!, ...(feedback && { feedback }) });
+      const feedback = str({ args, key: 'feedback', optional: true });
+      const taskId = str({ args, key: 'taskId' })!;
+      await ops.answer({ taskId, option: str({ args, key: 'option' })!, ...(feedback && { feedback }) });
       return `Answered; ${taskId} goes on.`;
     }
     case 'stop_task': {
-      const taskId = str(args, 'taskId')!;
+      const taskId = str({ args, key: 'taskId' })!;
       await ops.stop(taskId);
       return `${taskId} stopped.`;
     }
     case 'resume_task': {
-      const taskId = str(args, 'taskId')!;
+      const taskId = str({ args, key: 'taskId' })!;
       await ops.resume(taskId);
       return `${taskId} runs again.`;
     }
     case 'wait_task': {
-      const taskId = str(args, 'taskId')!;
+      const taskId = str({ args, key: 'taskId' })!;
       const until = args.until === undefined ? WAIT_UNTIL : args.until;
       if (!Array.isArray(until) || !until.length || !until.every((u): u is WaitUntil => (WAIT_UNTIL as readonly unknown[]).includes(u))) throw new Error(`until must list some of ${WAIT_UNTIL.join(', ')}`);
       const secs = args.timeoutSec === undefined ? DEFAULT_WAIT_S : args.timeoutSec;
@@ -321,7 +333,7 @@ async function handleMessage(ops: BridgeOps, msg: unknown): Promise<RpcReply | n
     case 'tools/call': {
       const name = typeof params.name === 'string' ? params.name : '';
       try {
-        return ok({ content: [{ type: 'text', text: await callTool(ops, name, isRecord(params.arguments) ? params.arguments : {}) }] });
+        return ok({ content: [{ type: 'text', text: await callTool({ ops, name, args: isRecord(params.arguments) ? params.arguments : {} }) }] });
       } catch (e) {
         return ok({ content: [{ type: 'text', text: (e as Error).message }], isError: true });
       }

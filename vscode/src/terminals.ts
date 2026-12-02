@@ -95,7 +95,7 @@ class TerminalSessions implements vscode.Disposable {
   private apply(id: string, e: TermEvent): void {
     const x = this.byId.get(id);
     if (!x) return;
-    const next = nextTermState(x.session, e, Date.now());
+    const next = nextTermState({ s: x.session, e, now: Date.now() });
     if (next.state === 'ended') return this.end(id);
     this.update(id, next);
   }

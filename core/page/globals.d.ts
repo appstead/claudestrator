@@ -279,8 +279,10 @@ interface CSApi {
   vscode: ReturnType<typeof acquireVsCodeApi>;
   /** The page is the phone's (the Telegram Mini App). */
   PHONE: boolean;
-  /** Deletes a task once Telegram's dialog confirmed it; whether it went. */
-  deleteFromPhone(taskId: string, title: string): Promise<boolean>;
+  /** Whether this page may ask the host for the request: always, but on the phone, which may ask only what the page server allowed it. */
+  phoneMay(method: keyof Rpc): boolean;
+  /** The markup without the controls this page may not use (the phone's draws none of those): for what is drawn outside `patch`. */
+  allowed(html: string): string;
   /** The brand mark (an inline SVG), as the rail shows it. */
   LOGO: string;
   /** An account's key, as the start screen's tiles and the aliases know it: its email, lowercase, or `dir:<folder>`. */
@@ -388,6 +390,8 @@ interface Window {
    */
   __csHost?: 'desktop' | 'telegram';
   /** The phone: the folders open in Claudestrator on the computer, and the one this page is of (telegram.ts). */
+  /** The requests the phone's page may ask (told at sign-in by the page server: REMOTE_METHODS); set by telegram.ts. */
+  __csMethods?: ReadonlySet<string>;
   __csWorkspaces?: { current: string; list: { id: string; name: string }[] };
   /** The phone: opens the page of another of those folders. */
   __csSwitchWorkspace?: (id: string) => void;

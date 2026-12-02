@@ -35,6 +35,12 @@ interface Client {
   same: boolean;
 }
 
+interface AnswerArgs {
+  client: Client;
+  req: DaemonRequest;
+  send: (msg: FromDaemon) => void;
+}
+
 export class DaemonServer {
   readonly #opts: ServerOptions;
   readonly #server: net.Server;
@@ -116,14 +122,14 @@ export class DaemonServer {
             return;
           }
           if (r.msg.type === 'hello') return send({ type: 'res', id: 0, ok: false, error: { code: 'bad_request', message: 'hello again' } });
-          void this.#answer(client, r.msg, send);
+          void this.#answer({ client, req: r.msg, send });
         },
         () => end('a line too long')
       )
     );
   }
 
-  async #answer(client: Client, req: DaemonRequest, send: (msg: FromDaemon) => void): Promise<void> {
+  async #answer({ client, req, send }: AnswerArgs): Promise<void> {
     if (!client.same && !ANY_PROTOCOL.includes(req.method)) {
       send({ type: 'res', id: req.id, ok: false, error: { code: 'protocol_mismatch', message: `this engine speaks protocol ${DAEMON_PROTOCOL}: it only reports its status and drains` } });
       return;

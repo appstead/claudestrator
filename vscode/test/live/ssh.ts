@@ -25,7 +25,13 @@ const GIT_ENV = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_N
 const SSHD = ['/usr/sbin/sshd', '/usr/local/sbin/sshd', '/opt/homebrew/sbin/sshd'].find((p) => fs.existsSync(p));
 const tmp = (prefix: string): string => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
 
-const until = async <T>(fn: () => T | null | undefined | false, what: () => string, ms = 90000): Promise<T> => {
+interface UntilArgs<T> {
+  fn: () => T | null | undefined | false;
+  what: () => string;
+  ms?: number | undefined;
+}
+
+const until = async <T>({ fn, what, ms = 90000 }: UntilArgs<T>): Promise<T> => {
   const start = Date.now();
   for (;;) {
     const v = fn();
@@ -71,9 +77,15 @@ async function startSshd(dir: string): Promise<{ proc: ChildProcess; bin: string
   const proc = spawn(SSHD!, ['-D', '-e', '-f', path.join(dir, 'sshd_config')], { stdio: ['ignore', 'ignore', 'pipe'] });
   let log = '';
   proc.stderr!.on('data', (d) => (log += d));
-  const listening = await until(() => /Server listening/.test(log) || proc.exitCode !== null, () => `sshd to listen:\n${log}`, 15000);
+  const listening = await until({ fn: () => /Server listening/.test(log) || proc.exitCode !== null, what: () => `sshd to listen:\n${log}`, ms: 15000 });
   if (proc.exitCode !== null || !listening) throw new Error(`sshd did not start:\n${log}`);
   return { proc, bin, home };
+}
+
+interface CheckArgs {
+  name: string;
+  ok: boolean;
+  detail?: string | undefined;
 }
 
 async function main(): Promise<void> {
@@ -110,38 +122,38 @@ async function main(): Promise<void> {
   const machines = new Machines({ ssh: sshProcess(), clock: realClock, socketDir: path.join(fs.mkdtempSync('/tmp/cs-ls-'), 'm'), onChange: () => {} });
   const view = (name: string): MachineView | undefined => machines.list().find((m) => m.name === name);
   const results: [string, boolean, string][] = [];
-  const check = (name: string, ok: boolean, detail = ''): void => void results.push([name, ok, detail]);
+  const check = ({ name, ok, detail = '' }: CheckArgs): void => void results.push([name, ok, detail]);
   try {
     const bare = execFileSync(path.join(bin, 'ssh'), ['-o', 'BatchMode=yes', 'box', 'command -v node || echo none'], { encoding: 'utf8' }).trim();
-    check("node is not on the ssh session's own PATH (it comes from the shell's rc, as nvm's)", bare === 'none', bare);
+    check({ name: "node is not on the ssh session's own PATH (it comes from the shell's rc, as nvm's)", ok: bare === 'none', detail: bare });
 
     machines.set([
       { name: 'box', ssh: 'box', workspace: ws, cli },
       { name: 'away', ssh: 'away', workspace: '/x', cli },
     ]);
-    await until(() => view('box')?.state === 'connected', () => `box to connect (${JSON.stringify(view('box'))})`);
-    check('the engine is started over ssh, and its socket forwarded', true);
-    await until(() => view('away')?.state === 'unreachable', () => 'away to fail');
-    check('a host ssh cannot resolve says so', /Could not resolve hostname away/.test(view('away')!.error ?? ''), view('away')!.error ?? '');
+    await until({ fn: () => view('box')?.state === 'connected', what: () => `box to connect (${JSON.stringify(view('box'))})` });
+    check({ name: 'the engine is started over ssh, and its socket forwarded', ok: true });
+    await until({ fn: () => view('away')?.state === 'unreachable', what: () => 'away to fail' });
+    check({ name: 'a host ssh cannot resolve says so', ok: /Could not resolve hostname away/.test(view('away')!.error ?? ''), detail: view('away')!.error ?? '' });
 
     const info = await readInfo(paths);
-    check('the engine outlives the ssh session that started it', Boolean(info && process.kill(info.pid, 0)), info ? `process ${info.pid}` : 'no engine.json');
+    check({ name: 'the engine outlives the ssh session that started it', ok: Boolean(info && process.kill(info.pid, 0)), detail: info ? `process ${info.pid}` : 'no engine.json' });
 
     execFileSync(process.execPath, [CLI, 'start', 'Plan the feature', '--workspace', ws], { env: { ...process.env, CLAUDESTRATOR_CLI_VERSION: version }, stdio: 'pipe' });
-    const waiting = await until(() => view('box')!.tasks.find((t) => t.checkpoint && t.checkpoint.id === 'approve-plan'), () => `the task at its plan (${JSON.stringify(view('box'))})`);
-    check('a task there is listed here at its question, with what it asks', /## Summary/.test(waiting.checkpoint!.text), waiting.taskId);
+    const waiting = await until({ fn: () => view('box')!.tasks.find((t) => t.checkpoint && t.checkpoint.id === 'approve-plan'), what: () => `the task at its plan (${JSON.stringify(view('box'))})` });
+    check({ name: 'a task there is listed here at its question, with what it asks', ok: /## Summary/.test(waiting.checkpoint!.text), detail: waiting.taskId });
     await machines.answer({ machine: 'box', taskId: waiting.taskId, option: 'approve' });
-    await until(() => view('box')!.tasks.find((t) => t.taskId === waiting.taskId && t.checkpoint && t.checkpoint.id === 'confirm-push'), () => 'the task at its push');
-    check('answered from here, it goes on there', true);
+    await until({ fn: () => view('box')!.tasks.find((t) => t.taskId === waiting.taskId && t.checkpoint && t.checkpoint.id === 'confirm-push'), what: () => 'the task at its push' });
+    check({ name: 'answered from here, it goes on there', ok: true });
 
     // The forward dies (a dropped network, sshd restarted): seen, then connected again on its own.
     const forwards = spawnSync('pgrep', ['-f', `${dir}/ssh_config .*-N`], { encoding: 'utf8' }).stdout.trim().split('\n').filter(Boolean);
     assert.ok(forwards.length, 'the forward is an ssh process of its own');
     for (const pid of forwards) process.kill(Number(pid), 'SIGKILL');
-    await until(() => view('box')?.state !== 'connected', () => 'box to be seen as gone', 30000);
-    check('a dropped link is seen, and says the connection closed', /connection to its engine closed|ssh link ended/.test(view('box')!.error ?? ''), view('box')!.error ?? '');
-    await until(() => view('box')?.state === 'connected', () => `box to come back (${JSON.stringify(view('box'))})`, 120000);
-    check('it connects again on its own, its task still there', Boolean(view('box')!.tasks.find((t) => t.taskId === waiting.taskId)));
+    await until({ fn: () => view('box')?.state !== 'connected', what: () => 'box to be seen as gone', ms: 30000 });
+    check({ name: 'a dropped link is seen, and says the connection closed', ok: /connection to its engine closed|ssh link ended/.test(view('box')!.error ?? ''), detail: view('box')!.error ?? '' });
+    await until({ fn: () => view('box')?.state === 'connected', what: () => `box to come back (${JSON.stringify(view('box'))})`, ms: 120000 });
+    check({ name: 'it connects again on its own, its task still there', ok: Boolean(view('box')!.tasks.find((t) => t.taskId === waiting.taskId)) });
   } finally {
     machines.dispose();
     const info = await readInfo(paths).catch(() => null);

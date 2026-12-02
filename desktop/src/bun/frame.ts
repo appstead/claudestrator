@@ -15,12 +15,18 @@ const MIN = { width: 720, height: 480 };
 /** How much of the window's top must be on a display for it to open there again: enough to grab its title bar. */
 const VISIBLE = { width: 120, height: 40 };
 
+interface PlaceFrameArgs {
+  saved: Frame | null;
+  workAreas: readonly Frame[];
+  primary: Frame | undefined;
+}
+
 /**
  * Where the window opens: where it was, when enough of its top is still on one of the displays (one may have been
  * unplugged since), else centred on the primary display's work area, as large as the design's or the area allows.
  */
-export function placeFrame(saved: Frame | null, workAreas: readonly Frame[], primary: Frame | undefined): Frame {
-  if (saved && workAreas.some((a) => overlap(saved.x, saved.width, a.x, a.width) >= VISIBLE.width && overlap(saved.y, VISIBLE.height, a.y, a.height) >= VISIBLE.height)) return saved;
+export function placeFrame({ saved, workAreas, primary }: PlaceFrameArgs): Frame {
+  if (saved && workAreas.some((a) => overlap({ a: saved.x, aLen: saved.width, b: a.x, bLen: a.width }) >= VISIBLE.width && overlap({ a: saved.y, aLen: VISIBLE.height, b: a.y, bLen: a.height }) >= VISIBLE.height)) return saved;
   const area = primary ?? workAreas[0];
   if (!area || area.width <= 0 || area.height <= 0) return { x: 120, y: 80, ...DEFAULT_SIZE };
   const width = Math.min(DEFAULT_SIZE.width, area.width);
@@ -28,7 +34,14 @@ export function placeFrame(saved: Frame | null, workAreas: readonly Frame[], pri
   return { x: Math.round(area.x + (area.width - width) / 2), y: Math.round(area.y + (area.height - height) / 2), width, height };
 }
 
-const overlap = (a: number, aLen: number, b: number, bLen: number): number => Math.max(0, Math.min(a + aLen, b + bLen) - Math.max(a, b));
+interface OverlapArgs {
+  a: number;
+  aLen: number;
+  b: number;
+  bLen: number;
+}
+
+const overlap = ({ a, aLen, b, bLen }: OverlapArgs): number => Math.max(0, Math.min(a + aLen, b + bLen) - Math.max(a, b));
 
 /** A stored frame, if it is one; too small a window is made the smallest that still shows the page. */
 export function frameFrom(raw: unknown): Frame | null {

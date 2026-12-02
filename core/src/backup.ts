@@ -61,8 +61,14 @@ interface BackupFile {
 
 const configDirOf = (workspace: string): string => path.join(workspace, CONFIG_DIR);
 
+interface InsideArgs {
+  dir: string;
+  target: string;
+  p?: path.PlatformPath | undefined;
+}
+
 /** The absolute path of `target` inside `dir`; null when it points outside (or at `dir` itself). `p` is for tests of Windows paths. */
-function inside(dir: string, target: string, p: path.PlatformPath = path): string | null {
+function inside({ dir, target, p = path }: InsideArgs): string | null {
   const abs = p.resolve(dir, target);
   const rel = p.relative(dir, abs);
   return rel && rel !== '..' && !rel.startsWith(`..${p.sep}`) && !p.isAbsolute(rel) ? abs : null;
@@ -110,7 +116,7 @@ async function createBackup({ workspace, home, now }: { workspace: string; home?
     } catch {
       continue; // a file that is already missing stays as it is; a restore reports it
     }
-    const rel = inside(path.join(dir, PROMPTS_DIR), abs) && `./${path.relative(dir, abs).split(path.sep).join('/')}`;
+    const rel = inside({ dir: path.join(dir, PROMPTS_DIR), target: abs }) && `./${path.relative(dir, abs).split(path.sep).join('/')}`;
     // Only prompts/ is restored as files; text kept anywhere else goes into the agent itself.
     agents[name] = { ...def, instructions: rel ? { ...own, file: rel } : { ...(own.mode && { mode: own.mode }), text: content } };
     if (rel) files[rel] = content;
@@ -253,7 +259,7 @@ async function restoreBackup({ workspace, backup, home }: { workspace: string; b
       const own = def.instructions;
       if (own && typeof own === 'object' && own.file !== undefined) {
         const key = fileKey(own.file)!;
-        const abs = inside(dir, key)!;
+        const abs = inside({ dir, target: key })!;
         const content = Object.entries(backup.files).find(([rel]) => fileKey(rel) === key)![1];
         await remember(abs);
         // Not through a folder that is a link (a `prompts/` that came with a clone, say): the file lands where the key says.
@@ -261,17 +267,23 @@ async function restoreBackup({ workspace, backup, home }: { workspace: string; b
         // The config names the file the way it was written (`./prompts/a.md`), whatever OS made the backup.
         def = { ...def, instructions: { ...own, file: `./${key}` } };
       }
-      await setAgentLayer(workspace, name, def);
+      await setAgentLayer({ workspace, agent: name, layer: def });
     }
     if (plan.pipeline) await setPipeline(workspace, backup.pipeline!);
-    for (const id of [...plan.scenarios.add, ...plan.scenarios.replace]) await writeScenario(workspace, id, backup.scenarios[id]!);
+    for (const id of [...plan.scenarios.add, ...plan.scenarios.replace]) await writeScenario({ workspace, id, entry: backup.scenarios[id]! });
   });
   return plan;
 }
 
-async function writeScenario(workspace: string, id: string, entry: ScenarioEntry): Promise<void> {
+interface WriteScenarioArgs {
+  workspace: string;
+  id: string;
+  entry: ScenarioEntry;
+}
+
+async function writeScenario({ workspace, id, entry }: WriteScenarioArgs): Promise<void> {
   if (entry === false) await removeScenario(workspace, id);
-  else if (Array.isArray(entry)) await setScenario(workspace, id, entry);
+  else if (Array.isArray(entry)) await setScenario({ workspace, scenario: id, agents: entry });
   else {
     const agents = flattenSteps(entry.agents).map(({ step, parallel, when, loop, approve }): ScenarioStep => ({
       ...(typeof step === 'string' ? { name: step } : { name: step.agent, ...(step.model && { model: step.model }), ...(step.effort && { effort: step.effort }), ...(typeof step.instructions === 'string' && { instructions: step.instructions }) }),
@@ -280,7 +292,7 @@ async function writeScenario(workspace: string, id: string, entry: ScenarioEntry
       ...(loop && { loop }),
       ...(approve && { approve }),
     }));
-    await setCustomScenario(workspace, id, { label: entry.label || id, description: entry.description, agents, intake: entry.intake });
+    await setCustomScenario({ workspace, id, def: { label: entry.label || id, description: entry.description, agents, intake: entry.intake } });
   }
 }
 

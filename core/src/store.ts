@@ -255,6 +255,37 @@ type DispatchResult =
   | { ok: true; event: OrchEvent; state: TaskState; next: NextAction }
   | { ok: false; error: { code: DispatchErrorCode; message: string }; state: TaskState | null };
 
+interface AppendArgs {
+  taskId: string;
+  event: NewEvent;
+  next?: TaskState | undefined;
+}
+
+interface CreatedArgs {
+  taskId: string;
+  req: StartRequest;
+  scenario: string;
+}
+
+interface RejectArgs {
+  taskId: string;
+  state: TaskState | null;
+  body: unknown;
+  error: { code: DispatchErrorCode; message: string };
+}
+
+interface AppendTranscriptArgs {
+  taskId: string;
+  key: string;
+  item: unknown;
+}
+
+interface ReadTranscriptArgs {
+  taskId: string;
+  key: string;
+  limit?: number | undefined;
+}
+
 class TaskService {
   workspace: string;
   root: string;
@@ -374,7 +405,7 @@ class TaskService {
    * Appends to a task's log. When the cached state was read from the log as it was, it follows the append (`next`, or
    * the same state for an informational event) instead of being replayed from the file on the next read.
    */
-  async append(taskId: string, event: NewEvent, next?: TaskState): Promise<OrchEvent> {
+  async append({ taskId, event, next }: AppendArgs): Promise<OrchEvent> {
     const store = this.store(taskId);
     const hit = this.cache.get(taskId);
     const events = hit && hit.events && hit.sig === (await signatureAsync(store.file)) ? hit.events : undefined;
@@ -416,7 +447,7 @@ class TaskService {
    */
   async idFor({ taskId: given, source, scenario = 'deliver' }: { taskId?: string | undefined; source: Source; scenario?: string }): Promise<{ taskId: string; exists: boolean }> {
     if (given) return { taskId: given, exists: await this.exists(given) };
-    const base = deriveTaskId(source, this.now(), scenario);
+    const base = deriveTaskId({ source, now: this.now(), scenario });
     let taskId = base;
     if (source.kind === 'text') {
       for (let n = 2; await this.exists(taskId); n++) taskId = `${base}-${n}`;
@@ -441,21 +472,21 @@ class TaskService {
     await this.ensureOrchDir();
     for (let n = 1; ; n++) {
       const id = n === 1 ? base : `${base}-${n}`;
-      const event = this.#created(id, req, scenario);
+      const event = this.#created({ taskId: id, req, scenario });
       const r = transition(null, event);
       if (!r.ok) throw new Error(r.error.message);
       await fs.promises.mkdir(this.dir(id), { recursive: true });
       const started = await this.locked(id, async () => {
         const there = await this.current(id);
         if (there) return fresh ? null : { taskId: id, created: false, state: there };
-        await this.append(id, event);
+        await this.append({ taskId: id, event });
         return { taskId: id, created: true, state: r.state };
       });
       if (started) return started;
     }
   }
 
-  #created(taskId: string, req: StartRequest, scenario: string): EventOf<'task_created'> {
+  #created({ taskId, req, scenario }: CreatedArgs): EventOf<'task_created'> {
     return {
       type: 'task_created',
       taskId,
@@ -528,26 +559,26 @@ class TaskService {
     // Under the lock the cached state is current unless another process appended, which its signature shows.
     const state = await this.current(taskId);
     if (!body || typeof body.type !== 'string' || !STATE_EVENTS.has(body.type)) {
-      return this.reject(taskId, state, body, { code: 'invalid_event', message: `unknown event type ${body && (body as { type?: string }).type}` });
+      return this.reject({ taskId, state, body, error: { code: 'invalid_event', message: `unknown event type ${body && (body as { type?: string }).type}` } });
     }
-    if (body.type === 'task_created') return this.reject(taskId, state, body, { code: 'use_start', message: 'tasks are created with start()' });
+    if (body.type === 'task_created') return this.reject({ taskId, state, body, error: { code: 'use_start', message: 'tasks are created with start()' } });
     const event = { ...body, at: this.now().toISOString() } as NewEvent;
     const r = transition(state, event as OrchEvent);
-    if (!r.ok) return this.reject(taskId, state, body, r.error);
-    const stored = await this.append(taskId, event, r.state);
+    if (!r.ok) return this.reject({ taskId, state, body, error: r.error });
+    const stored = await this.append({ taskId, event, next: r.state });
     if (r.state.status === 'done' && (await this.currentTask()) === taskId) await this.clearCurrent();
     return { ok: true, event: stored, state: r.state, next: nextAction(r.state) };
   }
 
-  async reject(taskId: string, state: TaskState | null, body: unknown, error: { code: DispatchErrorCode; message: string }): Promise<DispatchResult> {
-    if (state) await this.append(taskId, { type: 'transition_rejected', event: body, code: error.code, error: error.message, at: this.now().toISOString() });
+  async reject({ taskId, state, body, error }: RejectArgs): Promise<DispatchResult> {
+    if (state) await this.append({ taskId, event: { type: 'transition_rejected', event: body, code: error.code, error: error.message, at: this.now().toISOString() } });
     return { ok: false, error, state };
   }
 
   /** Appends an informational event. These never change state, so no transition runs. */
   async record(taskId: string, body: EventBody): Promise<OrchEvent> {
     if (!INFO_EVENTS.has(body.type)) throw new Error(`${body.type} is not informational; use dispatch()`);
-    return this.locked(taskId, () => this.append(taskId, { ...body, at: this.now().toISOString() } as NewEvent));
+    return this.locked(taskId, () => this.append({ taskId, event: { ...body, at: this.now().toISOString() } as NewEvent }));
   }
 
   /** Every task folder, newest first. A log that does not replay shows up as `corrupt` instead of hiding. */
@@ -598,22 +629,36 @@ class TaskService {
       }
     }
     leasesHere.set(file, this);
+    // One check at a time, and none once the lease is lost or released: a slow read must not let two checks both
+    // find the lease gone (told twice), nor one in flight at `release` take the file it removed for a loss.
+    let checking = false;
+    let over = false;
     const renew = setInterval(() => {
+      if (checking || over) return;
+      checking = true;
       void (async () => {
-        if ((await fs.promises.readFile(file, 'utf8').catch(() => null)) !== mine) {
-          clearInterval(renew);
-          if (leasesHere.get(file) === this) leasesHere.delete(file);
-          onLost?.();
-          return;
+        try {
+          if ((await fs.promises.readFile(file, 'utf8').catch(() => null)) !== mine) {
+            if (over) return;
+            over = true;
+            clearInterval(renew);
+            if (leasesHere.get(file) === this) leasesHere.delete(file);
+            onLost?.();
+            return;
+          }
+          if (over) return;
+          const now = new Date();
+          await fs.promises.utimes(file, now, now).catch(() => undefined);
+        } finally {
+          checking = false;
         }
-        const now = new Date();
-        await fs.promises.utimes(file, now, now).catch(() => undefined);
       })();
     }, this.#leaseRenewMs);
     renew.unref();
     return {
       ok: true,
       release: async () => {
+        over = true;
         clearInterval(renew);
         if (leasesHere.get(file) === this) leasesHere.delete(file);
         await removeIfHeld(file, mine).catch(() => undefined);
@@ -692,7 +737,7 @@ class TaskService {
    * Queues a transcript line. Lines of one tick go out in one asynchronous append, so a streaming agent never blocks
    * the extension host with a write per message. `flushTranscripts` waits for them.
    */
-  appendTranscript(taskId: string, key: string, item: unknown): void {
+  appendTranscript({ taskId, key, item }: AppendTranscriptArgs): void {
     const file = this.transcriptFile(taskId, key);
     const lines = this.queued.get(file);
     if (lines) {
@@ -751,7 +796,7 @@ class TaskService {
    * The transcript: what is on disk and what is queued for it. The read takes its turn among the file's writes, so no
    * write moves lines from the queue into the file while it reads: a streaming agent never keeps it reading again.
    */
-  async readTranscript(taskId: string, key: string, limit = 1500): Promise<TranscriptItem[]> {
+  async readTranscript({ taskId, key, limit = 1500 }: ReadTranscriptArgs): Promise<TranscriptItem[]> {
     const file = this.transcriptFile(taskId, key);
     const text = await this.#inTurn(file, async () => (await readTail(file, limit + 1)) + (this.queued.get(file) || []).join(''));
     const items: TranscriptItem[] = [];

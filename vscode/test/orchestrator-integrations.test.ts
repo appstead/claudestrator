@@ -23,7 +23,13 @@ loader._load = function (this: unknown, request: string, ...rest: unknown[]) {
 const { Orchestrator } = require('../src/orchestrator') as typeof import('../src/orchestrator');
 loader._load = load;
 
-const server = (name: string, state = 'connected', extra: Partial<McpServer> = {}): McpServer => ({ name, scope: 'user', state, ...extra });
+interface ServerArgs {
+  name: string;
+  state?: string | undefined;
+  extra?: Partial<McpServer> | undefined;
+}
+
+const server = ({ name, state = 'connected', extra = {} }: ServerArgs): McpServer => ({ name, scope: 'user', state, ...extra });
 
 function orchestrator(servers: McpServer[], checked = true) {
   const secrets = new Map<string, string>();
@@ -37,14 +43,14 @@ function orchestrator(servers: McpServer[], checked = true) {
 test('orchestrator: Linear tickets are read with the Linear MCP server, Jira ones with the Atlassian one', async () => {
   values.clear();
   values.set('atlassian.site', 'acme.atlassian.net');
-  const { orch } = orchestrator([server('Atlassian'), server('linear-work'), server('linear-old', 'needs_auth')]);
+  const { orch } = orchestrator([server({ name: 'Atlassian' }), server({ name: 'linear-work' }), server({ name: 'linear-old', state: 'needs_auth' })]);
   assert.deepEqual(await orch.mcpIntakeServer('linear'), { server: 'linear-work', site: undefined });
   assert.deepEqual(await orch.mcpIntakeServer('atlassian'), { server: 'Atlassian', site: 'acme.atlassian.net' });
   assert.deepEqual(await orch.mcpIntakeServer(), { server: 'Atlassian', site: 'acme.atlassian.net' }, 'Atlassian unless asked otherwise');
 
-  const none = orchestrator([server('Atlassian'), server('linear', 'failed'), server('linear-off', 'connected', { disabled: true })]).orch;
+  const none = orchestrator([server({ name: 'Atlassian' }), server({ name: 'linear', state: 'failed' }), server({ name: 'linear-off', state: 'connected', extra: { disabled: true } })]).orch;
   assert.equal(await none.mcpIntakeServer('linear'), null, 'one that failed or is off is not used');
-  const unchecked = orchestrator([server('Linear', 'installed')], false).orch;
+  const unchecked = orchestrator([server({ name: 'Linear', state: 'installed' })], false).orch;
   assert.deepEqual(await unchecked.mcpIntakeServer('linear'), { server: 'Linear', site: undefined }, 'before the first check, a configured one');
 });
 

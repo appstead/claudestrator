@@ -187,7 +187,7 @@ test('blocks: a Parallel left with one agent runs it alone, a branch on a step t
   const home = tmp('cs-blocks-h-');
   const r = await config.loadConfig({ workspace: workspace(`${SHIP.replace('security-reviewer: { extends: reviewer,', 'security-reviewer: { extends: reviewer, enabled: false,')}`), home });
   assert.ok(r.ok, JSON.stringify(!r.ok && r.errors));
-  const p = scenarioPipeline(r.config, r.config.custom.ship!.agents);
+  const p = scenarioPipeline({ config: r.config, steps: r.config.custom.ship!.agents });
   assert.equal(p.stages.find((s) => s.agent === 'reviewer')!.group, undefined);
   assert.ok(p.warnings.some((w) => w.code === 'branch_source_off'));
 });
@@ -205,12 +205,12 @@ test('blocks: You approve after a turned-off agent waits after the step before i
 `;
   const r = await config.loadConfig({ workspace: workspace(yaml), home });
   assert.ok(r.ok, JSON.stringify(!r.ok && r.errors));
-  const p = scenarioPipeline(r.config, r.config.custom.ship!.agents);
+  const p = scenarioPipeline({ config: r.config, steps: r.config.custom.ship!.agents });
   assert.deepEqual(p.stages.find((s) => s.agent === 'reviewer')!.approve, { text: 'Read both reviews' }, 'the Parallel still waits for you');
   assert.ok(p.warnings.some((w) => w.code === 'approve_moved' && w.agent === 'security-reviewer'));
 
   // Nothing before it in its block runs: the approval goes, and the route says so.
-  const alone = scenarioPipeline(r.config, [{ name: 'developer' }, { name: 'security-reviewer', when: { on: 'developer', if: { gates: 'fail' } }, approve: {} }]);
+  const alone = scenarioPipeline({ config: r.config, steps: [{ name: 'developer' }, { name: 'security-reviewer', when: { on: 'developer', if: { gates: 'fail' } }, approve: {} }] });
   assert.ok(alone.stages.every((s) => !s.approve));
   assert.ok(alone.warnings.some((w) => w.code === 'approve_dropped'));
 });
@@ -220,7 +220,7 @@ test('blocks: a Loop whose reviewer is turned off says so, not that it has nothi
   const r = await config.loadConfig({ workspace: workspace(SHIP), home });
   assert.ok(r.ok, JSON.stringify(!r.ok && r.errors));
   const agents = { ...r.config.agents, reviewer: { ...r.config.agents.reviewer!, enabled: false }, 'security-reviewer': { ...r.config.agents['security-reviewer']!, enabled: false } };
-  const p = scenarioPipeline({ ...r.config, agents }, r.config.custom.ship!.agents);
+  const p = scenarioPipeline({ config: { ...r.config, agents }, steps: r.config.custom.ship!.agents });
   assert.equal(p.reviewLoop, null);
   assert.deepEqual(p.warnings.filter((w) => w.code.startsWith('loop_')).map((w) => w.code), ['loop_without_review']);
 });

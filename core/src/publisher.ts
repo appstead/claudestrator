@@ -50,6 +50,13 @@ interface PublishHost {
   reviewToPost(s: TaskState, config: Config): Promise<ReviewPost>;
 }
 
+interface PrePushArgs {
+  r: TaskRepo;
+  branch: string;
+  config: Config;
+  signal?: AbortSignal | undefined;
+}
+
 class Publisher {
   readonly #host: PublishHost;
 
@@ -78,7 +85,7 @@ class Publisher {
     try {
       const message = path.join(tmp, 'message.txt');
       await fs.promises.writeFile(message, body ? `${subject}\n\n${body}\n` : `${subject}\n`);
-      for (const r of taskRepos(host.workspace, s, config, s.repos.map((x) => x.name))) {
+      for (const r of taskRepos({ workspace: host.workspace, state: s, config, names: s.repos.map((x) => x.name) })) {
         if (await this.#stopped(s.taskId, run)) return;
         if (!(await r.git.isRepo())) continue;
         // Claude Code's empty staging folders, left where an agent's session worked, are not the task's: the repo's
@@ -128,7 +135,7 @@ class Publisher {
    * Runs the repo's pre-push hook the way git would, in the sandbox: git itself pushes with your credentials and
    * network, which the hook (code the agents could change) must not get. Null when it passes or there is none.
    */
-  async prePush(r: TaskRepo, branch: string, config: Config, signal?: AbortSignal): Promise<string | null> {
+  async prePush({ r, branch, config, signal }: PrePushArgs): Promise<string | null> {
     const hooks = await r.git.hooksDir();
     if (!hooks) return null;
     const hook = path.join(hooks, 'pre-push');
@@ -161,7 +168,7 @@ class Publisher {
     const config = await host.config();
     const branch = branchName(s) as string;
     const taskDir = host.svc.dir(s.taskId);
-    const all = taskRepos(host.workspace, s, config, s.repos.map((r) => r.name));
+    const all = taskRepos({ workspace: host.workspace, state: s, config, names: s.repos.map((r) => r.name) });
     const changed = await Promise.all(all.map(async (r) => (await r.git.branchChanges(r.base, branch)).length > 0));
     const repos = all.filter((_, i) => changed[i]);
     const prs = { ...s.prs };
@@ -176,7 +183,7 @@ class Publisher {
     const tmp = await ownTemp('pr-');
     const bodyFile = async (repo: string): Promise<string> => {
       const f = path.join(tmp, `${repo}.md`);
-      const closes = issueLine(s.source, remotes.get(repo) ?? null, repos.length);
+      const closes = issueLine({ source: s.source, remote: remotes.get(repo) ?? null, prs: repos.length });
       await fs.promises.writeFile(f, await prBody({ state: await host.svc.state(s.taskId), repo, taskDir, language: config.language, prs, forbidAttribution: config.policy.forbidAiAttribution, ...(closes && { issueLine: closes }) }));
       return f;
     };
@@ -188,7 +195,7 @@ class Publisher {
         if (prs[r.name]) continue;
         if (await stopped()) return;
         host.setLive(s.taskId, { phase: 'publishing', text: `Checking ${r.name} before the push` });
-        const refused = await this.prePush(r, branch, config, run.signal);
+        const refused = await this.prePush({ r, branch, config, signal: run.signal });
         if (await stopped()) return;
         if (refused) throw new EngineError('push_failed', `${r.name}: the pre-push hook failed:\n${refused}`);
         if (await r.git.usesLfs()) {

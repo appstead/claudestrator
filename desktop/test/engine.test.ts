@@ -25,11 +25,11 @@ describe('settings', () => {
   });
 
   test('a value of the wrong shape, or an unknown key, is refused', () => {
-    expect(settingProblem(defaults, 'claudestrator.notifications', 'loud')).toContain('notifications');
-    expect(settingProblem(defaults, 'claudestrator.askPermissions', 'yes')).toContain('a boolean');
-    expect(settingProblem(defaults, 'claudestrator.nope', 1)).toContain('unknown setting');
-    expect(settingProblem(defaults, 'claudestrator.atlassian.site', 'acme.atlassian.net')).toBeNull();
-    expect(settingProblem(defaults, 'claudestrator.settingSources', ['user'])).toBeNull();
+    expect(settingProblem({ defaults, key: 'claudestrator.notifications', value: 'loud' })).toContain('notifications');
+    expect(settingProblem({ defaults, key: 'claudestrator.askPermissions', value: 'yes' })).toContain('a boolean');
+    expect(settingProblem({ defaults, key: 'claudestrator.nope', value: 1 })).toContain('unknown setting');
+    expect(settingProblem({ defaults, key: 'claudestrator.atlassian.site', value: 'acme.atlassian.net' })).toBeNull();
+    expect(settingProblem({ defaults, key: 'claudestrator.settingSources', value: ['user'] })).toBeNull();
   });
 
   test('stored values are kept, broken ones dropped, and writes land in the file', async () => {
@@ -223,6 +223,12 @@ describe('other machines', () => {
   });
 });
 
+interface RunArgs {
+  args: string[];
+  cwd: string;
+  env?: Record<string, string> | undefined;
+}
+
 describe('the command line', () => {
   test("reaches the app's tasks on its socket, for the app's directory, and follows it to another; the app neither drains nor takes settings", async () => {
     const { mkdirSync, existsSync, realpathSync } = await import('node:fs');
@@ -263,15 +269,15 @@ describe('the command line', () => {
 
       // The command line, as its launcher runs it from a folder with no config: the app's directory, its engine.
       // Run apart, not waited for in a block: this process serves the socket it talks to.
-      const run = async (args: string[], cwd: string, env: Record<string, string> = {}) => {
+      const run = async ({ args, cwd, env = {} }: RunArgs) => {
         const p = Bun.spawn([process.execPath, join(import.meta.dir, '..', '..', 'vscode', 'daemon', 'cli.ts'), ...args], { cwd, stdout: 'pipe', stderr: 'pipe', env: { ...process.env, HOME: home, CLAUDESTRATOR_CLI_HOST: 'desktop', CLAUDESTRATOR_CLI_VERSION: '0.8.0', CLAUDESTRATOR_AGENT: '', ...env } });
         const [code, stdout, stderr] = await Promise.all([p.exited, new Response(p.stdout).text(), new Response(p.stderr).text()]);
         return { code, stdout, stderr };
       };
-      const status = await run(['daemon', 'status', '--json'], home, { CLAUDESTRATOR_CLI_WORKSPACE: first });
+      const status = await run({ args: ['daemon', 'status', '--json'], cwd: home, env: { CLAUDESTRATOR_CLI_WORKSPACE: first } });
       expect(status.code).toBe(0);
       expect(JSON.parse(status.stdout)).toMatchObject({ pid: process.pid, version: '0.8.0', running: [] });
-      const stop = await run(['daemon', 'stop'], first);
+      const stop = await run({ args: ['daemon', 'stop'], cwd: first });
       expect(stop.code).toBe(1);
       expect(stop.stderr).toMatch(/the engine is Claudestrator, the desktop app .*: quit it there/);
 

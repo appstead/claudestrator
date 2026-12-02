@@ -54,11 +54,11 @@ test('intake: task ids and references of issues', () => {
   const gl: Source = { kind: 'gitlab', host: 'gitlab.com', project: 'acme/platform/web.app', number: 3 };
   const li: Source = { kind: 'linear', key: 'ENG-9', url: 'https://linear.app/acme/issue/ENG-9' };
   const now = new Date();
-  assert.equal(deriveTaskId(gh, now), 'api-12');
-  assert.equal(deriveTaskId(gh, now, 'readiness'), 'api-12-check');
-  assert.equal(deriveTaskId(gl, now), 'web.app-3');
-  assert.equal(deriveTaskId({ ...gh, repo: 'acme/.github' }, now), 'github-12', 'an id starts with a letter or digit');
-  assert.equal(deriveTaskId(li, now), 'ENG-9');
+  assert.equal(deriveTaskId({ source: gh, now }), 'api-12');
+  assert.equal(deriveTaskId({ source: gh, now, scenario: 'readiness' }), 'api-12-check');
+  assert.equal(deriveTaskId({ source: gl, now }), 'web.app-3');
+  assert.equal(deriveTaskId({ source: { ...gh, repo: 'acme/.github' }, now }), 'github-12', 'an id starts with a letter or digit');
+  assert.equal(deriveTaskId({ source: li, now }), 'ENG-9');
   assert.equal(sourceRef(gh), 'acme/api#12');
   assert.equal(sourceRef(gl), 'acme/platform/web.app#3');
   assert.equal(sourceRef(li), 'ENG-9');
@@ -80,20 +80,20 @@ test('forge: a PR closes the issue on its own forge, and only refers to it when 
   const issue: Source = { kind: 'github', host: 'github.com', repo: 'acme/api', number: 12 };
   const api = parseRemote('git@github.com:acme/api.git');
   const web = parseRemote('git@github.com:acme/web.git');
-  assert.equal(issueLine(issue, api, 1), 'Closes #12');
-  assert.equal(issueLine(issue, web, 1), 'Closes acme/api#12');
-  assert.equal(issueLine(issue, api, 2), 'Refs #12');
-  assert.equal(issueLine(issue, parseRemote('git@gitlab.com:acme/api.git'), 1), undefined, 'another forge');
-  assert.equal(issueLine(issue, null, 1), undefined);
-  assert.equal(issueLine({ kind: 'gitlab', host: 'gitlab.com', project: 'acme/api', number: 3 }, parseRemote('https://gitlab.com/acme/api.git'), 1), 'Closes #3');
-  assert.equal(issueLine({ kind: 'jira', key: 'CP-1' }, api, 1), undefined);
+  assert.equal(issueLine({ source: issue, remote: api, prs: 1 }), 'Closes #12');
+  assert.equal(issueLine({ source: issue, remote: web, prs: 1 }), 'Closes acme/api#12');
+  assert.equal(issueLine({ source: issue, remote: api, prs: 2 }), 'Refs #12');
+  assert.equal(issueLine({ source: issue, remote: parseRemote('git@gitlab.com:acme/api.git'), prs: 1 }), undefined, 'another forge');
+  assert.equal(issueLine({ source: issue, remote: null, prs: 1 }), undefined);
+  assert.equal(issueLine({ source: { kind: 'gitlab', host: 'gitlab.com', project: 'acme/api', number: 3 }, remote: parseRemote('https://gitlab.com/acme/api.git'), prs: 1 }), 'Closes #3');
+  assert.equal(issueLine({ source: { kind: 'jira', key: 'CP-1' }, remote: api, prs: 1 }), undefined);
 });
 
 test('forge: a GitHub issue is read with gh, a GitLab one with glab, without its system notes', async () => {
   const gh = fakeCli([
     [/^gh issue view 12 --repo acme\/api --json/, ok({ title: 'Validate signup', url: 'https://github.com/acme/api/issues/12', body: 'Do it.\n\n## Acceptance criteria\n\n- [ ] email format\n- [x] 12+ chars', labels: [{ name: 'bug' }], comments: [{ author: { login: 'ann' }, createdAt: '2026-11-01T10:00:00Z', body: 'also trim spaces' }] })],
   ]);
-  const spec = await runIntake('api-12', { kind: 'github', host: 'github.com', repo: 'acme/api', number: 12 }, { run: gh.run });
+  const spec = await runIntake({ taskId: 'api-12', source: { kind: 'github', host: 'github.com', repo: 'acme/api', number: 12 }, opts: { run: gh.run } });
   assert.equal(spec.title, 'Validate signup');
   assert.deepEqual(spec.acceptanceCriteria, ['email format', '12+ chars']);
   assert.deepEqual(spec.links, [{ title: 'acme/api#12', url: 'https://github.com/acme/api/issues/12' }]);
@@ -115,8 +115,8 @@ test('forge: a CLI that is missing or signed out says what to do', async () => {
   const missing = fakeCli([[/./, { code: 127, stdout: '', stderr: 'glab: not found' }]]);
   await assert.rejects(readIssue({ kind: 'gitlab', host: 'gitlab.com', project: 'a/b', number: 1 }, missing.run), (e: ForgeError) => e.code === 'cli_missing' && /GitLab CLI \(glab\) is not installed/.test(e.message));
   const out = fakeCli([[/./, { code: 4, stdout: '', stderr: 'To get started with GitHub CLI, please run:  gh auth login' }]]);
-  await assert.rejects(runIntake('b-1', { kind: 'github', host: 'github.com', repo: 'a/b', number: 1 }, { run: out.run }), (e: IntakeError) => e.code === 'forge_auth' && /run gh auth login/.test(e.message));
-  await assert.rejects(runIntake('ENG-1', { kind: 'linear', key: 'ENG-1', url: 'https://linear.app/a/issue/ENG-1' }), (e: IntakeError) => e.code === 'linear_mcp');
+  await assert.rejects(runIntake({ taskId: 'b-1', source: { kind: 'github', host: 'github.com', repo: 'a/b', number: 1 }, opts: { run: out.run } }), (e: IntakeError) => e.code === 'forge_auth' && /run gh auth login/.test(e.message));
+  await assert.rejects(runIntake({ taskId: 'ENG-1', source: { kind: 'linear', key: 'ENG-1', url: 'https://linear.app/a/issue/ENG-1' } }), (e: IntakeError) => e.code === 'linear_mcp');
 });
 
 test('forge: GitLab merge requests over glab api, drafts by their title', async () => {
@@ -231,7 +231,7 @@ test('intake: links that only look like issues stay text; a Linear title loses i
   assert.equal(classifyInput('https://linear.example.com/acme/issue/ENG-1').kind, 'text', 'Linear is linear.app');
   assert.equal(classifyInput('https://gitea.acme.com/acme/api/issues/3').kind, 'text', 'a host that is not GitHub, without GitLab\'s /-/');
   assert.equal(classifyInput('ftp://github.com/acme/api/issues/3').kind, 'text');
-  const plan = planFromTicket({ title: 'ENG-9 Dark mode for the dashboard', source: { kind: 'linear', key: 'ENG-9', url: 'u' } }, '', ['web']);
+  const plan = planFromTicket({ spec: { title: 'ENG-9 Dark mode for the dashboard', source: { kind: 'linear', key: 'ENG-9', url: 'u' } }, input: '', repos: ['web'] });
   assert.equal(plan.slug, 'dark-mode-for-the-dashboard');
   assert.equal(plan.title, 'Dark mode for the dashboard');
 });
@@ -285,10 +285,10 @@ test('env: a forge CLI is found, its version and account read, and what is wrong
   script('glab', 'echo "gitlab.com\n  ✓ Logged in to gitlab.com as ann (keyring)" >&2; exit 0');
   script('gh', 'echo "You are not logged into any GitHub hosts." >&2; exit 1');
   const env = { ...process.env, PATH: bin };
-  assert.deepEqual(await forgeCli('glab', bin, env, 'needed only for GitLab'), { path: path.join(bin, 'glab'), ok: true, version: '1.46.0 (2026-10-01)', account: 'ann' });
-  const gh = await forgeCli('gh', bin, env, 'needed only for GitHub');
+  assert.deepEqual(await forgeCli({ cmd: 'glab', PATH: bin, env, needed: 'needed only for GitLab' }), { path: path.join(bin, 'glab'), ok: true, version: '1.46.0 (2026-10-01)', account: 'ann' });
+  const gh = await forgeCli({ cmd: 'gh', PATH: bin, env, needed: 'needed only for GitHub' });
   assert.equal(gh.ok, false);
   assert.equal(gh.error, 'not logged in (run: gh auth login)');
   fs.rmSync(path.join(bin, 'glab'));
-  assert.deepEqual(await forgeCli('glab', bin, env, 'needed only for GitLab'), { path: null, ok: false, error: 'not installed (needed only for GitLab)' });
+  assert.deepEqual(await forgeCli({ cmd: 'glab', PATH: bin, env, needed: 'needed only for GitLab' }), { path: null, ok: false, error: 'not installed (needed only for GitLab)' });
 });

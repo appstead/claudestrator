@@ -51,6 +51,12 @@ interface Waited {
   report: TaskReport;
 }
 
+interface CheckArgs {
+  name: string;
+  ok: boolean;
+  detail?: string | undefined;
+}
+
 async function main(): Promise<void> {
   const ws = workspace();
   const home = os.homedir();
@@ -79,34 +85,34 @@ async function main(): Promise<void> {
   };
 
   const results: [string, boolean, string][] = [];
-  const check = (name: string, ok: boolean, detail = ''): void => void results.push([name, ok, detail]);
+  const check = ({ name, ok, detail = '' }: CheckArgs): void => void results.push([name, ok, detail]);
   try {
     const started = waited(await cli(['start', 'Create greet.js exporting greet(name) that returns "Hello, <name>!". Keep it tiny.', '--wait', '--until', 'checkpoint', '--timeout', String(TIMEOUT_S), '--json']));
     const taskId = started.report.taskId;
-    check('a real planner, in the engine, reaches the plan question', started.report.checkpoint?.id === 'approve-plan', `${started.matched}: ${started.report.checkpoint?.id ?? started.report.status}`);
+    check({ name: 'a real planner, in the engine, reaches the plan question', ok: started.report.checkpoint?.id === 'approve-plan', detail: `${started.matched}: ${started.report.checkpoint?.id ?? started.report.status}` });
     const info = await readInfo(paths);
-    check('the engine runs on its own, after the command that started it ended', Boolean(info && alive(info.pid)), info ? `process ${info.pid}` : 'no engine.json');
+    check({ name: 'the engine runs on its own, after the command that started it ended', ok: Boolean(info && alive(info.pid)), detail: info ? `process ${info.pid}` : 'no engine.json' });
 
     assert.equal((await cli(['answer', taskId, 'approve'])).code, 0);
     const push = waited(await cli(['wait', taskId, '--until', 'checkpoint', '--timeout', String(TIMEOUT_S), '--json']));
-    check('a real developer works there, to the push question', push.report.checkpoint?.id === 'confirm-push', `${push.matched}: ${push.report.checkpoint?.id ?? push.report.status}`);
+    check({ name: 'a real developer works there, to the push question', ok: push.report.checkpoint?.id === 'confirm-push', detail: `${push.matched}: ${push.report.checkpoint?.id ?? push.report.status}` });
 
     // Kept here: nothing is pushed.
     const local = await cli(['answer', taskId, 'local']);
-    check('keeping it local needs no --yes', local.code === 0, local.stderr.trim());
+    check({ name: 'keeping it local needs no --yes', ok: local.code === 0, detail: local.stderr.trim() });
     const done = waited(await cli(['wait', taskId, '--until', 'done', '--timeout', '120', '--json']));
-    check('the task is done', done.matched === 'done', `${done.matched}: ${done.report.status}, ${done.report.phase}`);
-    check('what its agents cost is reported through the engine', done.report.costUsd > 0, `$${done.report.costUsd.toFixed(3)}`);
+    check({ name: 'the task is done', ok: done.matched === 'done', detail: `${done.matched}: ${done.report.status}, ${done.report.phase}` });
+    check({ name: 'what its agents cost is reported through the engine', ok: done.report.costUsd > 0, detail: `$${done.report.costUsd.toFixed(3)}` });
     const files = git(ws, 'log', '--all', '--name-only', '--format=');
-    check('greet.js was committed on the task branch', /(^|\n)greet\.js(\n|$)/.test(files), git(ws, 'branch', '--list'));
+    check({ name: 'greet.js was committed on the task branch', ok: /(^|\n)greet\.js(\n|$)/.test(files), detail: git(ws, 'branch', '--list') });
     const log = fs.readFileSync(paths.log, 'utf8');
     const errors = log.split('\n').filter((l) => / ERROR /.test(l));
-    check("the engine's log has no error", errors.length === 0, errors.slice(0, 3).join(' | '));
+    check({ name: "the engine's log has no error", ok: errors.length === 0, detail: errors.slice(0, 3).join(' | ') });
 
     assert.equal((await cli(['daemon', 'stop'])).code, 0);
     const deadline = Date.now() + 15000;
     while (info && alive(info.pid) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
-    check('daemon stop ends it', !info || !alive(info.pid));
+    check({ name: 'daemon stop ends it', ok: !info || !alive(info.pid) });
   } finally {
     const info = await readInfo(paths).catch(() => null);
     if (info && alive(info.pid)) process.kill(info.pid, 'SIGKILL');

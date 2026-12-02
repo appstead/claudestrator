@@ -48,15 +48,27 @@ async function defaultBranch(g: GitRepo): Promise<string | null> {
 
 const firstLine = (text: string): string => text.split('\n')[0]!.trim();
 
+interface AddsNothingArgs {
+  g: GitRepo;
+  ref: string;
+  base: string;
+}
+
 /** Merging `ref` into `base` leaves the base's tree as it is. */
-async function addsNothing(g: GitRepo, ref: string, base: string): Promise<boolean> {
+async function addsNothing({ g, ref, base }: AddsNothingArgs): Promise<boolean> {
   const merged = await g.git('merge-tree', '--write-tree', base, ref);
   if (merged.code !== 0) return false;
   return firstLine(merged.stdout) === (await g.git('rev-parse', `${base}^{tree}`)).stdout.trim();
 }
 
+interface CountedTokensArgs {
+  g: GitRepo;
+  rev: string;
+  file: string;
+}
+
 /** Identifiers, numbers and string literals of a file at a commit, counted; a package.json's version is left out. */
-async function countedTokens(g: GitRepo, rev: string, file: string): Promise<Map<string, number>> {
+async function countedTokens({ g, rev, file }: CountedTokensArgs): Promise<Map<string, number>> {
   const r = await g.git('show', `${rev}:${file}`);
   const counts = new Map<string, number>();
   if (r.code !== 0) return counts;
@@ -67,17 +79,24 @@ async function countedTokens(g: GitRepo, rev: string, file: string): Promise<Map
   return counts;
 }
 
+interface SupersededArgs {
+  g: GitRepo;
+  ref: string;
+  base: string;
+  mergeBase: string;
+}
+
 /**
  * The branch's work reached the base in a later, reworked form, so merging it would only conflict: merged with the
  * base winning every conflict it changes nothing, and in every file it touches each token it adds is added in the base
  * at least as often, and each one it removes is removed at least as often.
  */
-async function superseded(g: GitRepo, ref: string, base: string, mergeBase: string): Promise<boolean> {
+async function superseded({ g, ref, base, mergeBase }: SupersededArgs): Promise<boolean> {
   const merged = await g.git('merge-tree', '--write-tree', '-X', 'ours', base, ref);
   if (merged.code !== 0 || firstLine(merged.stdout) !== (await g.git('rev-parse', `${base}^{tree}`)).stdout.trim()) return false;
   const files = (await g.git('diff', '--name-only', mergeBase, ref)).stdout.split('\n').filter(Boolean);
   for (const file of files) {
-    const [was, branch, now] = await Promise.all([countedTokens(g, mergeBase, file), countedTokens(g, ref, file), countedTokens(g, base, file)]);
+    const [was, branch, now] = await Promise.all([countedTokens({ g, rev: mergeBase, file }), countedTokens({ g, rev: ref, file }), countedTokens({ g, rev: base, file })]);
     for (const token of new Set([...was.keys(), ...branch.keys(), ...now.keys()])) {
       const ours = (branch.get(token) || 0) - (was.get(token) || 0);
       const theirs = (now.get(token) || 0) - (was.get(token) || 0);
@@ -138,11 +157,11 @@ async function isMerged(g: GitRepo, ref: string, base: string, { nested = false,
   const cherry = await g.git('cherry', base, ref);
   if (cherry.code === 0 && cherry.stdout.trim() && !/^\+/m.test(cherry.stdout)) return true;
   // A squash of a stack, or one that also carries conflict resolutions: merging it changes nothing.
-  if (await addsNothing(g, ref, base)) return true;
-  if (await superseded(g, ref, base, mergeBase)) return true;
+  if (await addsNothing({ g, ref, base })) return true;
+  if (await superseded({ g, ref, base, mergeBase })) return true;
   // An older point of a branch that is itself contained: a stack level left behind.
   const holding = (await g.git('for-each-ref', '--contains', ref, '--format=%(refname)', 'refs/heads/', 'refs/remotes/origin/')).stdout.split('\n').filter((o) => o && o !== ref && o !== base);
-  for (const other of holding) if (await addsNothing(g, other, base)) return true;
+  for (const other of holding) if (await addsNothing({ g, ref: other, base })) return true;
   // A stack level squash-merged into the branch above it, which reached the base on its own: that branch holds a
   // commit with this one's very tree. One level deep, so the search never recurses.
   if (nested) return false;
@@ -205,8 +224,15 @@ async function pullDefault(g: GitRepo, base: string): Promise<PullOutcome> {
   return { kind: 'failed', branch, reason: gitError(r) };
 }
 
+interface CollectMergedArgs {
+  g: GitRepo;
+  repo: string;
+  base: string;
+  opts: SyncOptions;
+}
+
 /** The merged branches of a repo, local and on origin, and the merged ones that stay. */
-async function collectMerged(g: GitRepo, repo: string, base: string, opts: SyncOptions): Promise<{ merged: MergedBranch[]; kept: KeptBranch[] }> {
+async function collectMerged({ g, repo, base, opts }: CollectMergedArgs): Promise<{ merged: MergedBranch[]; kept: KeptBranch[] }> {
   const protectedNames = new Set(['main', 'master', 'HEAD', base, ...(opts.protect || [])]);
   const merged: MergedBranch[] = [];
   const kept: KeptBranch[] = [];
@@ -260,7 +286,7 @@ async function syncRepo({ repo, dir }: { repo: string; dir: string }, opts: Sync
   const base = await defaultBranch(g);
   if (!base) return { repo, dir, base: null, pull: { kind: 'failed', branch: '', reason: "origin's default branch is not known (no origin/HEAD, main or master)" }, ...(warning && { warning }), merged: [], kept: [] };
   const pull = await pullDefault(g, base);
-  const found = pull.kind === 'conflict' ? { merged: [], kept: [] } : await collectMerged(g, repo, base, opts);
+  const found = pull.kind === 'conflict' ? { merged: [], kept: [] } : await collectMerged({ g, repo, base, opts });
   return { repo, dir, base, pull, ...(warning && { warning }), ...found };
 }
 
@@ -276,11 +302,17 @@ async function fullTip(g: GitRepo, tip: string): Promise<string | null> {
   return r.code === 0 ? r.stdout.trim() : null;
 }
 
+interface NowKeptArgs {
+  g: GitRepo;
+  b: MergedBranch;
+  opts: DeleteOptions;
+}
+
 /**
  * Why a branch listed as merged may no longer go: it moved since (new work on it), a task took it again, or the
  * checkout holding it has changes now. What was shown is what the user chose; anything else is not theirs to lose.
  */
-async function nowKept(g: GitRepo, b: MergedBranch, opts: DeleteOptions): Promise<string | null> {
+async function nowKept({ g, b, opts }: NowKeptArgs): Promise<string | null> {
   const ref = b.scope === 'local' ? `refs/heads/${b.branch}` : `refs/remotes/origin/${b.branch}`;
   const at = (await g.git('rev-parse', '--verify', '--quiet', ref)).stdout.trim();
   if (!at) return b.scope === 'local' ? 'it is gone already' : null;
@@ -297,13 +329,19 @@ async function nowKept(g: GitRepo, b: MergedBranch, opts: DeleteOptions): Promis
   return null;
 }
 
+interface DeleteMergedArgs {
+  dir: string;
+  branches: readonly MergedBranch[];
+  opts?: DeleteOptions | undefined;
+}
+
 /** Deletes the chosen branches of one repo: origin's in one push (one by one when it fails), then the local ones. */
-async function deleteMerged(dir: string, branches: readonly MergedBranch[], opts: DeleteOptions = {}): Promise<Deleted[]> {
+async function deleteMerged({ dir, branches, opts = {} }: DeleteMergedArgs): Promise<Deleted[]> {
   const g = new GitRepo(dir);
   const out: Deleted[] = [];
   const skipped = new Set<string>();
   for (const b of branches) {
-    const why = await nowKept(g, b, opts);
+    const why = await nowKept({ g, b, opts });
     if (why) {
       skipped.add(b.id);
       out.push({ id: b.id, ok: false, note: `kept: ${why}` });

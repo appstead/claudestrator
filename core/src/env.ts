@@ -11,7 +11,14 @@ import { parseFlags, versionProblem } from './claude-cli';
 const HOME = os.homedir();
 const isWin = process.platform === 'win32';
 
-function run(cmd: string, args: string[], timeout = 8000, env?: NodeJS.ProcessEnv): Promise<ExecResult> {
+interface RunArgs {
+  cmd: string;
+  args: string[];
+  timeout?: number | undefined;
+  env?: NodeJS.ProcessEnv | undefined;
+}
+
+function run({ cmd, args, timeout = 8000, env }: RunArgs): Promise<ExecResult> {
   return new Promise((resolve) => {
     const [file, argv] = launch(cmd, args);
     execFile(file, argv, { timeout, env: env || process.env, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => resolve({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, stdout: String(stdout || ''), stderr: String(stderr || '') }));
@@ -29,7 +36,7 @@ async function loginShellPath(): Promise<string> {
   const shell = process.env.SHELL || ((await exists('/bin/zsh')) ? '/bin/zsh' : '/bin/bash');
   const marker = '__CLAUDESTRATOR_PATH__';
   const ask = async (flags: string, timeout: number): Promise<string[] | null> => {
-    const r = await run(shell, [flags, `printf '${marker}%s${marker}' "$PATH"`], timeout);
+    const r = await run({ cmd: shell, args: [flags, `printf '${marker}%s${marker}' "$PATH"`], timeout });
     const m = r.stdout.match(new RegExp(`${marker}(.*)${marker}`));
     return m ? m[1]!.split(':') : null;
   };
@@ -221,9 +228,9 @@ async function probe(settings: { claudePath?: string } = {}): Promise<Probe> {
   const shimError = found && isWin && /\.(cmd|bat)$/i.test(found) ? await resolveShim(found, PATH) : null;
   if (shimError) claude.error = shimError;
   else if (found) {
-    const v = await run(found, ['--version'], 15000, env);
+    const v = await run({ cmd: found, args: ['--version'], timeout: 15000, env });
     claude.version = v.stdout.trim().split('\n')[0] || undefined;
-    const h = await run(found, ['--help'], 15000, env);
+    const h = await run({ cmd: found, args: ['--help'], timeout: 15000, env });
     claude.flags = [...parseFlags(h.stdout + h.stderr)];
     const tooOld = v.code === 0 ? versionProblem(claude.version) : null;
     claude.ok = v.code === 0 && !tooOld;
@@ -234,13 +241,20 @@ async function probe(settings: { claudePath?: string } = {}): Promise<Probe> {
   const gitV = await exec('git', ['--version'], { env, timeoutMs: 8000 });
   const git = { ok: gitV.code === 0, version: gitV.stdout.trim().replace(/^git version /, '') };
 
-  const [gh, glab] = await Promise.all([forgeCli('gh', PATH, env, 'needed only to open PRs and read GitHub issues'), forgeCli('glab', PATH, env, 'needed only for repos and issues on GitLab')]);
+  const [gh, glab] = await Promise.all([forgeCli({ cmd: 'gh', PATH, env, needed: 'needed only to open PRs and read GitHub issues' }), forgeCli({ cmd: 'glab', PATH, env, needed: 'needed only for repos and issues on GitLab' })]);
 
   return { PATH, env, claude, git, gh, glab, checkedAt: new Date().toISOString() };
 }
 
+interface ForgeCliArgs {
+  cmd: 'gh' | 'glab';
+  PATH: string;
+  env: NodeJS.ProcessEnv;
+  needed: string;
+}
+
 /** A forge's CLI (gh, glab): installed, its version, and whether it is signed in, as whom. */
-async function forgeCli(cmd: 'gh' | 'glab', PATH: string, env: NodeJS.ProcessEnv, needed: string): Promise<GhProbe> {
+async function forgeCli({ cmd, PATH, env, needed }: ForgeCliArgs): Promise<GhProbe> {
   const found = await which(cmd, PATH);
   const probe: GhProbe = { path: found, ok: false };
   if (!found) return { ...probe, error: `not installed (${needed})` };

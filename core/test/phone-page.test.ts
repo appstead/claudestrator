@@ -1,0 +1,62 @@
+// What the phone's page (the Telegram Mini App) draws: a control whose request the phone may not ask is not drawn
+// (page/app.ts: phoneMay, CONTROL_METHOD, allowed). The source is taken from the compiled page and run on its own.
+import test from 'node:test';
+import * as assert from 'node:assert/strict';
+import * as fs from 'fs';
+import * as path from 'path';
+import * as vm from 'vm';
+
+import { REMOTE_METHODS } from '../src/requests';
+
+const compiled = fs.readFileSync(path.join(__dirname, '..', 'page', 'app.js'), 'utf8');
+const start = compiled.indexOf('function phoneMay');
+const end = compiled.indexOf('/** Replaces a region');
+assert.ok(start > 0 && end > start, 'the phone gate is where the test looks for it');
+const source = compiled.slice(start, end);
+
+interface Gate {
+  phoneMay(method: string): boolean;
+  CONTROL_METHOD: Record<string, string>;
+  allowed(html: string): string;
+}
+
+/** A page of the given host with the given methods told at sign-in; its `template` finds `data-action` elements in plain markup (no DOM here). */
+function gate(host: 'telegram' | 'desktop' | undefined, methods?: string[]): Gate {
+  const window = { __csHost: host, __csMethods: methods && new Set(methods) };
+  const document = {
+    createElement: () => {
+      const t = {
+        innerHTML: '',
+        content: {
+          querySelectorAll: () =>
+            [...t.innerHTML.matchAll(/<(\w+)\b[^>]*\bdata-action="([^"]+)"[^>]*>[\s\S]*?<\/\1>/g)].map((m) => ({ dataset: { action: m[2] }, remove: () => void (t.innerHTML = t.innerHTML.replace(m[0], '')) })),
+        },
+      };
+      return t;
+    },
+  };
+  return vm.runInNewContext(`(() => { ${source}\n return { phoneMay, CONTROL_METHOD, allowed }; })()`, { window, document }) as Gate;
+}
+
+test('phone page: it may ask what the server told it at sign-in, and nothing when the server told it nothing; a window asks anything', () => {
+  const phone = gate('telegram', ['run', 'stop']);
+  assert.equal(phone.phoneMay('run'), true);
+  assert.equal(phone.phoneMay('deleteTask'), false);
+  assert.equal(gate('telegram').phoneMay('run'), false, 'not told yet: nothing is allowed');
+  assert.equal(gate(undefined).phoneMay('deleteTask'), true);
+  assert.equal(gate('desktop').phoneMay('setValue'), true);
+});
+
+test('phone page: the controls of requests it may not ask are not drawn; the others, and a window\'s page, are', () => {
+  const html = '<div><button data-action="stop" data-id="T-1">Stop</button><button data-action="delete-task">Delete</button><a data-action="open-artifact" data-file="x">x</a><button data-action="agent-add">Add</button></div>';
+  assert.equal(gate('telegram', [...REMOTE_METHODS]).allowed(html), '<div><button data-action="stop" data-id="T-1">Stop</button></div>');
+  assert.equal(gate('telegram', ['openFile', 'run']).allowed(html), '<div><button data-action="stop" data-id="T-1">Stop</button><a data-action="open-artifact" data-file="x">x</a></div>', 'one more request allowed, its controls drawn');
+  assert.equal(gate('desktop').allowed(html), html);
+  assert.equal(gate(undefined).allowed(html), html);
+});
+
+test('phone page: no control is tied to a request the phone may ask, so none of them is wrongly left out', () => {
+  const { CONTROL_METHOD } = gate('telegram', []);
+  assert.ok(Object.keys(CONTROL_METHOD).length > 40);
+  assert.deepEqual(Object.entries(CONTROL_METHOD).filter(([, method]) => REMOTE_METHODS.has(method as never)), []);
+});

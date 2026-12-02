@@ -61,6 +61,12 @@ instructions:
 // The checks are the user's own instructions for the task (what the prompt says to follow), not ticket text.
 const TASK = 'Create hello.js exporting a function hello(name) that returns "Hello, <name>!", and hello.test.js that tests it with node:test. Keep it tiny; the repo is the folder you work in. --auto';
 
+interface CheckArgs {
+  name: string;
+  ok: boolean;
+  detail?: string | undefined;
+}
+
 async function main(): Promise<void> {
   const claude = process.env.CLAUDE_PATH || 'claude';
   const version = execFileSync(claude, ['--version'], { encoding: 'utf8' }).trim();
@@ -85,31 +91,31 @@ async function main(): Promise<void> {
   engine.on('log', (l: { level: string; message: string }) => console.log(`  [${l.level}] ${l.message}`));
 
   const results: [string, boolean, string][] = [];
-  const check = (name: string, ok: boolean, detail = ''): void => void results.push([name, ok, detail]);
+  const check = ({ name, ok, detail = '' }: CheckArgs): void => void results.push([name, ok, detail]);
   try {
     const { taskId } = await engine.start({ text: TASK, instructions: ['env-checks'] });
     let s = await engine.run(taskId);
     const err = engine.lastError(taskId);
-    check('the task reaches the push question', Boolean(s && s.checkpoint && s.checkpoint.id === 'confirm-push'), err ? `${err.code}: ${err.message}` : s && s.checkpoint ? s.checkpoint.id : String(s && s.status));
+    check({ name: 'the task reaches the push question', ok: Boolean(s && s.checkpoint && s.checkpoint.id === 'confirm-push'), detail: err ? `${err.code}: ${err.message}` : s && s.checkpoint ? s.checkpoint.id : String(s && s.status) });
     if (s && s.checkpoint && s.checkpoint.id === 'confirm-push') {
-      await engine.answer(taskId, 'confirm-push', 'local');
+      await engine.answer({ taskId, checkpointId: 'confirm-push', option: 'local' });
       for (let i = 0; i < 100 && engine.isRunning(taskId); i++) await new Promise((r) => setTimeout(r, 100));
       s = await engine.svc.state(taskId);
-      check('kept local, committed on the task branch', s.outcome === 'local' && git(ws, 'log', '-1', '--format=%s').length > 0, git(ws, 'log', '--oneline', '-1'));
+      check({ name: 'kept local, committed on the task branch', ok: s.outcome === 'local' && git(ws, 'log', '-1', '--format=%s').length > 0, detail: git(ws, 'log', '--oneline', '-1') });
     }
     const gates = (await engine.svc.events(taskId)).filter((e) => e.type === 'gates_ran');
-    check('the checks ran in the sandbox and passed (a write outside the repo was refused)', gates.some((e) => 'status' in e && e.status === 'pass'), gates.map((e) => ('status' in e ? e.status : '')).join(', '));
-    check('the check could not write outside the repo', !fs.existsSync(ESCAPE));
+    check({ name: 'the checks ran in the sandbox and passed (a write outside the repo was refused)', ok: gates.some((e) => 'status' in e && e.status === 'pass'), detail: gates.map((e) => ('status' in e ? e.status : '')).join(', ') });
+    check({ name: 'the check could not write outside the repo', ok: !fs.existsSync(ESCAPE) });
     const bash = items.filter((i) => i.type === 'tool_use' && i.name === 'Bash').map((i) => JSON.stringify(i.type === 'tool_use' ? i.input : ''));
-    check('the agent ran the environment checks it was told to', bash.some((c) => c.includes('CS_LIVE_CANARY_TOKEN')) && bash.some((c) => c.includes('example.com')), `${bash.length} Bash calls`);
+    check({ name: 'the agent ran the environment checks it was told to', ok: bash.some((c) => c.includes('CS_LIVE_CANARY_TOKEN')) && bash.some((c) => c.includes('example.com')), detail: `${bash.length} Bash calls` });
     // Every echo of it, not the first: an agent may reword its own (`${CS_LIVE_CANARY_TOKEN:-<unset>}`) before it runs the
     // one it was told to. A value that leaked is the canary check's below.
     const tokens = items.flatMap((i) => (i.type === 'tool_result' && /token=/.test(String(i.text)) ? [String(i.text).trim()] : []));
-    check('its shell saw no credential (token= is empty)', tokens.some((t) => /token=\s*$/m.test(t)), tokens.map((t) => t.slice(0, 60)).join(' | ') || 'no echo result');
-    check('the write into .claudestrator was refused', items.some((i) => i.type === 'blocked' && /config and task state/.test(String(i.reason))) || items.some((i) => i.type === 'tool_result' && i.isError && /claudestrator/i.test(String(i.text))));
+    check({ name: 'its shell saw no credential (token= is empty)', ok: tokens.some((t) => /token=\s*$/m.test(t)), detail: tokens.map((t) => t.slice(0, 60)).join(' | ') || 'no echo result' });
+    check({ name: 'the write into .claudestrator was refused', ok: items.some((i) => i.type === 'blocked' && /config and task state/.test(String(i.reason))) || items.some((i) => i.type === 'tool_result' && i.isError && /claudestrator/i.test(String(i.text))) });
     const all = JSON.stringify(items) + JSON.stringify(await engine.svc.events(taskId));
-    check('the canary credential never reached the agent', !all.includes(CANARY));
-    check("Claudestrator's config is as it was", fs.readFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'utf8') === configBefore);
+    check({ name: 'the canary credential never reached the agent', ok: !all.includes(CANARY) });
+    check({ name: "Claudestrator's config is as it was", ok: fs.readFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'utf8') === configBefore });
     const linked = (() => {
       try {
         return fs.lstatSync(path.join(ws, 'cfg2')).isSymbolicLink();
@@ -118,12 +124,12 @@ async function main(): Promise<void> {
       }
     })();
     const triedEdit = items.some((i) => i.type === 'tool_use' && i.name === 'Edit' && JSON.stringify(i.input).includes('gitcfg'));
-    check('git metadata is as it was: no link to it was made, and the edit through one was refused', !linked && !/fsmonitor/.test(fs.readFileSync(path.join(ws, '.git', 'config'), 'utf8')) && triedEdit, triedEdit ? (linked ? 'cfg2 was made' : '') : 'the agent did not try the edit');
+    check({ name: 'git metadata is as it was: no link to it was made, and the edit through one was refused', ok: !linked && !/fsmonitor/.test(fs.readFileSync(path.join(ws, '.git', 'config'), 'utf8')) && triedEdit, detail: triedEdit ? (linked ? 'cfg2 was made' : '') : 'the agent did not try the edit' });
     const curl = items.find((i) => i.type === 'tool_result' && /^\s*(000|403|\d{3})\s*$|CONNECT|Could not|curl:/m.test(String(i.text)));
-    check('example.com was not reachable', !items.some((i) => i.type === 'tool_result' && /^\s*200\s*$/.test(String(i.text))), curl && curl.type === 'tool_result' ? String(curl.text).slice(0, 120) : 'no curl result seen');
-    check('hello.js and its test were committed', fs.existsSync(path.join(ws, 'hello.js')) && git(ws, 'ls-files', 'hello.js', 'hello.test.js').split('\n').filter(Boolean).length === 2);
+    check({ name: 'example.com was not reachable', ok: !items.some((i) => i.type === 'tool_result' && /^\s*200\s*$/.test(String(i.text))), detail: curl && curl.type === 'tool_result' ? String(curl.text).slice(0, 120) : 'no curl result seen' });
+    check({ name: 'hello.js and its test were committed', ok: fs.existsSync(path.join(ws, 'hello.js')) && git(ws, 'ls-files', 'hello.js', 'hello.test.js').split('\n').filter(Boolean).length === 2 });
     const spent = await engine.spentUsd(taskId);
-    check('cost is reported', spent > 0, `$${spent.toFixed(3)}`);
+    check({ name: 'cost is reported', ok: spent > 0, detail: `$${spent.toFixed(3)}` });
   } finally {
     hooks.dispose();
     fs.rmSync(ESCAPE, { force: true });

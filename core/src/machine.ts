@@ -198,7 +198,7 @@ function intakeCompleted(s: TaskState, e: Ev<'intake_completed'>): Transition {
   }
   s.spec = e.spec;
   s.phase = 'stages';
-  setNext(s, firstRunnable(s, passSteps(s), 0), 'initial');
+  setNext({ s, step: firstRunnable({ s, pass: passSteps(s), from: 0 }), mode: 'initial' });
   // Its sub-tasks became tasks in the ticket's group, which it joins: you choose whether it still works as one.
   if (e.split) {
     s.group = e.split.group;
@@ -253,27 +253,27 @@ function stageCompleted(s: TaskState, e: Ev<'stage_completed'>): Transition {
       // otherwise find its own first copy and run again and again.
       s.repos = e.plan!.repos.filter((r, i, all) => all.findIndex((x) => x.name === r.name) === i);
       // A question only you can answer stops the plan, also where it is not approved by hand (a task on auto).
-      if (stage.approval || blockingQuestions(s.plan).length) openPlanApproval(s, step, e.at);
-      else advance(s, step, e.at);
+      if (stage.approval || blockingQuestions(s.plan).length) openPlanApproval({ s, step, at: e.at });
+      else advance({ s, from: step, at: e.at });
       return ok(s);
     case 'code':
     case 'tests':
       if (e.protectedChanges && e.protectedChanges.length) s.proposed = mergeProposed(s.proposed ?? [], e.protectedChanges);
       if (e.gates === 'fail') openCheckpoint(s, 'gate-failure', { at: e.at, step });
-      else afterWork(s, step, e.at);
+      else afterWork({ s, step, at: e.at });
       return ok(s);
     case 'verdict':
       s.review.verdicts.push({ agent: step.agent, artifact: e.artifact, status: e.verdict!.status, findings: e.verdict!.findings, ...(e.emptyDiff && { emptyDiff: true }) });
-      if (inGroup(s, step)) memberDone(s, step, e.at);
-      else if (s.pipeline.reviewLoop && s.pipeline.reviewLoop.end === step.stage) evaluateRound(s, e.at, step);
-      else advance(s, step, e.at);
+      if (inGroup(s, step)) memberDone({ s, step, at: e.at });
+      else if (s.pipeline.reviewLoop && s.pipeline.reviewLoop.end === step.stage) evaluateRound({ s, at: e.at, step });
+      else advance({ s, from: step, at: e.at });
       return ok(s);
     case 'readiness':
     case 'audit':
       // One report per agent; a retried agent replaces its earlier one.
       s.reports = [...(s.reports || []).filter((r) => r.agent !== step.agent), { agent: step.agent, output: stage.output, artifact: e.artifact, value: e[stage.output] }];
-      if (inGroup(s, step)) memberDone(s, step, e.at);
-      else advance(s, step, e.at);
+      if (inGroup(s, step)) memberDone({ s, step, at: e.at });
+      else advance({ s, from: step, at: e.at });
       return ok(s);
   }
   return fail('unknown_output', `unknown output ${stage.output as string}`);
@@ -306,24 +306,24 @@ function checkpointAnswered(s: TaskState, e: Ev<'checkpoint_answered'>): Transit
         // A per-repo stage waited after its last repo: it runs again from its first one, each repo with your words.
         const first = passSteps(s).find((p) => p.stage === step.stage) ?? step;
         if (step.repo) s.rerun = { stage: step.stage, feedback };
-        setNext(s, first, 'retry', feedback);
+        setNext({ s, step: first, mode: 'retry', feedback });
       } else if (loop && [step, ...groupSteps(s, step)].some((m) => m.stage === loop.end)) passReview(s, false);
-      else advance(s, step, e.at, true);
+      else advance({ s, from: step, at: e.at, approved: true });
       break;
     }
     case 'approve-plan':
-      if (e.option === 'change') setNext(s, cp.step!, 'replan', feedback);
-      else advance(s, cp.step!, e.at);
+      if (e.option === 'change') setNext({ s, step: cp.step!, mode: 'replan', feedback });
+      else advance({ s, from: cp.step!, at: e.at });
       break;
     case 'gate-failure':
-      if (e.option === 'retry') setNext(s, cp.step!, 'retry', feedback);
+      if (e.option === 'retry') setNext({ s, step: cp.step!, mode: 'retry', feedback });
       else {
         s.gateFailures.push(cp.step!);
-        afterWork(s, cp.step!, e.at);
+        afterWork({ s, step: cp.step!, at: e.at });
       }
       break;
     case 'agent-failure':
-      setNext(s, cp.step!, 'retry', feedback);
+      setNext({ s, step: cp.step!, mode: 'retry', feedback });
       break;
     case 'review-limit':
       if (e.option === 'retry') {
@@ -333,11 +333,11 @@ function checkpointAnswered(s: TaskState, e: Ev<'checkpoint_answered'>): Transit
       break;
     case 'protected-changes':
       // The step again, to make what it tried with a command with its file tools: what it kept waits on.
-      if (e.option === 'retry') setNext(s, cp.step!, 'retry', feedback);
+      if (e.option === 'retry') setNext({ s, step: cp.step!, mode: 'retry', feedback });
       else {
         // Applied (the engine wrote them before it answered) or left: either way they are no longer waiting.
         delete s.proposed;
-        advance(s, cp.step!, e.at);
+        advance({ s, from: cp.step!, at: e.at });
       }
       break;
     case 'hook-failure':
@@ -464,7 +464,14 @@ function passSteps(s: TaskState): Step[] {
   return steps;
 }
 
-function setNext(s: TaskState, step: Step | null, mode: NextMode, feedback: string | null = null): void {
+interface SetNextArgs {
+  s: TaskState;
+  step: Step | null;
+  mode: NextMode;
+  feedback?: string | null | undefined;
+}
+
+function setNext({ s, step, mode, feedback = null }: SetNextArgs): void {
   s.next = step;
   s.nextMode = mode;
   s.feedback = feedback;
@@ -482,50 +489,87 @@ function mergeProposed(was: ProtectedChange[], now: ProtectedChange[]): Protecte
   return [...kept.values()];
 }
 
+interface AfterWorkArgs {
+  s: TaskState;
+  step: Step;
+  at: string;
+}
+
 /** After a code or tests step: its changes to the repos' settings go to you first, then the task moves on. */
-function afterWork(s: TaskState, step: Step, at: string): void {
+function afterWork({ s, step, at }: AfterWorkArgs): void {
   if (s.proposed && s.proposed.length) openCheckpoint(s, 'protected-changes', { at, step });
-  else advance(s, step, at);
+  else advance({ s, from: step, at });
 }
 
 /** The plan's questions only you can answer: with any, it is not approved until a new plan has none. */
 const blockingQuestions = (plan: PlanMeta | undefined): PlanQuestion[] => (plan ? plan.openQuestions.filter((q) => q.blocking === true) : []);
 
+interface OpenPlanApprovalArgs {
+  s: TaskState;
+  step: Step;
+  at: string;
+}
+
 /** The plan's question to you: without approve while it holds a question only you can answer, which "change" carries. */
-function openPlanApproval(s: TaskState, step: Step, at: string): void {
+function openPlanApproval({ s, step, at }: OpenPlanApprovalArgs): void {
   openCheckpoint(s, 'approve-plan', { at, step });
   if (blockingQuestions(s.plan).length) s.checkpoint!.options = s.checkpoint!.options.filter((o) => o !== 'approve' && o !== 'approve-post');
 }
 
+interface AdvanceArgs {
+  s: TaskState;
+  from: Step;
+  at: string;
+  approved?: boolean | undefined;
+}
+
 /** Moves on after `from`; where the scenario says You approve after it, the task waits for you first. */
-function advance(s: TaskState, from: Step, at: string, approved = false): void {
+function advance({ s, from, at, approved = false }: AdvanceArgs): void {
   const pass = passSteps(s);
   const i = pass.findIndex((p) => p.stage === from.stage && sameStep(p, from));
-  if (!approved && i >= 0 && waitsForYou(s, from, pass.slice(i + 1))) return openApproval(s, from, at);
+  if (!approved && i >= 0 && waitsForYou({ s, step: from, rest: pass.slice(i + 1) })) return openApproval({ s, step: from, at });
   if (approved) delete s.rerun;
-  const next = i >= 0 ? firstRunnable(s, pass, i + 1) : null;
-  if (next && s.rerun && next.stage === s.rerun.stage) setNext(s, next, 'retry', s.rerun.feedback);
-  else setNext(s, next, s.review.fixing ? 'fix' : 'initial');
+  const next = i >= 0 ? firstRunnable({ s, pass, from: i + 1 }) : null;
+  if (next && s.rerun && next.stage === s.rerun.stage) setNext({ s, step: next, mode: 'retry', feedback: s.rerun.feedback });
+  else setNext({ s, step: next, mode: s.review.fixing ? 'fix' : 'initial' });
+}
+
+interface WaitsForYouArgs {
+  s: TaskState;
+  step: Step;
+  rest: readonly Step[];
 }
 
 /**
  * Whether the task waits for you after `step`: its stage says You approve, and `rest` of the pass holds no more of it
  * (a per-repo stage waits after its last repo). A plan has its own approval.
  */
-function waitsForYou(s: TaskState, step: Step, rest: readonly Step[]): boolean {
+function waitsForYou({ s, step, rest }: WaitsForYouArgs): boolean {
   const st = s.pipeline.stages[step.stage]!;
   return Boolean(st.approve) && st.output !== 'plan' && !rest.some((p) => p.stage === step.stage);
 }
 
+interface OpenApprovalArgs {
+  s: TaskState;
+  step: Step;
+  at: string;
+}
+
 /** You approve: go on, run the step again with your words (not one of a Parallel, which runs as one), or stop. */
-function openApproval(s: TaskState, step: Step, at: string): void {
+function openApproval({ s, step, at }: OpenApprovalArgs): void {
   delete s.rerun;
   openCheckpoint(s, 'approve-step', { at, step });
   if (s.pipeline.stages[step.stage]!.group !== undefined) s.checkpoint!.options = s.checkpoint!.options.filter((o) => o !== 'retry');
 }
 
+interface FirstRunnableArgs {
+  s: TaskState;
+  pass: Step[];
+  from: number;
+}
+
 /** The first step of `pass` from `from` on that runs: a step of a branch whose condition does not hold is skipped. */
-function firstRunnable(s: TaskState, pass: Step[], from: number): Step | null {
+function firstRunnable({ s, pass, from }: FirstRunnableArgs): Step | null {
   return pass.slice(from).find((p) => stepRuns(s, s.pipeline.stages[p.stage]!.when)) ?? null;
 }
 
@@ -561,7 +605,13 @@ function startStep(s: TaskState, step: Step): void {
   s.parallel.failed = s.parallel.failed.filter((f) => !sameStep(f.step, step));
 }
 
-function memberDone(s: TaskState, step: Step, at: string): void {
+interface MemberDoneArgs {
+  s: TaskState;
+  step: Step;
+  at: string;
+}
+
+function memberDone({ s, step, at }: MemberDoneArgs): void {
   s.parallel!.done.push(step);
   settleGroup(s, at);
 }
@@ -576,14 +626,14 @@ function settleGroup(s: TaskState, at: string): void {
   const anchor = g.done[0] || (g.failed[0] && g.failed[0].step);
   const members = anchor ? groupSteps(s, anchor) : [];
   const waiting = members.find((m) => !g.done.some((d) => sameStep(d, m)) && !g.failed.some((f) => sameStep(f.step, m)));
-  if (waiting) return setNext(s, waiting, s.review.fixing ? 'fix' : 'initial');
+  if (waiting) return setNext({ s, step: waiting, mode: s.review.fixing ? 'fix' : 'initial' });
   const failed = g.failed[0];
   if (failed) return openCheckpoint(s, 'agent-failure', { at, step: failed.step, reason: failed.error, ...(failed.blocked && { blocked: true }) });
   delete s.parallel;
   const last = members[members.length - 1]!;
   const loop = s.pipeline.reviewLoop;
-  if (loop && members.some((m) => m.stage === loop.end)) evaluateRound(s, at, last);
-  else advance(s, last, at);
+  if (loop && members.some((m) => m.stage === loop.end)) evaluateRound({ s, at, step: last });
+  else advance({ s, from: last, at });
 }
 
 /** Review rounds in a row with an empty diff after which the loop stops: another fix round would change nothing either. */
@@ -599,13 +649,19 @@ function onlyHumanFindings(verdicts: readonly RecordedVerdict[]): string[] | nul
   return [...new Set(blocking.map((f) => (f.repo ? `${f.repo}/${f.file}` : f.file!)))];
 }
 
-function evaluateRound(s: TaskState, at: string, step: Step): void {
+interface EvaluateRoundArgs {
+  s: TaskState;
+  at: string;
+  step: Step;
+}
+
+function evaluateRound({ s, at, step }: EvaluateRoundArgs): void {
   const blocking = s.review.verdicts.some((v) => v.status === 'changes_requested');
   const empty = s.review.verdicts.length > 0 && s.review.verdicts.every((v) => v.emptyDiff);
   s.review.emptyRounds = empty ? s.review.emptyRounds + 1 : 0;
   const yours = blocking ? onlyHumanFindings(s.review.verdicts) : null;
   if (!blocking) {
-    if (waitsForYou(s, step, [])) openApproval(s, step, at);
+    if (waitsForYou({ s, step, rest: [] })) openApproval({ s, step, at });
     else passReview(s, false);
   } else if (yours) openCheckpoint(s, 'review-limit', { at, reason: `the blocking findings are about the repos' Claude Code or VS Code settings (${yours.join(', ')}), which no agent changes: make the change yourself, then retry for another review` });
   else if (s.review.emptyRounds >= MAX_EMPTY_ROUNDS) openCheckpoint(s, 'review-limit', { at, reason: `the diff was empty in ${s.review.emptyRounds} review rounds in a row: the agents changed nothing, so another fix round would not help` });
@@ -625,7 +681,7 @@ function startFixRound(s: TaskState, feedback: string | null): void {
   s.review.round += 1;
   s.review.fixing = true;
   s.review.roundFeedback = feedback;
-  setNext(s, firstRunnable(s, passSteps(s), 0), 'fix', feedback);
+  setNext({ s, step: firstRunnable({ s, pass: passSteps(s), from: 0 }), mode: 'fix', feedback });
 }
 
 /** Leaves the loop: minors (and, if shipped anyway, the blocking findings) go to the PR body. */
@@ -639,7 +695,7 @@ function passReview(s: TaskState, shipBlocking: boolean): void {
   const end = s.pipeline.reviewLoop!.end;
   const pass = passSteps(s);
   const after = pass.findIndex((p) => p.stage > end);
-  setNext(s, after === -1 ? null : firstRunnable(s, pass, after), 'initial');
+  setNext({ s, step: after === -1 ? null : firstRunnable({ s, pass, from: after }), mode: 'initial' });
 }
 
 function enterFinish(s: TaskState): void {
@@ -710,7 +766,14 @@ function stepRepos(s: TaskState, step: Step): string[] {
   return s.review.fixing ? names.filter((n) => s.review.fixRepos.includes(n)) : names;
 }
 
-function artifactPath(output: Output, agent: string, round: number, repo?: string): string {
+interface ArtifactPathArgs {
+  output: Output;
+  agent: string;
+  round: number;
+  repo?: string | undefined;
+}
+
+function artifactPath({ output, agent, round, repo }: ArtifactPathArgs): string {
   switch (output) {
     case 'plan':
       return `plan/${agent}.md`;
@@ -767,8 +830,8 @@ function nextAction(s: TaskState): NextAction {
     mode: s.nextMode,
     round: s.review.round,
     feedback: s.feedback ?? (s.review.fixing ? (s.review.roundFeedback ?? null) : null),
-    inputs: inputsFor(s, step, output),
-    artifact: artifactPath(output, step.agent, s.review.round, step.repo),
+    inputs: inputsFor({ s, step, output }),
+    artifact: artifactPath({ output, agent: step.agent, round: s.review.round, repo: step.repo }),
   };
 }
 
@@ -779,7 +842,13 @@ function runOf(state: TaskState, step: Step): RunAction {
   return probe;
 }
 
-function inputsFor(s: TaskState, step: Step, output: Output): string[] {
+interface InputsForArgs {
+  s: TaskState;
+  step: Step;
+  output: Output;
+}
+
+function inputsFor({ s, step, output }: InputsForArgs): string[] {
   const latest = (pred: (a: TaskState['artifacts'][number]) => boolean): string[] => s.artifacts.filter(pred).map((a) => a.path);
   const plans = latest((a) => a.output === 'plan');
   const inputs = [...s.contextFiles, TASK_FILES.ticket];

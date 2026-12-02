@@ -1,0 +1,174 @@
+// Loading the layers (built-in, libraries, your config, the project's) and merging them, a later one over an earlier.
+import * as os from 'os';
+import * as path from 'path';
+import * as YAML from 'yaml';
+import { validateConfigLayer, validateLibraryLayer } from './protocol';
+import type { Diagnostic } from './types';
+import type { ConfigLayer, Draft, Flags, InstructionOp, InstructionsInput, Layer, Merged } from './config-types';
+import { clone, defined, missing, projectConfigFile, readBounded, userConfigFile } from './config-util';
+import { builtinLayer } from './config-builtin';
+
+/** A missing file is not an error: that layer simply does not exist. */
+async function loadLayerFile(file: string, name: string): Promise<{ layer?: Layer; diagnostics: Diagnostic[] }> {
+  let raw: ConfigLayer;
+  try {
+    raw = YAML.parse(await readBounded(file)) ?? {};
+  } catch (e) {
+    if (missing(e)) return { diagnostics: [] };
+    return { diagnostics: [{ level: 'error', code: 'yaml_invalid', source: file, message: `${file}: ${(e as Error).message}` }] };
+  }
+  const issues = validateConfigLayer(raw);
+  if (issues.length) return { diagnostics: issues.map((m) => ({ level: 'error', code: 'config_invalid', source: file, message: `${name} config: ${m}` })) };
+  return { layer: { name, baseDir: path.dirname(file), config: raw, file }, diagnostics: [] };
+}
+
+/**
+ * The layers in order: built-in, the libraries (those the user config lists, then the project's), the user config,
+ * the project config. A later layer wins field by field, so a project can change what a library defines.
+ */
+async function loadLayers({ workspace, home = os.homedir() }: { workspace: string; home?: string }): Promise<{ layers: Layer[]; diagnostics: Diagnostic[]; files: string[] }> {
+  const diagnostics: Diagnostic[] = [];
+  const own: Layer[] = [];
+  const files: [string, string][] = [['user', userConfigFile(home)], ['project', projectConfigFile(workspace)]];
+  // A workspace inside the home folder must not load the same file twice.
+  if (path.resolve(files[0]![1]) === path.resolve(files[1]![1])) files.shift();
+  for (const [name, file] of files) {
+    const r = await loadLayerFile(file, name);
+    diagnostics.push(...r.diagnostics);
+    if (r.layer) own.push(r.layer);
+  }
+  const libraries: Layer[] = [];
+  const seen = new Set<string>();
+  for (const layer of own) {
+    for (const entry of layer.config.libraries ?? []) {
+      const file = libraryFile({ entry, baseDir: layer.baseDir, home });
+      if (seen.has(file)) continue;
+      seen.add(file);
+      let label = libraryLabel(file);
+      for (let n = 2; libraries.some((l) => l.name === `${LIBRARY_PREFIX}${label}`); n++) label = `${libraryLabel(file)}-${n}`;
+      const r = await loadLibraryFile(file, label);
+      diagnostics.push(...r.diagnostics);
+      if (r.layer) libraries.push({ ...r.layer, listedBy: layer.name === 'project' ? 'project' : 'user' });
+    }
+  }
+  // Every file a layer comes from or would come from: one created later is a new config too.
+  return { layers: [builtinLayer(), ...libraries, ...own], diagnostics, files: [...files.map(([, file]) => file), ...seen] };
+}
+
+const LIBRARY_FILE = 'library.yaml';
+/** Layer names of libraries: `library:<folder name>`. */
+const LIBRARY_PREFIX = 'library:';
+const isLibraryLayer = (name: string): boolean => name.startsWith(LIBRARY_PREFIX);
+
+interface LibraryFileArgs {
+  entry: string;
+  baseDir: string;
+  home?: string | undefined;
+}
+
+/** A library's file: the entry itself when it names a .yaml file, else library.yaml in that folder. `~` and relative paths resolve from the config that lists it. */
+function libraryFile({ entry, baseDir, home = os.homedir() }: LibraryFileArgs): string {
+  const abs = path.resolve(baseDir, entry.replace(/^~(?=$|[\\/])/, home));
+  return /\.ya?ml$/i.test(abs) ? abs : path.join(abs, LIBRARY_FILE);
+}
+
+/** What a library is called on screen: its folder's name (or the file's, without .yaml). */
+function libraryLabel(file: string): string {
+  return path.basename(file) === LIBRARY_FILE ? path.basename(path.dirname(file)) : path.basename(file).replace(/\.ya?ml$/i, '');
+}
+
+/**
+ * A library missing on this machine (a teammate's path, an unmounted disk) is a warning: the rest still loads, and a
+ * scenario that needs its agents says so. A library that does not parse or holds more than agents and scenarios is an
+ * error, as config.yaml would be.
+ */
+async function loadLibraryFile(file: string, label: string): Promise<{ layer?: Layer; diagnostics: Diagnostic[] }> {
+  let raw: unknown;
+  try {
+    raw = YAML.parse(await readBounded(file)) ?? {};
+  } catch (e) {
+    if (missing(e)) return { diagnostics: [{ level: 'warning', code: 'library_missing', source: file, message: `library "${label}" is not at ${file}; its agents and scenarios are not loaded` }] };
+    return { diagnostics: [{ level: 'error', code: 'yaml_invalid', source: file, message: `${file}: ${(e as Error).message}` }] };
+  }
+  const issues = validateLibraryLayer(raw);
+  if (issues.length) return { diagnostics: issues.map((m) => ({ level: 'error', code: 'library_invalid', source: file, message: `library "${label}": ${m}` })) };
+  return { layer: { name: `${LIBRARY_PREFIX}${label}`, baseDir: path.dirname(file), config: raw as ConfigLayer, file }, diagnostics: [] };
+}
+
+const expandHome = (p: string, home: string = os.homedir()): string => p.replace(/^~(?=$|[\\/])/, home);
+
+function toOp(layer: Layer, input: InstructionsInput | undefined): InstructionOp | undefined {
+  if (input === undefined) return undefined;
+  const dir = layer.baseDir;
+  if (typeof input === 'string') return { mode: 'replace', text: input, source: `${layer.name} (inline)`, dir, layer: layer.name };
+  const mode = input.mode || 'replace';
+  if (input.file !== undefined) {
+    const file = path.resolve(layer.baseDir, input.file);
+    return { mode, file, source: file, dir, layer: layer.name };
+  }
+  return { mode, text: input.text ?? '', source: `${layer.name} (inline)`, dir, layer: layer.name };
+}
+
+function mergeLayers(layers: Layer[]): Merged {
+  const merged: Merged = { agents: new Map(), limits: {}, repos: new Map(), serviceFrom: {}, jira: {}, policy: {}, scenarios: {}, groups: {}, instructions: {}, repoSets: {}, origins: {}, intake: {} };
+  for (const layer of layers) {
+    const c = layer.config;
+    for (const [name, agent] of Object.entries(c.agents ?? {})) {
+      const { instructions, writable, ...fields } = agent;
+      const prev: Draft = merged.agents.get(name) ?? { ops: [], layers: [] };
+      const op = toOp(layer, instructions);
+      // Named from the file that names them, like instruction files: a library's own folder stays its own wherever it is.
+      // `~` stays for now, so the check of what is too wide reads it against the home folder the config is loaded for.
+      const folders = writable && writable.map((dir) => (/^~(?=$|[\\/])/.test(dir) ? dir : path.resolve(layer.baseDir, dir)));
+      merged.agents.set(name, { ...prev, ...defined(fields), ...(folders && { writable: folders }), ops: op ? [...prev.ops, op] : prev.ops, layers: [...prev.layers, layer.name] });
+    }
+    for (const [name, repo] of Object.entries(c.repos ?? {})) {
+      const prev = merged.repos.get(name);
+      // A service is replaced whole by a later layer that names it; the others stay.
+      const services = repo.services ? { ...prev?.services, ...repo.services } : prev?.services;
+      for (const svc of Object.keys(repo.services ?? {})) merged.serviceFrom[`${name}/${svc}`] = layer.name;
+      merged.repos.set(name, { ...prev, ...defined(repo), ...(services && { services }) });
+    }
+    if (c.pipeline) merged.pipeline = { names: [...c.pipeline], source: layer.name };
+    // A later layer replaces a whole scenario: its list, `false` (removed) or a custom scenario.
+    for (const [name, value] of Object.entries(c.scenarios ?? {})) merged.scenarios[name] = { value: clone(value), source: layer.name, dir: layer.baseDir };
+    // Groups and instructions too: a later layer replaces the whole entry.
+    Object.assign(merged.groups, clone(c.groups ?? {}));
+    Object.assign(merged.instructions, clone(c.instructions ?? {}));
+    Object.assign(merged.repoSets, clone(c.repoSets ?? {}));
+    if (c.limits) merged.limits = { ...merged.limits, ...defined(c.limits) };
+    if (c.language) merged.language = c.language;
+    if (c.baseBranch) merged.baseBranch = c.baseBranch;
+    if (c.intake) merged.intake = { ...merged.intake, ...defined(c.intake) };
+    if (c.jira && c.jira.allowedProjects) merged.jira = { allowedProjects: [...c.jira.allowedProjects] };
+    if (c.policy) merged.policy = { ...merged.policy, ...defined(c.policy) };
+    if (c.git && c.git.mode) merged.gitMode = c.git.mode;
+    if (c.context) merged.context = c.context.map((f) => path.resolve(layer.baseDir, f));
+  }
+  return merged;
+}
+
+interface ApplyFlagsArgs {
+  merged: Merged;
+  flags: Flags;
+  diagnostics: Diagnostic[];
+}
+
+/** `only` enables exactly the named agents, `no` then disables names; both refer to known agents. */
+function applyFlags({ merged, flags, diagnostics }: ApplyFlagsArgs): void {
+  const no = flags.no ?? [];
+  const only = flags.only ?? [];
+  for (const name of new Set([...no, ...only])) {
+    if (!merged.agents.has(name)) diagnostics.push({ level: 'error', code: 'unknown_flag_agent', agent: name, source: 'flags', message: `flag names unknown agent "${name}"` });
+  }
+  for (const name of only.filter((n) => no.includes(n))) {
+    diagnostics.push({ level: 'error', code: 'conflicting_flags', agent: name, source: 'flags', message: `"${name}" is both in --only and --no` });
+  }
+  if (only.length > 0) for (const [name, draft] of merged.agents) draft.enabled = only.includes(name);
+  for (const name of no) {
+    const draft = merged.agents.get(name);
+    if (draft) draft.enabled = false;
+  }
+}
+
+export { loadLayerFile, loadLayers, LIBRARY_FILE, LIBRARY_PREFIX, isLibraryLayer, libraryFile, libraryLabel, expandHome, mergeLayers, applyFlags };
