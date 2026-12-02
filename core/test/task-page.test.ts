@@ -283,3 +283,52 @@ test("task page: Why? opens what the engine says holds the task, and closes it a
   assert.doesNotMatch(done.regions['task-header']!, /why-toggle/);
   assert.doesNotMatch(done.regions['task-alerts']!, /Why it is here/);
 });
+
+/** A delivery that opened draft PRs in two repos, in a group, with the PR review scenario there. */
+const PUBLISHED = {
+  taskId: 'CP-1089',
+  status: { key: 'done', tone: 'ok', label: 'PRs opened', group: 'done', resumable: false },
+  phase: 'done',
+  outcome: 'published',
+  checkpointFull: null,
+  group: { id: 'g1', type: 'epic', label: 'Crash' },
+  prs: { api: 'https://github.com/acme/api/pull/12', web: 'https://github.com/acme/web/pull/7' },
+};
+const WITH_PR_REVIEW = { config: { ok: true, custom: [{ id: 'pr-review' }] } };
+
+test('task page: the draft PRs a delivery opened are listed to review, each ticked, a reviewed one not and linked to its review', async () => {
+  const fresh = await taskScreen(PUBLISHED, { overview: WITH_PR_REVIEW });
+  const card = fresh.regions['task-result']!;
+  assert.match(card, /<h2>Review the pull requests<\/h2>/);
+  assert.match(card, /<input type="checkbox" data-change="prr-pick" data-url="https:\/\/github\.com\/acme\/api\/pull\/12" checked>[\s\S]*?<b>api<\/b>/);
+  assert.match(card, /data-url="https:\/\/github\.com\/acme\/web\/pull\/7" checked>[\s\S]*?<b>web<\/b>/);
+  assert.match(card, /data-action="review-prs"><i data-icon="play"><\/i>Review 2 PRs<\/button>/);
+
+  const review = { taskId: 'api-pr-12', createdAt: '2026-12-01', source: { kind: 'pr', label: 'acme/api#12', url: 'https://github.com/acme/api/pull/12/' }, status: { label: 'Waiting' } };
+  const reviewed = await taskScreen(PUBLISHED, { overview: { ...WITH_PR_REVIEW, tasks: [review] } });
+  const again = reviewed.regions['task-result']!;
+  assert.match(again, /data-url="https:\/\/github\.com\/acme\/api\/pull\/12">[\s\S]*?<button class="chip" data-action="open-task" data-id="api-pr-12" title="Its review: Waiting">/, 'unticked, with its review a click away');
+  assert.match(again, /Review 1 PR<\/button>/);
+
+  const others = [
+    await taskScreen({ ...PUBLISHED, outcome: 'local', prs: {} }, { overview: WITH_PR_REVIEW }),
+    await taskScreen(PUBLISHED, { overview: { config: { ok: true, custom: [] } } }),
+  ];
+  for (const o of others) assert.doesNotMatch(o.regions['task-result'] ?? '', /Review the pull requests/, 'kept local, or no PR review scenario here: nothing to review');
+});
+
+test('task page: Review starts a PR review task for each pull request ticked, in the delivery\'s group', async () => {
+  const screen = await taskScreen(PUBLISHED, { overview: WITH_PR_REVIEW });
+  await screen.view.actions['review-prs']!({});
+  assert.deepEqual(sent(screen.calls), [
+    ['start', { text: 'https://github.com/acme/api/pull/12', scenario: 'pr-review', group: 'g1' }],
+    ['start', { text: 'https://github.com/acme/web/pull/7', scenario: 'pr-review', group: 'g1' }],
+  ]);
+
+  const one = await taskScreen(PUBLISHED, { overview: WITH_PR_REVIEW });
+  await one.view.changes['prr-pick']!({ checked: false, dataset: { url: 'https://github.com/acme/web/pull/7' } });
+  assert.match(one.regions['task-result']!, /data-url="https:\/\/github\.com\/acme\/web\/pull\/7">/, 'drawn unticked');
+  assert.match(one.regions['task-result']!, /Review 1 PR<\/button>/);
+  await one.view.actions['review-prs']!({});
+  assert.deepEqual(sent(one.calls), [['start', { text: 'https://github.com/acme/api/pull/12', scenario: 'pr-review', group: 'g1' }]], 'the unticked one is left out');
+});

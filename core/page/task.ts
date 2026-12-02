@@ -181,6 +181,10 @@ interface FixReviewTextArgs {
     sev: string;
     /** Your answers to the open questions of the plan on screen (asked at `at`), by question: what you picked, your words. */
     answers: { at: string | null; byQ: Record<number, { pick: string; text: string }> };
+    /** The pull requests you ticked or unticked for a review, by link; the rest are as `reviewPicked` has them. */
+    prPick: Record<string, boolean>;
+    /** Whether the reviews of the ticked pull requests are being started. */
+    reviewing: boolean;
   } = {
     taskId: '',
     d: null,
@@ -196,6 +200,8 @@ interface FixReviewTextArgs {
     feedback: '',
     sev: 'all',
     answers: { at: null, byQ: {} },
+    prPick: {},
+    reviewing: false,
   };
 
   const VERDICT_UI: Record<string, { label: string; icon: string; tone: string; lead: string }> = {
@@ -206,6 +212,8 @@ interface FixReviewTextArgs {
   const CRITERION_UI: Record<string, { label: string; icon: string }> = { met: { label: 'met', icon: 'check' }, partial: { label: 'partial', icon: 'alert' }, not_met: { label: 'not met', icon: 'x' }, unverifiable: { label: 'check by hand', icon: 'eye' } };
   const SEVERITIES = ['critical', 'high', 'medium', 'low'];
   const COMMENT_WHAT: Record<string, string> = { plan: 'the plan', prs: 'the PR links', report: 'the report' };
+  /** The built-in scenario that reviews a pull request (config-builtin.ts). */
+  const PR_REVIEW = 'pr-review';
 
   /** A field of untyped JSON, such as the input of a tool call. */
   const field = (v: unknown, key: string): unknown => (typeof v === 'object' && v !== null ? (v as Record<string, unknown>)[key] : undefined);
@@ -261,7 +269,7 @@ interface FixReviewTextArgs {
 
   views.task = {
     async enter(route) {
-      Object.assign(T, { taskId: route.taskId ?? '', d: null, viewKey: null, follow: true, edge: null, loading: false, held: [], live: window.liveTexts(), cpKey: null, sev: 'all', tab: S.ui.taskTab || 'output' });
+      Object.assign(T, { taskId: route.taskId ?? '', d: null, viewKey: null, follow: true, edge: null, loading: false, held: [], live: window.liveTexts(), cpKey: null, sev: 'all', tab: S.ui.taskTab || 'output', prPick: {}, reviewing: false });
       $('#view')!.innerHTML = `
         <div class="page task-page">
           <button class="back" data-action="go-home">${icon('back')}All tasks</button>
@@ -380,7 +388,7 @@ interface FixReviewTextArgs {
         T.feedback = '';
         patch('task-checkpoint', d.checkpointFull ? checkpointHtml(d) : '');
       }
-      patch('task-result', reportHtml(d));
+      patch('task-result', reportHtml(d) + prReviewHtml(d));
       patch('task-progress', progressHtml(d));
       patch('task-steps', stepsHtml(d));
       $('.task-rail')?.classList.toggle('steps-open', Boolean(S.ui.stepsOpen));
@@ -587,6 +595,29 @@ interface FixReviewTextArgs {
         if (!items.length) return toast('Tick the findings the task should fix', 'warn');
         go({ name: 'home', scenario: 'deliver', compose: fixReviewText({ d: T.d!, review, items }) });
       },
+      // A PR review task for each pull request ticked, one after another: one that cannot start leaves the others to.
+      'review-prs': async () => {
+        const d = T.d!;
+        const urls = Object.values(d.prs || {}).filter(reviewPicked);
+        if (!urls.length) return toast('Tick the pull requests to review', 'warn');
+        T.reviewing = true;
+        patch('task-result', reportHtml(d) + prReviewHtml(d));
+        const started: string[] = [];
+        try {
+          for (const url of urls) {
+            const r = await attempt('start', { text: url, scenario: PR_REVIEW, ...(d.group && { group: d.group.id }) });
+            if (r) started.push(r.taskId);
+          }
+        } finally {
+          T.reviewing = false;
+        }
+        if (started.length) {
+          T.prPick = {};
+          toast(started.length === 1 ? `Started ${started[0]}` : `Started ${started.length} reviews: ${started.join(', ')}`, 'ok');
+          await window.CS.loadOverview();
+        }
+        if (T.d === d) views.task.render();
+      },
       'fix-finding': (el) => {
         const r = T.d!.result;
         const f = r && r.kind === 'audit' ? r.findings[Number(el.dataset.i)] : undefined;
@@ -609,6 +640,12 @@ interface FixReviewTextArgs {
         S.ui.fixEffort = el.value;
         persist();
         showFixPick();
+      },
+      'prr-pick': (el) => {
+        const url = el.dataset.url;
+        if (!url || !T.d) return;
+        T.prPick[url] = el.checked;
+        patch('task-result', reportHtml(T.d) + prReviewHtml(T.d));
       },
       'q-pick': (el) => {
         const i = Number(el.dataset.q);
@@ -1466,6 +1503,36 @@ interface FixReviewTextArgs {
           </div>
         </details>`)
         .join('')}</div>
+    </section>`;
+  }
+
+  // ---------- reviews of the pull requests opened ----------
+
+  /** The task reviewing a pull request, the latest one when it was reviewed more than once. */
+  function reviewOf(url: string): Card | undefined {
+    const same = (u: string | undefined) => Boolean(u) && u!.replace(/\/+$/, '') === url.replace(/\/+$/, '');
+    return ((S.overview && S.overview.tasks) || []).filter((t) => t.source && t.source.kind === 'pr' && same(t.source.url)).sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+  }
+
+  /** Whether a pull request is ticked for a review: as you left it, else every one not reviewed yet. */
+  const reviewPicked = (url: string): boolean => T.prPick[url] ?? !reviewOf(url);
+
+  /** The draft PRs a delivery opened, each to tick for a PR review task of its own. */
+  function prReviewHtml(d: TaskScreen) {
+    const prs = Object.entries(d.prs || {});
+    const c = S.overview && S.overview.config;
+    if (d.outcome !== 'published' || !prs.length || !(c && c.ok && c.custom.some((x) => x.id === PR_REVIEW))) return '';
+    const n = prs.filter(([, url]) => reviewPicked(url)).length;
+    const rows = prs.map(([repo, url]) => {
+      const review = reviewOf(url);
+      return `<div class="prr-row"><label class="rv-item grow"><input type="checkbox" data-change="prr-pick" data-url="${esc(url)}"${reviewPicked(url) ? ' checked' : ''}${T.reviewing ? ' disabled' : ''}>${icon('pr')}<b>${esc(repo)}</b><span class="muted small prr-url">${esc(url)}</span></label>${review ? `<button class="chip" data-action="open-task" data-id="${esc(review.taskId)}" title="Its review: ${esc(review.status.label)}">${icon('search')}${esc(review.taskId)}</button>` : ''}</div>`;
+    });
+    return `<section class="card result-card prr-card">
+      <div class="rc-head">
+        <div class="rc-verdict"><span class="rc-icon">${icon('pr')}</span><div><h2>Review the pull requests</h2><div class="muted small">A PR review task for each one ticked: the reviewers read it at its head, and nothing is posted until you say so.</div></div></div>
+        <div class="rc-actions"><button class="btn primary sm${T.reviewing ? ' busy' : ''}" data-action="review-prs"${n && !T.reviewing ? '' : ' disabled'}>${icon('play')}${n === 1 ? 'Review 1 PR' : `Review ${n} PRs`}</button></div>
+      </div>
+      <div class="rv-list prr-list">${rows.join('')}</div>
     </section>`;
   }
 
