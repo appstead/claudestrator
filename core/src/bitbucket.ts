@@ -13,6 +13,14 @@ interface BitbucketAuth {
 
 type FetchImpl = typeof globalThis.fetch;
 
+/** A call of Bitbucket's API: its method, its path with the query, the JSON it sends, and what stops it. */
+interface BitbucketRequest {
+  method: 'GET' | 'POST' | 'PUT';
+  pathAndQuery: string;
+  body?: unknown;
+  signal?: AbortSignal | undefined;
+}
+
 interface BitbucketClientOptions {
   fetch?: FetchImpl;
   timeoutMs?: number;
@@ -65,7 +73,7 @@ class BitbucketClient {
    * One call with a timeout. A GET is tried again after a network error, a timeout or a "try later" status; a POST or
    * PUT only after a status that says the server did not handle it (a PR would be opened twice). No error carries the token.
    */
-  async request(method: 'GET' | 'POST' | 'PUT', pathAndQuery: string, body?: unknown, signal?: AbortSignal): Promise<unknown> {
+  async request({ method, pathAndQuery, body, signal }: BitbucketRequest): Promise<unknown> {
     const retryable = method === 'GET' ? RETRY_STATUS : RETRY_STATUS_POST;
     const credentials = Buffer.from(`${this.auth.email}:${this.auth.token}`).toString('base64');
     const fail = (what: string, status: number | null): BitbucketError =>
@@ -112,7 +120,7 @@ class BitbucketClient {
 
   /** Who the token is: for the connection test. */
   async myself(): Promise<{ name: string | undefined; email: string | undefined }> {
-    const me = obj(await this.request('GET', '/user'));
+    const me = obj(await this.request({ method: 'GET', pathAndQuery: '/user' }));
     return { name: str(me.display_name) || str(me.username) || undefined, email: this.auth.email };
   }
 }
@@ -148,14 +156,14 @@ function bitbucketRequests(remote: Remote, client: BitbucketClient | null): Chan
     noun: 'PR',
     problem,
     async findOpen(branch, signal) {
-      const found = await call(async (c) => obj(await c.request('GET', `${repo}/pullrequests?state=OPEN&q=${encodeURIComponent(`source.branch.name = ${quoted(branch)}`)}`, undefined, signal)));
+      const found = await call(async (c) => obj(await c.request({ method: 'GET', pathAndQuery: `${repo}/pullrequests?state=OPEN&q=${encodeURIComponent(`source.branch.name = ${quoted(branch)}`)}`, signal: signal })));
       if (!found.ok) return null;
       const first = obj(list(found.value.values)[0]);
       return /^https?:\/\//.test(pageOf(first)) ? pageOf(first) : null;
     },
     async create({ base, head, title, bodyFile, draft, signal }) {
       const description = await fs.promises.readFile(bodyFile, 'utf8');
-      const made = await call(async (c) => obj(await c.request('POST', `${repo}/pullrequests`, { title, description, source: { branch: { name: head } }, destination: { branch: { name: base } }, draft, close_source_branch: false }, signal)));
+      const made = await call(async (c) => obj(await c.request({ method: 'POST', pathAndQuery: `${repo}/pullrequests`, body: { title, description, source: { branch: { name: head } }, destination: { branch: { name: base } }, draft, close_source_branch: false }, signal: signal })));
       if (!made.ok) return made;
       return pageOf(made.value) ? { ok: true, value: pageOf(made.value) } : { ok: false, error: 'Bitbucket opened no pull request it could name' };
     },
@@ -165,15 +173,15 @@ function bitbucketRequests(remote: Remote, client: BitbucketClient | null): Chan
       const description = await fs.promises.readFile(bodyFile, 'utf8');
       // Bitbucket's update takes the title with the description.
       return call(async (c) => {
-        const pr = obj(await c.request('GET', `${repo}/pullrequests/${id[1]}`));
-        await c.request('PUT', `${repo}/pullrequests/${id[1]}`, { title: str(pr.title), description });
+        const pr = obj(await c.request({ method: 'GET', pathAndQuery: `${repo}/pullrequests/${id[1]}` }));
+        await c.request({ method: 'PUT', pathAndQuery: `${repo}/pullrequests/${id[1]}`, body: { title: str(pr.title), description } });
         return true as const;
       });
     },
     async search(term) {
       const q = encodeURIComponent(`title ~ ${quoted(term)} OR description ~ ${quoted(term)}`);
       return call(async (c) => {
-        const data = obj(await c.request('GET', `${repo}/pullrequests?state=OPEN&state=MERGED&state=DECLINED&state=SUPERSEDED&pagelen=50&q=${q}`));
+        const data = obj(await c.request({ method: 'GET', pathAndQuery: `${repo}/pullrequests?state=OPEN&state=MERGED&state=DECLINED&state=SUPERSEDED&pagelen=50&q=${q}` }));
         return list(data.values)
           .map(obj)
           .map(
@@ -209,9 +217,9 @@ interface ReadBitbucketPullRequestArgs {
 /** A pull request to review: its text and comments, and the branches and commit it is about. */
 async function readBitbucketPullRequest({ client, project, n }: ReadBitbucketPullRequestArgs): Promise<ForgePullRequest> {
   const base = `${repoPath(project)}/pullrequests/${n}`;
-  const pr = obj(await client.request('GET', base));
+  const pr = obj(await client.request({ method: 'GET', pathAndQuery: base }));
   // Comments are a ticket's context, not the ticket: a pull request whose comments cannot be read is still read.
-  const comments = await client.request('GET', `${base}/comments?pagelen=100`).then(
+  const comments = await client.request({ method: 'GET', pathAndQuery: `${base}/comments?pagelen=100` }).then(
     (d) => list(obj(d).values).map(obj),
     () => []
   );
@@ -240,12 +248,12 @@ async function postBitbucketReview({ client, project, n, post }: PostBitbucketRe
   const missed: InlineComment[] = [];
   for (const c of post.inline) {
     try {
-      await client.request('POST', endpoint, { content: { raw: c.body }, inline: { path: c.path, to: c.line } });
+      await client.request({ method: 'POST', pathAndQuery: endpoint, body: { content: { raw: c.body }, inline: { path: c.path, to: c.line } } });
     } catch {
       missed.push(c);
     }
   }
-  const summary = obj(await client.request('POST', endpoint, { content: { raw: post.summary(missed) } }));
+  const summary = obj(await client.request({ method: 'POST', pathAndQuery: endpoint, body: { content: { raw: post.summary(missed) } } }));
   return { url: pageOf(summary) || `https://bitbucket.org/${project}/pull-requests/${n}`, inline: post.inline.length - missed.length };
 }
 

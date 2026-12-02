@@ -540,9 +540,9 @@ async function postReview({ src, pr, post, run, bitbucket, tmp, already }: PostA
     if (!bitbucket) throw new ForgeError('forge_auth', `${prRef(src)} is on Bitbucket, posted to with an API token: save one in Integrations → Bitbucket`);
     // Each line comment that the API takes is written down at once, whatever the summary does after it.
     const recording = Object.create(bitbucket) as BitbucketClient;
-    recording.request = async (method, endpoint, body) => {
-      const res = await bitbucket.request(method, endpoint, body);
-      const sent = obj(body);
+    recording.request = async (req) => {
+      const res = await bitbucket.request(req);
+      const sent = obj(req.body);
       const at = obj(sent.inline);
       if (typeof at.path === 'string' && typeof at.to === 'number') await landed({ path: at.path, line: at.to, body: str(obj(sent.content).raw) });
       return res;
