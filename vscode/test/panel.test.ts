@@ -333,7 +333,7 @@ test("panel: a pull request's terminals load only the user's settings, as its ag
   }
 });
 
-test("panel: Fix in terminal after a pull request's review opens Claude in its worktree, told what it found, with the user's settings only", async () => {
+test("panel: Fix in terminal after a pull request's review opens Claude in the worktree the engine makes for it, told what it found, with the user's settings only", async () => {
   const opened: Record<string, unknown>[] = [];
   vscodeStub.window.createTerminal = (options: Record<string, unknown>) => (opened.push(options), { show() {} });
   const ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-pr-fix-')));
@@ -345,12 +345,20 @@ test("panel: Fix in terminal after a pull request's review opens Claude in its w
   const panelOf = (state: Record<string, unknown>, config: unknown = { ok: true, config: { policy: { forbidAiAttribution: true } } }) =>
     Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, {
       orch: {
-        engine: { svc: { state: async () => ({ taskId: 'api-pr-12', review: { verdicts: [{ agent: 'reviewer', artifact: 'a', status: 'changes_requested', findings }] }, reviewOmit: ['0.1'], ...state }), dir: (id: string) => path.join(ws, '.orch', 'tasks', id) } },
+        engine: {
+          svc: { state: async () => ({ taskId: 'api-pr-12', review: { verdicts: [{ agent: 'reviewer', artifact: 'a', status: 'changes_requested', findings }] }, reviewOmit: ['0.1'], ...state }), dir: (id: string) => path.join(ws, '.orch', 'tasks', id) },
+          // The engine makes it (core/test/pr-review.test.ts); a pull request it cannot fetch is its error to tell.
+          prFixWorktree: async () => {
+            if (!fs.existsSync(path.join(ws, '.orch'))) throw new Error('api: git fetch origin pull/12/head failed');
+            return tree;
+          },
+        },
         root: ws, claudeCommand: () => '/usr/local/bin/claude', accountChoice, config: async () => config, ...t,
       },
     });
   try {
-    await assert.rejects(panelOf({ source: { kind: 'pr' }, spec: { pr } }).$fixReview({ taskId: 'api-pr-12' }), /worktree api-pr-12 reviewed is gone/);
+    await assert.rejects(panelOf({ source: { kind: 'pr' }, spec: { pr } }).$fixReview({ taskId: 'api-pr-12' }), /git fetch origin pull\/12\/head failed/, 'no terminal without its worktree');
+    assert.equal(opened.length, 0);
     fs.mkdirSync(tree, { recursive: true });
     await assert.rejects(panelOf({ source: { kind: 'text', text: 'x' } }).$fixReview({ taskId: 'api-pr-12' }), /not the review of a pull request/);
     await panelOf({ source: { kind: 'pr' }, spec: { pr } }).$fixReview({ taskId: 'api-pr-12', model: 'opus', effort: 'high' });

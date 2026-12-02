@@ -19,7 +19,7 @@ import { editableFrom } from '../../core/src/machine';
 import { flowOf } from '../../core/src/flow';
 import { soundFor, soundLevel, type SoundLevel } from '../../core/src/sounds';
 import { snapshotTime } from '../../core/src/snapshots';
-import { taskRepos, taskDiff, worktreeDir } from '../../core/src/git';
+import { taskRepos, taskDiff } from '../../core/src/git';
 import { findRepos, describeRepo, reposFromFolders, repoLayerOf, WORKSPACE_MAP, safeName } from '../../core/src/setup';
 import { expand } from '../../core/src/env';
 import { effectiveFor } from '../../core/src/defaults';
@@ -645,16 +645,15 @@ class PageSession implements RpcHandlers {
   }
 
   /**
-   * "Fix in terminal" after a pull request's review: Claude Code in the worktree the review read, told what it found
-   * (what you left out of the post stays out), to fix it on the PR's branch and push it there. You review it again after.
+   * "Fix in terminal" after a pull request's review: Claude Code in a worktree of the pull request at its tip (the
+   * review's own is gone once it is done), told what the review found (what you left out of the post stays out), to fix
+   * it on the PR's branch and push it there. You review it again after.
    */
   async $fixReview({ taskId, model, effort }: { taskId: string; model?: string | undefined; effort?: Effort | undefined }) {
     const state = await this.engine.svc.state(taskId);
     const pr = state.source.kind === 'pr' ? state.spec && state.spec.pr : undefined;
     if (!pr) throw new Error(`${taskId} is not the review of a pull request`);
-    if (!this.root) throw new Error('No workspace folder is open');
-    const dir = worktreeDir({ workspace: this.root, taskId, repo: pr.repo });
-    if (!(await exists(dir))) throw new Error(`The worktree ${taskId} reviewed is gone: review the pull request again first`);
+    const dir = await this.engine.prFixWorktree(taskId);
     const r = await this.orch.config();
     const prompt = reviewFixPrompt({ taskId, pr, dir, taskDir: this.engine.svc.dir(taskId), findings: reviewFindings(state.review.verdicts, state.reviewOmit), noAttribution: r.ok ? r.config.policy.forbidAiAttribution : true });
     // The pull request's own settings (hooks, env, an MCP file) are not loaded, as for its reviewers.
