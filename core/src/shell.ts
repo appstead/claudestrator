@@ -448,7 +448,35 @@ const WRAPPERS: Record<string, { valued: string[]; positional?: number; shell?: 
   chronic: { valued: [] },
   'sandbox-exec': { valued: ['-f', '-n', '-p', '-D'] },
   screen: { valued: ['-S', '-c', '-e', '-h', '-p', '-s', '-T', '-t', '-X', '-Logfile'] },
+  // macOS: `arch -arm64 cmd` runs cmd for an architecture, `xcrun cmd` a developer tool (git among them).
+  arch: { valued: ['-arch', '-e', '-d'] },
+  xcrun: { valued: ['-sdk', '--sdk', '-toolchain', '--toolchain'] },
+  dtruss: { valued: ['-b', '-n', '-p', '-t', '-W'] },
+  valgrind: { valued: [] },
+  catchsegv: { valued: [] },
+  firejail: { valued: [] },
+  'dbus-run-session': { valued: ['--config-file', '--dbus-daemon'] },
+  faketime: { valued: ['--date-prog'], positional: 1 },
+  proxychains: { valued: ['-f'] },
+  proxychains4: { valued: ['-f'] },
+  torsocks: { valued: ['-u', '-p', '-a', '-P', '--user', '--pass', '--address', '--port'] },
 };
+
+/**
+ * GNU's tools as Homebrew names them on macOS beside the system's own (`gsed`, `gcp`, `gtimeout`, `gxargs`). Only
+ * those: `gzip`, `gunzip`, `gpg` and `gawk` are tools of their own name.
+ */
+const GNU_PREFIXED = new Set([
+  'base32', 'base64', 'cat', 'chgrp', 'chmod', 'chown', 'chroot', 'cp', 'csplit', 'cut', 'date', 'dd', 'du', 'egrep', 'env', 'fgrep', 'find', 'grep', 'head', 'install',
+  'link', 'ln', 'ls', 'mkdir', 'mkfifo', 'mknod', 'mktemp', 'mv', 'nice', 'nohup', 'patch', 'readlink', 'realpath', 'rm', 'rmdir', 'sed', 'shred', 'shuf', 'sort', 'split',
+  'stat', 'stdbuf', 'tac', 'tail', 'tar', 'tee', 'timeout', 'touch', 'tr', 'truncate', 'uniq', 'unlink', 'wc', 'xargs',
+]);
+
+/** The command a word names, as the guard knows it: its file's name, GNU's `g` prefix taken off (`/opt/homebrew/bin/gsed` is sed). */
+function commandName(word: string): string {
+  const name = path.basename(word);
+  return name.startsWith('g') && GNU_PREFIXED.has(name.slice(1)) ? name.slice(1) : name;
+}
 
 /** Drops what runs before the command: `VAR=value`, shell keywords, and wrappers with their options. */
 function stripPrefixes(argv: string[]): string[] {
@@ -498,7 +526,7 @@ function splitPrefixes(argv: string[]): { env: string[]; argv: string[]; fed: bo
       i += argv[i + 1] === '()' ? 2 : 1;
       continue;
     }
-    const name = path.basename(a);
+    const name = commandName(a);
     const wrapper = Object.hasOwn(WRAPPERS, name) ? WRAPPERS[name] : undefined;
     if (!wrapper) break;
     i++;
@@ -586,4 +614,4 @@ function optionValues(args: string[], names: string[]): string[] {
 }
 
 export type { Segment };
-export { INPUT, TOO_MANY_BRACES, flagSet, optionValues, parseOptions, plainWords, redirectTargets, resolveIn, simpleCommands, splitPrefixes, stripPrefixes, tokenize, unquoted, withoutRedirects, wordsOf, KEYWORDS };
+export { INPUT, TOO_MANY_BRACES, commandName, flagSet, optionValues, parseOptions, plainWords, redirectTargets, resolveIn, simpleCommands, splitPrefixes, stripPrefixes, tokenize, unquoted, withoutRedirects, wordsOf, KEYWORDS };
