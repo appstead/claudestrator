@@ -12,7 +12,7 @@ import type { ConfigLayer, CustomScenarioLayer, Draft, Flags, Inherited, Instruc
 import { CONFIG_DIR, CONFIG_FILE, projectConfigFile, readBounded, within } from './config-util';
 import { READ_ONLY, WRITE, builtinScenarioIds } from './config-builtin';
 import { LIBRARY_PREFIX, applyFlags, expandHome, isLibraryLayer, loadLayers, mergeLayers } from './config-layers';
-import { approvalsFile, loosened, withoutUnapproved } from './config-approval';
+import { approvalLines, approvalsFile, loosened, withoutUnapproved } from './config-approval';
 
 /**
  * Resolves layers into a config. Pure: the instruction and context files it names come in `readFile`, read beforehand
@@ -574,7 +574,7 @@ async function readConfig({ workspace, home, flags }: { workspace: string; home?
   const r = resolveConfig(layers, { flags, readFile });
   if (r.ok) r.config.sources = [...new Set([...files, ...r.config.sources])];
   const unapproved: Diagnostic[] = pending.length
-    ? [{ level: 'warning', code: 'project_unapproved', source: projectConfigFile(workspace), message: `the project's config (${CONFIG_DIR}/${CONFIG_FILE}) ${pending.length === 1 ? 'has a setting' : `has ${pending.length} settings`} that ${pending.length === 1 ? 'is' : 'are'} not applied until you approve ${pending.length === 1 ? 'it' : 'them'}: ${pending.map((f) => f.message).join('; ')}` }]
+    ? [{ level: 'warning', code: 'project_unapproved', source: projectConfigFile(workspace), message: `the project's config (${CONFIG_DIR}/${CONFIG_FILE}) ${pending.length === 1 ? 'has a setting' : `has ${pending.length} settings`} that ${pending.length === 1 ? 'is' : 'are'} not applied until you approve ${pending.length === 1 ? 'it' : 'them'}: ${approvalLines(pending).join('; ')}` }]
     : [];
   return { ...r, warnings: [...diagnostics, ...loosened(loadedLayers.layers, found), ...unapproved, ...r.warnings] };
 }
