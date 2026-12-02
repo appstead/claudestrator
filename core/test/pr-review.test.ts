@@ -134,7 +134,7 @@ test('PR review: a pull request link is reviewed in a worktree at its head, and 
 });
 
 test('PR review: with the appsec reviewer on, the two review at once; finishing without posting posts nothing; a second run is a new task', async () => {
-  const { ws, sha } = prWorkspace('repos:\n  api: {}\nagents:\n  appsec-reviewer: { enabled: true }\n');
+  const { ws, sha } = prWorkspace('repos:\n  api: {}\nagents:\n  appsec-reviewer: { enabled: true }\ngroups:\n  crash: { type: epic, label: Crash }\n');
   const h = await harness(ws, { FAKE_REPOS: 'api', FAKE_PR_FINDINGS: FINDINGS });
   const posted: Record<string, unknown>[] = [];
   h.engine.cli = fakeGh(sha, posted);
@@ -156,6 +156,20 @@ test('PR review: with the appsec reviewer on, the two review at once; finishing 
 
     const again = await h.engine.start({ text: PR });
     assert.equal(again.taskId, 'api-pr-12-2', 'the pull request may have moved: a new review');
+    assert.equal(again.created, true);
+
+    // As the task screen's Review again and a delivery's Review N PRs start it: the scenario named, in a group. One
+    // not finished yet is continued, not started twice.
+    const named = await h.engine.start({ text: PR, scenario: 'pr-review', group: 'crash' });
+    assert.deepEqual(named, { taskId: 'api-pr-12-2', created: false }, 'the review not finished is the one continued');
+    await runTask(h.engine, again.taskId);
+    await h.engine.answer({ taskId: again.taskId, checkpointId: 'post-review', option: 'skip' });
+    await waitFor(async () => (h.engine.isRunning(again.taskId) ? null : true));
+    const third = await h.engine.start({ text: PR, scenario: 'pr-review', group: 'crash' });
+    assert.equal(third.taskId, 'api-pr-12-3');
+    const s3 = await h.engine.svc.state(third.taskId);
+    assert.equal(s3.scenarioName, 'pr-review');
+    assert.equal(s3.group && s3.group.label, 'Crash', "in the delivery's group");
   } finally {
     h.hooks.dispose();
   }

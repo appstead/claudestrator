@@ -151,3 +151,24 @@ test('fix page: the terminal of a review fix says to review the pull request aga
   const { regions } = await taskScreen({ ...reviewed, terminals: [{ id: 't1', kind: 'review-fix', title: 'Fix review · api-pr-12', taskId: 'api-pr-12', state: 'done', since: 0 }] });
   assert.match(regions['task-alerts']!, /Fix review · api-pr-12 finished its turn\.<\/b> Once it has pushed, review the pull request again\./);
 });
+
+test('fix page: Review again opens the new review once it starts; a review not posted says it is done; without its link there is no Review again', async () => {
+  const toasts: unknown[] = [];
+  const routes: unknown[] = [];
+  const shell = { attempt: async () => ({ taskId: 'api-pr-12-2', created: true }), toast: (...a: unknown[]) => toasts.push(a), go: (r: unknown) => routes.push(JSON.parse(JSON.stringify(r))) };
+  const { view } = await taskScreen(reviewed, { shell });
+  const button = { disabled: false, busy: false, classList: { add() {}, remove() {} } };
+  await view.actions['review-again']!(button);
+  assert.deepEqual(toasts, [['Started api-pr-12-2', 'ok']]);
+  assert.deepEqual(routes, [{ name: 'task', taskId: 'api-pr-12-2' }]);
+  assert.equal(button.disabled, false, 'the button is back');
+
+  const skipped = await taskScreen({ ...reviewed, outcome: 'completed' });
+  assert.match(skipped.regions['task-result']!, /<h2>The review is done<\/h2>/);
+
+  const noLink = await taskScreen({ ...reviewed, source: { kind: 'pr', label: 'acme/api#12' } });
+  assert.match(noLink.regions['task-result']!, /fix-review-terminal/);
+  assert.doesNotMatch(noLink.regions['task-result']!, /review-again/);
+  await noLink.view.actions['review-again']!(button);
+  assert.deepEqual(sent(noLink.calls), [], 'nothing to start it with');
+});

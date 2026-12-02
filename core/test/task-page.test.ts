@@ -332,3 +332,86 @@ test('task page: Review starts a PR review task for each pull request ticked, in
   await one.view.actions['review-prs']!({});
   assert.deepEqual(sent(one.calls), [['start', { text: 'https://github.com/acme/api/pull/12', scenario: 'pr-review', group: 'g1' }]], 'the unticked one is left out');
 });
+
+/** The shell with the host answering `start` as `answer` says (null: refused), and the toasts and routes recorded. */
+function startingShell(answer: (text: string) => { taskId: string; created: boolean } | null, during?: () => void, overview?: () => void) {
+  const toasts: [string, string][] = [];
+  const routes: unknown[] = [];
+  const started: unknown[] = [];
+  let overviews = 0;
+  const shell = {
+    attempt: async (method: string, params: { text: string }) => {
+      started.push(JSON.parse(JSON.stringify([method, params])));
+      if (during) during();
+      return answer(params.text);
+    },
+    toast: (text: string, kind: string) => toasts.push([text, kind]),
+    go: (route: unknown) => routes.push(JSON.parse(JSON.stringify(route))),
+    loadOverview: async () => {
+      overviews++;
+      if (overview) overview();
+    },
+  };
+  return { shell, toasts, routes, started, overviews: () => overviews };
+}
+
+const API_PR = 'https://github.com/acme/api/pull/12';
+const WEB_PR = 'https://github.com/acme/web/pull/7';
+const reviewCard = (taskId: string, url: string, createdAt: string) => ({ taskId, createdAt, source: { kind: 'pr', label: taskId, url }, status: { label: 'Running' } });
+
+test('task page: once the reviews start, they are said, the overview is read again, and each PR shows its review, unticked', async () => {
+  // The host has the two reviews now: the overview read again lists them.
+  const reviews = () => void ((screen.S.overview as Record<string, unknown>).tasks = [reviewCard('api-pr-12', API_PR, '2026-12-02T10:00:00Z'), reviewCard('web-pr-7', WEB_PR, '2026-12-02T10:00:01Z')]);
+  const s = startingShell((text) => ({ taskId: text === API_PR ? 'api-pr-12' : 'web-pr-7', created: true }), undefined, reviews);
+  const screen = await taskScreen(PUBLISHED, { overview: WITH_PR_REVIEW, shell: s.shell });
+  await screen.view.changes['prr-pick']!({ checked: true, dataset: { url: WEB_PR } });
+  await screen.view.actions['review-prs']!({});
+  assert.deepEqual(s.toasts, [['Started 2 reviews: api-pr-12, web-pr-7', 'ok']]);
+  const card = screen.regions['task-result']!;
+  assert.match(card, /data-url="https:\/\/github\.com\/acme\/api\/pull\/12">[\s\S]*?data-id="api-pr-12"/, 'unticked, with its review');
+  assert.match(card, /data-url="https:\/\/github\.com\/acme\/web\/pull\/7">[\s\S]*?data-id="web-pr-7"/, 'what you ticked is forgotten: reviewed now, unticked');
+  assert.match(card, /data-action="review-prs" disabled>[\s\S]*?Review 0 PRs<\/button>/, 'nothing left to review');
+  assert.equal(s.overviews(), 1);
+  assert.deepEqual(s.routes, [], 'the screen stays: the reviews are a click away');
+});
+
+test('task page: a review that cannot start leaves the others to, and only those started are said', async () => {
+  const s = startingShell((text) => (text === API_PR ? null : { taskId: 'web-pr-7', created: true }));
+  const screen = await taskScreen(PUBLISHED, { overview: WITH_PR_REVIEW, shell: s.shell });
+  await screen.view.actions['review-prs']!({});
+  assert.deepEqual(s.started.map((x) => (x as [string, { text: string }])[1].text), [API_PR, WEB_PR], 'the second after the first was refused');
+  assert.deepEqual(s.toasts, [['Started web-pr-7', 'ok']]);
+
+  const none = startingShell(() => null);
+  const refused = await taskScreen(PUBLISHED, { overview: WITH_PR_REVIEW, shell: none.shell });
+  await refused.view.actions['review-prs']!({});
+  assert.deepEqual(none.toasts, [], 'the host said why (attempt shows it); nothing started, nothing more to say');
+  assert.equal(none.overviews(), 0);
+  assert.match(refused.regions['task-result']!, /Review 2 PRs<\/button>/, 'still ticked, to try again');
+});
+
+test('task page: while the reviews start, the boxes and the button wait; with nothing ticked the button is off and says so', async () => {
+  let drawn = '';
+  const s = startingShell(() => ({ taskId: 'x', created: true }), () => (drawn ||= screen.regions['task-result']!));
+  const screen = await taskScreen(PUBLISHED, { overview: WITH_PR_REVIEW, shell: s.shell });
+  await screen.view.actions['review-prs']!({});
+  assert.match(drawn, /data-url="https:\/\/github\.com\/acme\/api\/pull\/12" checked disabled>/);
+  assert.match(drawn, /class="btn primary sm busy" data-action="review-prs" disabled>/);
+  assert.doesNotMatch(screen.regions['task-result']!, /busy|checked disabled/, 'over once they started');
+
+  const off = startingShell(() => null);
+  const empty = await taskScreen(PUBLISHED, { overview: WITH_PR_REVIEW, shell: off.shell });
+  await empty.view.changes['prr-pick']!({ checked: false, dataset: { url: API_PR } });
+  await empty.view.changes['prr-pick']!({ checked: false, dataset: { url: WEB_PR } });
+  assert.match(empty.regions['task-result']!, /data-action="review-prs" disabled>[\s\S]*?Review 0 PRs<\/button>/);
+  await empty.view.actions['review-prs']!({});
+  assert.deepEqual(off.started, [], 'nothing ticked: nothing started');
+  assert.deepEqual(off.toasts, [['Tick the pull requests to review', 'warn']]);
+});
+
+test('task page: a pull request reviewed more than once links to its latest review', async () => {
+  const tasks = [reviewCard('api-pr-12', API_PR, '2026-12-01T10:00:00Z'), reviewCard('api-pr-12-3', API_PR, '2026-12-02T09:00:00Z'), reviewCard('api-pr-12-2', API_PR, '2026-12-01T18:00:00Z')];
+  const { regions } = await taskScreen(PUBLISHED, { overview: { ...WITH_PR_REVIEW, tasks } });
+  const ids = [...regions['task-result']!.matchAll(/data-action="open-task" data-id="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(ids, ['api-pr-12-3']);
+});
