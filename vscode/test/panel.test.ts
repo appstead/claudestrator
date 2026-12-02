@@ -342,11 +342,11 @@ test("panel: Fix in terminal after a pull request's review opens Claude in its w
   const t = terminalsFor(accountChoice);
   const pr = { url: 'https://github.com/acme/api/pull/12', repo: 'api', base: 'main', head: 'feat/cap', headSha: '0123456789abcdef' };
   const findings = [{ severity: 'major', file: 'src/cap.js', line: 2, problem: 'bet() never checks CAP' }, { severity: 'minor', problem: 'left out' }];
-  const panelOf = (state: Record<string, unknown>) =>
+  const panelOf = (state: Record<string, unknown>, config: unknown = { ok: true, config: { policy: { forbidAiAttribution: true } } }) =>
     Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, {
       orch: {
         engine: { svc: { state: async () => ({ taskId: 'api-pr-12', review: { verdicts: [{ agent: 'reviewer', artifact: 'a', status: 'changes_requested', findings }] }, reviewOmit: ['0.1'], ...state }), dir: (id: string) => path.join(ws, '.orch', 'tasks', id) } },
-        root: ws, claudeCommand: () => '/usr/local/bin/claude', accountChoice, config: async () => ({ ok: true, config: { policy: { forbidAiAttribution: true } } }), ...t,
+        root: ws, claudeCommand: () => '/usr/local/bin/claude', accountChoice, config: async () => config, ...t,
       },
     });
   try {
@@ -363,6 +363,14 @@ test("panel: Fix in terminal after a pull request's review opens Claude in its w
     assert.deepEqual(args.slice(1, 5), ['--model', 'opus', '--effort', 'high']);
     assert.deepEqual(args.slice(-2), ['--setting-sources', 'user']);
     assert.deepEqual(t.terminals.list('api-pr-12').map((x) => x.kind), ['review-fix']);
+    assert.match(args[0]!, /name no AI in the commit message/, 'as the config says');
+
+    await panelOf({ source: { kind: 'pr' }, spec: { pr } }, { ok: true, config: { policy: { forbidAiAttribution: false } } }).$fixReview({ taskId: 'api-pr-12' });
+    await panelOf({ source: { kind: 'pr' }, spec: { pr } }, { ok: false, error: 'config.yaml: bad' }).$fixReview({ taskId: 'api-pr-12' });
+    const [allowed, unread] = opened.slice(1).map((o) => (o.shellArgs as string[])[0]!);
+    assert.doesNotMatch(allowed!, /name no AI/, 'the config allows it');
+    assert.match(unread!, /name no AI in the commit message/, 'a config that cannot be read: the careful side, no AI named');
+    assert.deepEqual((opened[1]!.shellArgs as string[]).slice(1, 3), ['--settings', (opened[1]!.shellArgs as string[])[2]], 'no model or effort picked: the account\'s defaults');
   } finally {
     t.close();
   }
