@@ -63,17 +63,7 @@ export class ReviewInputs {
    * that commit.
    */
   async prDiff(s: TaskState, config: Config): Promise<{ text: string; empty: boolean }> {
-    const pr = s.spec!.pr!;
-    const src = s.source as Extract<Source, { kind: 'pr' }>;
-    const r = config.repos[pr.repo];
-    if (!r) throw new EngineError('pr_repo_unknown', `${pr.repo}, the repo of ${prRef(src)}, is not in the config any more`);
-    const main = new GitRepo(path.resolve(this.ctx.workspace, r.path));
-    const dir = worktreeDir({ workspace: this.ctx.workspace, taskId: s.taskId, repo: pr.repo });
-    const fetch = async (ref: string): Promise<string> => {
-      const f = await main.gitWith({ timeoutMs: SLOW_GIT_MS }, 'fetch', '--no-tags', 'origin', ref);
-      if (f.code !== 0) throw new EngineError('pr_fetch_failed', `${pr.repo}: git fetch origin ${ref} failed: ${(f.stderr || f.stdout).trim().split('\n').slice(-3).join(' ')}`);
-      return (await main.git('rev-parse', 'FETCH_HEAD')).stdout.trim();
-    };
+    const { pr, src, main, dir, fetch } = this.#prRepo(s, config);
     const baseTip = await fetch(pr.base);
     await fetch(prFetchRef(src, pr));
     const sha = (await main.git('rev-parse', '--verify', '--quiet', `${pr.headSha}^{commit}`)).stdout.trim();
@@ -94,6 +84,36 @@ export class ReviewInputs {
     const diff = await here.git('--no-pager', 'diff', ...AS_TEXT, '--no-color', from, sha);
     if (diff.code !== 0) throw new EngineError('pr_diff_failed', `${pr.repo}: the diff of ${prRef(src)} could not be read: ${diff.stderr.trim()}`);
     return { text: `################ ${pr.repo} (${prRef(src)}: ${pr.head} → ${pr.base}, at ${sha.slice(0, 12)})\n${diff.stdout}`, empty: !diff.stdout.trim() };
+  }
+
+  /**
+   * Where a reviewed pull request is fixed by hand ("Fix in terminal"): the review's own worktree, which is removed once
+   * the review is done, made again at the tip of the pull request as its forge has it now. One there already is a fix
+   * begun: it stays as it is.
+   */
+  async fixWorktree(s: TaskState, config: Config): Promise<string> {
+    const { pr, src, main, dir, fetch } = this.#prRepo(s, config);
+    if (await exists(dir)) return dir;
+    const tip = await fetch(prFetchRef(src, pr));
+    const add = await main.gitWith({ timeoutMs: SLOW_GIT_MS }, 'worktree', 'add', '--detach', dir, tip);
+    if (add.code !== 0) throw new EngineError('pr_checkout_failed', `${pr.repo}: the worktree to fix ${prRef(src)} in could not be made: ${add.stderr.trim()}`);
+    return dir;
+  }
+
+  /** A reviewed pull request's repo here: its checkout, the task's worktree of it, and a fetch from its origin. */
+  #prRepo(s: TaskState, config: Config) {
+    const pr = s.spec!.pr!;
+    const src = s.source as Extract<Source, { kind: 'pr' }>;
+    const r = config.repos[pr.repo];
+    if (!r) throw new EngineError('pr_repo_unknown', `${pr.repo}, the repo of ${prRef(src)}, is not in the config any more`);
+    const main = new GitRepo(path.resolve(this.ctx.workspace, r.path));
+    const dir = worktreeDir({ workspace: this.ctx.workspace, taskId: s.taskId, repo: pr.repo });
+    const fetch = async (ref: string): Promise<string> => {
+      const f = await main.gitWith({ timeoutMs: SLOW_GIT_MS }, 'fetch', '--no-tags', 'origin', ref);
+      if (f.code !== 0) throw new EngineError('pr_fetch_failed', `${pr.repo}: git fetch origin ${ref} failed: ${(f.stderr || f.stdout).trim().split('\n').slice(-3).join(' ')}`);
+      return (await main.git('rev-parse', 'FETCH_HEAD')).stdout.trim();
+    };
+    return { pr, src, main, dir, fetch };
   }
 
   /** What a pull request's review would post: from the reviewers' verdicts, on the diff they read. */

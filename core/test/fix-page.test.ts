@@ -147,6 +147,15 @@ test('fix page: a review that is over offers Fix in terminal, on Opus at high ef
   assert.doesNotMatch(delivery.regions['task-result'] ?? '', /fix-review-terminal/, "a delivery's own task has none");
 });
 
+test("fix page: a review's worktree, made again to fix it, can be removed from the task's menu", async () => {
+  const done = await taskScreen({ ...reviewed, repos: ['api'] });
+  assert.match(done.regions['task-header']!, /data-action="cleanup">[\s\S]*?Remove worktrees<\/button>/);
+  const running = await taskScreen({ ...reviewed, repos: ['api'], status: { key: 'running', tone: 'accent', label: 'Running', group: 'running', resumable: false } });
+  assert.doesNotMatch(running.regions['task-header']!, /data-action="cleanup"/, 'not while it runs');
+  const delivery = await taskScreen({ repos: ['api'], status: reviewed.status });
+  assert.doesNotMatch(delivery.regions['task-header']!, /data-action="cleanup"/, 'a delivery in your checkout has none');
+});
+
 test('fix page: the terminal of a review fix says to review the pull request again once it has pushed', async () => {
   const { regions } = await taskScreen({ ...reviewed, terminals: [{ id: 't1', kind: 'review-fix', title: 'Fix review · api-pr-12', taskId: 'api-pr-12', state: 'done', since: 0 }] });
   assert.match(regions['task-alerts']!, /Fix review · api-pr-12 finished its turn\.<\/b> Once it has pushed, review the pull request again\./);

@@ -775,7 +775,7 @@ interface FixReviewTextArgs {
             ${d.files.some((f) => f.path === 'report.md') ? `<button data-action="open-artifact" data-file="report.md" data-preview="1">${icon('doc')}Open report</button>` : ''}
             <button data-action="open-artifact" data-file="ticket.md" data-preview="1">${icon('doc')}Open ticket</button>
             <button data-action="reveal">${icon('folder')}Reveal task folder</button>
-            ${d.gitMode === 'worktree' && d.repos.length && k !== 'running' ? `<button data-action="cleanup">${icon('trash')}Remove worktrees</button>` : ''}
+            ${(d.gitMode === 'worktree' || (d.source && d.source.kind === 'pr')) && d.repos.length && k !== 'running' ? `<button data-action="cleanup">${icon('trash')}Remove worktrees</button>` : ''}
             ${k !== 'running' ? `<button class="danger" data-action="delete-task">${icon('trash')}Delete task…</button>` : ''}
           </div>
         </div>

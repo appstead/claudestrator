@@ -155,6 +155,20 @@ test('PR review: with the appsec reviewer on, the two review at once; finishing 
     assert.equal(posted.length, 0);
     assert.equal((await view.detail(h.engine, taskId)).status.label, 'Reviewed');
 
+    // Fix in terminal: the review's worktree went with it; one is made again at the pull request's tip, and kept.
+    const tree = worktreeDir({ workspace: ws, taskId, repo: 'api' });
+    await h.engine.cleanup(taskId, true); // as a run that ends at done does
+    assert.equal(fs.existsSync(tree), false, "the review's worktree is gone once it is done");
+    assert.equal(await h.engine.prFixWorktree(taskId), tree);
+    assert.equal(git(tree, 'rev-parse', 'HEAD'), sha, "at the pull request's tip");
+    fs.writeFileSync(path.join(tree, 'fix.txt'), 'begun\n');
+    assert.equal(await h.engine.prFixWorktree(taskId), tree);
+    assert.equal(fs.readFileSync(path.join(tree, 'fix.txt'), 'utf8'), 'begun\n', 'a fix begun there stays as it is');
+    assert.deepEqual((await h.engine.cleanup(taskId)).map((x) => [x.repo, x.status]), [['api', 'kept']], 'Remove worktrees keeps one with work in it');
+    fs.rmSync(path.join(tree, 'fix.txt'));
+    assert.deepEqual(await h.engine.cleanup(taskId), [{ repo: 'api', status: 'removed' }]);
+    await assert.rejects(h.engine.prFixWorktree('T-none'), /no task|not found|T-none/);
+
     const again = await h.engine.start({ text: PR });
     assert.equal(again.taskId, 'api-pr-12-2', 'the pull request may have moved: a new review');
     assert.equal(again.created, true);

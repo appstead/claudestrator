@@ -117,7 +117,7 @@ function reviewFindings(verdicts: readonly RecordedVerdict[], omit: readonly str
 interface ReviewFixArgs {
   taskId: string;
   pr: PullRequestInfo;
-  /** Where the chat starts: the review's worktree, at the commit reviewed. */
+  /** Where the chat starts: a worktree of the pull request's repo, made at its tip. */
   dir: string;
   taskDir: string;
   findings: readonly Finding[];
@@ -135,7 +135,7 @@ function reviewFixPrompt({ taskId, pr, dir, taskDir, findings, noAttribution }: 
     'Fix by review comments and push to PR.',
     '',
     `Pull request: ${pr.url} (${pr.head} → ${pr.base}), in the repo ${pr.repo}.`,
-    `This folder (${dir}) is a worktree of its own at the commit reviewed, ${pr.headSha.slice(0, 12)}, with no branch checked out.`,
+    `This folder (${dir}) is a worktree of its own, made at the tip of the pull request's branch, with no branch checked out. The review read ${pr.headSha.slice(0, 12)}.`,
     `The review is Claudestrator task ${taskId}; its reviewers' reports are in ${taskDir}/reviews.`,
     '',
   ];
@@ -144,7 +144,7 @@ function reviewFixPrompt({ taskId, pr, dir, taskDir, findings, noAttribution }: 
   lines.push(
     '',
     'How:',
-    `- start from the tip of the PR's branch: \`git fetch origin ${pr.head}\`, then \`git switch --detach FETCH_HEAD\` (it may have commits made after the review);`,
+    `- first \`git fetch origin ${pr.head}\`: if the branch has commits this folder lacks, start from its tip (\`git switch --detach FETCH_HEAD\`);`,
     "- fix what holds; where a finding is wrong, leave the code and tell me why;",
     "- run the repo's checks for what you changed;",
     `- commit, then push to the PR's branch: \`git push origin HEAD:${pr.head}\`. Never force-push;`,

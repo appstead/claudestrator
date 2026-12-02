@@ -103,9 +103,9 @@ test("fix: after a pull request's review, the chat fixes what it found (not what
   const prompt = reviewFixPrompt({ taskId: 'api-pr-12', pr, dir: '/ws/.orch/worktrees/api-pr-12/api', taskDir: '/ws/.orch/tasks/api-pr-12', findings: left, noAttribution: true });
   assert.match(prompt, /^Fix by review comments and push to PR\.\n/);
   assert.match(prompt, /Pull request: https:\/\/github\.com\/acme\/api\/pull\/12 \(feat\/cap → main\), in the repo api\./);
-  assert.match(prompt, /worktree of its own at the commit reviewed, 0123456789ab,/);
+  assert.match(prompt, /worktree of its own, made at the tip of the pull request's branch, with no branch checked out\. The review read 0123456789ab\./);
   assert.match(prompt, /- \[major\] src\/cap\.js:2 bet\(\) never checks CAP → refuse x > CAP\n- \[minor\] README\.md document the cap\n/);
-  assert.match(prompt, /`git fetch origin feat\/cap`, then `git switch --detach FETCH_HEAD`/, "from the branch's tip");
+  assert.match(prompt, /first `git fetch origin feat\/cap`: if the branch has commits this folder lacks, start from its tip \(`git switch --detach FETCH_HEAD`\)/, "from the branch's tip");
   assert.match(prompt, /`git push origin HEAD:feat\/cap`\. Never force-push/);
   assert.match(prompt, /name no AI in the commit message/);
   assert.match(prompt, /do not merge the pull request/);
