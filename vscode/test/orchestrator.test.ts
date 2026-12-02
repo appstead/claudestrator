@@ -8,6 +8,7 @@ import * as path from 'path';
 
 import type { Engine } from '../../core/src/engine';
 import type { PermissionRequest } from '../../core/src/wire';
+import { approveProjectConfig, pendingProjectApproval, projectConfigFile } from '../../core/src/config';
 
 // orchestrator.ts loads `vscode`; these methods never reach it.
 /* eslint-disable @typescript-eslint/no-require-imports */
@@ -535,5 +536,58 @@ test('orchestrator: a config change under a root that was left, or a disposal, d
     assert.deepEqual(refreshed, [], 'nor after the orchestrator is gone');
   } finally {
     vscodeStub.workspace.createFileSystemWatcher = original;
+  }
+});
+
+/** A project's config with four agents out of the sandbox and six checks in each of three repos: 26 settings to approve. */
+function bigConfig(): string {
+  const agents = ['preparer', 'runner', 'analyst', 'reporter'].map((name) => `  ${name}: { description: ${name}, sandbox: false, writable: [~/runs] }`);
+  const checks = ['lint', 'typecheck', 'cycles', 'unit', 'integration', 'build'].map((name) => `      - { name: ${name}, cmd: npm run ${name} }`);
+  const repos = ['backend', 'backoffice', 'client'].map((repo) => `  ${repo}:\n    gates:\n${checks.join('\n')}`);
+  return `agents:\n${agents.join('\n')}\nrepos:\n${repos.join('\n')}\n`;
+}
+
+test("orchestrator: the window that asks to apply a project's config says it in a few lines, asks once, and applies it only on Approve", async () => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-approve-ws-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-approve-home-'));
+  fs.mkdirSync(path.join(ws, '.claudestrator'));
+  fs.writeFileSync(projectConfigFile(ws), bigConfig());
+  const e = { pendingConfigApproval: () => pendingProjectApproval({ workspace: ws, home }), approveConfig: () => approveProjectConfig({ workspace: ws, home }) } as unknown as Engine;
+  const changed = new EventEmitter<void>();
+  let configChanged = 0;
+  changed.event(() => void configChanged++);
+  const orch = Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, { engine: e, root: ws, _onDidChangeConfig: changed, fire: () => {} });
+  // What the window was asked in this window: a private field the constructor makes.
+  Object.defineProperty(orch, 'askedApproval', { value: new Set<string>() });
+  const asked: { message: string; detail: string }[] = [];
+  let answer: string | undefined;
+  const window = vscodeStub.window as typeof vscodeStub.window & { showWarningMessage?: unknown };
+  window.showWarningMessage = async (message: string, options: { modal: boolean; detail: string }) => (asked.push({ message, detail: options.detail }), answer);
+  try {
+    // Dismissed: nothing is applied, and the same config is not put to you again in this window.
+    await orch.askConfigApproval(e);
+    assert.equal(asked.length, 1);
+    const lines = asked[0]!.detail.split('\n\n')[0]!.split('\n');
+    assert.deepEqual(lines, [
+      "• runs the commands of the preparer, runner, analyst and reporter agents outside the sandbox: on any host and any file you can write, which the guard alone does not hold back from a command that hides what it does (node -e, python -c)",
+      '• lets the preparer, runner, analyst and reporter agents write ~/runs besides their repos',
+      ...['backend', 'backoffice', 'client'].map((repo) => `• runs 6 checks of ${repo}: npm run lint, npm run typecheck, npm run cycles, npm run unit, npm run integration, npm run build`),
+    ], '26 settings in 5 lines, each command still said');
+    assert.equal((await pendingProjectApproval({ workspace: ws, home })).length, 5, 'not approved');
+    await orch.askConfigApproval(e);
+    assert.equal(asked.length, 1, 'asked once');
+
+    // The config brings another check: that is asked again, and Approve applies all of it.
+    fs.appendFileSync(projectConfigFile(ws), '      - { name: deploy, cmd: ./deploy.sh }\n');
+    answer = 'Approve';
+    await orch.askConfigApproval(e);
+    assert.equal(asked.length, 2);
+    assert.match(asked[1]!.detail, /• runs 7 checks of client: .*, \.\/deploy\.sh\n/);
+    assert.deepEqual(await pendingProjectApproval({ workspace: ws, home }), []);
+    assert.equal(configChanged, 1, 'the dashboard reads the config again');
+    await orch.askConfigApproval(e);
+    assert.equal(asked.length, 2, 'nothing waits: no window');
+  } finally {
+    delete window.showWarningMessage;
   }
 });

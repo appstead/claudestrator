@@ -24,6 +24,16 @@ interface Loosening {
   token: string;
   /** Takes it out of a copy of its layer's config. */
   strip(config: ConfigLayer): void;
+  /** The same setting of other agents, or the other checks of its repo, said with it in one line (`approvalLines`). */
+  group?: LooseningGroup;
+}
+
+interface LooseningGroup {
+  key: string;
+  /** What this one adds to the line: an agent's name, a check's command. */
+  name: string;
+  /** The line for two or more. */
+  say: (names: readonly string[]) => string;
 }
 
 interface SafetyArgs {
@@ -42,8 +52,13 @@ interface AddArgs {
   name: string;
   token: string;
   message: string;
+  /** The message for several agents that set the same: `the a, b and c agents`. */
+  say: (agents: string) => string;
   strip: (agent: AgentLayer) => void;
 }
+
+/** `a`, `a and b`, `a, b and c`. */
+const listed = (names: readonly string[]): string => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`);
 
 /**
  * What the project config, and the libraries it lists, relax of the safety and the spending limits the layers under
@@ -101,20 +116,22 @@ function looseningsOf(layers: Layer[]): Loosening[] {
   // Agents, from the project's config and from the libraries it lists, which can only bring agents and scenarios.
   const agents: Loosening[] = [];
   for (const layer of [...brought, project]) {
-    const add = ({ name, token, message, strip }: AddArgs): void => {
-      agents.push({ layer, kind: 'safety', token: `${layer.name}:agents.${name}.${token}`, message, strip: (c) => c.agents && c.agents[name] && strip(c.agents[name]!) });
+    const add = ({ name, token, message, say, strip }: AddArgs): void => {
+      const group = { key: `agents.${token}`, name, say: (names: readonly string[]) => say(`the ${listed(names)} agents`) };
+      agents.push({ layer, kind: 'safety', token: `${layer.name}:agents.${name}.${token}`, message, strip: (c) => c.agents && c.agents[name] && strip(c.agents[name]!), group });
     };
     for (const [name, agent] of Object.entries(layer.config.agents ?? {})) {
       const was = under.agents.get(name);
       const before = (was && was.tools) ?? [];
       const reach = (agent.tools ?? []).filter((t) => (t === 'WebFetch' || t === 'WebSearch' || t.startsWith('WebFetch(') || t.startsWith('mcp__')) && !before.includes(t));
-      if (reach.length) add({ name, token: `tools+=${reach.join(',')}`, message: `gives the ${name} agent ${reach.join(', ')}, which reach${reach.length === 1 ? 'es' : ''} outside the sandbox`, strip: (a) => (a.tools = without(a.tools, reach)) });
-      if (agent.mcp === true && was && was.mcp === false) add({ name, token: 'mcp=true', message: `turns MCP servers on for the ${name} agent, which reads through them outside the sandbox`, strip: (a) => delete a.mcp });
-      if (agent.sandbox === false && !(was && was.sandbox === false)) add({ name, token: 'sandbox=false', message: `runs the ${name} agent's commands outside the sandbox: on any host and any file you can write, which the guard alone does not hold back from a command that hides what it does (node -e, python -c)`, strip: (a) => delete a.sandbox });
+      if (reach.length) add({ name, token: `tools+=${reach.join(',')}`, message: `gives the ${name} agent ${reach.join(', ')}, which reach${reach.length === 1 ? 'es' : ''} outside the sandbox`, say: (them) => `gives ${them} ${reach.join(', ')}, which reach${reach.length === 1 ? 'es' : ''} outside the sandbox`, strip: (a) => (a.tools = without(a.tools, reach)) });
+      if (agent.mcp === true && was && was.mcp === false) add({ name, token: 'mcp=true', message: `turns MCP servers on for the ${name} agent, which reads through them outside the sandbox`, say: (them) => `turns MCP servers on for ${them}, which read through them outside the sandbox`, strip: (a) => delete a.mcp });
+      const outside = 'on any host and any file you can write, which the guard alone does not hold back from a command that hides what it does (node -e, python -c)';
+      if (agent.sandbox === false && !(was && was.sandbox === false)) add({ name, token: 'sandbox=false', message: `runs the ${name} agent's commands outside the sandbox: ${outside}`, say: (them) => `runs the commands of ${them} outside the sandbox: ${outside}`, strip: (a) => delete a.sandbox });
       const folders = (agent.writable ?? []).map((w) => (/^~(?=$|[\\/])/.test(w) ? w : path.resolve(layer.baseDir, w))).filter((w) => !((was && was.writable) ?? []).includes(w));
-      if (folders.length) add({ name, token: `writable+=${folders.join(',')}`, message: `lets the ${name} agent write ${folders.join(', ')} besides its repos`, strip: (a) => (a.writable = (a.writable ?? []).filter((w) => !folders.includes(/^~(?=$|[\\/])/.test(w) ? w : path.resolve(layer.baseDir, w)))) });
+      if (folders.length) add({ name, token: `writable+=${folders.join(',')}`, message: `lets the ${name} agent write ${folders.join(', ')} besides its repos`, say: (them) => `lets ${them} write ${folders.join(', ')} besides their repos`, strip: (a) => (a.writable = (a.writable ?? []).filter((w) => !folders.includes(/^~(?=$|[\\/])/.test(w) ? w : path.resolve(layer.baseDir, w)))) });
       const servers = was && was.mcpServers && agent.mcpServers ? agent.mcpServers.filter((x) => !was.mcpServers!.includes(x)) : [];
-      if (servers.length) add({ name, token: `mcpServers+=${servers.join(',')}`, message: `gives the ${name} agent the MCP server${servers.length === 1 ? '' : 's'} ${servers.join(', ')}, which it reads through outside the sandbox`, strip: (a) => (a.mcpServers = without(a.mcpServers, servers)) });
+      if (servers.length) add({ name, token: `mcpServers+=${servers.join(',')}`, message: `gives the ${name} agent the MCP server${servers.length === 1 ? '' : 's'} ${servers.join(', ')}, which it reads through outside the sandbox`, say: (them) => `gives ${them} the MCP server${servers.length === 1 ? '' : 's'} ${servers.join(', ')}, which they read through outside the sandbox`, strip: (a) => (a.mcpServers = without(a.mcpServers, servers)) });
     }
   }
   // The commands of the checks: each runs on this machine, and a commit can change what it runs.
@@ -128,6 +145,7 @@ function looseningsOf(layers: Layer[]): Loosening[] {
         kind: 'check',
         token: `repos.${repo}.gates=${JSON.stringify(gate)}`,
         message: `runs the check "${gate.name}" of ${repo}: ${gate.cmd}`,
+        group: { key: `repos.${repo}.gates`, name: gate.cmd, say: (cmds) => `runs ${cmds.length} checks of ${repo}: ${[...new Set(cmds)].join(', ')}` },
         strip: (c) => {
           const mine = c.repos && c.repos[repo];
           if (!mine) return;
@@ -140,6 +158,29 @@ function looseningsOf(layers: Layer[]): Loosening[] {
     }
   }
   return [...out, ...agents, ...checks];
+}
+
+/**
+ * What waits for your approval, in lines to read at once: one for the same setting of several agents, one for the
+ * checks of a repo (each command said once), the rest as they are.
+ */
+function approvalLines(pending: readonly Loosening[]): string[] {
+  const groups = new Map<string, Loosening[]>();
+  const lines: (Loosening | Loosening[])[] = [];
+  for (const f of pending) {
+    if (!f.group) {
+      lines.push(f);
+      continue;
+    }
+    const seen = groups.get(f.group.key);
+    if (seen) seen.push(f);
+    else {
+      const fresh = [f];
+      groups.set(f.group.key, fresh);
+      lines.push(fresh);
+    }
+  }
+  return lines.map((l) => (!Array.isArray(l) ? l.message : l.length === 1 ? l[0]!.message : l[0]!.group!.say(l.map((f) => f.group!.name))));
 }
 
 /** The `policy_loosened` warnings of the settings that loosen safety; what a check runs is said where it is approved. */
@@ -175,12 +216,12 @@ async function withoutUnapproved(layers: Layer[], { workspace, home }: { workspa
 }
 
 /**
- * What the project's config (and the libraries it lists) loosens or brings that is not approved yet, in words, for the
- * dashboard to put to you. Empty when there is nothing to approve.
+ * What the project's config (and the libraries it lists) loosens or brings that is not approved yet, in lines
+ * (`approvalLines`) for the window to put to you. Empty when there is nothing to approve.
  */
 async function pendingProjectApproval({ workspace, home }: { workspace: string; home?: string | undefined }): Promise<string[]> {
   const { layers } = await loadLayers({ workspace, ...(home && { home }) });
-  return (await withoutUnapproved(layers, { workspace, home })).pending.map((f) => f.message);
+  return approvalLines((await withoutUnapproved(layers, { workspace, home })).pending);
 }
 
 /**
@@ -220,4 +261,4 @@ async function approveEdit({ workspace, before, home }: ApproveEditArgs): Promis
   for (const [token, f] of await looseningTokens({ workspace, home })) if (!before.has(token)) await approvals.add(hashOf(f));
 }
 
-export { loosened, approvalsFile, withoutUnapproved, pendingProjectApproval, approveProjectConfig, looseningTokens, approveEdit };
+export { approvalLines, loosened, approvalsFile, withoutUnapproved, pendingProjectApproval, approveProjectConfig, looseningTokens, approveEdit };

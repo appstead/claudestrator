@@ -547,7 +547,7 @@ class Orchestrator {
     const approve = 'Approve';
     const pick = await vscode.window.showWarningMessage(
       "Apply what this project's config loosens or runs?",
-      { modal: true, detail: `${pending.join('\n')}\n\nThese would be allowed or run on your machine with your permissions. Until you approve them, the safe defaults apply.` },
+      { modal: true, detail: `${pending.map((line) => `• ${line}`).join('\n')}\n\nThese would be allowed or run on your machine with your permissions. Until you approve them, the safe defaults apply.` },
       approve,
     );
     if (pick !== approve) return;

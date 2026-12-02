@@ -461,6 +461,36 @@ repos:
 limits: { budgetUsd: 0 }
 `;
 
+test("config: what waits for approval is said in a line per setting, of all the agents that set it, and a line per repo's checks", async () => {
+  const ws = workspace(`agents:
+  developer: { sandbox: false, writable: [~/runs] }
+  tester: { sandbox: false, writable: [~/runs] }
+  reviewer: { sandbox: false, writable: [~/out] }
+repos:
+  api:
+    gates:
+      - { name: lint, cmd: npm run lint }
+      - { name: web:lint, cmd: npm run lint }
+      - { name: test, cmd: npm test }
+  web:
+    gates:
+      - { name: test, cmd: npm test }
+`);
+  const home = tmp('cs-home-');
+  const lines = await config.pendingProjectApproval({ workspace: ws, home });
+  assert.deepEqual(lines, [
+    "runs the commands of the developer, tester and reviewer agents outside the sandbox: on any host and any file you can write, which the guard alone does not hold back from a command that hides what it does (node -e, python -c)",
+    'lets the developer and tester agents write ~/runs besides their repos',
+    'lets the reviewer agent write ~/out besides its repos',
+    'runs 3 checks of api: npm run lint, npm test',
+    'runs the check "test" of web: npm test',
+  ]);
+  const warning = passed(await config.loadConfig({ workspace: ws, home })).warnings.find((w) => w.code === 'project_unapproved');
+  assert.match(warning!.message, /has 10 settings that are not applied until you approve them: runs the commands of the developer, tester and reviewer agents outside/, 'the dashboard counts each and says them as the window does');
+  assert.equal(await config.approveProjectConfig({ workspace: ws, home }), 10, 'each is approved');
+  assert.deepEqual(await config.pendingProjectApproval({ workspace: ws, home }), []);
+});
+
 test("config: what a project's config loosens, and the checks it brings, are ignored until you approve them, and the approval is yours, outside the repo", async () => {
   const ws = workspace(FOREIGN);
   const home = tmp('cs-home-');
