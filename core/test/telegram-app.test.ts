@@ -17,6 +17,7 @@ import { validateSetting } from '../src/protocol';
 import { TelegramBot, type BotOps } from '../src/remote/bot';
 import type { TelegramApi } from '../src/remote/telegram';
 import type { Route } from '../src/wire';
+import { socketHome } from './fixtures/socket-home';
 
 const TOKEN = '123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw0';
 const NOW = 1_800_000_000_000;
@@ -471,7 +472,7 @@ test('settings: your server’s host, address and port are checked before they a
 });
 
 test('remote: another tunnel replaces the one there is; the bot and the page server go on', async () => {
-  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'cs-tg-'));
+  const home = socketHome('cs-tg-');
   const { files, folders } = await endpoint();
   const started: string[] = [];
   const procs: ReturnType<typeof fakeProcess>[] = [];

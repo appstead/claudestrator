@@ -9,6 +9,7 @@ import * as os from 'os';
 import * as path from 'path';
 
 import { daemonPaths, ensurePrivateDir, newToken, otherEngines, prepareDirs, readInfo, readToken, removeInfo, sameToken, takeLock, workspaceKey, writeInfo } from '../src/daemon/discovery';
+import { socketHome } from './fixtures/socket-home';
 
 const tmp = (prefix: string): string => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
 const posix = { skip: process.platform === 'win32' && 'POSIX sockets and file modes' };
@@ -48,7 +49,7 @@ test('daemon discovery: the folder and token are yours only; tokens compare whol
 });
 
 test("daemon discovery: a record is believed while its process lives and its socket answers; then it is gone, and so are the other builds' folders", posix, async () => {
-  const home = tmp('cs-daemon-info-');
+  const home = socketHome('cs-daemon-info-');
   const p = daemonPaths({ home, workspace: '/w/app', host: 'vscode', version: '1.0.0' });
   await prepareDirs(p);
   assert.equal(await readInfo(p), null, 'none');
