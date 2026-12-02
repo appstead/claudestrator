@@ -3,7 +3,7 @@ import test from 'node:test';
 import * as assert from 'node:assert/strict';
 import * as path from 'path';
 
-import { fixProblem, fixableCheckpoint, fixDirs, fixPrompt, fixArgs, clip, MODEL_ID } from '../src/fix';
+import { fixProblem, fixableCheckpoint, fixDirs, fixPrompt, fixArgs, clip, reviewFindings, reviewFixPrompt, MODEL_ID } from '../src/fix';
 import { parsePageRequest } from '../src/requests';
 
 const hook = { id: 'hook-failure' as const, at: '2026-11-02T10:00:00Z', reason: 'hook output' };
@@ -88,4 +88,29 @@ test('fix: the prompt goes first (--add-dir takes every word after it), the defa
   assert.ok(bad && !bad.ok);
   assert.match(bad.error, /model: a model alias or id/);
   assert.match(bad.error, /effort: expected one of/);
+});
+
+test("fix: after a pull request's review, the chat fixes what it found (not what you left out) on the PR's branch and pushes it there", () => {
+  const verdicts = [
+    { agent: 'reviewer', artifact: 'a', status: 'changes_requested' as const, findings: [{ severity: 'major' as const, file: 'src/cap.js', line: 2, problem: 'bet() never checks CAP', fix: 'refuse x > CAP' }, { severity: 'minor' as const, problem: 'log the refusal' }] },
+    { agent: 'appsec-reviewer', artifact: 'b', status: 'approved' as const, findings: [{ severity: 'minor' as const, file: 'README.md', problem: 'document the cap' }] },
+  ];
+  const left = reviewFindings(verdicts, ['0.1']);
+  assert.deepEqual(left.map((f) => f.problem), ['bet() never checks CAP', 'document the cap'], 'the one you unticked stays out');
+  assert.equal(reviewFindings(verdicts).length, 3, 'nothing left out: every finding');
+
+  const pr = { url: 'https://github.com/acme/api/pull/12', repo: 'api', base: 'main', head: 'feat/cap', headSha: '0123456789abcdef' };
+  const prompt = reviewFixPrompt({ taskId: 'api-pr-12', pr, dir: '/ws/.orch/worktrees/api-pr-12/api', taskDir: '/ws/.orch/tasks/api-pr-12', findings: left, noAttribution: true });
+  assert.match(prompt, /^Fix by review comments and push to PR\.\n/);
+  assert.match(prompt, /Pull request: https:\/\/github\.com\/acme\/api\/pull\/12 \(feat\/cap → main\), in the repo api\./);
+  assert.match(prompt, /worktree of its own at the commit reviewed, 0123456789ab,/);
+  assert.match(prompt, /- \[major\] src\/cap\.js:2 bet\(\) never checks CAP → refuse x > CAP\n- \[minor\] README\.md document the cap\n/);
+  assert.match(prompt, /`git fetch origin feat\/cap`, then `git switch --detach FETCH_HEAD`/, "from the branch's tip");
+  assert.match(prompt, /`git push origin HEAD:feat\/cap`\. Never force-push/);
+  assert.match(prompt, /name no AI in the commit message/);
+  assert.match(prompt, /do not merge the pull request/);
+  assert.doesNotMatch(reviewFixPrompt({ taskId: 't', pr, dir: '/d', taskDir: '/t', findings: [], noAttribution: false }), /name no AI/, 'only where the config forbids it');
+
+  assert.ok(parsePageRequest({ type: 'req', id: 1, method: 'fixReview', params: { taskId: 'api-pr-12', model: 'opus', effort: 'high' } })?.ok);
+  assert.ok(!parsePageRequest({ type: 'req', id: 2, method: 'fixReview', params: { taskId: 'api-pr-12', model: '--print' } })?.ok);
 });

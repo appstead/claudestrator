@@ -1165,6 +1165,8 @@ export interface Rpc {
   cleanup: { params: { taskId: string }; result: WorktreeResult[] };
   resumeTerminal: { params: { taskId: string; key: string }; result: Void };
   fixInChat: { params: { taskId: string; model?: string | undefined; effort?: Effort | undefined }; result: Void };
+  /** Claude Code in a terminal, in a reviewed pull request's worktree, to fix what the review found and push it to the PR. */
+  fixReview: { params: { taskId: string; model?: string | undefined; effort?: Effort | undefined }; result: Void };
   /** Brings a Claude Code session's terminal to the front; a finished turn there is no longer new. */
   showTerminal: { params: { id: string }; result: Void };
   /**

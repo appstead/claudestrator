@@ -223,35 +223,64 @@ interface FixReviewTextArgs {
   const SERVICES_APPROVED = 'Nothing of your work was wrong: the checks could not run, because a service they need waited for the user to let it run outside the sandbox, and the user has now. Change nothing for this; hand in your report as it was, and the checks run again.';
 
   const FIX_EFFORTS: Effort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
-  const fixModel = () => S.ui.fixModel || 'inherit';
-  const fixEffort = () => FIX_EFFORTS.find((e) => e === S.ui.fixEffort);
-  /** What the button says it runs with: nothing for the account's defaults. */
-  const fixPick = () => [fixModel() === 'inherit' ? '' : fixModel(), fixEffort() || ''].filter(Boolean).join(' · ');
 
   /**
-   * "Fix in chat": opens Claude Code with the failure shown next to it. The caret picks the model and effort it runs
-   * with; the pick is remembered for the next failure. `size` matches the buttons next to it (`sm` in a banner).
+   * The two terminals a button opens Claude Code in, each with the model and effort its caret picked (remembered in
+   * `S.ui`): "Fix in chat" for a failure, on the account's defaults until you pick; "Fix in terminal" after a pull
+   * request's review, on Opus at high effort until you pick.
    */
-  function fixButton(size: 'sm' | '') {
-    const model = fixModel();
-    const effort = fixEffort() || '';
+  const FIX_KINDS = {
+    failure: {
+      action: 'fix-in-chat', label: 'Fix in chat', go: 'Open the chat', cls: 'fix', ui: ['fixModel', 'fixEffort'], model: 'inherit', effort: '',
+      title: 'Open Claude Code in a terminal with this failure, in the repo it is in, to find and fix its cause. Then retry here.',
+    },
+    review: {
+      action: 'fix-review-terminal', label: 'Fix in terminal', go: 'Open the terminal', cls: 'review-fix', ui: ['reviewFixModel', 'reviewFixEffort'], model: 'opus', effort: 'high',
+      title: "Open Claude Code in a terminal, in the pull request's worktree, to fix what the review found and push it to the pull request's branch. Then review it again.",
+    },
+  } as const;
+  type FixKind = keyof typeof FIX_KINDS;
+  const fixModel = (kind: FixKind = 'failure') => (S.ui[FIX_KINDS[kind].ui[0]] as string | undefined) || FIX_KINDS[kind].model;
+  const fixEffort = (kind: FixKind = 'failure') => {
+    const v = S.ui[FIX_KINDS[kind].ui[1]] as string | undefined;
+    return FIX_EFFORTS.find((e) => e === (v ?? FIX_KINDS[kind].effort));
+  };
+  /** What the button says it runs with: nothing for the account's defaults. */
+  const fixPick = (kind: FixKind = 'failure') => [fixModel(kind) === 'inherit' ? '' : fixModel(kind), fixEffort(kind) || ''].filter(Boolean).join(' · ');
+
+  /**
+   * Opens Claude Code in a terminal: with the failure shown next to it ("Fix in chat"), or with what a pull request's
+   * review found. The caret picks the model and effort it runs with; the pick is remembered for the next time. `size`
+   * matches the buttons next to it (`sm` in a banner).
+   */
+  function fixButton(size: 'sm' | '', kind: FixKind = 'failure') {
+    const k = FIX_KINDS[kind];
+    const model = fixModel(kind);
+    const effort = fixEffort(kind) || '';
     const btn = size ? `btn ${size}` : 'btn';
     const models = modelChoices(S.overview && S.overview.defaults);
     if (!models.some(([v]) => v === model)) models.push([model, model]);
     return `<span class="menu-wrap fix-wrap">
-      <span class="split-btn"><button class="${btn}" data-action="fix-in-chat" title="Open Claude Code in a terminal with this failure, in the repo it is in, to find and fix its cause. Then retry here.">${icon('sparkles')}Fix in chat<span class="fix-pick muted">${esc(fixPick())}</span></button><button class="${btn} split-caret" data-action="eff-menu" title="Model and effort for the fix" aria-label="Model and effort">▾</button></span>
+      <span class="split-btn"><button class="${btn}" data-action="${k.action}" title="${esc(k.title)}">${icon('sparkles')}${k.label}<span class="${k.cls}-pick muted">${esc(fixPick(kind))}</span></button><button class="${btn} split-caret" data-action="eff-menu" title="Model and effort for the fix" aria-label="Model and effort">▾</button></span>
       <div class="menu fix-menu">
         <div class="menu-title">Claude Code fixes it with</div>
-        <label class="field"><span>Model</span><select class="input" data-change="fix-model">${models.map(([v, l]) => `<option value="${esc(v)}" ${v === model ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
-        <label class="field"><span>Effort</span><select class="input" data-change="fix-effort"><option value="" ${effort ? '' : 'selected'}>${esc(EFFORT_LABEL['']!)}</option>${FIX_EFFORTS.map((e) => `<option value="${e}" ${e === effort ? 'selected' : ''}>${esc(EFFORT_LABEL[e]!)}</option>`).join('')}</select></label>
-        <button data-action="fix-in-chat">${icon('terminal')}Open the chat</button>
+        <label class="field"><span>Model</span><select class="input" data-change="${k.cls}-model">${models.map(([v, l]) => `<option value="${esc(v)}" ${v === model ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
+        <label class="field"><span>Effort</span><select class="input" data-change="${k.cls}-effort"><option value="" ${effort ? '' : 'selected'}>${esc(EFFORT_LABEL['']!)}</option>${FIX_EFFORTS.map((e) => `<option value="${e}" ${e === effort ? 'selected' : ''}>${esc(EFFORT_LABEL[e]!)}</option>`).join('')}</select></label>
+        <button data-action="${k.action}">${icon('terminal')}${k.go}</button>
       </div>
     </span>`;
   }
 
-  /** The pick changed: every Fix button says so, without drawing the checkpoint again (that would drop what you typed). */
-  const showFixPick = () => {
-    for (const el of $$('.fix-pick')) el.textContent = fixPick();
+  /** The pick changed: every such Fix button says so, without drawing the checkpoint again (that would drop what you typed). */
+  const showFixPick = (kind: FixKind = 'failure') => {
+    for (const el of $$(`.${FIX_KINDS[kind].cls}-pick`)) el.textContent = fixPick(kind);
+  };
+
+  /** A pick of the model or effort a Fix button runs with, kept for the next time. */
+  const pickFix = (kind: FixKind, which: 0 | 1, value: string) => {
+    S.ui[FIX_KINDS[kind].ui[which]] = value;
+    persist();
+    showFixPick(kind);
   };
 
   const colors = () => Object.fromEntries(((S.overview && S.overview.config && S.overview.config.ok && S.overview.config.agents) || []).map((a) => [a.name, a.color]));
@@ -388,7 +417,7 @@ interface FixReviewTextArgs {
         T.feedback = '';
         patch('task-checkpoint', d.checkpointFull ? checkpointHtml(d) : '');
       }
-      patch('task-result', reportHtml(d) + prReviewHtml(d));
+      patch('task-result', outcomeHtml(d));
       patch('task-progress', progressHtml(d));
       patch('task-steps', stepsHtml(d));
       $('.task-rail')?.classList.toggle('steps-open', Boolean(S.ui.stepsOpen));
@@ -544,7 +573,7 @@ interface FixReviewTextArgs {
       },
       'sev-filter': (el) => {
         T.sev = el.dataset.sev;
-        patch('task-result', reportHtml(T.d!));
+        patch('task-result', outcomeHtml(T.d!));
       },
       'pipe-toggle': () => {
         S.ui.pipeEdit = !S.ui.pipeEdit;
@@ -601,7 +630,7 @@ interface FixReviewTextArgs {
         const urls = Object.values(d.prs || {}).filter(reviewPicked);
         if (!urls.length) return toast('Tick the pull requests to review', 'warn');
         T.reviewing = true;
-        patch('task-result', reportHtml(d) + prReviewHtml(d));
+        patch('task-result', outcomeHtml(d));
         const started: string[] = [];
         try {
           for (const url of urls) {
@@ -618,6 +647,26 @@ interface FixReviewTextArgs {
         }
         if (T.d === d) views.task.render();
       },
+      // The pull request reviewed once more, as it is now: a task of its own (this one is finished), opened.
+      'review-again': async (el) => {
+        const d = T.d!;
+        const url = d.source && d.source.kind === 'pr' ? d.source.url : undefined;
+        if (!url) return;
+        el.disabled = true;
+        el.classList.add('busy');
+        const r = await attempt('start', { text: url, scenario: PR_REVIEW, ...(d.group && { group: d.group.id }) });
+        el.disabled = false;
+        el.classList.remove('busy');
+        if (!r) return;
+        toast(r.created ? `Started ${r.taskId}` : `Continuing ${r.taskId}`, 'ok');
+        go({ name: 'task', taskId: r.taskId });
+      },
+      'fix-review-terminal': async (el) => {
+        el.closest('.menu-wrap')?.classList.remove('open');
+        const effort = fixEffort('review');
+        const r = await attempt('fixReview', { taskId: T.taskId, model: fixModel('review'), ...(effort && { effort }) });
+        if (r !== undefined) toast('Claude Code opened in a terminal with what the review found. Once it has pushed, review the pull request again.', 'ok');
+      },
       'fix-finding': (el) => {
         const r = T.d!.result;
         const f = r && r.kind === 'audit' ? r.findings[Number(el.dataset.i)] : undefined;
@@ -631,21 +680,15 @@ interface FixReviewTextArgs {
         closeMenus();
         if (await attempt('setAwake', { taskId: T.taskId, awake })) await views.task.load(false);
       },
-      'fix-model': (el) => {
-        S.ui.fixModel = el.value;
-        persist();
-        showFixPick();
-      },
-      'fix-effort': (el) => {
-        S.ui.fixEffort = el.value;
-        persist();
-        showFixPick();
-      },
+      'fix-model': (el) => pickFix('failure', 0, el.value),
+      'fix-effort': (el) => pickFix('failure', 1, el.value),
+      'review-fix-model': (el) => pickFix('review', 0, el.value),
+      'review-fix-effort': (el) => pickFix('review', 1, el.value),
       'prr-pick': (el) => {
         const url = el.dataset.url;
         if (!url || !T.d) return;
         T.prPick[url] = el.checked;
-        patch('task-result', reportHtml(T.d) + prReviewHtml(T.d));
+        patch('task-result', outcomeHtml(T.d));
       },
       'q-pick': (el) => {
         const i = Number(el.dataset.q);
@@ -742,15 +785,15 @@ interface FixReviewTextArgs {
 
   /** What a Claude Code session in a terminal opened for this task is doing, as its hooks report it. */
   function terminalHtml(t: TaskScreen['terminals'][number]) {
-    const fix = t.kind === 'fix';
+    const hint = t.kind === 'fix' ? ' Once the cause is fixed, retry here.' : t.kind === 'review-fix' ? ' Once it has pushed, review the pull request again.' : '';
     const [tone, ic, what] =
       t.state === 'blocked'
         ? ['warn', 'alert', `<b>${esc(t.title)} waits for your answer</b>${t.note ? `<div class="small">${esc(t.note)}</div>` : ''}`]
         : t.state === 'done'
-          ? ['info', 'check', `<b>${esc(t.title)} finished its turn.</b>${fix ? ' Once the cause is fixed, retry here.' : ''}`]
+          ? ['info', 'check', `<b>${esc(t.title)} finished its turn.</b>${hint}`]
           : t.state === 'working'
             ? ['muted', 'terminal', `<b>${esc(t.title)} is working…</b>`]
-            : ['muted', 'terminal', `<b>${esc(t.title)} waits for your message.</b>${fix ? ' Once the cause is fixed, retry here.' : ''}`];
+            : ['muted', 'terminal', `<b>${esc(t.title)} waits for your message.</b>${hint}`];
     return `<div class="banner ${tone}">${icon(ic)}<div class="grow">${what}</div><div class="banner-actions"><button class="btn sm${t.state === 'blocked' ? ' primary' : ''}" data-action="show-terminal" data-id="${esc(t.id)}">${icon('terminal')}Show terminal</button></div></div>`;
   }
 
@@ -1533,6 +1576,21 @@ interface FixReviewTextArgs {
         <div class="rc-actions"><button class="btn primary sm${T.reviewing ? ' busy' : ''}" data-action="review-prs"${n && !T.reviewing ? '' : ' disabled'}>${icon('play')}${n === 1 ? 'Review 1 PR' : `Review ${n} PRs`}</button></div>
       </div>
       <div class="rv-list prr-list">${rows.join('')}</div>
+    </section>`;
+  }
+
+  /** What the task came to, under the checkpoint: its report, the PRs it opened to review, or its review's next step. */
+  const outcomeHtml = (d: TaskScreen) => reportHtml(d) + prReviewHtml(d) + reviewDoneHtml(d);
+
+  /** A pull request's review that is over: fix what it found in a terminal, then review the pull request again. */
+  function reviewDoneHtml(d: TaskScreen) {
+    if (!d.source || d.source.kind !== 'pr' || d.status.key !== 'done') return '';
+    const again = d.source.url ? `<button class="btn sm" data-action="review-again" title="A new PR review task for ${esc(d.source.label)} as it is now, with the commits pushed since">${icon('refresh')}Review again</button>` : '';
+    return `<section class="card result-card prr-card">
+      <div class="rc-head">
+        <div class="rc-verdict"><span class="rc-icon">${icon('pr')}</span><div><h2>${d.outcome === 'posted' ? 'The review is posted' : 'The review is done'}</h2><div class="muted small">Fix what it found in a terminal: Claude Code pushes the fix to the pull request's branch. Then review it again.</div></div></div>
+        <div class="rc-actions">${fixButton('sm', 'review')}${again}</div>
+      </div>
     </section>`;
   }
 

@@ -333,6 +333,41 @@ test("panel: a pull request's terminals load only the user's settings, as its ag
   }
 });
 
+test("panel: Fix in terminal after a pull request's review opens Claude in its worktree, told what it found, with the user's settings only", async () => {
+  const opened: Record<string, unknown>[] = [];
+  vscodeStub.window.createTerminal = (options: Record<string, unknown>) => (opened.push(options), { show() {} });
+  const ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-pr-fix-')));
+  const tree = path.join(ws, '.orch', 'worktrees', 'api-pr-12', 'api');
+  const accountChoice = () => ({ dir: null });
+  const t = terminalsFor(accountChoice);
+  const pr = { url: 'https://github.com/acme/api/pull/12', repo: 'api', base: 'main', head: 'feat/cap', headSha: '0123456789abcdef' };
+  const findings = [{ severity: 'major', file: 'src/cap.js', line: 2, problem: 'bet() never checks CAP' }, { severity: 'minor', problem: 'left out' }];
+  const panelOf = (state: Record<string, unknown>) =>
+    Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, {
+      orch: {
+        engine: { svc: { state: async () => ({ taskId: 'api-pr-12', review: { verdicts: [{ agent: 'reviewer', artifact: 'a', status: 'changes_requested', findings }] }, reviewOmit: ['0.1'], ...state }), dir: (id: string) => path.join(ws, '.orch', 'tasks', id) } },
+        root: ws, claudeCommand: () => '/usr/local/bin/claude', accountChoice, config: async () => ({ ok: true, config: { policy: { forbidAiAttribution: true } } }), ...t,
+      },
+    });
+  try {
+    await assert.rejects(panelOf({ source: { kind: 'pr' }, spec: { pr } }).$fixReview({ taskId: 'api-pr-12' }), /worktree api-pr-12 reviewed is gone/);
+    fs.mkdirSync(tree, { recursive: true });
+    await assert.rejects(panelOf({ source: { kind: 'text', text: 'x' } }).$fixReview({ taskId: 'api-pr-12' }), /not the review of a pull request/);
+    await panelOf({ source: { kind: 'pr' }, spec: { pr } }).$fixReview({ taskId: 'api-pr-12', model: 'opus', effort: 'high' });
+    const o = opened[0]!;
+    const args = o.shellArgs as string[];
+    assert.equal(o.cwd, tree);
+    assert.equal(o.name, 'Fix review · api-pr-12');
+    assert.match(args[0]!, /^Fix by review comments and push to PR\.[\s\S]*- \[major\] src\/cap\.js:2 bet\(\) never checks CAP\n\n/, 'the prompt first, without what you left out');
+    assert.match(args[0]!, /git push origin HEAD:feat\/cap/);
+    assert.deepEqual(args.slice(1, 5), ['--model', 'opus', '--effort', 'high']);
+    assert.deepEqual(args.slice(-2), ['--setting-sources', 'user']);
+    assert.deepEqual(t.terminals.list('api-pr-12').map((x) => x.kind), ['review-fix']);
+  } finally {
+    t.close();
+  }
+});
+
 test('panel: the task screen says where its failure has a Fix in chat', async () => {
   const viewModule = require('../../core/src/view') as { detail: unknown };
   const detail = viewModule.detail;

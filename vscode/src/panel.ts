@@ -19,13 +19,13 @@ import { editableFrom } from '../../core/src/machine';
 import { flowOf } from '../../core/src/flow';
 import { soundFor, soundLevel, type SoundLevel } from '../../core/src/sounds';
 import { snapshotTime } from '../../core/src/snapshots';
-import { taskRepos, taskDiff } from '../../core/src/git';
+import { taskRepos, taskDiff, worktreeDir } from '../../core/src/git';
 import { findRepos, describeRepo, reposFromFolders, repoLayerOf, WORKSPACE_MAP, safeName } from '../../core/src/setup';
 import { expand } from '../../core/src/env';
 import { effectiveFor } from '../../core/src/defaults';
 import { AGENT_COLORS, OUTPUTS, EFFORTS, publishes, validateSetting } from '../../core/src/protocol';
 import { parsePageRequest, openable, SESSION_ID } from '../../core/src/requests';
-import { fixProblem, fixableCheckpoint, fixDirs, fixPrompt, fixArgs } from '../../core/src/fix';
+import { fixProblem, fixableCheckpoint, fixDirs, fixPrompt, fixArgs, reviewFindings, reviewFixPrompt } from '../../core/src/fix';
 import { settingSourcesFor } from '../../core/src/claude-cli';
 import { conflictPrompt, deleteMerged, syncRepo } from '../../core/src/sync';
 import { settings, type Orchestrator } from './orchestrator';
@@ -639,6 +639,34 @@ class PageSession implements RpcHandlers {
       command: this.orch.claudeCommand(),
       args: (settings) => [...fixArgs({ prompt, model, effort, addDirs, settings }), ...(sources ? ['--setting-sources', sources.join(',')] : [])],
       cwd: (await exists(cwd)) ? cwd : this.root,
+      env: this.orch.terminalEnv(),
+      icon: 'sparkle',
+    });
+  }
+
+  /**
+   * "Fix in terminal" after a pull request's review: Claude Code in the worktree the review read, told what it found
+   * (what you left out of the post stays out), to fix it on the PR's branch and push it there. You review it again after.
+   */
+  async $fixReview({ taskId, model, effort }: { taskId: string; model?: string | undefined; effort?: Effort | undefined }) {
+    const state = await this.engine.svc.state(taskId);
+    const pr = state.source.kind === 'pr' ? state.spec && state.spec.pr : undefined;
+    if (!pr) throw new Error(`${taskId} is not the review of a pull request`);
+    if (!this.root) throw new Error('No workspace folder is open');
+    const dir = worktreeDir({ workspace: this.root, taskId, repo: pr.repo });
+    if (!(await exists(dir))) throw new Error(`The worktree ${taskId} reviewed is gone: review the pull request again first`);
+    const r = await this.orch.config();
+    const prompt = reviewFixPrompt({ taskId, pr, dir, taskDir: this.engine.svc.dir(taskId), findings: reviewFindings(state.review.verdicts, state.reviewOmit), noAttribution: r.ok ? r.config.policy.forbidAiAttribution : true });
+    // The pull request's own settings (hooks, env, an MCP file) are not loaded, as for its reviewers.
+    const sources = settingSourcesFor(state.source);
+    await this.orch.terminals.open({
+      kind: 'review-fix',
+      title: `Fix review · ${taskId}`,
+      taskId,
+      repo: pr.repo,
+      command: this.orch.claudeCommand(),
+      args: (settings) => [...fixArgs({ prompt, model, effort, addDirs: [], settings }), ...(sources ? ['--setting-sources', sources.join(',')] : [])],
+      cwd: dir,
       env: this.orch.terminalEnv(),
       icon: 'sparkle',
     });
