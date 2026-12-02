@@ -561,3 +561,27 @@ test("config: a switch you flip in the dashboard approves what it wrote, and not
     else process.env.HOME = saved;
   }
 });
+
+test('config: one written while it was read is read again next time, not kept as it was before', async () => {
+  const ws = tmp('cs-race-');
+  const home = tmp('cs-race-home-');
+  for (const r of ['api', 'web']) fs.mkdirSync(path.join(ws, r));
+  fs.mkdirSync(path.join(ws, '.claudestrator'));
+  const file = config.projectConfigFile(ws);
+  // Its mtime after the read started: as a file written while the config was being read.
+  const during = new Date(Date.now() + 60_000);
+  fs.writeFileSync(file, 'repos:\n  api: {}\n');
+  fs.utimesSync(file, during, during);
+  assert.deepEqual(Object.keys(passed(await config.loadConfig({ workspace: ws, home })).config.repos), ['api']);
+  // What the write left: the same size and mtime, so the same signature. Kept, the first read would answer for it.
+  fs.writeFileSync(file, 'repos:\n  web: {}\n');
+  fs.utimesSync(file, during, during);
+  assert.deepEqual(Object.keys(passed(await config.loadConfig({ workspace: ws, home })).config.repos), ['web']);
+
+  // A file older than the read: kept, and read again once it changes.
+  const before = new Date(Date.now() - 60_000);
+  fs.utimesSync(file, before, before);
+  assert.deepEqual(Object.keys(passed(await config.loadConfig({ workspace: ws, home })).config.repos), ['web']);
+  fs.writeFileSync(file, 'repos:\n  api: {}\n  web: {}\n');
+  assert.deepEqual(Object.keys(passed(await config.loadConfig({ workspace: ws, home })).config.repos), ['api', 'web']);
+});

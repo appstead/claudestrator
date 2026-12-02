@@ -421,19 +421,9 @@ function resolvePipeline({ pipeline, drafts, diags, scenarios = {}, elsewhere = 
   return names;
 }
 
-/** Loads every layer and resolves it. */
+const statsOf = (files: string[]): Promise<(fs.Stats | null)[]> => Promise.all(files.map((f) => fs.promises.stat(f).then((st) => st, () => null)));
 /** Size and mtime of each file, '' for one that is not there: equal signatures, the same config. */
-const signatureOf = async (files: string[]): Promise<string> =>
-  (
-    await Promise.all(
-      files.map((f) =>
-        fs.promises.stat(f).then(
-          (st) => `${f}:${st.size}:${st.mtimeMs}`,
-          () => `${f}:`
-        )
-      )
-    )
-  ).join('\n');
+const signature = (files: string[], stats: (fs.Stats | null)[]): string => stats.map((st, i) => `${files[i]}:${st ? `${st.size}:${st.mtimeMs}` : ''}`).join('\n');
 
 /** Configs already read, by workspace, home and flags, with the signature of the files they came from. */
 const loaded = new Map<string, { signature: string; sources: string[]; result: ResolveResult }>();
@@ -445,11 +435,16 @@ const loaded = new Map<string, { signature: string; sources: string[]; result: R
 async function loadConfig({ workspace, home, flags }: { workspace: string; home?: string | undefined; flags?: Flags | undefined }): Promise<ResolveResult> {
   const key = JSON.stringify([workspace, home ?? null, flags ?? null]);
   const hit = loaded.get(key);
-  if (hit && (await signatureOf(hit.sources)) === hit.signature) return structuredClone(hit.result);
+  if (hit && signature(hit.sources, await statsOf(hit.sources)) === hit.signature) return structuredClone(hit.result);
+  const started = Date.now();
   const result = await readConfig({ workspace, home, flags });
   // A config with errors names no files; it is read again next time. Your approvals are part of what it was made from.
   const sources = result.ok ? [...result.config.sources, approvalsFile(home)] : [];
-  if (result.ok) loaded.set(key, { signature: await signatureOf(sources), sources, result: structuredClone(result) });
+  // A file written while it was being read may have been read as it was before: its signature would be the new one's,
+  // and the old config kept until the file changes again. Such a config is not kept: the next read reads it again.
+  const stats = await statsOf(sources);
+  const fresh = stats.every((st) => !st || st.mtimeMs < started);
+  if (result.ok && fresh) loaded.set(key, { signature: signature(sources, stats), sources, result: structuredClone(result) });
   else loaded.delete(key);
   return result;
 }
