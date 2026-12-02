@@ -180,7 +180,8 @@ function classifyInput(input: string, { embedded = false, projects = [] }: { emb
  */
 function forgeIssue(url: URL): Source | null {
   if (!/^https?:$/.test(url.protocol)) return null;
-  const host = url.host.toLowerCase();
+  // `www.github.com` is github.com (it sends you there), and so for GitLab's own.
+  const host = url.host.toLowerCase().replace(/^www\.(?=(github|gitlab)\.com$)/, '');
   const path = decodeURIComponent(url.pathname).replace(/\/+$/, '');
   const ghPr = path.match(/^\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)(?:\/[\w-]*)?$/);
   if (ghPr && forgeOfHost(host) === 'github') return { kind: 'pr', forge: 'github', host, project: ghPr[1]!, number: Number(ghPr[2]) };

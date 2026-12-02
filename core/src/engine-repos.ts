@@ -3,7 +3,7 @@
 import * as path from 'path';
 import { BRANCH_PATTERN } from './protocol';
 import { onRepos } from './pipeline';
-import { changeRequests, parseRemote, type Remote, type Run } from './forge';
+import { changeRequests, parseRemote, sameHost, type Remote, type Run } from './forge';
 import { GitRepo, taskRepos, type StartPoint } from './git';
 import { exists } from './files';
 import { filterAsync } from './tool-policy';
@@ -74,12 +74,12 @@ export class Repos {
   async forgeHostKnown(forge: 'github' | 'gitlab', host: string, config: Config): Promise<boolean> {
     const h = host.toLowerCase();
     if (h === `${forge}.com`) return true;
-    return (await this.remotes(config)).some((x) => x.remote.forge === forge && x.remote.host === h);
+    return (await this.remotes(config)).some((x) => x.remote.forge === forge && sameHost(h, x.remote.host));
   }
 
   /** The workspace's repo whose origin a pull request is on, or null. */
   async repoOfPr(src: Extract<Source, { kind: 'pr' }>, config: Config): Promise<string | null> {
-    const hit = (await this.remotes(config)).find((x) => x.remote.forge === src.forge && x.remote.host === src.host.toLowerCase() && x.remote.project.toLowerCase() === src.project.toLowerCase());
+    const hit = (await this.remotes(config)).find((x) => x.remote.forge === src.forge && sameHost(src.host.toLowerCase(), x.remote.host) && x.remote.project.toLowerCase() === src.project.toLowerCase());
     return hit ? hit.repo : null;
   }
 

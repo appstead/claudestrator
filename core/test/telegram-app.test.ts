@@ -17,6 +17,7 @@ import { validateSetting } from '../src/protocol';
 import { TelegramBot, type BotOps } from '../src/remote/bot';
 import type { TelegramApi } from '../src/remote/telegram';
 import type { Route } from '../src/wire';
+import { socketHome } from './fixtures/socket-home';
 
 const TOKEN = '123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw0';
 const NOW = 1_800_000_000_000;
@@ -82,7 +83,7 @@ async function served(owner: number | null = 42) {
   const clock = { now: NOW };
   const server = new PageServer({ files, workspaces: () => folders, botToken: TOKEN, owner: async () => owner, now: () => clock.now, log: (_l, m) => logs.push(m) });
   const base = `http://127.0.0.1:${await server.listen()}`;
-  const auth = (initData: string, task?: string, workspace?: string, session?: string) => fetch(`${base}/auth`, { method: 'POST', body: JSON.stringify({ initData, ...(session && { session }), ...(task && { task }), ...(workspace && { workspace }) }) });
+  const auth = ({ initData, task, workspace, session }: { initData: string; task?: string; workspace?: string; session?: string }) => fetch(`${base}/auth`, { method: 'POST', body: JSON.stringify({ initData, ...(session && { session }), ...(task && { task }), ...(workspace && { workspace }) }) });
   const rpc = (session: string, msg: unknown) => fetch(`${base}/rpc`, { method: 'POST', headers: { 'x-cs-session': session }, body: JSON.stringify(msg) });
   return { server, base, opened, folders, logs, auth, rpc, clock };
 }
@@ -140,26 +141,26 @@ test('mini app: the shell loads Telegram’s script, the shim, then the page’s
 test('mini app: only the paired person signs in, and gets a session of their own', async () => {
   const t = await served();
   try {
-    assert.equal((await t.auth(launch({ userId: 7 }))).status, 403, 'someone else');
+    assert.equal((await t.auth({ initData: launch({ userId: 7 }) })).status, 403, 'someone else');
     assert.match(t.logs.join('\n'), /Telegram user 7 tried to open it/);
-    assert.equal((await t.auth('user=%7B%22id%22%3A42%7D')).status, 403, 'not signed');
+    assert.equal((await t.auth({ initData: 'user=%7B%22id%22%3A42%7D' })).status, 403, 'not signed');
     assert.equal(t.server.sessions, 0);
 
-    const res = await t.auth(launch(), 'T-1');
+    const res = await t.auth({ initData: launch(), task: 'T-1' });
     assert.equal(res.status, 200);
     const { token, methods } = (await res.json()) as { token: string; methods: string[] };
     assert.match(token, /^[0-9a-f]{64}$/);
     assert.deepEqual(methods.sort(), [...REMOTE_METHODS].sort(), 'the page is told what it may ask, from the same set the server enforces');
     assert.equal(t.server.sessions, 1);
     assert.deepEqual(t.opened[0]!.route, { name: 'task', taskId: 'T-1' }, 'opened from a task’s button, it starts there');
-    assert.equal((await t.auth(launch(), '../x')).status, 200);
+    assert.equal((await t.auth({ initData: launch(), task: '../x' })).status, 200);
     assert.equal(t.opened[1]!.route, null, 'not a task id: the start');
   } finally {
     t.server.close();
   }
   const unpaired = await served(null);
   try {
-    assert.equal((await unpaired.auth(launch())).status, 403, 'paired with no one: no one signs in');
+    assert.equal((await unpaired.auth({ initData: launch() })).status, 403, 'paired with no one: no one signs in');
   } finally {
     unpaired.server.close();
   }
@@ -169,7 +170,7 @@ test('mini app: a session asks only what the phone may; the answers come down it
   const t = await served();
   try {
     assert.equal((await t.rpc('nope', { type: 'req', id: 1, method: 'overview' })).status, 401);
-    const { token } = (await (await t.auth(launch())).json()) as { token: string };
+    const { token } = (await (await t.auth({ initData: launch() })).json()) as { token: string };
     const s = t.opened[0]!;
     assert.equal((await t.rpc(token, { type: 'req', id: 1, method: 'overview' })).status, 204);
     assert.equal((await t.rpc(token, { type: 'req', id: 2, method: 'openFile', params: { file: '/etc/passwd' } })).status, 204);
@@ -202,7 +203,7 @@ test('mini app: the phone may not write config, approve services or delete a tas
   ]);
   const t = await served();
   try {
-    const { token } = (await (await t.auth(launch())).json()) as { token: string };
+    const { token } = (await (await t.auth({ initData: launch() })).json()) as { token: string };
     const refused = ['setValue', 'updateAgent', 'saveScenario', 'saveGroup', 'saveInstruction', 'setScenario', 'setPipeline', 'restoreScenario', 'approveServices', 'deleteTask', 'saveRepo', 'runGates'];
     for (const [i, method] of refused.entries()) assert.equal((await t.rpc(token, { type: 'req', id: i + 1, method, params: { keyPath: ['policy', 'sandbox'], value: false } })).status, 204);
     assert.deepEqual(t.opened[0]!.asked, [], 'none of them reaches the session');
@@ -220,7 +221,7 @@ interface AnswerArgs {
 test('mini app: an answer that sends something out goes only with the person’s yes, which the page says it got', async () => {
   const t = await served();
   try {
-    const res = await t.auth(launch());
+    const res = await t.auth({ initData: launch() });
     const { token, publishing } = (await res.json()) as { token: string; publishing: Record<string, string[]> };
     assert.deepEqual(publishing['confirm-push'], ['push', 'push-comment'], 'the page is told which answers to ask about');
     const answer = ({ id, option, extra = {} }: AnswerArgs) => t.rpc(token, { type: 'req', id, method: 'answer', params: { taskId: 'T-1', checkpointId: 'confirm-push', option, at: 'A', ...extra } });
@@ -247,7 +248,7 @@ interface AskArgs {
 test('mini app: a report or a comment posted on the Jira issue goes only with the person’s yes', async () => {
   const t = await served();
   try {
-    const { token } = (await (await t.auth(launch())).json()) as { token: string };
+    const { token } = (await (await t.auth({ initData: launch() })).json()) as { token: string };
     const ask = ({ id, method, params }: AskArgs) => t.rpc(token, { type: 'req', id, method, params });
     await ask({ id: 1, method: 'postReport', params: { taskId: 'T-1' } });
     await ask({ id: 2, method: 'retryComment', params: { taskId: 'T-1', seq: 3, confirmed: 'yes' } });
@@ -267,14 +268,14 @@ test('mini app: Telegram’s launch data signs in once; the page’s own session
   const t = await served();
   try {
     const data = launch();
-    const first = await t.auth(data);
+    const first = await t.auth({ initData: data });
     assert.equal(first.status, 200);
     const { token } = (await first.json()) as { token: string };
-    assert.equal((await t.auth(data)).status, 403, 'the same launch again');
-    assert.match(((await (await t.auth(data)).json()) as { error: string }).error, /open it again/);
+    assert.equal((await t.auth({ initData: data })).status, 403, 'the same launch again');
+    assert.match(((await (await t.auth({ initData: data })).json()) as { error: string }).error, /open it again/);
     assert.equal(t.server.sessions, 1);
 
-    const next = await t.auth(data, undefined, BLOG.id, token);
+    const next = await t.auth({ initData: data, workspace: BLOG.id, session: token });
     assert.equal(next.status, 200, 'its session, though the launch is used');
     const body = (await next.json()) as { token: string; workspace: string };
     assert.equal(body.workspace, BLOG.id);
@@ -282,7 +283,7 @@ test('mini app: Telegram’s launch data signs in once; the page’s own session
     assert.equal(t.server.sessions, 1, 'the old session ended');
     assert.equal(t.opened[0]!.disposed, true);
     assert.equal((await t.rpc(token, { type: 'req', id: 1, method: 'overview' })).status, 401);
-    assert.equal((await t.auth(data, undefined, undefined, 'made-up')).status, 403, 'a session that is none');
+    assert.equal((await t.auth({ initData: data, session: 'made-up' })).status, 403, 'a session that is none');
   } finally {
     t.server.close();
   }
@@ -291,7 +292,7 @@ test('mini app: Telegram’s launch data signs in once; the page’s own session
 test('mini app: a session ends after two idle hours, and at most five phones are signed in at once', async () => {
   const t = await served();
   try {
-    const { token } = (await (await t.auth(launch())).json()) as { token: string };
+    const { token } = (await (await t.auth({ initData: launch() })).json()) as { token: string };
     t.clock.now += 100 * 60_000;
     assert.equal((await t.rpc(token, { type: 'req', id: 1, method: 'overview' })).status, 204, 'asking keeps it');
     t.clock.now += 100 * 60_000;
@@ -301,7 +302,7 @@ test('mini app: a session ends after two idle hours, and at most five phones are
     assert.equal(t.server.sessions, 0);
 
     const tokens: string[] = [];
-    for (let i = 0; i < 6; i++) tokens.push(((await (await t.auth(launch({ authDate: t.clock.now / 1000 }))).json()) as { token: string }).token);
+    for (let i = 0; i < 6; i++) tokens.push(((await (await t.auth({ initData: launch({ authDate: t.clock.now / 1000 }) })).json()) as { token: string }).token);
     assert.equal(t.server.sessions, 5);
     assert.equal((await t.rpc(tokens[0]!, { type: 'req', id: 1, method: 'overview' })).status, 401, 'the oldest made room');
     assert.equal((await t.rpc(tokens[5]!, { type: 'req', id: 1, method: 'overview' })).status, 204);
@@ -313,7 +314,7 @@ test('mini app: a session ends after two idle hours, and at most five phones are
 test('mini app: what a page missed is kept only up to a size, and a stream nobody reads is closed', async () => {
   const t = await served();
   try {
-    const { token } = (await (await t.auth(launch())).json()) as { token: string };
+    const { token } = (await (await t.auth({ initData: launch() })).json()) as { token: string };
     const s = t.opened[0]!;
     for (let id = 0; id < 5; id++) s.post({ type: 'res', id, ok: true, data: 'x'.repeat(600_000) });
     const [first] = (await events({ base: t.base, token, n: 1 })) as { id: number }[];
@@ -471,7 +472,7 @@ test('settings: your server’s host, address and port are checked before they a
 });
 
 test('remote: another tunnel replaces the one there is; the bot and the page server go on', async () => {
-  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'cs-tg-'));
+  const home = socketHome('cs-tg-');
   const { files, folders } = await endpoint();
   const started: string[] = [];
   const procs: ReturnType<typeof fakeProcess>[] = [];

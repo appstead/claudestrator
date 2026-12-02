@@ -14,6 +14,7 @@ import { signInitData } from '../src/remote/initdata';
 import { TUNNELS } from '../src/remote/tunnel';
 import type { TelegramApi } from '../src/remote/telegram';
 import type { EngineEvent } from '../src/wire';
+import { socketHome } from './fixtures/socket-home';
 
 const SHOP: Workspace = { id: 'aaaaaaaaaaaa', name: 'shop' };
 const BLOG: Workspace = { id: 'bbbbbbbbbbbb', name: 'blog' };
@@ -50,7 +51,7 @@ function folder(ws: Workspace) {
 }
 
 async function paths() {
-  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'cs-hub-'));
+  const home = socketHome('cs-hub-');
   return { home, paths: hubPaths({ home, botKey: 'test' }) };
 }
 
@@ -282,7 +283,7 @@ function quietTelegram(sent: string[]): TelegramApi {
 }
 
 test('remote: every window’s folder is the bot’s; when the hub’s window closes, another is the hub', async () => {
-  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'cs-hub-'));
+  const home = socketHome('cs-hub-');
   const pairing = path.join(home, '.claudestrator', 'telegram.json');
   await fs.mkdir(path.dirname(pairing), { recursive: true });
   await fs.writeFile(pairing, JSON.stringify({ paired: { botId: 123456789, userId: 42, chatId: 42, name: 'Ada' }, pending: null }));

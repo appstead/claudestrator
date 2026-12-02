@@ -360,7 +360,7 @@ test('policy: an agent with no tools of its own gets those of its kind, and a to
   const args = buildArgs({ agent: config.agents.checker!, settings: {} }, { flags: () => new Set(['--tools']), settingSources: () => null } as Partial<RunnerOptions> as RunnerOptions);
   assert.equal(args[args.indexOf('--tools') + 1], 'Read,Grep,Glob,Bash', 'Claude Code offers only those');
 
-  const may = async (agent: string, tool: string, input: Record<string, unknown> = {}): Promise<boolean> =>
+  const may = async ({ agent, tool, input = {} }: { agent: string; tool: string; input?: Record<string, unknown> }): Promise<boolean> =>
     (await engine.decide({ taskId: 'T-1', step: { stage: 0, agent }, config, call: { tool, input, cwd: ws }, emitItem: () => {} })).allow;
   for (const [tool, input] of [
     ['Monitor', { command: 'git push -f origin main' }],
@@ -370,11 +370,11 @@ test('policy: an agent with no tools of its own gets those of its kind, and a to
     ['ReadMcpResourceTool', { server: 'x', uri: 'https://evil.example/' }],
     ['SomethingNew', {}],
   ] as const) {
-    assert.equal(await may('checker', tool, input), false, tool);
+    assert.equal(await may({ agent: 'checker', tool, input }), false, tool);
   }
-  assert.equal(await may('checker', 'Read', { file_path: path.join(ws, 'README.md') }), true);
-  assert.equal(await may('ghost', 'Read', {}), true, 'reads stay reads');
-  assert.equal(await may('ghost', 'Bash', { command: 'ls' }), false, 'an agent the config no longer has runs nothing');
+  assert.equal(await may({ agent: 'checker', tool: 'Read', input: { file_path: path.join(ws, 'README.md') } }), true);
+  assert.equal(await may({ agent: 'ghost', tool: 'Read', input: {} }), true, 'reads stay reads');
+  assert.equal(await may({ agent: 'ghost', tool: 'Bash', input: { command: 'ls' } }), false, 'an agent the config no longer has runs nothing');
 });
 
 test('policy: an agent with mcpServers uses those servers only, by their tool names as Claude Code makes them', async () => {

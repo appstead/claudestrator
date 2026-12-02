@@ -3,7 +3,6 @@
 import test from 'node:test';
 import * as assert from 'node:assert/strict';
 import { promises as fs } from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
 
 import { TelegramError, botIdOf, httpTelegram, parseUpdate, type TelegramApi } from '../src/remote/telegram';
@@ -14,6 +13,7 @@ import { TUNNELS } from '../src/remote/tunnel';
 import type { WorkspaceProvider } from '../src/remote/hub';
 import type { TaskReport } from '../src/bridge';
 import type { Checkpoint } from '../src/types';
+import { socketHome } from './fixtures/socket-home';
 
 const BOT = 123456789;
 const ME = { id: 42, first_name: 'Ada', is_bot: false };
@@ -79,7 +79,7 @@ test('pairing: a code of this bot, in time, pairs once; a wrong one leaves it, a
 });
 
 test('pairing: the file is the user’s alone, and a broken one reads as no pairing', async () => {
-  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'cs-tg-'));
+  const home = socketHome('cs-tg-');
   const file = new PairingFile(home);
   assert.deepEqual(await file.read(), { paired: null, pending: null });
   const state: PairingState = { paired: { botId: BOT, userId: 42, chatId: 42, name: 'Ada' }, pending: null };
@@ -482,7 +482,7 @@ const until = async (what: () => boolean): Promise<void> => {
 };
 
 test('remote: a lock that cannot be taken is told and tried again, not left as an unhandled rejection', async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cs-tg-'));
+  const dir = socketHome('cs-tg-');
   const home = path.join(dir, 'a-file');
   await fs.writeFile(home, 'not a folder');
   const logs: string[] = [];
@@ -501,7 +501,7 @@ test('remote: a lock that cannot be taken is told and tried again, not left as a
 });
 
 test('remote: of the processes with the token one polls; when it ends, another takes over', async () => {
-  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'cs-tg-'));
+  const home = socketHome('cs-tg-');
   const local = () => ({ workspace: WS, engine: { ops: {} as BotOps, permissionReply: () => false }, page: null });
   const args = { token: '123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw0', home, local, log: () => undefined, retryMs: 5, files: null, tunnel: TUNNELS.cloudflared, findTunnel: async () => null };
   const first = new TelegramRemote({ ...args, api: quietTelegram() });
@@ -518,7 +518,7 @@ test('remote: of the processes with the token one polls; when it ends, another t
 });
 
 test('remote: a token Telegram does not know stops it, and says so', async () => {
-  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'cs-tg-'));
+  const home = socketHome('cs-tg-');
   const logs: string[] = [];
   const remote = new TelegramRemote({
     token: '123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw0',

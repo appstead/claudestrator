@@ -8,7 +8,7 @@ import type { Policy } from './types';
 import { AI_CREDIT, checkGh, checkGit, checkGlab, gitEnvRefusal } from './guard-git';
 import { allow, deny, lost } from './guard-verdict';
 import type { Dir, Verdict } from './guard-verdict';
-import { INPUT, KEYWORDS, TOO_MANY_BRACES, flagSet, optionValues, parseOptions, plainWords, redirectTargets, resolveIn, simpleCommands, splitPrefixes, stripPrefixes, unquoted, withoutRedirects, wordsOf } from './shell';
+import { INPUT, KEYWORDS, TOO_MANY_BRACES, commandName, flagSet, optionValues, parseOptions, plainWords, redirectTargets, resolveIn, simpleCommands, splitPrefixes, stripPrefixes, unquoted, withoutRedirects, wordsOf } from './shell';
 
 /**
  * A simple command as the shell runs it: its words without the redirections, the files those write, and the text a
@@ -103,7 +103,7 @@ async function guardIn({ command, ctx, start }: GuardInArgs): Promise<Verdict> {
       if (!verdict.allow) return verdict;
     }
     const [first, ...args] = stripPrefixes(simple.words);
-    const cmd = first === undefined ? '' : path.basename(first);
+    const cmd = first === undefined ? '' : commandName(first);
     let next = dirs;
     if (cmd === 'cd' || cmd === 'pushd') {
       let to = cdTarget(cmd, args);
@@ -167,7 +167,7 @@ async function checkSimple({ simple, dir, ctx }: CheckSimpleArgs): Promise<Verdi
   }
   // A command named by what only the shell knows (`$CMD`, `$(which git)`, a pattern) cannot be checked.
   if (ctx.agent && first !== '[' && first !== '[[' && /[$`*?[\]{}]/.test(first)) return deny(`${first} is not a command the guard can read: spell out its name`);
-  const cmd = path.basename(first);
+  const cmd = commandName(first);
   const env = ctx.agent ? gitEnvRefusal({ cmd, env: split.env, args }) : null;
   if (env) return env;
   // xargs and parallel add what they read from input to the command: a recursive delete of paths nobody sees.
@@ -175,17 +175,32 @@ async function checkSimple({ simple, dir, ctx }: CheckSimpleArgs): Promise<Verdi
   if (split.fed && ctx.writeRoots && fedWriter(cmd, args)) return deny(`${cmd} of paths xargs or parallel read from input is not allowed: the guard cannot see them; name them, or use find … -exec ${cmd} … {} +`);
   // What they feed to a command that deletes, edits or changes the files it is given (`xargs rm -f`, `xargs sed -i`,
   // `xargs chmod`): those stay allowed while what they read can only be names inside what this stage writes.
-  if (split.fed && ctx.writeRoots && !args.some((a) => a.includes(INPUT)) && writeTargets(cmd, [...args, INPUT]).includes(INPUT)) {
+  if (split.fed && ctx.writeRoots && !args.some((a) => a.includes(INPUT)) && (await writesInput({ cmd, args: [...args, INPUT], dir, ctx }))) {
     const escapes = split.fromFile ? 'they are read from a file' : await feedEscapes({ producers: simple.producers, dir, ctx });
     if (escapes) return deny(`${cmd} of paths xargs or parallel read from input is not allowed: ${escapes}; name the paths, or pipe in ls, find, grep -l or git ls-files over folders this stage writes`);
   }
-  const scripts = await scriptEffects(cmd, args, dir, ctx);
+  const scripts = await scriptEffects({ cmd, args, dir, ctx });
   if (scripts.reason) return deny(scripts.reason);
   const writes = checkWrites({ targets: [...simple.redirects, ...writeTargets(cmd, args), ...scripts.writes], cmd, dir, ctx });
   if (!writes.allow) return writes;
   const links = checkLinks({ cmd, args, dir, ctx });
   if (!links.allow) return links;
-  return checkCommand({ cmd, args, herestring: simple.herestring }, dir, ctx);
+  return checkCommand({ cmd, args, herestring: simple.herestring, dir, ctx });
+}
+
+interface WritesInputArgs {
+  cmd: string;
+  args: string[];
+  dir: Dir;
+  ctx: GuardContext;
+}
+
+/**
+ * Whether a command writes the paths xargs, parallel or `find -exec` fill in ($INPUT in args): by what its arguments
+ * say (`sed -i`), or by a script it reads (`gawk -f p.awk` whose p.awk includes inplace).
+ */
+async function writesInput({ cmd, args, dir, ctx }: WritesInputArgs): Promise<boolean> {
+  return writeTargets(cmd, args).includes(INPUT) || (await scriptEffects({ cmd, args, dir, ctx })).writes.includes(INPUT);
 }
 
 /** Commands that create or overwrite every path they are given (a delete from input stays allowed, as xargs rm -f is the usual cleanup): with the paths xargs or parallel add from input they write any file. */
@@ -298,13 +313,19 @@ const FILTER_VALUED: Record<string, string[]> = {
   tac: ['-s', '--separator'],
 };
 
-/** Whether the arguments of a filter are options only (`-n 5`, `-k 1,2`, `-t :`): a plain word elsewhere is a file it reads (`sort 5`). */
+/** A value of a filter's option: a count, a key, a field list, or one character (`-t /`): never a path. */
+const FILTER_VALUE = /^(?:.|[\w.,+-]+)$/s;
+
+/** Whether the arguments of a filter are options only (`-n 5`, `-k 1,2`, `-t :`, `-t/`): a plain word elsewhere is a file it reads (`sort 5`). */
 function filterOptionsOnly(cmd: string, args: string[]): boolean {
   const valued = FILTER_VALUED[cmd] ?? [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
+    const attached = valued.find((v) => !v.startsWith('--') && a.startsWith(v) && a.length > v.length);
     if (valued.includes(a)) {
-      if (!/^(?:[^/]|[\w.,+-]+)$/.test(args[++i] ?? '/')) return false;
+      if (!FILTER_VALUE.test(args[++i] ?? '')) return false;
+    } else if (attached !== undefined) {
+      if (!FILTER_VALUE.test(a.slice(attached.length))) return false;
     } else if (!passesOnOption(a)) return false;
   }
   return true;
@@ -339,7 +360,7 @@ async function feedEscapes({ producers, dir, ctx }: FeedEscapesArgs): Promise<st
   for (const [index, text] of producers.entries()) {
     const [first, ...args] = splitPrefixes(withoutRedirects(wordsOf(text)).words).argv;
     if (first === undefined) return 'one of the commands piped in cannot be read';
-    const cmd = path.basename(first);
+    const cmd = commandName(first);
     // The first has nothing to pass on: it must list.
     if (index > 0 && passesOn(cmd, args)) continue;
     const outside = await listsOutside({ cmd, args, dir, ctx });
@@ -529,12 +550,27 @@ function longOption(written: string, names: readonly string[]): string | undefin
 /** GNU sed's long options, against which an abbreviation is read. */
 const SED_LONG = ['--binary', '--debug', '--expression', '--file', '--follow-symlinks', '--help', '--in-place', '--line-length', '--null-data', '--zero-terminated', '--posix', '--quiet', '--silent', '--regexp-extended', '--sandbox', '--separate', '--unbuffered', '--version'];
 
+/** A sed command line: its scripts (each -e/--expression, else the first plain word), the files of -f/--file, the files it reads (or, with -i, rewrites), and whether it edits in place. */
+interface SedCommand {
+  scripts: string[];
+  scriptFiles: string[];
+  files: string[];
+  inPlace: boolean;
+}
+
 /**
- * What a sed command line holds: the scripts (each -e/--expression, else the first plain word), the files of -f/--file,
- * the files it reads (or, with -i, rewrites), and whether it edits in place. Options are read as sed reads them: `-e`
- * and `-f` take the rest of a cluster or the next word (`-es/a/b/`, `-ne p`), `-i` the rest of it as its suffix.
+ * A sed command line both ways seds read it: GNU's, which takes options anywhere (`sed 's/a/b/' -i f`), and BSD's (the
+ * macOS one) and POSIXLY_CORRECT GNU's, which stop at the first word that is none (`sed 's/a/b/w x' -e f` runs the
+ * first script on a file named -e). What either reading finds, the command may do.
  */
-function parseSed(args: string[]): { scripts: string[]; scriptFiles: string[]; files: string[]; inPlace: boolean } {
+const sedReadings = (args: string[]): SedCommand[] => [parseSed(args, true), parseSed(args, false)];
+
+/**
+ * A sed command line as one sed reads it: `-e` and `-f` take the rest of a cluster or the next word (`-es/a/b/`, `-ne p`).
+ * `gnu`: options anywhere, `-l` takes a value, `-i` only an attached suffix. Else BSD's reading: options up to the first
+ * plain word, and `-i`/`-I` take the next word as their suffix when none is attached (`-i ''`, `-i .bak`).
+ */
+function parseSed(args: string[], gnu: boolean): SedCommand {
   const scripts: string[] = [];
   const scriptFiles: string[] = [];
   const plain: string[] = [];
@@ -543,9 +579,11 @@ function parseSed(args: string[]): { scripts: string[]; scriptFiles: string[]; f
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     // The empty word is BSD's suffix of `-i ''`: no file.
-    if (a === '') continue;
-    if (ended || a === '-' || !a.startsWith('-')) plain.push(a);
-    else if (a === '--') ended = true;
+    if (a === '' && gnu) continue;
+    if (ended || a === '-' || !a.startsWith('-')) {
+      plain.push(a);
+      if (!gnu) ended = true;
+    } else if (a === '--') ended = true;
     else if (a.startsWith('--')) {
       const eq = a.indexOf('=');
       const name = longOption(eq === -1 ? a : a.slice(0, eq), SED_LONG);
@@ -557,7 +595,7 @@ function parseSed(args: string[]): { scripts: string[]; scriptFiles: string[]; f
     } else {
       for (let j = 1; j < a.length; j++) {
         const c = a[j]!;
-        if (c === 'e' || c === 'f' || c === 'l') {
+        if (c === 'e' || c === 'f' || (gnu && c === 'l')) {
           const value = a.slice(j + 1) || (args[++i] ?? '');
           if (c === 'e') scripts.push(value);
           else if (c === 'f') scriptFiles.push(value);
@@ -566,6 +604,7 @@ function parseSed(args: string[]): { scripts: string[]; scriptFiles: string[]; f
         // GNU's -i and BSD's -I (each file on its own) edit in place.
         if (c === 'i' || c === 'I') {
           inPlace = true;
+          if (!gnu && j === a.length - 1) i++;
           break;
         }
       }
@@ -575,17 +614,55 @@ function parseSed(args: string[]): { scripts: string[]; scriptFiles: string[]; f
   return { scripts, scriptFiles, files: plain, inPlace };
 }
 
+/** How far a class, an equivalence or a collating element of a bracket expression (`[:alpha:]`, `[=a=]`, `[.-.]`) is looked for: they are short. */
+const CLASS_MAX = 32;
+
+/**
+ * Just past the `]` that closes a bracket expression whose `[` is just before `from` (`[^]a/]`, `[[:alpha:]/]`), or -1
+ * when the line ends first.
+ */
+function bracketEnd(text: string, from: number): number {
+  let i = from;
+  if (text[i] === '^') i++;
+  if (text[i] === ']') i++;
+  while (i < text.length && text[i] !== '\n') {
+    const c = text[i]!;
+    if (c === ']') return i + 1;
+    if (c === '[' && /[:.=]/.test(text[i + 1] ?? '')) {
+      const close = text.slice(i + 2, i + 2 + CLASS_MAX).indexOf(`${text[i + 1]}]`);
+      if (close !== -1) {
+        i += close + 4;
+        continue;
+      }
+    }
+    i++;
+  }
+  return -1;
+}
+
 /**
  * What a sed script does that the guard must see: whether it runs a command (the `e` command, the `e` flag of `s`) and
- * the files it writes (`w file`, `W file`, the `w` flag of `s`; a name runs to the end of the line). Read as sed reads
- * it, command by command: an address (`3`, `$`, `0~2`, `/re/I`, `\,re,`, then `,` and a second one) comes first, and
- * its shapes are many, so it is skipped by shape and not by a pattern that would miss one.
+ * the files it writes (`w file`, `W file`, the `w` flag of `s`; a name runs to the end of the line). Read both ways a
+ * `/` in a bracket expression of a regex is read (`/a[/]b/`: GNU's, BSD's and BusyBox's sed take it for a character):
+ * what either reading finds, it does.
  */
 function sedEffects(script: string): { runs: boolean; writes: string[] } {
+  const readings = [sedRead(script, true), sedRead(script, false)];
+  return { runs: readings.some((r) => r.runs), writes: [...new Set(readings.flatMap((r) => r.writes))] };
+}
+
+/**
+ * A sed script read as sed reads it, command by command: an address (`3`, `$`, `0~2`, `/re/I`, `\,re,`, then `,` and a
+ * second one) comes first, and its shapes are many, so it is skipped by shape and not by a pattern that would miss one.
+ * `brackets`: a delimiter inside a regex's bracket expression does not end it.
+ */
+function sedRead(script: string, brackets: boolean): { runs: boolean; writes: string[] } {
   const writes: string[] = [];
   let runs = false;
   let i = 0;
   const n = script.length;
+  // The end of a line where a bracket expression was found not to close: none after it on that line does either.
+  let unclosed = -1;
   const space = (): void => {
     while (i < n && (script[i] === ' ' || script[i] === '\t')) i++;
   };
@@ -594,12 +671,20 @@ function sedEffects(script: string): { runs: boolean; writes: string[] } {
     while (i < n && script[i]! >= '0' && script[i]! <= '9') i++;
     return i > from;
   };
-  /** To just past the next unescaped `delimiter`. */
-  const past = (delimiter: string): void => {
+  /** To just past the next unescaped `delimiter`; in a regex (`regex`), past bracket expressions too. */
+  const past = (delimiter: string, regex = false): void => {
     while (i < n) {
       const c = script[i++]!;
       if (c === '\\') i++;
       else if (c === delimiter) return;
+      else if (regex && brackets && c === '[' && i > unclosed) {
+        const end = bracketEnd(script, i);
+        if (end !== -1) i = end;
+        else {
+          const eol = script.indexOf('\n', i);
+          unclosed = eol === -1 ? n : eol;
+        }
+      }
     }
   };
   const restOfLine = (): string => {
@@ -624,7 +709,7 @@ function sedEffects(script: string): { runs: boolean; writes: string[] } {
     if (c === '/' || (c === '\\' && i + 1 < n)) {
       const delimiter = c === '/' ? '/' : script[i + 1]!;
       i += c === '/' ? 1 : 2;
-      past(delimiter);
+      past(delimiter, true);
       while (script[i] === 'I' || script[i] === 'M') i++;
       return true;
     }
@@ -668,7 +753,7 @@ function sedEffects(script: string): { runs: boolean; writes: string[] } {
       case 's': {
         const delimiter = script[i++];
         if (delimiter === undefined) break;
-        past(delimiter);
+        past(delimiter, true);
         past(delimiter);
         while (i < n && !/[;\n}]/.test(script[i]!)) {
           const flag = script[i++]!;
@@ -755,7 +840,11 @@ interface AwkCommand {
   refused: string | null;
 }
 
-/** An awk command line: options as letters (`-f FILE`, `-fFILE`, in a cluster) and by name (`--file FILE`, `--file=FILE`, an abbreviation). */
+/**
+ * An awk command line: options as letters (`-f FILE`, `-fFILE`, in a cluster) and by name (`--file FILE`, `--file=FILE`,
+ * an abbreviation), up to the first word that is none: every awk stops there (`awk 'prog' -f x` runs prog on a file
+ * named -f), so what follows is operands, and that word the program when no -f or -e gave one.
+ */
 function awkCommand(args: string[]): AwkCommand {
   const files: string[] = [];
   const programs: string[] = [];
@@ -774,12 +863,15 @@ function awkCommand(args: string[]): AwkCommand {
     const a = args[i]!;
     if (ended || a === '-' || !a.startsWith('-')) {
       plain.push(a);
+      ended = true;
       continue;
     }
     if (a === '--') {
       ended = true;
       continue;
     }
+    // The one-true-awk's own words, not clusters of letters (`-safe` is no -f).
+    if (a === '-safe' || a === '-version') continue;
     if (a.startsWith('--')) {
       const eq = a.indexOf('=');
       const name = longOption(eq === -1 ? a : a.slice(0, eq), AWK_LONG);
@@ -842,9 +934,9 @@ function awkTokens(text: string, brackets: boolean): { tokens: AwkToken[]; uncle
       const c = text[i++]!;
       if (c === '\\') i++;
       else if (bracket && c === '[' && /[:.=]/.test(text[i] ?? '')) {
-        // `[:alpha:]` and the like, inside a bracket expression.
-        const close = text.indexOf(`${text[i]}]`, i + 1);
-        if (close !== -1) i = close + 2;
+        // `[:alpha:]` and the like, inside a bracket expression: short, so looked for over a few characters only.
+        const close = text.slice(i + 1, i + 1 + CLASS_MAX).indexOf(`${text[i]}]`);
+        if (close !== -1) i += close + 3;
       } else if (bracket && c === ']') bracket = false;
       else if (inBrackets && !bracket && c === '[') {
         bracket = true;
@@ -926,43 +1018,84 @@ function awkTokens(text: string, brackets: boolean): { tokens: AwkToken[]; uncle
   return { tokens, unclear };
 }
 
-/** The tokens of the statement that starts at `from`, to its `;`, `}` or the newline that ends it (not one after `,`, `{`, `&&`, `||`, `do` or `else`). */
-function awkStatement(tokens: AwkToken[], from: number): AwkToken[] {
-  const out: AwkToken[] = [];
-  let depth = 0;
-  let last = tokens[from - 1];
-  for (let k = from; k < tokens.length; k++) {
-    const t = tokens[k]!;
-    if (t.kind === 'op') {
-      if (t.text === '(' || t.text === '[') depth++;
-      else if ((t.text === ')' || t.text === ']') && --depth < 0) break;
-      else if (t.text === '}' || (t.text === ';' && depth === 0)) break;
-    } else if (t.kind === 'newline') {
-      const continues = last !== undefined && ((last.kind === 'op' && [',', '{', '&&', '||'].includes(last.text)) || (last.kind === 'name' && (last.text === 'do' || last.text === 'else')));
-      if (depth === 0 && !continues) break;
-      continue;
-    }
-    out.push(t);
-    last = t;
-  }
-  return out;
+/** A print or printf statement being read: the bracket depth it starts at, and what follows its `>` once one came. */
+interface AwkPrint {
+  depth: number;
+  target: AwkToken[] | null;
+  done: boolean;
 }
 
-/** The file a print or printf statement redirects its output to (`> "file"`, `>> "file"`); FROM_SERVER for a name built at run time. */
-function awkRedirect(statement: AwkToken[]): string[] {
+/**
+ * The files print and printf statements redirect their output to (`> "file"`, `>> "file"`; FROM_SERVER for a name built
+ * at run time), in one pass over the tokens. A statement runs to its `;`, a `}`, the bracket that closes what it is in,
+ * or the newline that ends it (not one after `,`, `{`, `&&`, `||`, `do` or `else`, nor one inside its brackets). Its
+ * target is what follows its first `>` outside its brackets, a file's name when that is one plain string.
+ */
+function awkRedirects(tokens: AwkToken[]): string[] {
+  const writes: string[] = [];
+  const open = new Map<number, AwkPrint[]>();
+  let collecting: AwkPrint[] = [];
+  const finish = (p: AwkPrint): void => {
+    if (p.done) return;
+    p.done = true;
+    if (p.target === null) return;
+    const only = p.target.length === 1 ? p.target[0]! : undefined;
+    writes.push(only?.kind === 'string' && /^"[^"\\]*"$/.test(only.text) ? only.text.slice(1, -1) : FROM_SERVER);
+  };
+  const close = (depth: number): void => {
+    for (const p of open.get(depth) ?? []) finish(p);
+    open.delete(depth);
+  };
   let depth = 0;
-  for (const [k, t] of statement.entries()) {
-    if (t.kind !== 'op') continue;
-    if (t.text === '(' || t.text === '[') depth++;
-    else if (t.text === ')' || t.text === ']') depth--;
-    else if (depth === 0 && (t.text === '>' || t.text === '>>')) {
-      const target = statement.slice(k + 1);
-      const only = target.length === 1 ? target[0]! : undefined;
-      const literal = only?.kind === 'string' && /^"[^"\\]*"$/.test(only.text);
-      return [literal ? only.text.slice(1, -1) : FROM_SERVER];
+  let last: AwkToken | undefined;
+  for (const t of tokens) {
+    if (t.kind === 'newline') {
+      const continues = last !== undefined && ((last.kind === 'op' && [',', '{', '&&', '||'].includes(last.text)) || (last.kind === 'name' && (last.text === 'do' || last.text === 'else')));
+      if (!continues) close(depth);
+      continue;
+    }
+    last = t;
+    const op = t.kind === 'op' ? t.text : '';
+    if (op === '}') {
+      for (const d of [...open.keys()]) close(d);
+      continue;
+    }
+    if (op === ';') close(depth);
+    else if (op === ')' || op === ']') close(depth--);
+    // A token of every statement still open: the target of those past their `>`, a name that cannot be one past the first.
+    for (const p of collecting) {
+      p.target!.push(t);
+      if (p.target!.length > 1) finish(p);
+    }
+    collecting = collecting.filter((p) => !p.done);
+    if (op === '(' || op === '[') depth++;
+    else if (op === '>' || op === '>>') {
+      for (const p of open.get(depth) ?? []) {
+        if (p.target !== null || p.done) continue;
+        p.target = [];
+        collecting.push(p);
+      }
+    } else if (t.kind === 'name' && (t.text === 'print' || t.text === 'printf')) {
+      const p: AwkPrint = { depth, target: null, done: false };
+      open.set(depth, [...(open.get(depth) ?? []), p]);
     }
   }
-  return [];
+  for (const d of [...open.keys()]) close(d);
+  return writes;
+}
+
+/** Whether a regex token (`/a[/`) leaves a bracket expression open: an awk that reads it so refuses the program, before it runs any of it. */
+function bracketOpen(regex: string): boolean {
+  const body = regex.length > 1 && regex.endsWith('/') ? regex.slice(1, -1) : regex.slice(1);
+  for (let k = 0; k < body.length; k++) {
+    if (body[k] === '\\') k++;
+    else if (body[k] === '[') {
+      const end = bracketEnd(body, k + 1);
+      if (end === -1) return true;
+      k = end - 1;
+    }
+  }
+  return false;
 }
 
 /** What an awk program does that the guard must see: commands it runs, files it writes, files it includes or loads. */
@@ -974,18 +1107,24 @@ interface AwkProgram {
   unclear: boolean;
 }
 
-/** An awk program read both ways awks read a `/` in a bracket expression: what either reading finds, it does. */
+/**
+ * An awk program read both ways awks read a `/` in a bracket expression: what either reading finds, it does. The other
+ * reading (BusyBox, older one-true-awks: `/a[/` ends the regex) counts only for a program those awks run: one where it
+ * leaves a bracket expression open they refuse whole, before BEGIN.
+ */
 function awkProgram(text: string): AwkProgram {
-  const program: AwkProgram = { runs: /\bsystem\s*\(/.test(text), writes: [], includes: [], loads: false, unclear: false };
+  const program: AwkProgram = { runs: false, writes: [], includes: [], loads: false, unclear: false };
   for (const brackets of [true, false]) {
     const { tokens, unclear } = awkTokens(text, brackets);
+    if (!brackets && tokens.some((t) => t.kind === 'regex' && bracketOpen(t.text))) continue;
     // A `/` after getline or length: gawk and mawk decide; an awk that reads brackets otherwise refuses most such programs.
     if (brackets) program.unclear = unclear;
+    // `system (`, also in what was read as a regex, which an awk may read as code: only a string's text is not.
+    if (/\bsystem\s*\(/.test(tokens.filter((t) => t.kind !== 'string').map((t) => t.text).join(' '))) program.runs = true;
+    program.writes.push(...awkRedirects(tokens));
     for (const [k, t] of tokens.entries()) {
       const next = tokens[k + 1];
       if (t.kind === 'op' && (t.text === '|' || t.text === '|&')) program.runs = true;
-      else if (t.kind === 'name' && t.text === 'system' && next?.text === '(') program.runs = true;
-      else if (t.kind === 'name' && (t.text === 'print' || t.text === 'printf')) program.writes.push(...awkRedirect(awkStatement(tokens, k + 1)));
       else if (t.kind === 'at') {
         if (t.text === 'load') program.loads = true;
         else if (t.text === 'include') program.includes.push(next?.kind === 'string' ? next.text.slice(1, -1) : '');
@@ -1026,18 +1165,48 @@ const WRITTEN_ON_THE_LINE = 'the command line names the file elsewhere too, whic
 interface NamedElsewhereArgs {
   file: string;
   args: string[];
+  dir: Dir;
   ctx: GuardContext;
 }
 
+/** Commands after which the folder a relative path is read from is not the one the guard knows. */
+const MOVES = new Set(['cd', 'pushd', 'popd']);
+
 /**
- * Whether the command line names a script file outside the command that reads it (`printf … > s.sed; sed -f s.sed`):
- * the guard reads the file before the line runs, and what runs first may change it.
+ * Whether something else on the command line may write a script file before the command that reads it runs
+ * (`printf … > s.sed; sed -f s.sed`): the guard reads the file first. A word or a redirection that names it as the
+ * shell will (`"s"".sed"`, `s.se[d]`), more often than the command itself does, or a write to the folder it is in
+ * (`cp -r x/. .`, `tar xf x.tar`). What writes it without naming it or its folder (a program, `git checkout`) stays
+ * unseen, as a script written and run in one line (`bash x.sh`) does.
  */
-function namedElsewhere({ file, args, ctx }: NamedElsewhereArgs): boolean {
+function namedElsewhere({ file, args, dir, ctx }: NamedElsewhereArgs): boolean {
   const name = path.basename(file);
   if (name === '' || ctx.line === undefined) return false;
-  const count = (text: string): number => text.split(name).length - 1;
-  return count(ctx.line) > count(args.join(' '));
+  const names = (word: string): boolean => {
+    const base = path.basename(word);
+    return base === name || (/[*?[]/.test(base) && globMatches({ pattern: base, name, caseless: CASELESS }));
+  };
+  const segments = simpleCommands(ctx.line).map(({ text }) => ({ words: withoutRedirects(wordsOf(text)).words, redirects: redirectTargets(text) }));
+  if (segments.flatMap((s) => [...s.words, ...s.redirects]).filter(names).length > args.filter(names).length) return true;
+  const script = resolveIn({ dir, p: file, ctx });
+  const calls = segments.map((s) => ({ argv: stripPrefixes(s.words), redirects: s.redirects }));
+  // After a cd a relative path is read from a folder the guard does not know here: only one that is a folder counts.
+  const moved = calls.some(({ argv }) => MOVES.has(commandName(argv[0] ?? '')));
+  const writesIt = (target: string): boolean => {
+    // tar and unzip write anything in a folder, which the guard writes as `folder/x`.
+    const into = path.basename(target) === 'x' ? path.dirname(target) : target;
+    if (moved && !path.isAbsolute(into) && !into.startsWith('~')) return into !== target || into === '.' || into === '..' || into.endsWith('/');
+    const abs = resolveIn({ dir, p: into, ctx });
+    return script === null || abs === null || inside(script, abs);
+  };
+  return calls.some(({ argv: [first, ...rest], redirects }) => [...redirects, ...(first === undefined ? [] : writeTargets(commandName(first), rest))].some(writesIt));
+}
+
+interface ScriptEffectsArgs {
+  cmd: string;
+  args: string[];
+  dir: Dir;
+  ctx: GuardContext;
 }
 
 /**
@@ -1045,7 +1214,7 @@ function namedElsewhere({ file, args, ctx }: NamedElsewhereArgs): boolean {
  * program of its own (`awk system()`, sed's `e`), a command it is given (`split --filter`), the commands sqlite3 reads on
  * its input. A script the guard cannot read is refused. Only for a stage that is held to its folders.
  */
-async function scriptEffects(cmd: string, args: string[], dir: Dir, ctx: GuardContext): Promise<{ reason: string | null; writes: string[] }> {
+async function scriptEffects({ cmd, args, dir, ctx }: ScriptEffectsArgs): Promise<{ reason: string | null; writes: string[] }> {
   const nothing = { reason: null, writes: [] };
   if (!ctx.writeRoots) return nothing;
   const readable = async (file: string): Promise<string | null> => {
@@ -1056,10 +1225,11 @@ async function scriptEffects(cmd: string, args: string[], dir: Dir, ctx: GuardCo
   };
   switch (cmd) {
     case 'sed': {
-      const { scripts, scriptFiles } = parseSed(args);
+      const readings = sedReadings(args);
+      const scripts = [...new Set(readings.flatMap((r) => r.scripts))];
       const writes: string[] = [];
-      for (const file of scriptFiles) {
-        if (namedElsewhere({ file, args, ctx })) return { reason: `sed -f ${file}: ${WRITTEN_ON_THE_LINE}`, writes };
+      for (const file of new Set(readings.flatMap((r) => r.scriptFiles))) {
+        if (namedElsewhere({ file, args, dir, ctx })) return { reason: `sed -f ${file}: ${WRITTEN_ON_THE_LINE}`, writes };
         const text = await readable(file);
         if (text === null) return { reason: `sed -f ${file}: the guard cannot read the script; give its commands with -e`, writes };
         scripts.push(text);
@@ -1070,11 +1240,14 @@ async function scriptEffects(cmd: string, args: string[], dir: Dir, ctx: GuardCo
     case 'awk':
     case 'gawk':
     case 'mawk':
-    case 'nawk': {
+    case 'nawk':
+    case 'original-awk':
+    case 'bwk-awk':
+    case 'goawk': {
       const command = awkCommand(args);
       const texts = [...command.programs];
       for (const file of command.files) {
-        if (namedElsewhere({ file, args, ctx })) return { reason: `${cmd} -f ${file}: ${WRITTEN_ON_THE_LINE}`, writes: [] };
+        if (namedElsewhere({ file, args, dir, ctx })) return { reason: `${cmd} -f ${file}: ${WRITTEN_ON_THE_LINE}`, writes: [] };
         const text = await readable(file);
         if (text === null) return { reason: `${cmd} -f ${file}: the guard cannot read the program; give it as an argument`, writes: [] };
         texts.push(text);
@@ -1083,7 +1256,6 @@ async function scriptEffects(cmd: string, args: string[], dir: Dir, ctx: GuardCo
       return { reason: reason === null ? null : `${cmd} ${reason}`, writes };
     }
     case 'split':
-    case 'gsplit':
       // `--filter` runs a shell command on each chunk.
       for (const filter of optionValues(args, ['--filter'])) {
         const verdict = await guardIn({ command: filter, ctx, start: dir });
@@ -1198,7 +1370,6 @@ function writeTargets(cmd: string, args: string[]): string[] {
     case 'base64':
       return parseOptions({ args, short: 'io', long: ['--output', '--input'] }).values('-o', '--output').filter((f) => f !== '-');
     case 'split':
-    case 'gsplit':
       return splitWrites(args);
     case 'xxd':
       return xxdWrites(args);
@@ -1208,12 +1379,12 @@ function writeTargets(cmd: string, args: string[]): string[] {
     case 'gawk':
     case 'mawk':
     case 'nawk':
+    case 'original-awk':
+    case 'bwk-awk':
+    case 'goawk':
       return awkWrites(args);
-    case 'sed': {
-      const sed = parseSed(args);
-      const scripted = sed.scripts.flatMap((script) => sedEffects(script).writes);
-      return sed.inPlace ? [...sed.files, ...scripted] : scripted;
-    }
+    case 'sed':
+      return [...new Set(sedReadings(args).flatMap((sed) => [...(sed.inPlace ? sed.files : []), ...sed.scripts.flatMap((script) => sedEffects(script).writes)]))];
     case 'perl': {
       if (!args.some((a) => /^-[A-Za-z]*i/.test(a) || a.startsWith('--in-place'))) return [];
       // The files are the plain arguments after the script: the one given with -e/-f, else the first plain one.
@@ -1365,16 +1536,18 @@ function checkLinks({ cmd, args, dir, ctx }: CheckLinksArgs): Verdict {
 const FROM_INPUT = /^(-|\/dev\/stdin|\/dev\/fd\/\d+|\/proc\/self\/fd\/\d+)$/;
 
 /** Commands that run another command the guard does not follow. */
-const UNFOLLOWED = new Set(['chpst', 'start-stop-daemon', 'run-parts', 'chroot', 'softlimit', 'setuidgid', 'envuidgid', 'envdir', 'pgrphack', 'setlock']);
+const UNFOLLOWED = new Set(['chpst', 'start-stop-daemon', 'run-parts', 'chroot', 'softlimit', 'setuidgid', 'envuidgid', 'envdir', 'pgrphack', 'setlock', 'su', 'runuser', 'nsenter', 'unshare', 'systemd-run']);
 
-/** A command to judge: its name, its arguments, and the here-string it reads, if any. */
-interface Call {
+/** A command to judge in dir: its name, its arguments, and the here-string it reads, if any. */
+interface CheckCommandArgs {
   cmd: string;
   args: string[];
   herestring: string | null;
+  dir: Dir;
+  ctx: GuardContext;
 }
 
-async function checkCommand({ cmd, args, herestring }: Call, dir: Dir, ctx: GuardContext): Promise<Verdict> {
+async function checkCommand({ cmd, args, herestring, dir, ctx }: CheckCommandArgs): Promise<Verdict> {
   const inner = (script: string): Promise<Verdict> => guardIn({ command: script, ctx, start: dir });
   // What a shell or `source` reads on its input the guard never sees (`| bash`, `bash <<EOF`, `source <(…)`), except a
   // here-string, which it reads as the shell would: commands go with -c, in a here-string, or in a file.
@@ -1412,6 +1585,13 @@ async function checkCommand({ cmd, args, herestring }: Call, dir: Dir, ctx: Guar
     return allow;
   }
   if (cmd === 'tmux') return checkTmux({ args, dir, ctx });
+  // `nix-shell -p git --run 'git push'`: a command line for a shell.
+  if (cmd === 'nix-shell') {
+    for (const script of optionValues(args, ['--run', '--command'])) {
+      const verdict = await inner(script);
+      if (!verdict.allow) return verdict;
+    }
+  }
   if (cmd === 'tar' || cmd === 'bsdtar') {
     // Programs tar runs: on each file, to compress, at a checkpoint, between volumes, to reach a remote tape.
     const p = parseOptions({ args: tarArgs(args), short: TAR_SHORT, long: TAR_LONG });
@@ -1421,8 +1601,9 @@ async function checkCommand({ cmd, args, herestring }: Call, dir: Dir, ctx: Guar
       if (!verdict.allow) return verdict;
     }
   }
-  // They run a command the guard does not follow: as another user or root (chpst, the daemontools ones, chroot), as a
-  // daemon (start-stop-daemon), each script of a folder (run-parts); busybox --install links its applets into a folder.
+  // They run a command the guard does not follow: as another user or root (chpst, the daemontools ones, chroot, su,
+  // runuser), in other namespaces (nsenter, unshare), as a daemon or a unit (start-stop-daemon, systemd-run), each script
+  // of a folder (run-parts); busybox --install links its applets into a folder.
   if (ctx.agent && UNFOLLOWED.has(cmd) && !(cmd === 'run-parts' && args.some((a) => a === '--test' || a === '--list'))) return deny(`agents do not run ${cmd}: it runs commands the guard does not see`);
   if (ctx.agent && cmd === '--install') return deny('busybox --install writes links to its applets into a folder: not for agents');
   // They run commands later, outside any check.
@@ -1539,10 +1720,15 @@ const RUNNER_SHELL = ['-c', '--call'];
 
 /**
  * The command a tool runs of its arguments: `npm exec -- npm publish`, `pnpm dlx`, `yarn workspace x npm publish`,
- * `pipx run twine upload`, `uv tool run`, `python -m twine upload`. Null when it runs none.
+ * `pipx run twine upload`, `uv tool run`, `python -m twine upload`, `gdb --args prog`. Null when it runs none.
  */
 function runs(tool: string, args: string[]): string[] | null {
   if (/^(python|pypy)[\d.]*$|^py$/.test(tool)) return pythonModule(args);
+  // A debugger runs the program after `--args` (gdb) or `--` (lldb).
+  if (tool === 'gdb' || tool === 'lldb') {
+    const k = args.indexOf(tool === 'gdb' ? '--args' : '--');
+    return k === -1 ? null : args.slice(k + 1);
+  }
   const words = plainWords(args, VALUED[tool] ?? []);
   const [sub, next] = words;
   if (sub === undefined) return null;
@@ -1711,9 +1897,10 @@ async function checkFind({ args, dir, ctx }: CheckFindArgs): Promise<Verdict> {
     const verdict = await checkSimple({ simple: { words: argv, redirects: [], herestring: null, producers: [] }, dir, ctx });
     if (!verdict.allow) return verdict;
     const [first, ...rest] = stripPrefixes(argv);
-    if (first !== undefined && path.basename(first) === 'rm' && recursive(rest)) deletes = `${args[i]} rm -r`;
+    if (first !== undefined && commandName(first) === 'rm' && recursive(rest)) deletes = `${args[i]} rm -r`;
     const [command, ...marked] = stripPrefixes(run.map((a) => a.split('{}').join(INPUT)));
-    if (!changes && command !== undefined && (writeTargets(path.basename(command), marked).includes(INPUT) || (SHELLS.has(path.basename(command)) && marked.some((a) => a.includes(INPUT))))) changes = `${args[i]} ${path.basename(command)}`;
+    const name = command === undefined ? undefined : commandName(command);
+    if (!changes && name !== undefined && ((await writesInput({ cmd: name, args: marked, dir, ctx })) || (SHELLS.has(name) && marked.some((a) => a.includes(INPUT))))) changes = `${args[i]} ${name}`;
   }
   const roots = findRoots(args);
   if (changes && args.includes('-files0-from')) return deny(`find -files0-from … ${changes}: it searches the folders a file names, which the guard cannot see: name them`);

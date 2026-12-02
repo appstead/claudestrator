@@ -43,6 +43,11 @@ test('services config: each service comes whole from the last config that names 
     { name: 'db', run: 'docker compose up', ready: { port: 5434 }, timeout: 120, env: { URL: 'x' }, inputs: [], from: 'project' },
   ]);
   assert.deepEqual(r.config.repos.web!.services, []);
+  // What the dashboard and the phone's page get: the services, never their variables (a database's URL may hold a password).
+  assert.deepEqual(config.withoutServiceEnv(r.config).repos.api!.services.map((sv) => sv.env), [{}, {}]);
+  assert.equal(r.config.repos.api!.services[1]!.env.URL, 'x', 'the config itself keeps them');
+  const layer = config.layerWithoutServiceEnv(await config.readProjectLayer(ws));
+  assert.deepEqual(layer.repos!.api!.services!.db, { run: 'docker compose up', ready: { port: 5434 }, env: {} });
 });
 
 test('services config: on macOS a service the checks cannot reach without local ports says so', () => {

@@ -8,7 +8,7 @@ import { ENV_FILE, SECRET_PATHS } from './settings';
 import type { Agent, Config, CustomScenario, Diagnostic, Output, RepoConfig, ScenarioStep, ServiceConfig, TaskGroup } from './types';
 import { flattenSteps } from './steps';
 import { checksOf, conditionOutput, describeCondition, sameBranch } from './conditions';
-import type { CustomScenarioLayer, Draft, Flags, Inherited, InstructionOp, Layer, Merged, ReadFile, ResolveResult, ScenarioEntry } from './config-types';
+import type { ConfigLayer, CustomScenarioLayer, Draft, Flags, Inherited, InstructionOp, Layer, Merged, ReadFile, ResolveResult, ScenarioEntry } from './config-types';
 import { CONFIG_DIR, CONFIG_FILE, projectConfigFile, readBounded, within } from './config-util';
 import { READ_ONLY, WRITE, builtinScenarioIds } from './config-builtin';
 import { LIBRARY_PREFIX, applyFlags, expandHome, isLibraryLayer, loadLayers, mergeLayers } from './config-layers';
@@ -590,4 +590,19 @@ function configPaths(workspace: string, config: Pick<Config, 'sources'>): string
   return [...new Set([path.join(workspace, CONFIG_DIR), orch('tasks'), orch('current'), orch('gates'), orch('services'), orch('config-snapshots'), orch('.gitignore'), ...config.sources.map((f) => path.resolve(f))])];
 }
 
-export { resolveConfig, loadConfig, projectInstructionsProblem, serviceWarnings, configPaths };
+/**
+ * A config as the dashboard gets it: the services without their variables, which may hold a password (a database's
+ * URL) and which no page shows; the phone's page reads the same answer through a tunnel.
+ */
+function withoutServiceEnv(config: Config): Config {
+  return { ...config, repos: Object.fromEntries(Object.entries(config.repos).map(([name, r]) => [name, { ...r, services: r.services.map((sv) => ({ ...sv, env: {} })) }])) };
+}
+
+/** A config layer as the dashboard gets it: its services without their variables, as withoutServiceEnv. */
+function layerWithoutServiceEnv(layer: ConfigLayer): ConfigLayer {
+  if (!layer.repos) return layer;
+  const repos = Object.fromEntries(Object.entries(layer.repos).map(([name, r]) => [name, r.services ? { ...r, services: Object.fromEntries(Object.entries(r.services).map(([id, sv]) => [id, { ...sv, env: {} }])) } : r]));
+  return { ...layer, repos };
+}
+
+export { resolveConfig, loadConfig, projectInstructionsProblem, serviceWarnings, configPaths, withoutServiceEnv, layerWithoutServiceEnv };

@@ -762,7 +762,7 @@ class PageSession implements RpcHandlers {
 
   async $config(): Promise<ConfigData> {
     const r = await this.orch.config();
-    const layer: ConfigLayer = this.root ? await cfg.readProjectLayer(this.root) : {};
+    const layer: ConfigLayer = this.root ? cfg.layerWithoutServiceEnv(await cfg.readProjectLayer(this.root)) : {};
     const base = { root: this.root, hasConfig: await this.orch.hasProjectConfig(), files: { project: this.root && cfg.projectConfigFile(this.root), user: cfg.userConfigFile() }, layer, colors: AGENT_COLORS, outputs: OUTPUTS, efforts: EFFORTS, builtins: cfg.builtinAgentNames(), languages: LANGUAGES, libraries: this.root ? await libraries.listLibraries({ workspace: this.root }) : [] };
     if (!r.ok) return { ...base, ok: false, errors: r.errors.map((e) => e.message), warnings: (r.warnings || []).map((w) => w.message) };
     const pipeline = buildPipeline(r.config);
@@ -776,7 +776,7 @@ class PageSession implements RpcHandlers {
       builtin: cfg.builtinAgentNames().includes(a.name),
     }));
     const defaults = this.orch.defaults ? { models: this.orch.defaults.models, byModel: this.orch.defaults.byModel } : null;
-    return { ...base, ok: true, warnings: [...r.warnings, ...pipeline.warnings].map((w) => w.message), config: { ...r.config, agents: undefined }, agents, pipeline, outline: outline(pipeline), defaults };
+    return { ...base, ok: true, warnings: [...r.warnings, ...pipeline.warnings].map((w) => w.message), config: { ...cfg.withoutServiceEnv(r.config), agents: undefined }, agents, pipeline, outline: outline(pipeline), defaults };
   }
 
   async $updateAgent({ name, patch }: { name: string; patch: Record<string, unknown> }) {

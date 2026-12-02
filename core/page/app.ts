@@ -90,7 +90,7 @@ interface PipeSaveArgs {
   done: string | null;
 }
 
-interface ItemArgs2 {
+interface HealthItemArgs {
   ok: boolean | undefined;
   label: string;
   text: string | undefined;
@@ -1337,7 +1337,7 @@ interface ToolArgs {
 
   function healthLine(h: HealthSummary | null | undefined) {
     if (!h || h.checking) return `<div class="health">${'<span class="hi"><span class="spinner xs"></span>Checking tools…</span>'}</div>`;
-    const item = ({ ok, label, text, action }: ItemArgs2) => `<span class="hi ${ok ? 'ok' : 'bad'}" ${action ? `data-action="${action}" role="button" tabindex="0"` : ''} title="${esc(text || '')}">${icon(ok ? 'check' : 'alert')}<b>${label}</b>${text ? `<span>${esc(text)}</span>` : ''}</span>`;
+    const item = ({ ok, label, text, action }: HealthItemArgs) => `<span class="hi ${ok ? 'ok' : 'bad'}" ${action ? `data-action="${action}" role="button" tabindex="0"` : ''} title="${esc(text || '')}">${icon(ok ? 'check' : 'alert')}<b>${label}</b>${text ? `<span>${esc(text)}</span>` : ''}</span>`;
     return `<div class="health">
       ${item({ ok: h.claude.ok, label: 'Claude Code', text: h.claude.ok ? h.claude.version : h.claude.error, action: h.claude.ok ? '' : 'nav-settings' })}
       ${h.account ? `<span class="hi">${icon('user')}<b>Account</b><span>${esc(h.account.email || h.account.label)}</span></span>` : ''}
