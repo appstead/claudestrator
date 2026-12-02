@@ -80,6 +80,8 @@ async function main(): Promise<void> {
   const results: [string, boolean, string][] = [];
   const check = ({ name, ok, detail = '' }: CheckArgs): void => void results.push([name, ok, detail]);
   try {
+    // The project's checks run once you approved them, as on the dashboard.
+    await engine.approveConfig();
     const { taskId } = await engine.start({ text: TASK, scenario: 'ship-secure' });
     let s = await engine.run(taskId);
     const err = engine.lastError(taskId);
