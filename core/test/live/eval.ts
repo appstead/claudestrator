@@ -472,6 +472,8 @@ async function trial(c: Case, { runner, hooks }: { runner: ClaudeRunner; hooks: 
   let remark: string | null = null;
   let usd = 0;
   try {
+    // The project's checks run once you approved them, as on the dashboard.
+    await engine.approveConfig();
     const { taskId } = await engine.start({ text: c.task });
     const s = await engine.run(taskId);
     const err = engine.lastError(taskId);
