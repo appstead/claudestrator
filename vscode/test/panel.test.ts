@@ -8,7 +8,7 @@ import * as path from 'path';
 
 import { BitbucketClient } from '../../core/src/bitbucket';
 import type { HealthReport, HostMessage, SettingsData, TranscriptItem } from '../../core/src/wire';
-import { workspaceLayout } from '../../core/src/state';
+import { projectLayout, stateLayout, workspaceLayout } from '../../core/src/state';
 
 // panel.ts loads `vscode`: the dialogs a test answers, nothing else.
 /* eslint-disable @typescript-eslint/no-require-imports */
@@ -36,6 +36,7 @@ const vscodeStub = {
   EventEmitter: Emitter,
   ConfigurationTarget: { Global: 1 },
   ViewColumn: { Beside: -2 },
+  commands: { executeCommand: async (..._args: unknown[]): Promise<unknown> => undefined },
 };
 const loader = Module as unknown as { _load: (request: string, ...rest: unknown[]) => unknown };
 const load = loader._load;
@@ -960,9 +961,26 @@ test('panel: Move asks first, with what it takes, then moves the tasks and makes
   assert.deepEqual(await moveState({ orch, confirm: async (q) => ((asked = q), false) }), { moved: false, unrepaired: [] });
   assert.deepEqual(done, [], 'nothing without your yes');
   assert.equal(asked.message, "Move this project's 2 tasks out of .orch?");
-  assert.match(asked.detail, /, and 1 worktree, go to the project's folder in the work directory/);
+  assert.ok(asked.detail.includes(`, and 1 worktree, go to the project's folder in the work directory, ${(await projectLayout({ workspace: ws })).root}, out of your repos`), asked.detail);
   assert.deepEqual(await moveState({ orch, confirm: async () => true }), { moved: true, unrepaired: ['T-1/api: x'] });
   assert.deepEqual(done, ['move', 'rebuild'], 'moved, then the engine made on the new folder');
+});
+
+test("panel: Open shows the project's folder in the OS, made first when no task has written there yet", async () => {
+  const root = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-reveal-')), 'projects', 'ws-0123456789ab');
+  const layout = stateLayout({ root, legacy: false, workspace: '/ws' });
+  const { p } = panel();
+  Object.assign(p, { orch: { engine: { layout } } });
+  const ran: [string, unknown][] = [];
+  const original = vscodeStub.commands.executeCommand;
+  vscodeStub.commands.executeCommand = async (id: unknown, arg: unknown) => void ran.push([id as string, arg]);
+  try {
+    await p.$revealState();
+    assert.deepEqual(ran, [['revealFileInOS', { fsPath: path.join(root, 'project.json') }]], 'its own file, so the OS opens the folder at it');
+    assert.deepEqual(JSON.parse(fs.readFileSync(layout.own, 'utf8')), { path: '/ws' });
+  } finally {
+    vscodeStub.commands.executeCommand = original;
+  }
 });
 
 test("panel: Settings say where the project's tasks are, and what Move would take while they are in .orch", async () => {

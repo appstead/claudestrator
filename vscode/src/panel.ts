@@ -34,6 +34,7 @@ import type { BlockedRepo, ComposerArgs, ConfigData, HostMessage, ConfigSummary,
 import type { Agent, Effort, ScenarioStep, Gate, TaskState } from '../../core/src/types';
 import type { ConfigLayer, RepoLayer } from '../../core/src/config';
 import { legacyState } from '../../core/src/state-move';
+import { projectLayout } from '../../core/src/state';
 
 /** A repo as the page sends it back from the setup wizard or the detected list. */
 interface PickedRepo {
@@ -1455,9 +1456,10 @@ async function moveState({ orch, confirm = askModal }: { orch: Pick<Orchestrator
   const engine = orch.engine;
   if (!engine) throw new Error('Open a folder to use Claudestrator');
   const { tasks, worktrees } = await legacyState(engine.workspace);
+  const to = (await projectLayout({ workspace: engine.workspace })).root;
   const yes = await confirm({
     message: `Move ${tasks.length === 1 ? 'this project\'s task' : `this project's ${tasks.length} tasks`} out of .orch?`,
-    detail: `Their logs, plans, reports and transcripts${worktrees.length ? `, and ${worktrees.length} worktree${worktrees.length === 1 ? '' : 's'}` : ''}, go to the project's folder in the work directory (~/.claudestrator/projects), out of your repos; git is told where each worktree went. The logs of checks run outside a task are dropped. A step's "Continue in terminal" may no longer find its session in a worktree that moved.`,
+    detail: `Their logs, plans, reports and transcripts${worktrees.length ? `, and ${worktrees.length} worktree${worktrees.length === 1 ? '' : 's'}` : ''}, go to the project's folder in the work directory, ${to}, out of your repos; git is told where each worktree went. The logs of checks run outside a task are dropped. A step's "Continue in terminal" may no longer find its session in a worktree that moved.`,
     action: 'Move',
   });
   if (!yes) return { moved: false, unrepaired: [] };
