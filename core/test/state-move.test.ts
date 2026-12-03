@@ -204,11 +204,16 @@ test('move: the engine moves the tasks only from .orch and only while none runs,
   }
 });
 
-test('move: an engine in the work directory has nothing to move', async () => {
+test('move: an engine in the work directory has nothing to move, but a task that turned up in .orch since', async () => {
   const ws = workspace(['api'], 'repos:\n  api: {}\n');
   const h = await harness(ws, {}, { workDir: true });
   try {
     await assert.rejects(h.engine.moveState(), (e: Error & { code?: string }) => e.code === 'state_moved');
+    fs.mkdirSync(path.join(ws, '.orch', 'tasks', 'PROJ-9'), { recursive: true });
+    fs.writeFileSync(path.join(ws, '.orch', 'tasks', 'PROJ-9', 'events.ndjson'), '{"type":"task_created","taskId":"PROJ-9"}\n');
+    const r = await h.engine.moveState();
+    assert.deepEqual({ tasks: r.tasks, kept: r.kept, root: r.layout.root }, { tasks: 1, kept: [], root: h.engine.layout.root });
+    assert.ok(fs.existsSync(path.join(h.engine.layout.tasks, 'PROJ-9', 'events.ndjson')));
   } finally {
     h.hooks.dispose();
   }

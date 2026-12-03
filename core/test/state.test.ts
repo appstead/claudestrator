@@ -57,6 +57,17 @@ test('state: a project whose .orch holds tasks stays there', async () => {
   assert.deepEqual(workspaceLayout(ws).root, layout.root);
 });
 
+test('state: once the work directory holds the tasks, a task that turns up in .orch does not take the project back there', async () => {
+  const home = tmp('cs-state-home-');
+  const ws = tmp('cs-state-ws-');
+  const project = await resolveLayout({ workspace: ws, home });
+  fs.mkdirSync(path.join(project.tasks, 'T-1'), { recursive: true });
+  // A host that keeps to .orch started one there.
+  fs.mkdirSync(path.join(ws, '.orch', 'tasks', 'PROJ-1'), { recursive: true });
+  const layout = await resolveLayout({ workspace: ws, home });
+  assert.deepEqual({ root: layout.root, legacy: layout.legacy }, { root: project.root, legacy: false }, 'the work directory\'s tasks stay in sight');
+});
+
 test('state: workDir of your own config moves the work directory; one that cannot be read falls back', async () => {
   const home = tmp('cs-state-home-');
   assert.equal(await workDirOf(home), path.join(home, '.claudestrator'));

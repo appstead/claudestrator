@@ -107,9 +107,9 @@ function projectFolder({ workDir, realWorkspace }: { workDir: string; realWorksp
   return path.join(workDir, PROJECTS_DIR, `${name}-${workspaceKey(realWorkspace)}`);
 }
 
-/** Whether the workspace's `.orch` holds a task: such a project stays there until its tasks move. */
-async function hasLegacyTasks(workspace: string): Promise<boolean> {
-  const entries = await fs.promises.readdir(path.join(workspace, ORCH_DIR, 'tasks'), { withFileTypes: true }).catch(() => []);
+/** Whether a state folder holds a task. */
+async function hasTasks(root: string): Promise<boolean> {
+  const entries = await fs.promises.readdir(path.join(root, 'tasks'), { withFileTypes: true }).catch(() => []);
   return entries.some((e) => e.isDirectory());
 }
 
@@ -124,9 +124,15 @@ async function projectLayout({ workspace, home = os.homedir() }: Where): Promise
   return stateLayout({ root: projectFolder({ workDir: await workDirOf(home), realWorkspace }), legacy: false, workspace: realWorkspace });
 }
 
-/** Where a workspace's state is: its `.orch` while that has tasks, else its folder in the work directory. */
+/**
+ * Where a workspace's state is: its `.orch` while that has tasks and its folder in the work directory has none, else
+ * that folder. Once the tasks are there, one that turns up in `.orch` (from a host that keeps to it) does not hide
+ * them: it waits there for Move, which Settings offer.
+ */
 async function resolveLayout({ workspace, home }: Where): Promise<StateLayout> {
-  return (await hasLegacyTasks(workspace)) ? workspaceLayout(workspace) : projectLayout({ workspace, home });
+  const project = await projectLayout({ workspace, home });
+  if (!(await hasTasks(path.join(workspace, ORCH_DIR))) || (await hasTasks(project.root))) return project;
+  return workspaceLayout(workspace);
 }
 
 /**
