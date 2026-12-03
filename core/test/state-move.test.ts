@@ -1,0 +1,144 @@
+// Move: a project's tasks, worktrees and config snapshots from its workspace's `.orch` into the work directory, git
+// told where each worktree went; across disks, after an interruption, and never under a running task.
+import test from 'node:test';
+import * as assert from 'node:assert/strict';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+
+import { legacyState, moveLegacyState } from '../src/state-move';
+import { projectLayout, resolveLayout, workspaceLayout } from '../src/state';
+import { git, harness, workspace } from './helpers/e2e';
+
+const tmp = (prefix: string): string => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+
+/** A workspace whose `.orch` holds two tasks, a worktree of one of them, its last task, snapshots and logs. */
+function legacyWorkspace(): { ws: string; home: string } {
+  const ws = workspace(['api'], 'repos:\n  api: {}\n');
+  const home = tmp('cs-move-home-');
+  const orch = path.join(ws, '.orch');
+  for (const id of ['T-1', 'T-2']) {
+    fs.mkdirSync(path.join(orch, 'tasks', id, 'plan'), { recursive: true });
+    fs.writeFileSync(path.join(orch, 'tasks', id, 'events.ndjson'), `{"type":"task_created","taskId":"${id}"}\n`);
+    fs.writeFileSync(path.join(orch, 'tasks', id, 'plan', 'planner.md'), `# plan of ${id}\n`);
+  }
+  git(path.join(ws, 'api'), 'worktree', 'add', '-q', '-b', 'feat/x', path.join(orch, 'worktrees', 'T-1', 'api'));
+  fs.writeFileSync(path.join(orch, 'worktrees', 'T-1', 'api', 'wip.txt'), 'not committed yet');
+  fs.writeFileSync(path.join(orch, 'current'), 'T-2\n');
+  fs.mkdirSync(path.join(orch, 'config-snapshots'));
+  fs.writeFileSync(path.join(orch, 'config-snapshots', 'config-20260101T000000000Z.yaml'), 'baseBranch: main\n');
+  fs.mkdirSync(path.join(orch, 'gates'));
+  fs.writeFileSync(path.join(orch, 'gates', 'api.lint.log'), 'ok\n');
+  fs.writeFileSync(path.join(orch, '.gitignore'), '*\n');
+  return { ws, home };
+}
+
+test('move: the tasks, worktrees, snapshots and last task go to the work directory, git follows the worktree, .orch goes', async () => {
+  const { ws, home } = legacyWorkspace();
+  assert.deepEqual(await legacyState(ws), { tasks: ['T-1', 'T-2'], worktrees: ['T-1/api'] });
+  assert.equal((await resolveLayout({ workspace: ws, home })).legacy, true);
+
+  const r = await moveLegacyState({ workspace: ws, home });
+  const layout = await projectLayout({ workspace: ws, home });
+  assert.deepEqual({ tasks: r.tasks, worktrees: r.worktrees, unrepaired: r.unrepaired, root: r.layout.root }, { tasks: 2, worktrees: 1, unrepaired: [], root: layout.root });
+  assert.equal(fs.readFileSync(path.join(layout.tasks, 'T-1', 'plan', 'planner.md'), 'utf8'), '# plan of T-1\n');
+  assert.ok(fs.existsSync(path.join(layout.tasks, 'T-2', 'events.ndjson')));
+  assert.equal(fs.readFileSync(layout.current, 'utf8'), 'T-2\n');
+  assert.equal(fs.readFileSync(path.join(layout.snapshots, 'config-20260101T000000000Z.yaml'), 'utf8'), 'baseBranch: main\n');
+  assert.ok(fs.existsSync(layout.own), 'project.json');
+
+  const tree = layout.worktree('T-1', 'api');
+  assert.equal(fs.readFileSync(path.join(tree, 'wip.txt'), 'utf8'), 'not committed yet', 'uncommitted work moves with it');
+  assert.equal(git(tree, 'rev-parse', '--abbrev-ref', 'HEAD'), 'feat/x');
+  assert.match(git(tree, 'status', '--porcelain'), /wip\.txt/);
+  const listed = git(path.join(ws, 'api'), 'worktree', 'list', '--porcelain');
+  assert.ok(listed.includes(`worktree ${tree}`), listed);
+  assert.ok(!listed.includes('.orch'), 'the repo knows the new place, not the old');
+
+  assert.ok(!fs.existsSync(path.join(ws, '.orch')), '.orch is gone, logs and .gitignore with it');
+  assert.equal((await resolveLayout({ workspace: ws, home })).legacy, false, 'the project is in the work directory now');
+
+  const again = await moveLegacyState({ workspace: ws, home });
+  assert.deepEqual({ tasks: again.tasks, worktrees: again.worktrees }, { tasks: 0, worktrees: 0 }, 'run again, it finds nothing to move');
+  assert.ok(fs.existsSync(path.join(layout.tasks, 'T-1')));
+});
+
+test('move: across disks a folder is copied beside its place first, then renamed in, and the source removed', async (t) => {
+  const { ws, home } = legacyWorkspace();
+  const rename = fs.promises.rename;
+  const seen: string[] = [];
+  // Only the moves out of .orch cross a disk; renaming the copy into its place does not.
+  t.mock.method(fs.promises, 'rename', async (from: fs.PathLike, to: fs.PathLike) => {
+    if (String(from).includes(`${path.sep}.orch${path.sep}`)) {
+      seen.push(path.basename(String(to)));
+      throw Object.assign(new Error('cross-device link not permitted'), { code: 'EXDEV' });
+    }
+    return rename(from, to);
+  });
+  const r = await moveLegacyState({ workspace: ws, home });
+  assert.deepEqual(seen.sort(), ['T-1', 'T-2', 'api']);
+  assert.deepEqual(r.unrepaired, []);
+  assert.ok(fs.existsSync(path.join(r.layout.tasks, 'T-1', 'events.ndjson')));
+  assert.equal(git(r.layout.worktree('T-1', 'api'), 'rev-parse', '--abbrev-ref', 'HEAD'), 'feat/x');
+  assert.ok(!fs.existsSync(path.join(r.layout.root, '.moving')), 'no copy left half way');
+  assert.ok(!fs.existsSync(path.join(ws, '.orch')));
+});
+
+test('move: an interrupted Move is finished by the next: a copy already whole stays, a source left over goes', async () => {
+  const { ws, home } = legacyWorkspace();
+  const layout = await projectLayout({ workspace: ws, home });
+  // As a Move stopped after copying T-1 whole and before removing it, with a half copy of T-2 left aside.
+  fs.mkdirSync(layout.tasks, { recursive: true });
+  fs.cpSync(path.join(ws, '.orch', 'tasks', 'T-1'), path.join(layout.tasks, 'T-1'), { recursive: true });
+  fs.mkdirSync(path.join(layout.root, '.moving', 'tasks', 'T-2'), { recursive: true });
+  fs.writeFileSync(path.join(layout.root, '.moving', 'tasks', 'T-2', 'half'), '');
+
+  const r = await moveLegacyState({ workspace: ws, home });
+  assert.equal(r.tasks, 2);
+  assert.deepEqual(fs.readdirSync(layout.tasks).sort(), ['T-1', 'T-2']);
+  assert.ok(!fs.existsSync(path.join(layout.tasks, 'T-2', 'half')), 'not the half copy');
+  assert.ok(!fs.existsSync(path.join(layout.root, '.moving')));
+  assert.ok(!fs.existsSync(path.join(ws, '.orch')));
+});
+
+test('move: what Move does not know stays in .orch, and so does .orch', async () => {
+  const { ws, home } = legacyWorkspace();
+  fs.writeFileSync(path.join(ws, '.orch', 'notes.txt'), 'mine');
+  await moveLegacyState({ workspace: ws, home });
+  assert.deepEqual(fs.readdirSync(path.join(ws, '.orch')).sort(), ['.gitignore', 'notes.txt']);
+  assert.equal((await resolveLayout({ workspace: ws, home })).legacy, false, 'with no task in it, .orch no longer holds the project');
+});
+
+test('move: the engine moves the tasks only from .orch and only while none runs, here or in another window', async () => {
+  const ws = workspace(['api'], 'repos:\n  api: {}\n');
+  const h = await harness(ws, { FAKE_REPOS: 'api' });
+  try {
+    assert.equal(h.engine.layout.root, workspaceLayout(ws).root, 'without a layout, the engine keeps .orch');
+    const { taskId } = await h.engine.start({ text: 'Add the feature' });
+    h.engine.running.add(taskId);
+    await assert.rejects(h.engine.moveState(), (e: Error & { code?: string }) => e.code === 'busy' && e.message.startsWith(`${taskId} is running`));
+    h.engine.running.delete(taskId);
+    const lease = path.join(h.engine.svc.dir(taskId), 'run.lease');
+    fs.writeFileSync(lease, `${process.ppid} other\n`);
+    await assert.rejects(h.engine.moveState(), (e: Error & { code?: string }) => e.code === 'busy', 'nor while another process runs it');
+    fs.rmSync(lease);
+
+    const r = await h.engine.moveState();
+    assert.equal(r.tasks, 1);
+    assert.ok(r.layout.root.startsWith(path.join(h.state, '.claudestrator', 'projects') + path.sep));
+    assert.ok(fs.existsSync(path.join(r.layout.tasks, taskId, 'events.ndjson')));
+    assert.ok(!fs.existsSync(path.join(ws, '.orch', 'tasks')));
+  } finally {
+    h.hooks.dispose();
+  }
+});
+
+test('move: an engine in the work directory has nothing to move', async () => {
+  const ws = workspace(['api'], 'repos:\n  api: {}\n');
+  const h = await harness(ws, {}, { workDir: true });
+  try {
+    await assert.rejects(h.engine.moveState(), (e: Error & { code?: string }) => e.code === 'state_moved');
+  } finally {
+    h.hooks.dispose();
+  }
+});

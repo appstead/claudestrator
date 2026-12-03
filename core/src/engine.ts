@@ -15,6 +15,7 @@ import type { BitbucketClient } from './bitbucket';
 import { TaskService, type DispatchResult } from './store';
 import { exec, getChildEnv, removeWorktrees } from './git';
 import { workspaceLayout, type StateLayout } from './state';
+import { moveLegacyState, type MoveResult } from './state-move';
 import { Services, ServiceApprovals, processRunner, type ServiceRunner, type ServiceStatus } from './services';
 import { type PromptRepo, type StageReport } from './prompt';
 import { renderReport, jiraText } from './report';
@@ -821,6 +822,18 @@ class Engine extends EventEmitter {
   /** What a human needs to decide a checkpoint: `{ format: 'markdown'|'log', text, files? }`. */
   checkpointContext(s: TaskState, cp: Checkpoint | null): Promise<CheckpointContext> {
     return this.#checkpoints.context(s, cp);
+  }
+
+  /**
+   * Moves this project's tasks out of the workspace's `.orch` into its folder in the work directory. Not while a task
+   * runs, here or in another window: its log and worktree would move under it. The host makes an engine for the new
+   * folder after it.
+   */
+  async moveState(): Promise<MoveResult> {
+    if (!this.layout.legacy) throw new EngineError('state_moved', "This project's tasks are in the work directory already");
+    const busy = [...this.running][0] ?? (await this.svc.runningElsewhere())[0];
+    if (busy) throw new EngineError('busy', `${busy} is running: move the tasks once it stops or waits for you`);
+    return moveLegacyState({ workspace: this.workspace, home: this.home ?? os.homedir() });
   }
 
   async cleanup(taskId: string, force?: boolean) {

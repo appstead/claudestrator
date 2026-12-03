@@ -37,6 +37,8 @@ interface StateLayout {
   readonly snapshots: string;
   /** What only Claudestrator writes in `root` itself: the .gitignore of `.orch`, or the project's `project.json`. */
   readonly own: string;
+  /** The tasks' worktrees, `<task>/<repo>`. */
+  readonly worktrees: string;
   /** Where a task works on a repo in a worktree of its own. */
   worktree(taskId: string, repo: string): string;
   /** Makes the folder, with its .gitignore or project.json, before the first write in it. */
@@ -52,6 +54,7 @@ interface LayoutArgs {
 
 function stateLayout({ root, legacy, workspace }: LayoutArgs): StateLayout {
   const own = path.join(root, legacy ? '.gitignore' : PROJECT_FILE);
+  const worktrees = path.join(root, 'worktrees');
   return {
     root,
     legacy,
@@ -61,7 +64,8 @@ function stateLayout({ root, legacy, workspace }: LayoutArgs): StateLayout {
     services: path.join(root, 'services'),
     snapshots: path.join(root, 'config-snapshots'),
     own,
-    worktree: (taskId, repo) => path.join(root, 'worktrees', taskId, repo),
+    worktrees,
+    worktree: (taskId, repo) => path.join(worktrees, taskId, repo),
     ensure: async () => {
       await fs.promises.mkdir(root, { recursive: true });
       // Written once: a .gitignore keeps `.orch` out of commits; project.json says whose folder this is.
@@ -109,11 +113,20 @@ async function hasLegacyTasks(workspace: string): Promise<boolean> {
   return entries.some((e) => e.isDirectory());
 }
 
-/** Where a workspace's state is: its `.orch` while that has tasks, else its folder in the work directory. */
-async function resolveLayout({ workspace, home = os.homedir() }: { workspace: string; home?: string | undefined }): Promise<StateLayout> {
-  if (await hasLegacyTasks(workspace)) return workspaceLayout(workspace);
+interface Where {
+  workspace: string;
+  home?: string | undefined;
+}
+
+/** The workspace's folder in the work directory, wherever its tasks are now. */
+async function projectLayout({ workspace, home = os.homedir() }: Where): Promise<StateLayout> {
   const realWorkspace = await fs.promises.realpath(workspace).catch(() => path.resolve(workspace));
   return stateLayout({ root: projectFolder({ workDir: await workDirOf(home), realWorkspace }), legacy: false, workspace: realWorkspace });
+}
+
+/** Where a workspace's state is: its `.orch` while that has tasks, else its folder in the work directory. */
+async function resolveLayout({ workspace, home }: Where): Promise<StateLayout> {
+  return (await hasLegacyTasks(workspace)) ? workspaceLayout(workspace) : projectLayout({ workspace, home });
 }
 
 /**
@@ -150,4 +163,4 @@ function workDirProblem({ workDir, home, dirs }: WorkDirProblemArgs): string | n
 }
 
 export type { StateLayout };
-export { ORCH_DIR, PROJECTS_DIR, stateLayout, workspaceLayout, workDirOf, projectFolder, resolveLayout, otherProjects, workDirProblem };
+export { ORCH_DIR, PROJECTS_DIR, stateLayout, workspaceLayout, workDirOf, projectFolder, projectLayout, resolveLayout, otherProjects, workDirProblem };

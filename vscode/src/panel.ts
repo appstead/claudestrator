@@ -33,6 +33,7 @@ import type { Engine } from '../../core/src/engine';
 import type { BlockedRepo, ComposerArgs, ConfigData, HostMessage, ConfigSummary, HealthSummary, NewAgentParams, PipelineEdit, Preview, ReposData, Route, Rpc, RpcHandlers, SaveGroupParams, SaveInstructionParams, SaveScenarioParams, SettingsData, SetupParams, SkillScope, SyncRun, TaskScreen, Deleted } from '../../core/src/wire';
 import type { Agent, Effort, ScenarioStep, Gate, TaskState } from '../../core/src/types';
 import type { ConfigLayer, RepoLayer } from '../../core/src/config';
+import { legacyState } from '../../core/src/state-move';
 
 /** A repo as the page sends it back from the setup wizard or the detected list. */
 interface PickedRepo {
@@ -1169,6 +1170,24 @@ class PageSession implements RpcHandlers {
     return reposFromFolders({ root: this.root, folders: picked.map((u) => u.fsPath), taken: { names: existing.map((x) => x.name), dirs: existing.map((x) => path.resolve(this.root, x.path)) } });
   }
 
+  /** Where the project's tasks are, and what Move would take when they are still in `.orch`. */
+  private async stateSummary(): Promise<SettingsData['state']> {
+    const engine = this.orch.engine;
+    if (!engine) return null;
+    if (!engine.layout.legacy) return { root: engine.layout.root, legacy: null };
+    const { tasks, worktrees } = await legacyState(engine.workspace);
+    return { root: engine.layout.root, legacy: { tasks: tasks.length, worktrees: worktrees.length } };
+  }
+
+  async $revealState() {
+    await this.engine.layout.ensure();
+    await vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(path.join(this.engine.layout.root, path.basename(this.engine.layout.own))));
+  }
+
+  async $moveState() {
+    return moveState({ orch: this.orch, confirm: (q) => this.confirm(q) });
+  }
+
   async $pickWorkspace() {
     const [uri] = (await vscode.window.showOpenDialog({ canSelectFolders: true, canSelectFiles: false, defaultUri: vscode.Uri.file(this.root || os.homedir()), openLabel: 'Use as Claudestrator workspace', title: 'The folder that holds your repos and .claudestrator/config.yaml' })) || [];
     if (!uri) return null;
@@ -1254,6 +1273,7 @@ class PageSession implements RpcHandlers {
       sound: soundLevel(s.get('sound')),
       workspaceFolder: s.get<string>('workspaceFolder'),
       root: this.root,
+      state: await this.stateSummary(),
       accounts: await this.orch.accounts(),
       account: await this.orch.account(),
       atlassian: { site: s.get('atlassian.site') || '', email: s.get('atlassian.email') || '', hasToken: Boolean(this.orch.token), fromEnv: !this.orch.token && Boolean(process.env.ATLASSIAN_API_TOKEN), connected: Boolean(auth), mcp: await this.orch.mcpIntakeServer() },
@@ -1428,6 +1448,25 @@ async function askModal({ message, detail, action }: Question): Promise<boolean>
 }
 
 /**
+ * Moves the project's tasks out of the workspace's `.orch` once `confirm` says yes, then makes the engine anew on
+ * their new folder.
+ */
+async function moveState({ orch, confirm = askModal }: { orch: Pick<Orchestrator, 'engine' | 'rebuild'>; confirm?: (q: Question) => Promise<boolean> }): Promise<{ moved: boolean; unrepaired: string[] }> {
+  const engine = orch.engine;
+  if (!engine) throw new Error('Open a folder to use Claudestrator');
+  const { tasks, worktrees } = await legacyState(engine.workspace);
+  const yes = await confirm({
+    message: `Move ${tasks.length === 1 ? 'this project\'s task' : `this project's ${tasks.length} tasks`} out of .orch?`,
+    detail: `Their logs, plans, reports and transcripts${worktrees.length ? `, and ${worktrees.length} worktree${worktrees.length === 1 ? '' : 's'}` : ''}, go to the project's folder in the work directory (~/.claudestrator/projects), out of your repos; git is told where each worktree went. The logs of checks run outside a task are dropped. A step's "Continue in terminal" may no longer find its session in a worktree that moved.`,
+    action: 'Move',
+  });
+  if (!yes) return { moved: false, unrepaired: [] };
+  const r = await engine.moveState();
+  await orch.rebuild();
+  return { moved: true, unrepaired: r.unrepaired };
+}
+
+/**
  * Deletes a task once `confirm` says yes (the editor's modal, unless the phone asked already), with its worktrees when
  * they hold no uncommitted work.
  */
@@ -1462,4 +1501,4 @@ async function openConfig(root: string, which: string): Promise<void> {
 }
 
 export type { Route, PageView, Question };
-export { PageSession, DashboardPanel, PAGE_SCRIPTS, deleteTask, openConfig };
+export { PageSession, DashboardPanel, PAGE_SCRIPTS, deleteTask, moveState, openConfig };

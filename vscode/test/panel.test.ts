@@ -944,3 +944,33 @@ test('panel: the policy, a repo\'s checks and services and an agent\'s powers ar
     delete vscodeStub.window.showWarningMessage;
   }
 });
+
+test('panel: Move asks first, with what it takes, then moves the tasks and makes the engine anew on their folder', async () => {
+  const { moveState } = await import('../src/panel');
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-move-panel-'));
+  fs.mkdirSync(path.join(ws, '.orch', 'tasks', 'T-1'), { recursive: true });
+  fs.mkdirSync(path.join(ws, '.orch', 'tasks', 'T-2'), { recursive: true });
+  fs.mkdirSync(path.join(ws, '.orch', 'worktrees', 'T-1', 'api'), { recursive: true });
+  const done: string[] = [];
+  const orch = {
+    engine: { workspace: ws, moveState: async () => (done.push('move'), { unrepaired: ['T-1/api: x'] }) },
+    rebuild: async () => void done.push('rebuild'),
+  } as unknown as Parameters<typeof moveState>[0]['orch'];
+  let asked = { message: '', detail: '' };
+  assert.deepEqual(await moveState({ orch, confirm: async (q) => ((asked = q), false) }), { moved: false, unrepaired: [] });
+  assert.deepEqual(done, [], 'nothing without your yes');
+  assert.equal(asked.message, "Move this project's 2 tasks out of .orch?");
+  assert.match(asked.detail, /, and 1 worktree, go to the project's folder in the work directory/);
+  assert.deepEqual(await moveState({ orch, confirm: async () => true }), { moved: true, unrepaired: ['T-1/api: x'] });
+  assert.deepEqual(done, ['move', 'rebuild'], 'moved, then the engine made on the new folder');
+});
+
+test("panel: Settings say where the project's tasks are, and what Move would take while they are in .orch", async () => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-state-panel-'));
+  fs.mkdirSync(path.join(ws, '.orch', 'tasks', 'T-1'), { recursive: true });
+  const { p } = panel();
+  const summary = (engine: unknown) => (Object.assign(p, { orch: { engine } }) as unknown as { stateSummary(): Promise<SettingsData['state']> }).stateSummary();
+  assert.deepEqual(await summary({ workspace: ws, layout: workspaceLayout(ws) }), { root: path.join(ws, '.orch'), legacy: { tasks: 1, worktrees: 0 } });
+  assert.deepEqual(await summary({ workspace: ws, layout: { root: '/h/.claudestrator/projects/ws-1', legacy: false } }), { root: '/h/.claudestrator/projects/ws-1', legacy: null });
+  assert.equal(await summary(null), null, 'no folder, nothing to say');
+});

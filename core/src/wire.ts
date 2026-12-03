@@ -1010,6 +1010,8 @@ export interface SettingsData {
   sound: SoundLevel;
   workspaceFolder: string | undefined;
   root: string | null;
+  /** Where the project's tasks are; `legacy`: what its workspace's `.orch` still holds, for Move. */
+  state: { root: string; legacy: { tasks: number; worktrees: number } | null } | null;
   accounts: AccountEntry[];
   account: Account;
   atlassian: { site: string; email: string; hasToken: boolean; fromEnv: boolean; connected: boolean; mcp: { server: string; site: string | undefined } | null };
@@ -1123,6 +1125,10 @@ export interface Rpc {
   removeRepo: { params: { name: string }; result: Void };
   pickRepos: { params: { forSetup?: boolean } | undefined; result: PickedRepos | null };
   pickWorkspace: { params: void; result: string | null };
+  /** Opens the folder of the project's tasks in the file manager. */
+  revealState: { params: void; result: Void };
+  /** Moves the project's tasks out of its workspace's `.orch` into the work directory, once you say yes. */
+  moveState: { params: void; result: { moved: boolean; unrepaired: string[] } };
   addDetected: { params: { repos: AddedRepo[] }; result: Void };
   runGates: { params: { name: string; force?: boolean }; result: RepoGates };
   addContext: { params: void; result: Void };

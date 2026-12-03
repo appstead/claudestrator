@@ -50,6 +50,7 @@ type OwnErrorCode =
   | 'running_elsewhere'
   | 'sandbox_unavailable'
   | 'stale_checkpoint'
+  | 'state_moved'
   | 'stopped'
   | 'unknown_agent'
   | 'unknown_repo'

@@ -457,7 +457,7 @@ interface ToolArgs {
   const CONTROL_METHOD: Readonly<Record<string, keyof Rpc>> = {
     'claude-terminal': 'claudeTerminal', 'open-diff': 'openDiff', 'open-repo': 'openRepo', reveal: 'revealTask', 'show-terminal': 'showTerminal',
     'resume-terminal': 'resumeTerminal', 'fix-in-chat': 'fixInChat', 'fix-review-terminal': 'fixReview', 'refine-plan': 'refinePlan', cleanup: 'cleanup', 'open-artifact': 'openFile', 'open-path': 'openFile', 'lib-open': 'openFile',
-    'open-config': 'openConfig', 'open-user-config': 'openConfig', 'claude-login': 'claudeLogin', 'awake-install': 'installAwake',
+    'open-config': 'openConfig', 'open-user-config': 'openConfig', 'reveal-state': 'revealState', 'move-state': 'moveState', 'claude-login': 'claudeLogin', 'awake-install': 'installAwake',
     'delete-task': 'deleteTask', 'approve-services': 'approveServices', 'repo-approve-services': 'approveServices',
     'machine-answer': 'machineAnswer', 'machine-stop': 'machineStop', 'machine-resume': 'machineResume',
     'agent-instructions': 'editInstructions', 'agent-reset': 'resetAgent', 'dg-open-editor': 'editStepInstructions',
@@ -1885,7 +1885,7 @@ interface ToolArgs {
       const none = !v.project.length && !v.user.length;
       return `<section class="card sc-versions">
           <div class="row"><h3 class="grow">${icon('clock')}Earlier versions of config.yaml</h3><button class="icon-btn" data-action="sc-versions" aria-label="Close">${icon('x')}</button></div>
-          <p class="muted small">Kept as the dashboard changes the config: the version before a change, at most one every 15 minutes, the last 48. <b>Changes</b> shows what restoring one would change in the config as it is now; <b>Restore</b> puts the whole file back, keeping the one it replaces as a version too. This project's are in <code>.orch/config-snapshots</code>, yours in <code>~/.claudestrator/config-snapshots</code>.</p>
+          <p class="muted small">Kept as the dashboard changes the config: the version before a change, at most one every 15 minutes, the last 48. <b>Changes</b> shows what restoring one would change in the config as it is now; <b>Restore</b> puts the whole file back, keeping the one it replaces as a version too. This project's are in <code>config-snapshots</code> of its tasks' folder (Settings → Workspace), yours in <code>~/.claudestrator/config-snapshots</code>.</p>
           ${none ? '<p class="muted">None yet: the first is kept with the next change made here.</p>' : `${part({ scope: 'project', label: "This project's", list: v.project })}${part({ scope: 'user', label: 'Yours (all your projects)', list: v.user })}`}
         </section>`;
     },
@@ -2096,7 +2096,7 @@ interface ToolArgs {
             </div>
             <div class="radio-cards">
               <label class="radio-card ${this.prefs.gitMode === 'branch' ? 'on' : ''}"><input type="radio" name="gitmode" value="branch" data-change="setup-git" ${this.prefs.gitMode === 'branch' ? 'checked' : ''}><b>${icon('branch')}Branch in your checkout</b><span>Agents switch your repos to the task branch. Simple; your repos must be clean, one task at a time.</span></label>
-              <label class="radio-card ${this.prefs.gitMode === 'worktree' ? 'on' : ''}"><input type="radio" name="gitmode" value="worktree" data-change="setup-git" ${this.prefs.gitMode === 'worktree' ? 'checked' : ''}><b>${icon('folder')}Separate worktree per task</b><span>Each task gets its own copy under <code>.orch/worktrees</code>. Your checkouts are never touched; tasks can run in parallel.</span></label>
+              <label class="radio-card ${this.prefs.gitMode === 'worktree' ? 'on' : ''}"><input type="radio" name="gitmode" value="worktree" data-change="setup-git" ${this.prefs.gitMode === 'worktree' ? 'checked' : ''}><b>${icon('folder')}Separate worktree per task</b><span>Each task gets its own copy in its project's folder, out of your repos. Your checkouts are never touched; tasks can run in parallel.</span></label>
             </div>
             <label class="check-line"><input type="checkbox" data-change="setup-map" ${this.prefs.map ? 'checked' : ''}><span>Create a workspace map (<code>.claudestrator/workspace.md</code>) every agent reads first: what each repo is and the contracts between them</span></label>
           </div></section>
