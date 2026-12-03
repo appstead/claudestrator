@@ -175,8 +175,10 @@ test("state: the other projects are the work directory's project folders but thi
   fs.mkdirSync(path.join(projects, 'api-ba9876543210'));
   assert.deepEqual((await otherProjects({ home, layout })).sort(), [path.join(projects, 'api-ba9876543210'), path.join(projects, 'web-0123456789ab')], 'one made since is among them');
 
+  // workDir changed while this project's engine still works in the old one: both places' other projects stay hidden.
   userConfig(home, 'workDir: ~/elsewhere\n');
-  assert.deepEqual(await otherProjects({ home, layout }), [], "the configured work directory's, not the default's");
+  fs.mkdirSync(path.join(home, 'elsewhere', 'projects', 'docs-0123456789ab'), { recursive: true });
+  assert.deepEqual((await otherProjects({ home, layout })).sort(), [path.join(projects, 'api-ba9876543210'), path.join(projects, 'web-0123456789ab'), path.join(home, 'elsewhere', 'projects', 'docs-0123456789ab')]);
 });
 
 test('state: a .orch whose tasks folder holds only files is no project to stay in; a workDir that is no text falls back', async () => {

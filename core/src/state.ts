@@ -150,12 +150,15 @@ async function resolveLayout({ workspace, home }: Where): Promise<StateLayout> {
 
 /**
  * The folders of the work directory's other projects: their tickets, plans and transcripts are no business of an
- * agent of this one. Read when asked: a project made since is not among them.
+ * agent of this one. Read when asked: a project made since is among them. Those beside this project's own folder
+ * too, when `workDir` changed since its engine was made: the engine still works there until the window reloads.
  */
 async function otherProjects({ home, layout }: { home: string; layout: StateLayout }): Promise<string[]> {
-  const dir = path.join(await workDirOf(home), PROJECTS_DIR);
-  const entries = await fs.promises.readdir(dir, { withFileTypes: true }).catch(() => []);
-  return entries.filter((e) => e.isDirectory()).map((e) => path.join(dir, e.name)).filter((p) => p !== layout.root);
+  const dirs = new Set([path.join(await workDirOf(home), PROJECTS_DIR), ...(layout.legacy ? [] : [path.dirname(layout.root)])]);
+  const found = await Promise.all(
+    [...dirs].map(async (dir) => (await fs.promises.readdir(dir, { withFileTypes: true }).catch(() => [])).filter((e) => e.isDirectory()).map((e) => path.join(dir, e.name)))
+  );
+  return found.flat().filter((p) => p !== layout.root);
 }
 
 interface WorkDirProblemArgs {
