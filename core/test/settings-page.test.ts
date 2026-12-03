@@ -56,7 +56,7 @@ test('settings page: a project in the work directory says where its tasks are, w
 });
 
 test("settings page: a project whose tasks are still in .orch says so, and Move takes them, then the page shows where", async () => {
-  const { workspace, view, attempts, toasts, loads } = await settingsPage({ state: { root: '/ws/.orch', legacy: { tasks: 3, worktrees: 1 } }, answers: { moveState: { moved: true, unrepaired: [] } } });
+  const { workspace, view, attempts, toasts, loads } = await settingsPage({ state: { root: '/ws/.orch', legacy: { tasks: 3, worktrees: 1 } }, answers: { moveState: { moved: true, unrepaired: [], kept: [] } } });
   assert.match(workspace, /<div class="banner warn">[\s\S]*still in <code>\.orch\/<\/code> of the workspace[\s\S]*3 tasks and 1 worktree, which tests, linters and the editor see[\s\S]*data-action="move-state">Move<\/button>/);
   const before = loads();
   await view.actions['move-state']!({});
@@ -66,14 +66,18 @@ test("settings page: a project whose tasks are still in .orch says so, and Move 
 });
 
 test('settings page: Move said no to, or with a worktree git was not told of, says so', async () => {
-  const no = await settingsPage({ state: { root: '/ws/.orch', legacy: { tasks: 1, worktrees: 0 } }, answers: { moveState: { moved: false, unrepaired: [] } } });
+  const no = await settingsPage({ state: { root: '/ws/.orch', legacy: { tasks: 1, worktrees: 0 } }, answers: { moveState: { moved: false, unrepaired: [], kept: [] } } });
   assert.match(no.workspace, /1 task\. Move takes them/);
   await no.view.actions['move-state']!({});
   assert.deepEqual(no.toasts, [], 'nothing moved, nothing said');
 
-  const half = await settingsPage({ state: { root: '/ws/.orch', legacy: { tasks: 1, worktrees: 1 } }, answers: { moveState: { moved: true, unrepaired: ['T-1/api: not a worktree'] } } });
+  const half = await settingsPage({ state: { root: '/ws/.orch', legacy: { tasks: 1, worktrees: 1 } }, answers: { moveState: { moved: true, unrepaired: ['T-1/api: not a worktree'], kept: [] } } });
   await half.view.actions['move-state']!({});
   assert.deepEqual(half.toasts, [['Moved; git could not be told of T-1/api: not a worktree: run git worktree repair in it', 'warn']]);
+
+  const kept = await settingsPage({ state: { root: '/ws/.orch', legacy: { tasks: 2, worktrees: 0 } }, answers: { moveState: { moved: true, unrepaired: [], kept: ['PROJ-1 is in the work directory already'] } } });
+  await kept.view.actions['move-state']!({});
+  assert.deepEqual(kept.toasts, [['Moved; left in .orch: PROJ-1 is in the work directory already', 'warn']], 'what stayed is said, not passed over');
 });
 
 test('settings page: the desktop shows the same in its Claudestrator directory section; no folder, no field', async () => {

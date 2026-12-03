@@ -954,15 +954,15 @@ test('panel: Move asks first, with what it takes, then moves the tasks and makes
   fs.mkdirSync(path.join(ws, '.orch', 'worktrees', 'T-1', 'api'), { recursive: true });
   const done: string[] = [];
   const orch = {
-    engine: { workspace: ws, moveState: async () => (done.push('move'), { unrepaired: ['T-1/api: x'] }) },
+    engine: { workspace: ws, moveState: async () => (done.push('move'), { unrepaired: ['T-1/api: x'], kept: ['T-2 is there already'] }) },
     rebuild: async () => void done.push('rebuild'),
   } as unknown as Parameters<typeof moveState>[0]['orch'];
   let asked = { message: '', detail: '' };
-  assert.deepEqual(await moveState({ orch, confirm: async (q) => ((asked = q), false) }), { moved: false, unrepaired: [] });
+  assert.deepEqual(await moveState({ orch, confirm: async (q) => ((asked = q), false) }), { moved: false, unrepaired: [], kept: [] });
   assert.deepEqual(done, [], 'nothing without your yes');
   assert.equal(asked.message, "Move this project's 2 tasks out of .orch?");
   assert.ok(asked.detail.includes(`, and 1 worktree, go to the project's folder in the work directory, ${(await projectLayout({ workspace: ws })).root}, out of your repos`), asked.detail);
-  assert.deepEqual(await moveState({ orch, confirm: async () => true }), { moved: true, unrepaired: ['T-1/api: x'] });
+  assert.deepEqual(await moveState({ orch, confirm: async () => true }), { moved: true, unrepaired: ['T-1/api: x'], kept: ['T-2 is there already'] });
   assert.deepEqual(done, ['move', 'rebuild'], 'moved, then the engine made on the new folder');
 });
 

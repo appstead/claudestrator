@@ -1115,7 +1115,8 @@ interface IntegrationHeadArgs {
       'move-state': async () => {
         const r = await attempt('moveState');
         if (!r || !r.moved) return;
-        toast(r.unrepaired.length ? `Moved; git could not be told of ${r.unrepaired.join('; ')}: run git worktree repair in it` : "Moved: this project's tasks are in the work directory now", r.unrepaired.length ? 'warn' : 'ok');
+        const notes = [...(r.kept.length ? [`left in .orch: ${r.kept.join('; ')}`] : []), ...(r.unrepaired.length ? [`git could not be told of ${r.unrepaired.join('; ')}: run git worktree repair in it`] : [])];
+        toast(notes.length ? `Moved; ${notes.join('. ')}` : "Moved: this project's tasks are in the work directory now", notes.length ? 'warn' : 'ok');
         await window.CS.loadOverview();
         views.settings.load();
       },

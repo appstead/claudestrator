@@ -91,6 +91,7 @@ test('move: an interrupted Move is finished by the next: a copy already whole st
   fs.mkdirSync(layout.tasks, { recursive: true });
   fs.cpSync(path.join(ws, '.orch', 'tasks', 'T-1'), path.join(layout.tasks, 'T-1'), { recursive: true });
   fs.mkdirSync(path.join(layout.root, '.moving', 'tasks', 'T-2'), { recursive: true });
+  fs.writeFileSync(path.join(layout.root, '.moving', 'tasks', 'T-1.done'), ''); // the mark a whole copy has until its source is gone
   fs.writeFileSync(path.join(layout.root, '.moving', 'tasks', 'T-2', 'half'), '');
 
   const r = await moveLegacyState({ workspace: ws, home });
@@ -99,6 +100,32 @@ test('move: an interrupted Move is finished by the next: a copy already whole st
   assert.ok(!fs.existsSync(path.join(layout.tasks, 'T-2', 'half')), 'not the half copy');
   assert.ok(!fs.existsSync(path.join(layout.root, '.moving')));
   assert.ok(!fs.existsSync(path.join(ws, '.orch')));
+});
+
+test('move: a task the work directory has already, which no Move put there, stays in .orch with its worktree and its uncommitted work', async () => {
+  const { ws, home } = legacyWorkspace();
+  const layout = await projectLayout({ workspace: ws, home });
+  // A task of the same id, made in the work directory (a Jira key started again by a host that kept to .orch, or the other way).
+  fs.mkdirSync(path.join(layout.tasks, 'T-1'), { recursive: true });
+  fs.writeFileSync(path.join(layout.tasks, 'T-1', 'events.ndjson'), 'the work directory\'s own\n');
+
+  const r = await moveLegacyState({ workspace: ws, home });
+  assert.deepEqual({ tasks: r.tasks, worktrees: r.worktrees }, { tasks: 1, worktrees: 0 }, 'T-2 moved; T-1 and its worktree did not');
+  assert.equal(r.kept.length, 1);
+  assert.match(r.kept[0]!, /^T-1 is in the work directory already, and no Move put it there/);
+  assert.equal(fs.readFileSync(path.join(ws, '.orch', 'tasks', 'T-1', 'events.ndjson'), 'utf8'), '{"type":"task_created","taskId":"T-1"}\n', '.orch\'s T-1 as it was');
+  assert.equal(fs.readFileSync(path.join(ws, '.orch', 'worktrees', 'T-1', 'api', 'wip.txt'), 'utf8'), 'not committed yet', 'its uncommitted work too');
+  assert.equal(fs.readFileSync(path.join(layout.tasks, 'T-1', 'events.ndjson'), 'utf8'), "the work directory's own\n");
+  assert.ok(fs.existsSync(path.join(layout.tasks, 'T-2', 'events.ndjson')));
+
+  // A worktree of that name there, not the task's folder: the task stays too, with all its worktrees.
+  const two = legacyWorkspace();
+  const l2 = await projectLayout({ workspace: two.ws, home: two.home });
+  fs.mkdirSync(l2.worktree('T-1', 'api'), { recursive: true });
+  const r2 = await moveLegacyState({ workspace: two.ws, home: two.home });
+  assert.deepEqual(r2.kept.map((k) => k.split(' ')[0]), ['T-1/api', 'T-1:']);
+  assert.ok(fs.existsSync(path.join(two.ws, '.orch', 'tasks', 'T-1', 'events.ndjson')));
+  assert.equal(fs.readFileSync(path.join(two.ws, '.orch', 'worktrees', 'T-1', 'api', 'wip.txt'), 'utf8'), 'not committed yet');
 });
 
 test('move: a worktree git cannot be told of still moves, and Move says which and why', async () => {

@@ -1127,8 +1127,11 @@ export interface Rpc {
   pickWorkspace: { params: void; result: string | null };
   /** Opens the folder of the project's tasks in the file manager. */
   revealState: { params: void; result: Void };
-  /** Moves the project's tasks out of its workspace's `.orch` into the work directory, once you say yes. */
-  moveState: { params: void; result: { moved: boolean; unrepaired: string[] } };
+  /**
+   * Moves the project's tasks out of its workspace's `.orch` into the work directory, once you say yes. `kept`: what
+   * stayed, with why (a task of the same id is in the work directory already).
+   */
+  moveState: { params: void; result: { moved: boolean; unrepaired: string[]; kept: string[] } };
   addDetected: { params: { repos: AddedRepo[] }; result: Void };
   runGates: { params: { name: string; force?: boolean }; result: RepoGates };
   addContext: { params: void; result: Void };

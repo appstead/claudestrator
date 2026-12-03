@@ -1452,7 +1452,7 @@ async function askModal({ message, detail, action }: Question): Promise<boolean>
  * Moves the project's tasks out of the workspace's `.orch` once `confirm` says yes, then makes the engine anew on
  * their new folder.
  */
-async function moveState({ orch, confirm = askModal }: { orch: Pick<Orchestrator, 'engine' | 'rebuild'>; confirm?: (q: Question) => Promise<boolean> }): Promise<{ moved: boolean; unrepaired: string[] }> {
+async function moveState({ orch, confirm = askModal }: { orch: Pick<Orchestrator, 'engine' | 'rebuild'>; confirm?: (q: Question) => Promise<boolean> }): Promise<{ moved: boolean; unrepaired: string[]; kept: string[] }> {
   const engine = orch.engine;
   if (!engine) throw new Error('Open a folder to use Claudestrator');
   const { tasks, worktrees } = await legacyState(engine.workspace);
@@ -1462,10 +1462,10 @@ async function moveState({ orch, confirm = askModal }: { orch: Pick<Orchestrator
     detail: `Their logs, plans, reports and transcripts${worktrees.length ? `, and ${worktrees.length} worktree${worktrees.length === 1 ? '' : 's'}` : ''}, go to the project's folder in the work directory, ${to}, out of your repos; git is told where each worktree went. The logs of checks run outside a task are dropped. A step's "Continue in terminal" may no longer find its session in a worktree that moved.`,
     action: 'Move',
   });
-  if (!yes) return { moved: false, unrepaired: [] };
+  if (!yes) return { moved: false, unrepaired: [], kept: [] };
   const r = await engine.moveState();
   await orch.rebuild();
-  return { moved: true, unrepaired: r.unrepaired };
+  return { moved: true, unrepaired: r.unrepaired, kept: r.kept };
 }
 
 /**
