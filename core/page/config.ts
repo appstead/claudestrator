@@ -923,14 +923,25 @@ interface IntegrationHeadArgs {
     ['config', 'Config files'],
   ];
 
-  /** Where the project's tasks are, and Move for those still in the workspace's `.orch`. */
+  /** "a, b and c". */
+  const listed = (parts: string[]) => (parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts.join(''));
+
+  /** Where the project's tasks are, and Move for what the workspace's `.orch` still holds. */
   function stateField(s: SettingsData) {
     if (!s.state) return '';
-    const { root, legacy } = s.state;
-    const move = legacy
-      ? `<div class="banner warn">${icon('alert')}<div class="grow"><b>This project's tasks are still in <code>.orch/</code> of the workspace.</b> ${esc(plural(legacy.tasks, 'task'))}${legacy.worktrees ? ` and ${esc(plural(legacy.worktrees, 'worktree'))}, which tests, linters and the editor see as code there` : ''}. Move takes them to the work directory (<code>~/.claudestrator/projects</code>), out of your repos.</div><div class="banner-actions"><button class="btn sm" data-action="move-state">Move</button></div></div>`
+    const { root, inOrch, legacy } = s.state;
+    const parts = legacy
+      ? [
+          ...(legacy.tasks ? [plural(legacy.tasks, 'task')] : []),
+          ...(legacy.snapshots ? [`${plural(legacy.snapshots, 'earlier version')} of the config`] : []),
+          ...(legacy.worktrees ? [`${plural(legacy.worktrees, 'worktree')}, which tests, linters and the editor see as code there`] : []),
+        ]
+      : [];
+    const head = inOrch ? "This project's tasks are still in <code>.orch/</code> of the workspace." : "<code>.orch/</code> of the workspace still holds this project's state.";
+    const move = parts.length
+      ? `<div class="banner warn">${icon('alert')}<div class="grow"><b>${head}</b> ${esc(listed(parts))}. Move takes them to the work directory, out of your repos.</div><div class="banner-actions"><button class="btn sm" data-action="move-state">Move</button></div></div>`
       : '';
-    return `<div class="field"><span>Tasks, their worktrees and logs <span class="muted">${legacy ? 'in the workspace' : 'in the work directory, out of your repos'}</span></span>
+    return `<div class="field"><span>Tasks, their worktrees and logs <span class="muted">${inOrch ? 'in the workspace' : 'in the work directory, out of your repos'}</span></span>
             <div class="input-row"><input class="input mono" value="${esc(root)}" readonly><button class="btn sm" data-action="reveal-state">${icon('folder')}Open</button></div></div>${move}`;
   }
 

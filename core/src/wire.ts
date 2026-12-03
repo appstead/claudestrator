@@ -1010,8 +1010,11 @@ export interface SettingsData {
   sound: SoundLevel;
   workspaceFolder: string | undefined;
   root: string | null;
-  /** Where the project's tasks are; `legacy`: what its workspace's `.orch` still holds, for Move. */
-  state: { root: string; legacy: { tasks: number; worktrees: number } | null } | null;
+  /**
+   * Where the project's tasks are (`inOrch`: in its workspace's `.orch`, not moved yet); `legacy`: what that `.orch`
+   * still holds, for Move: its tasks, also once the project is in the work directory, worktrees and config versions.
+   */
+  state: { root: string; inOrch: boolean; legacy: { tasks: number; worktrees: number; snapshots: number } | null } | null;
   accounts: AccountEntry[];
   account: Account;
   atlassian: { site: string; email: string; hasToken: boolean; fromEnv: boolean; connected: boolean; mcp: { server: string; site: string | undefined } | null };

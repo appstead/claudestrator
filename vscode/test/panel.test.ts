@@ -988,7 +988,15 @@ test("panel: Settings say where the project's tasks are, and what Move would tak
   fs.mkdirSync(path.join(ws, '.orch', 'tasks', 'T-1'), { recursive: true });
   const { p } = panel();
   const summary = (engine: unknown) => (Object.assign(p, { orch: { engine } }) as unknown as { stateSummary(): Promise<SettingsData['state']> }).stateSummary();
-  assert.deepEqual(await summary({ workspace: ws, layout: workspaceLayout(ws) }), { root: path.join(ws, '.orch'), legacy: { tasks: 1, worktrees: 0 } });
-  assert.deepEqual(await summary({ workspace: ws, layout: { root: '/h/.claudestrator/projects/ws-1', legacy: false } }), { root: '/h/.claudestrator/projects/ws-1', legacy: null });
+  assert.deepEqual(await summary({ workspace: ws, layout: workspaceLayout(ws) }), { root: path.join(ws, '.orch'), inOrch: true, legacy: { tasks: 1, worktrees: 0, snapshots: 0 } });
+  assert.deepEqual(await summary({ workspace: ws, layout: { root: '/h/.claudestrator/projects/ws-1', legacy: false } }), { root: '/h/.claudestrator/projects/ws-1', inOrch: false, legacy: { tasks: 1, worktrees: 0, snapshots: 0 } }, 'a task that turned up in .orch since is offered to Move');
+  // Its last task deleted, a worktree kept for its uncommitted work and the config's versions are still there.
+  fs.rmSync(path.join(ws, '.orch', 'tasks'), { recursive: true });
+  fs.mkdirSync(path.join(ws, '.orch', 'worktrees', 'T-1', 'api'), { recursive: true });
+  fs.mkdirSync(path.join(ws, '.orch', 'config-snapshots'));
+  fs.writeFileSync(path.join(ws, '.orch', 'config-snapshots', 'config-1.yaml'), '');
+  assert.deepEqual(await summary({ workspace: ws, layout: { root: '/h/.claudestrator/projects/ws-1', legacy: false } }), { root: '/h/.claudestrator/projects/ws-1', inOrch: false, legacy: { tasks: 0, worktrees: 1, snapshots: 1 } });
+  fs.rmSync(path.join(ws, '.orch'), { recursive: true });
+  assert.deepEqual(await summary({ workspace: ws, layout: { root: '/h/.claudestrator/projects/ws-1', legacy: false } }), { root: '/h/.claudestrator/projects/ws-1', inOrch: false, legacy: null });
   assert.equal(await summary(null), null, 'no folder, nothing to say');
 });

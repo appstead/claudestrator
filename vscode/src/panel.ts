@@ -1171,13 +1171,13 @@ class PageSession implements RpcHandlers {
     return reposFromFolders({ root: this.root, folders: picked.map((u) => u.fsPath), taken: { names: existing.map((x) => x.name), dirs: existing.map((x) => path.resolve(this.root, x.path)) } });
   }
 
-  /** Where the project's tasks are, and what Move would take when they are still in `.orch`. */
+  /** Where the project's tasks are, and what Move would take from `.orch`: also what turned up there since they moved. */
   private async stateSummary(): Promise<SettingsData['state']> {
     const engine = this.orch.engine;
     if (!engine) return null;
-    if (!engine.layout.legacy) return { root: engine.layout.root, legacy: null };
-    const { tasks, worktrees } = await legacyState(engine.workspace);
-    return { root: engine.layout.root, legacy: { tasks: tasks.length, worktrees: worktrees.length } };
+    const { tasks, worktrees, snapshots } = await legacyState(engine.workspace);
+    const legacy = tasks.length || worktrees.length || snapshots.length ? { tasks: tasks.length, worktrees: worktrees.length, snapshots: snapshots.length } : null;
+    return { root: engine.layout.root, inOrch: engine.layout.legacy, legacy };
   }
 
   async $revealState() {
@@ -1457,9 +1457,10 @@ async function moveState({ orch, confirm = askModal }: { orch: Pick<Orchestrator
   if (!engine) throw new Error('Open a folder to use Claudestrator');
   const { tasks, worktrees } = await legacyState(engine.workspace);
   const to = (await projectLayout({ workspace: engine.workspace })).root;
+  const what = tasks.length ? 'Their logs, plans, reports and transcripts' : 'The earlier versions of its config';
   const yes = await confirm({
-    message: `Move ${tasks.length === 1 ? 'this project\'s task' : `this project's ${tasks.length} tasks`} out of .orch?`,
-    detail: `Their logs, plans, reports and transcripts${worktrees.length ? `, and ${worktrees.length} worktree${worktrees.length === 1 ? '' : 's'}` : ''}, go to the project's folder in the work directory, ${to}, out of your repos; git is told where each worktree went. The logs of checks run outside a task are dropped. A step's "Continue in terminal" may no longer find its session in a worktree that moved.`,
+    message: tasks.length ? `Move ${tasks.length === 1 ? 'this project\'s task' : `this project's ${tasks.length} tasks`} out of .orch?` : "Move what this project's .orch still holds?",
+    detail: `${what}${worktrees.length ? `, and ${worktrees.length} worktree${worktrees.length === 1 ? '' : 's'}` : ''}, go to the project's folder in the work directory, ${to}, out of your repos; git is told where each worktree went. The logs of checks run outside a task are dropped. A step's "Continue in terminal" may no longer find its session in a worktree that moved.`,
     action: 'Move',
   });
   if (!yes) return { moved: false, unrepaired: [], kept: [] };

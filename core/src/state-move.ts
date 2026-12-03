@@ -16,8 +16,10 @@ import { projectLayout, workspaceLayout, type StateLayout } from './state';
 /** What a project's `.orch` holds that Move takes. */
 interface LegacyState {
   tasks: string[];
-  /** Its worktrees, `<task>/<repo>`. */
+  /** Its worktrees, `<task>/<repo>`: also those of a task deleted with uncommitted work in them. */
   worktrees: string[];
+  /** The earlier versions of the project's config. */
+  snapshots: string[];
 }
 
 const dirsIn = async (dir: string): Promise<string[]> =>
@@ -29,7 +31,8 @@ const dirsIn = async (dir: string): Promise<string[]> =>
 async function legacyState(workspace: string): Promise<LegacyState> {
   const old = workspaceLayout(workspace);
   const byTask = await Promise.all((await dirsIn(old.worktrees)).map(async (t) => (await dirsIn(path.join(old.worktrees, t))).map((r) => `${t}/${r}`)));
-  return { tasks: await dirsIn(old.tasks), worktrees: byTask.flat() };
+  const snapshots = (await fs.promises.readdir(old.snapshots).catch(() => [] as string[])).sort();
+  return { tasks: await dirsIn(old.tasks), worktrees: byTask.flat(), snapshots };
 }
 
 /** Where the copy of a folder is put together before it is renamed in, under `root`. */
@@ -115,7 +118,7 @@ async function moveLegacyState({ workspace, home }: { workspace: string; home: s
 const HELD = ['run.lease', '.lock'];
 
 async function moveAll({ old, layout, workspace }: { old: StateLayout; layout: StateLayout; workspace: string }): Promise<MoveResult> {
-  const { tasks, worktrees } = await legacyState(workspace);
+  const { tasks, worktrees, snapshots } = await legacyState(workspace);
   const svc = new TaskService({ layout: old });
   await layout.ensure();
   const out: MoveResult = { layout, tasks: 0, worktrees: 0, unrepaired: [], kept: [] };
@@ -133,7 +136,7 @@ async function moveAll({ old, layout, workspace }: { old: StateLayout; layout: S
     return true;
   };
 
-  for (const name of await fs.promises.readdir(old.snapshots).catch(() => [] as string[])) await moveFile(path.join(old.snapshots, name), path.join(layout.snapshots, name));
+  for (const name of snapshots) await moveFile(path.join(old.snapshots, name), path.join(layout.snapshots, name));
   await moveFile(old.current, layout.current);
   // A task's worktrees, then its folder; one of them the work directory has already keeps the task and all of them here.
   for (const taskId of tasks) {

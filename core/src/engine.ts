@@ -832,7 +832,7 @@ class Engine extends EventEmitter {
    */
   async moveState(): Promise<MoveResult> {
     const left = await legacyState(this.workspace);
-    if (!left.tasks.length && !left.worktrees.length) throw new EngineError('state_moved', "This project's tasks are in the work directory already");
+    if (!left.tasks.length && !left.worktrees.length && !left.snapshots.length) throw new EngineError('state_moved', "This project's tasks are in the work directory already");
     const busy = [...this.running][0] ?? (await this.svc.runningElsewhere())[0];
     if (busy) throw new EngineError('busy', `${busy} is running: move the tasks once it stops or waits for you`);
     return moveLegacyState({ workspace: this.workspace, home: this.home ?? os.homedir() });

@@ -36,7 +36,7 @@ function legacyWorkspace(): { ws: string; home: string } {
 
 test('move: the tasks, worktrees, snapshots and last task go to the work directory, git follows the worktree, .orch goes', async () => {
   const { ws, home } = legacyWorkspace();
-  assert.deepEqual(await legacyState(ws), { tasks: ['T-1', 'T-2'], worktrees: ['T-1/api'] });
+  assert.deepEqual(await legacyState(ws), { tasks: ['T-1', 'T-2'], worktrees: ['T-1/api'], snapshots: ['config-20260101T000000000Z.yaml'] });
   assert.equal((await resolveLayout({ workspace: ws, home })).legacy, true);
 
   const r = await moveLegacyState({ workspace: ws, home });
