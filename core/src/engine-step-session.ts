@@ -67,6 +67,7 @@ export interface StepSessionsContext extends Logs, Emits {
   webHosts(s: TaskState, config: Config): Promise<string[]>;
   envFiles(dirs: string[]): Promise<string[]>;
   agentSettings(args: AgentSettingsArgs): Record<string, unknown>;
+  refreshHidden(): Promise<void>;
   agentEnv(hookEnv: Record<string, string>, config: Config, sandbox?: boolean): Record<string, string>;
   listPrs: Repos['listPrs'];
   startPoints: Repos['startPoints'];
@@ -211,6 +212,7 @@ export class StepSessions {
       }
     };
     await this.ctx.guardListening();
+    await this.ctx.refreshHidden();
     const hook = this.ctx.hooks.register((call) => {
       // A tool call is a sign of work, also one of a subagent the agent started.
       this.ctx.tracker.touch({ taskId, key });

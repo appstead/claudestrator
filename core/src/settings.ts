@@ -177,6 +177,8 @@ interface SessionSettingsArgs {
   protect: string[];
   /** Files it never reads besides the usual credentials: Claudestrator's own, such as the MCP config it writes. */
   secrets: string[];
+  /** Folders it never reads, Read tool or command: the work directory's other projects. */
+  hidden?: string[] | undefined;
   /** Environment variables its shell commands never see (`credentialVars`). */
   envVars: string[];
   /** The session's working directory: the sandbox lets a session write there unless told not to. */
@@ -195,18 +197,18 @@ interface SessionSettingsArgs {
 const ruleRoot = (abs: string): string => `/${abs.split(path.sep).join('/').replace(/^\/*/, '/')}`;
 
 /** One session's settings. */
-function sessionSettings({ hooks, guard, writeRoots, protect, secrets, envVars, cwd, sandbox, network, writable, localPorts }: SessionSettingsArgs): Record<string, unknown> {
+function sessionSettings({ hooks, guard, writeRoots, protect, secrets, hidden = [], envVars, cwd, sandbox, network, writable, localPorts }: SessionSettingsArgs): Record<string, unknown> {
   return {
     hooks,
     // Edit rules cover Write too. Git metadata is here as well as in the sandbox: the sandbox holds only shell commands.
-    permissions: { deny: [...[...SECRET_FILES, ...secrets.map(ruleRoot)].map((f) => `Read(${f})`), ...[...protect, ...writeRoots.map((r) => path.join(r, '.git'))].flatMap((p) => [`Edit(${ruleRoot(p)})`, `Edit(${ruleRoot(p)}/**)`]), ...DENIED_COMMANDS] },
+    permissions: { deny: [...[...SECRET_FILES, ...secrets.map(ruleRoot), ...hidden.flatMap((d) => [ruleRoot(d), `${ruleRoot(d)}/**`])].map((f) => `Read(${f})`), ...[...protect, ...writeRoots.map((r) => path.join(r, '.git'))].flatMap((p) => [`Edit(${ruleRoot(p)})`, `Edit(${ruleRoot(p)}/**)`]), ...DENIED_COMMANDS] },
     ...(sandbox && {
       sandbox: {
         enabled: true,
         // A command that fails in the sandbox is not run again outside it.
         allowUnsandboxedCommands: false,
         filesystem: {
-          denyRead: [...SECRET_PATHS, ...secrets],
+          denyRead: [...SECRET_PATHS, ...secrets, ...hidden],
           ...(writable.length && { allowWrite: writable }),
           // Git metadata is Claudestrator's (a hook or core.fsmonitor written there would run on its next git call),
           // and a stage that changes nothing writes nowhere but a temp folder.

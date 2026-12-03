@@ -116,6 +116,16 @@ async function resolveLayout({ workspace, home = os.homedir() }: { workspace: st
   return stateLayout({ root: projectFolder({ workDir: await workDirOf(home), realWorkspace }), legacy: false, workspace: realWorkspace });
 }
 
+/**
+ * The folders of the work directory's other projects: their tickets, plans and transcripts are no business of an
+ * agent of this one. Read when asked: a project made since is not among them.
+ */
+async function otherProjects({ home, layout }: { home: string; layout: StateLayout }): Promise<string[]> {
+  const dir = path.join(await workDirOf(home), PROJECTS_DIR);
+  const entries = await fs.promises.readdir(dir, { withFileTypes: true }).catch(() => []);
+  return entries.filter((e) => e.isDirectory()).map((e) => path.join(dir, e.name)).filter((p) => p !== layout.root);
+}
+
 interface WorkDirProblemArgs {
   workDir: string;
   home: string;
@@ -140,4 +150,4 @@ function workDirProblem({ workDir, home, dirs }: WorkDirProblemArgs): string | n
 }
 
 export type { StateLayout };
-export { ORCH_DIR, PROJECTS_DIR, stateLayout, workspaceLayout, workDirOf, projectFolder, resolveLayout, workDirProblem };
+export { ORCH_DIR, PROJECTS_DIR, stateLayout, workspaceLayout, workDirOf, projectFolder, resolveLayout, otherProjects, workDirProblem };

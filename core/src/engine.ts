@@ -297,6 +297,8 @@ class Engine extends EventEmitter {
       comment: (s, text, what) => this.comment(s, text, what),
       reviewToPost: (s, config) => this.reviewToPost(s, config),
     });
+    // The checks of Repos & checks run before any session reads the other projects; this read is theirs.
+    this.#sandbox.refreshHidden().catch((e: Error) => this.log('warn', `Listing the work directory's projects failed: ${e.message}`));
   }
 
   /** Always read fresh: an edited instruction applies to the very next agent run. */
@@ -555,6 +557,10 @@ class Engine extends EventEmitter {
 
   agentSettings(args: AgentSettingsArgs): Record<string, unknown> {
     return this.#sandbox.agentSettings(args);
+  }
+
+  refreshHidden(): Promise<void> {
+    return this.#sandbox.refreshHidden();
   }
 
   envFiles(dirs: string[]): Promise<string[]> {
