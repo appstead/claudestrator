@@ -110,6 +110,7 @@ const PARAMS: { [M in keyof Rpc]: Check } = {
   resumeTerminal: obj({ taskId: id, key: id }),
   fixInChat: obj({ taskId: id, 'model?': T.re(MODEL_ID, 'a model alias or id, e.g. opus'), 'effort?': T.oneOf(EFFORTS) }),
   fixReview: obj({ taskId: id, 'model?': T.re(MODEL_ID, 'a model alias or id, e.g. opus'), 'effort?': T.oneOf(EFFORTS) }),
+  refinePlan: obj({ taskId: id }),
   showTerminal: byId,
   approveServices: task,
   // Only web links leave the editor: never a command: or file: URI.

@@ -698,6 +698,7 @@ body.vscode-high-contrast .tc-marker { background: transparent; box-shadow: inse
 .cp-step { margin: 8px 0 0 52px; }
 .cp-body { margin: 14px 0 12px; }
 .cp-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
+.cp-more .menu { left: 0; right: auto; top: auto; bottom: calc(100% + 4px); }
 .kbd-hint { margin-left: auto; }
 #cp-feedback { margin-top: 4px; }
 .plan-meta { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }

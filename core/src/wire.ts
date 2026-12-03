@@ -1167,6 +1167,8 @@ export interface Rpc {
   fixInChat: { params: { taskId: string; model?: string | undefined; effort?: Effort | undefined }; result: Void };
   /** Claude Code in a terminal, in a reviewed pull request's worktree, to fix what the review found and push it to the PR. */
   fixReview: { params: { taskId: string; model?: string | undefined; effort?: Effort | undefined }; result: Void };
+  /** "Refine in terminal" on a plan that waits for approval: Claude Code in a terminal to talk it over and change its file. */
+  refinePlan: { params: { taskId: string }; result: Void };
   /** Brings a Claude Code session's terminal to the front; a finished turn there is no longer new. */
   showTerminal: { params: { id: string }; result: Void };
   /**

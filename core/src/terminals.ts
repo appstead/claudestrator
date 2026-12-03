@@ -4,7 +4,7 @@
 // keeps the sessions, this says what a hook event makes of one.
 
 /** What opened the terminal. */
-type TermKind = 'fix' | 'review-fix' | 'continue' | 'claude' | 'merge';
+type TermKind = 'fix' | 'review-fix' | 'plan' | 'continue' | 'claude' | 'merge';
 
 /**
  * `starting`: Claude Code is up, nothing asked yet. `working`: a turn runs. `blocked`: it asks you (a permission, a

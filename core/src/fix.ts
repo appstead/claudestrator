@@ -154,6 +154,34 @@ function reviewFixPrompt({ taskId, pr, dir, taskDir, findings, noAttribution }: 
   return lines.join('\n');
 }
 
+interface RefinePlanArgs {
+  taskId: string;
+  /** The plan as the developers will read it once you approve it. */
+  planFile: string;
+  ticketFile: string;
+}
+
+/**
+ * What the chat over a plan that waits for your approval starts with: talk it over, and change it in its file, which the
+ * developers read once you approve it. What the engine took from its data block (repos, branch) stays as it was.
+ */
+function refinePlanPrompt({ taskId, planFile, ticketFile }: RefinePlanArgs): string {
+  return [
+    `Let's talk over the plan of Claudestrator task ${taskId} before I approve it, and change it where I ask.`,
+    '',
+    `The plan: ${planFile}`,
+    `The ticket: ${ticketFile}`,
+    '',
+    'How:',
+    '- answer my questions about the plan; read the code to answer them, but change no code and no repository: this is planning only;',
+    "- when I ask for a change, edit the plan file in place: keep its shape, a section per repository headed with its name, and the json block at its end;",
+    "- its repositories, type and branch name stay as they are: if the plan needs another repository, tell me, and I ask the planner for it with Request changes on the task's screen;",
+    "- when I am happy with it, I approve the plan on the task's screen: the developers read this file as it is then.",
+    '',
+    'Start by asking me what I want to discuss or change.',
+  ].join('\n');
+}
+
 /** A model as `claude --model` takes it: an alias (`opus`, `opus[1m]`) or a full id; never something read as an option. */
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:[\]-]{0,99}$/;
 
@@ -166,4 +194,4 @@ function fixArgs({ prompt, model, effort, addDirs, settings }: { prompt: string;
 }
 
 export type { FixProblem };
-export { fixProblem, fixableCheckpoint, fixDirs, fixPrompt, fixArgs, clip, reviewFindings, reviewFixPrompt, MODEL_ID };
+export { fixProblem, fixableCheckpoint, fixDirs, fixPrompt, fixArgs, clip, reviewFindings, reviewFixPrompt, refinePlanPrompt, MODEL_ID };

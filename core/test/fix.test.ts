@@ -3,7 +3,7 @@ import test from 'node:test';
 import * as assert from 'node:assert/strict';
 import * as path from 'path';
 
-import { fixProblem, fixableCheckpoint, fixDirs, fixPrompt, fixArgs, clip, reviewFindings, reviewFixPrompt, MODEL_ID } from '../src/fix';
+import { fixProblem, fixableCheckpoint, fixDirs, fixPrompt, fixArgs, clip, reviewFindings, reviewFixPrompt, refinePlanPrompt, MODEL_ID } from '../src/fix';
 import { parsePageRequest } from '../src/requests';
 
 const hook = { id: 'hook-failure' as const, at: '2026-11-02T10:00:00Z', reason: 'hook output' };
@@ -113,4 +113,18 @@ test("fix: after a pull request's review, the chat fixes what it found (not what
 
   assert.ok(parsePageRequest({ type: 'req', id: 1, method: 'fixReview', params: { taskId: 'api-pr-12', model: 'opus', effort: 'high' } })?.ok);
   assert.ok(!parsePageRequest({ type: 'req', id: 2, method: 'fixReview', params: { taskId: 'api-pr-12', model: '--print' } })?.ok);
+});
+
+test('refinePlanPrompt: talk the plan over, change its file in place with its data block, no code; the repos stay, you approve after', () => {
+  const prompt = refinePlanPrompt({ taskId: 'T-9', planFile: '/ws/.orch/tasks/T-9/plan/planner.md', ticketFile: '/ws/.orch/tasks/T-9/ticket.md' });
+  assert.match(prompt, /^Let's talk over the plan of Claudestrator task T-9 before I approve it/);
+  assert.match(prompt, /The plan: \/ws\/\.orch\/tasks\/T-9\/plan\/planner\.md\nThe ticket: \/ws\/\.orch\/tasks\/T-9\/ticket\.md/);
+  assert.match(prompt, /change no code and no repository/);
+  assert.match(prompt, /edit the plan file in place: keep its shape, a section per repository headed with its name, and the json block at its end/);
+  assert.match(prompt, /its repositories, type and branch name stay as they are: [^\n]*Request changes/);
+  assert.match(prompt, /I approve the plan on the task's screen: the developers read this file as it is then/);
+  assert.match(prompt, /Start by asking me what I want to discuss or change\.$/);
+
+  assert.ok(parsePageRequest({ type: 'req', id: 3, method: 'refinePlan', params: { taskId: 'T-9' } })?.ok);
+  assert.ok(!parsePageRequest({ type: 'req', id: 4, method: 'refinePlan', params: {} })?.ok);
 });

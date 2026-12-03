@@ -511,6 +511,7 @@ interface FixReviewTextArgs {
           toast('Write what should change first', 'warn');
           return;
         }
+        closeMenus();
         $$<HTMLButtonElement>('.checkpoint button').forEach((b) => (b.disabled = true));
         el.classList.add('busy');
         // Posting a review: the findings you unticked stay out of it.
@@ -667,6 +668,11 @@ interface FixReviewTextArgs {
         const r = await attempt('fixReview', { taskId: T.taskId, model: fixModel('review'), ...(effort && { effort }) });
         if (r !== undefined) toast('Claude Code opened in a terminal with what the review found. Once it has pushed, review the pull request again.', 'ok');
       },
+      'refine-plan': async () => {
+        closeMenus();
+        const r = await attempt('refinePlan', { taskId: T.taskId });
+        if (r !== undefined) toast('Claude Code opened in a terminal with the plan. Once it is as you want it, approve it here.', 'ok');
+      },
       'fix-finding': (el) => {
         const r = T.d!.result;
         const f = r && r.kind === 'audit' ? r.findings[Number(el.dataset.i)] : undefined;
@@ -785,7 +791,7 @@ interface FixReviewTextArgs {
 
   /** What a Claude Code session in a terminal opened for this task is doing, as its hooks report it. */
   function terminalHtml(t: TaskScreen['terminals'][number]) {
-    const hint = t.kind === 'fix' ? ' Once the cause is fixed, retry here.' : t.kind === 'review-fix' ? ' Once it has pushed, review the pull request again.' : '';
+    const hint = t.kind === 'fix' ? ' Once the cause is fixed, retry here.' : t.kind === 'review-fix' ? ' Once it has pushed, review the pull request again.' : t.kind === 'plan' ? ' Once the plan is as you want it, approve it here.' : '';
     const [tone, ic, what] =
       t.state === 'blocked'
         ? ['warn', 'alert', `<b>${esc(t.title)} waits for your answer</b>${t.note ? `<div class="small">${esc(t.note)}</div>` : ''}`]
@@ -955,14 +961,30 @@ interface FixReviewTextArgs {
     // Answers other than the planner's change the plan: it is revised with them before you approve it.
     const revise = Boolean(answers && (answers.changed || waits));
     const options: Record<string, CpOption> = revise ? { ...ui.options, change: { label: waits ? 'Answer and revise the plan' : 'Revise the plan with your answers', kind: 'primary', icon: 'edit', feedback: 'optional' } } : ui.options;
-    const buttons = cp.options
+    const shown = cp.options
       .filter((o) => !(cp.id === 'protected-changes' && o === 'apply' && ctx.canApply === false))
-      .filter((o) => !(revise && (o === 'approve' || o === 'approve-post')))
-      .map((o) => {
-        const spec: CpOption = options[o] || { label: o, kind: 'secondary', icon: 'chevron' };
-        return `<button class="btn ${spec.kind === 'primary' ? 'primary' : spec.kind === 'warn' ? 'warn' : spec.kind === 'ghost' ? 'ghost' : ''}" data-action="answer" data-option="${o}" data-kind="${spec.kind}" title="${esc(spec.hint || '')}">${icon(spec.icon || 'chevron')}${esc(spec.label)}</button>`;
-      })
-      .join('');
+      .filter((o) => !(revise && (o === 'approve' || o === 'approve-post')));
+    const specOf = (o: string): CpOption => options[o] || { label: o, kind: 'secondary', icon: 'chevron' };
+    const button = (o: string): string => {
+      const spec = specOf(o);
+      return `<button class="btn ${spec.kind === 'primary' ? 'primary' : spec.kind === 'warn' ? 'warn' : spec.kind === 'ghost' ? 'ghost' : ''}" data-action="answer" data-option="${o}" data-kind="${spec.kind}" title="${esc(spec.hint || '')}">${icon(spec.icon || 'chevron')}${esc(spec.label)}</button>`;
+    };
+    // A plan's other ways on wait in a menu, with talking it over in a terminal: Approve plan and Stop task stay in sight.
+    const plan = cp.id === 'approve-plan';
+    const inMenu = (o: string): boolean => plan && specOf(o).kind === 'secondary';
+    const lead = shown.filter((o) => !inMenu(o) && specOf(o).kind !== 'ghost');
+    const ghosts = shown.filter((o) => !inMenu(o) && specOf(o).kind === 'ghost');
+    const more = plan
+      ? `<span class="menu-wrap cp-more"><button class="btn" data-action="eff-menu" aria-haspopup="menu" title="Other ways on with the plan">${icon('dots')}More ▾</button>
+          <div class="menu" role="menu">${shown
+            .filter(inMenu)
+            .map((o) => {
+              const spec = specOf(o);
+              return `<button data-action="answer" data-option="${o}" data-kind="${spec.kind}" title="${esc(spec.hint || '')}">${icon(spec.icon || 'chevron')}${esc(spec.label)}</button>`;
+            })
+            .join('')}<button data-action="refine-plan" title="Claude Code in a terminal, to talk the plan over with you and change it where you ask. Approve it here after.">${icon('terminal')}Refine in terminal</button></div></span>`
+      : '';
+    const buttons = lead.map(button).join('') + more + ghosts.map(button).join('');
     const keyed = submitOption(cp, { ...ui, options });
     return `<section class="checkpoint card cp-${cp.id}">
       <div class="cp-head">

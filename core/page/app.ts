@@ -456,7 +456,7 @@ interface ToolArgs {
    */
   const CONTROL_METHOD: Readonly<Record<string, keyof Rpc>> = {
     'claude-terminal': 'claudeTerminal', 'open-diff': 'openDiff', 'open-repo': 'openRepo', reveal: 'revealTask', 'show-terminal': 'showTerminal',
-    'resume-terminal': 'resumeTerminal', 'fix-in-chat': 'fixInChat', 'fix-review-terminal': 'fixReview', cleanup: 'cleanup', 'open-artifact': 'openFile', 'open-path': 'openFile', 'lib-open': 'openFile',
+    'resume-terminal': 'resumeTerminal', 'fix-in-chat': 'fixInChat', 'fix-review-terminal': 'fixReview', 'refine-plan': 'refinePlan', cleanup: 'cleanup', 'open-artifact': 'openFile', 'open-path': 'openFile', 'lib-open': 'openFile',
     'open-config': 'openConfig', 'open-user-config': 'openConfig', 'claude-login': 'claudeLogin', 'awake-install': 'installAwake',
     'delete-task': 'deleteTask', 'approve-services': 'approveServices', 'repo-approve-services': 'approveServices',
     'machine-answer': 'machineAnswer', 'machine-stop': 'machineStop', 'machine-resume': 'machineResume',

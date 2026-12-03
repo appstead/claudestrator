@@ -255,6 +255,46 @@ test('task page: a question that waits for you sends the answers, the proposed o
   assert.equal(answer![1].feedback, "My answers to the open questions of the plan:\n1. Exact match or a /24 <network>?\n   → exact match (your answer, kept)\n2. Log the mismatch?\n   → yes, as a metric (your answer, kept)", 'no words of your own needed');
 });
 
+/** The menu of the plan's other ways on, and what is drawn before and after it. */
+const planActions = (html: string) => {
+  const m = html.match(/<div class="cp-actions">([\s\S]*?)<span class="menu-wrap cp-more">([\s\S]*?)<\/div><\/span>([\s\S]*?)<span class="muted small kbd-hint">/);
+  assert.ok(m, 'the plan has a More menu among its actions');
+  const opts = (s: string) => [...s.matchAll(/data-(?:option|action)="([^"]+)"/g)].map((x) => x[1]).filter((o) => o !== 'answer' && o !== 'eff-menu');
+  return { before: opts(m[1]!), menu: opts(m[2]!), after: opts(m[3]!) };
+};
+
+test('task page: a plan shows Approve plan and Stop task; posting to Jira, Request changes and Refine in terminal wait in More', async () => {
+  const jira = { ...planScreen('CP-514', { kind: 'jira', label: 'CP-514' }), checkpointFull: { id: 'approve-plan' as const, options: ['approve', 'approve-post', 'change', 'stop'], at: 'now' } };
+  const { regions } = await taskScreen(jira);
+  assert.deepEqual(planActions(regions['task-checkpoint']!), { before: ['approve'], menu: ['approve-post', 'change', 'refine-plan'], after: ['stop'] });
+  assert.match(regions['task-checkpoint']!, /<button data-action="refine-plan"[^>]*><i data-icon="terminal"><\/i>Refine in terminal<\/button>/);
+  // Without Jira, Request changes and Refine in terminal; Request changes still takes the words in the box.
+  const plain = await taskScreen(planScreen('T-9', null));
+  assert.deepEqual(planActions(plain.regions['task-checkpoint']!), { before: ['approve'], menu: ['change', 'refine-plan'], after: ['stop'] });
+  assert.match(plain.regions['task-checkpoint']!, /id="cp-feedback"/);
+  // Another checkpoint keeps its buttons as they were.
+  const step = await taskScreen({ ...planScreen('T-9', null), checkpointFull: { id: 'approve-step' as const, options: ['approve', 'retry', 'stop'], at: 'now', step: { stage: 1, agent: 'developer' } }, checkpointContext: { format: 'markdown' as const, text: 'Done.' } });
+  assert.doesNotMatch(step.regions['task-checkpoint']!, /cp-more|refine-plan/);
+  assert.match(step.regions['task-checkpoint']!, /data-option="retry" data-kind="secondary"/);
+});
+
+test('task page: a revision with your answers is a button of its own, out of the menu', async () => {
+  const { regions, view } = await taskScreen(questionScreen());
+  view.changes['q-pick']!(radio(0, 'o0'));
+  assert.deepEqual(planActions(regions['task-checkpoint']!), { before: ['change'], menu: ['refine-plan'], after: ['stop'] });
+});
+
+test('task page: Refine in terminal opens the terminal over the plan and says to approve it here after', async () => {
+  const toasts: unknown[] = [];
+  const { view, calls } = await taskScreen(planScreen('T-9', null), { shell: { toast: (...a: unknown[]) => toasts.push(a) } });
+  await view.actions['refine-plan']!({});
+  assert.deepEqual(sent(calls), [['refinePlan', { taskId: 'T-9' }]]);
+  assert.deepEqual(toasts, [['Claude Code opened in a terminal with the plan. Once it is as you want it, approve it here.', 'ok']]);
+  // A terminal over the plan says what is next.
+  const { regions } = await taskScreen({ ...planScreen('T-9', null), terminals: [{ id: 't1', kind: 'plan', title: 'Plan · T-9', taskId: 'T-9', state: 'done', since: 0 }] });
+  assert.match(regions['task-alerts']!, /Plan · T-9 finished its turn\.<\/b> Once the plan is as you want it, approve it here\./);
+});
+
 test("task page: New task starts the work a question's answer leaves out, with where it came from", async () => {
   const routes: unknown[] = [];
   const { view } = await taskScreen(questionScreen(), { shell: { go: (r: unknown) => routes.push(JSON.parse(JSON.stringify(r))) } });
