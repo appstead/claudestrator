@@ -384,6 +384,68 @@ test("panel: Fix in terminal after a pull request's review opens Claude in the w
   }
 });
 
+test("panel: Refine in terminal resumes the planner's session over the plan's file, else starts one with the task's repos", async () => {
+  const opened: Record<string, unknown>[] = [];
+  vscodeStub.window.createTerminal = (options: Record<string, unknown>) => (opened.push(options), { show() {} });
+  const viewModule = require('../../core/src/view') as { detail: unknown };
+  const detail = viewModule.detail;
+  const ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-refine-')));
+  const session = '0b7e1d7c-3f0e-4a8e-9d2b-5c1f6a7e8d90';
+  let steps: Record<string, unknown>[] = [];
+  viewModule.detail = async () => ({ steps });
+  const accountChoice = () => ({ dir: '/home/me/.claude' });
+  const t = terminalsFor(accountChoice);
+  const waiting = { id: 'approve-plan', at: 'now', step: { stage: 0, agent: 'planner' } };
+  const panelOf = (state: Record<string, unknown>) =>
+    Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, {
+      orch: {
+        engine: {
+          svc: { state: async () => ({ taskId: 'T-9', source: { kind: 'text', text: 'x' }, gitMode: 'branch', repos: [{ name: 'api' }], checkpoint: waiting, ...state }), dir: (id: string) => path.join(ws, '.orch', 'tasks', id) },
+          checkpointContext: async () => ({ format: 'markdown', text: '## Plan', file: 'plan/planner.md' }),
+        },
+        root: ws, claudeCommand: () => '/usr/local/bin/claude', accountChoice, config: async () => ({ ok: false, error: 'x' }), ...t,
+      },
+    });
+  try {
+    await assert.rejects(panelOf({ checkpoint: { id: 'confirm-push', at: 'now' } }).$refinePlan({ taskId: 'T-9' }), /no plan waiting for your approval/);
+    await assert.rejects(panelOf({ checkpoint: null }).$refinePlan({ taskId: 'T-9' }), /no plan waiting for your approval/);
+    assert.equal(opened.length, 0);
+
+    // The planner's session, in its folder, under its account: it knows what it read.
+    steps = [{ key: 'a', agent: 'developer', sessionId: 'ffffffff-0000-0000-0000-000000000000', cwd: ws }, { key: 'b', agent: 'planner', sessionId: session, cwd: ws, configDir: '/home/me/.claude-work' }];
+    await panelOf({}).$refinePlan({ taskId: 'T-9' });
+    let o = opened[0]!;
+    let args = o.shellArgs as string[];
+    assert.equal(o.name, 'Plan · T-9');
+    assert.equal(o.cwd, ws);
+    assert.match(args[0]!, /^Let's talk over the plan of Claudestrator task T-9/);
+    assert.ok(args[0]!.includes(`The plan: ${path.join(ws, '.orch', 'tasks', 'T-9', 'plan', 'planner.md')}`), "the plan's file, where the developers read it");
+    assert.ok(args[0]!.includes(`The ticket: ${path.join(ws, '.orch', 'tasks', 'T-9', 'ticket.md')}`));
+    assert.deepEqual(args.slice(1, 4), ['--resume', session, '--settings']);
+    assert.equal((o.env as Record<string, string>).CLAUDE_CONFIG_DIR, '/home/me/.claude-work');
+    stateHooks(args, o.env);
+    assert.deepEqual(t.terminals.list('T-9').map((x) => x.kind), ['plan']);
+
+    // No session to go back to (or its folder is gone): a new one, with the task's repos to read.
+    steps = [{ key: 'b', agent: 'planner', sessionId: session, cwd: path.join(ws, 'gone') }];
+    await panelOf({}).$refinePlan({ taskId: 'T-9' });
+    o = opened[1]!;
+    args = o.shellArgs as string[];
+    assert.match(args[0]!, /^Let's talk over the plan/);
+    assert.ok(!args.includes('--resume'));
+    assert.deepEqual(args.slice(-2), ['--add-dir', path.join(ws, 'api')]);
+    assert.equal(o.cwd, ws);
+    assert.equal((o.env as Record<string, string>).CLAUDE_CONFIG_DIR, '/home/me/.claude');
+
+    // A pull request's own settings stay out, as for its agents.
+    await panelOf({ source: { kind: 'pr', url: 'https://github.com/o/r/pull/1' } }).$refinePlan({ taskId: 'T-9' });
+    assert.deepEqual((opened[2]!.shellArgs as string[]).slice(-2), ['--setting-sources', 'user']);
+  } finally {
+    viewModule.detail = detail;
+    t.close();
+  }
+});
+
 test('panel: the task screen says where its failure has a Fix in chat', async () => {
   const viewModule = require('../../core/src/view') as { detail: unknown };
   const detail = viewModule.detail;

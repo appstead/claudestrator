@@ -25,7 +25,7 @@ import { expand } from '../../core/src/env';
 import { effectiveFor } from '../../core/src/defaults';
 import { AGENT_COLORS, OUTPUTS, EFFORTS, publishes, validateSetting } from '../../core/src/protocol';
 import { parsePageRequest, openable, SESSION_ID } from '../../core/src/requests';
-import { fixProblem, fixableCheckpoint, fixDirs, fixPrompt, fixArgs, reviewFindings, reviewFixPrompt } from '../../core/src/fix';
+import { fixProblem, fixableCheckpoint, fixDirs, fixPrompt, fixArgs, reviewFindings, reviewFixPrompt, refinePlanPrompt } from '../../core/src/fix';
 import { settingSourcesFor } from '../../core/src/claude-cli';
 import { conflictPrompt, deleteMerged, syncRepo } from '../../core/src/sync';
 import { settings, type Orchestrator } from './orchestrator';
@@ -667,6 +667,38 @@ class PageSession implements RpcHandlers {
       args: (settings) => [...fixArgs({ prompt, model, effort, addDirs: [], settings }), ...(sources ? ['--setting-sources', sources.join(',')] : [])],
       cwd: dir,
       env: this.orch.terminalEnv(),
+      icon: 'sparkle',
+    });
+  }
+
+  /**
+   * "Refine in terminal" on a plan that waits for your approval: the planner's own session again (it knows what it read),
+   * else a new one, told to talk the plan over with you and change its file. You approve it on the task's screen after.
+   */
+  async $refinePlan({ taskId }: { taskId: string }) {
+    const state = await this.engine.svc.state(taskId);
+    const cp = state.checkpoint;
+    if (!cp || cp.id !== 'approve-plan' || !cp.step) throw new Error(`${taskId} has no plan waiting for your approval`);
+    const context = await this.engine.checkpointContext(state, cp);
+    if (!context.file) throw new Error(`${taskId}'s plan has no file to refine`);
+    const taskDir = this.engine.svc.dir(taskId);
+    const prompt = refinePlanPrompt({ taskId, planFile: path.join(taskDir, context.file), ticketFile: path.join(taskDir, 'ticket.md') });
+    const planner = cp.step.agent;
+    const step = (await view.detail(this.engine, taskId)).steps.filter((s) => s.agent === planner && s.sessionId && SESSION_ID.test(s.sessionId)).at(-1);
+    const sources = settingSourcesFor(state.source);
+    const tail = sources ? ['--setting-sources', sources.join(',')] : [];
+    const r = await this.orch.config();
+    const repos = taskRepos({ workspace: this.root, state, config: r.ok ? r.config : null, names: state.repos.map((x) => x.name) }).map((x) => x.dir);
+    // A session is found again only from the folder it ran in, under the account it ran as.
+    const resume = step && step.sessionId && step.cwd && (await exists(step.cwd)) ? { sessionId: step.sessionId, cwd: step.cwd, configDir: step.configDir } : null;
+    await this.orch.terminals.open({
+      kind: 'plan',
+      title: `Plan · ${taskId}`,
+      taskId,
+      command: this.orch.claudeCommand(),
+      args: (settings) => (resume ? [prompt, '--resume', resume.sessionId, '--settings', settings, ...tail] : [...fixArgs({ prompt, addDirs: repos, settings }), ...tail]),
+      cwd: resume ? resume.cwd : this.root,
+      env: this.orch.terminalEnv(resume ? (resume.configDir ?? this.orch.accountChoice().dir) : undefined),
       icon: 'sparkle',
     });
   }
