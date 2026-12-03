@@ -71,6 +71,8 @@ const PARAMS: { [M in keyof Rpc]: Check } = {
   removeRepo: named,
   pickRepos: (v, p) => (v === undefined ? [] : obj({ 'forSetup?': T.bool() })(v, p)),
   pickWorkspace: none,
+  revealState: none,
+  moveState: none,
   addDetected: obj({ repos: T.arr(addedRepo) }),
   runGates: obj({ name: id, 'force?': T.bool() }),
   addContext: none,

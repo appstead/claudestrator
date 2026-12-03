@@ -171,12 +171,14 @@ interface SessionSettingsArgs {
   /** Where the session may write; empty for a stage that changes nothing. */
   writeRoots: string[];
   /**
-   * What it never writes, inside its write roots too: Claudestrator's config and task state (`configPaths`), and what
+   * What it never writes, inside its write roots too: Claudestrator's config and task state (`protectedPaths`), and what
    * of the repos runs outside the sandbox (`Engine.runsOutside`: git's hooks folder, Claude Code's settings).
    */
   protect: string[];
   /** Files it never reads besides the usual credentials: Claudestrator's own, such as the MCP config it writes. */
   secrets: string[];
+  /** Folders it never reads, Read tool or command: the work directory's other projects. */
+  hidden?: string[] | undefined;
   /** Environment variables its shell commands never see (`credentialVars`). */
   envVars: string[];
   /** The session's working directory: the sandbox lets a session write there unless told not to. */
@@ -191,22 +193,30 @@ interface SessionSettingsArgs {
   localPorts: boolean;
 }
 
-/** An absolute path in Claude Code's rule syntax, where `//` is the filesystem root: `/ws/x` → `//ws/x`. */
-const ruleRoot = (abs: string): string => `/${abs.split(path.sep).join('/').replace(/^\/*/, '/')}`;
+/**
+ * An absolute path in Claude Code's rule syntax, where `//` is the filesystem root: `/ws/x` → `//ws/x`. On Windows
+ * Claude Code matches a path in POSIX form, its drive as a folder in lower case: `C:\ws\x` → `//c/ws/x`.
+ */
+function ruleRoot(abs: string, platform: NodeJS.Platform = process.platform): string {
+  const posix = platform === 'win32' ? abs.split(/[\\/]/).join('/') : abs.split(path.sep).join('/');
+  const drive = platform === 'win32' ? /^([A-Za-z]):(?:\/|$)/.exec(posix) : null;
+  const rooted = drive ? `/${drive[1]!.toLowerCase()}/${posix.slice(drive[0].length)}` : posix;
+  return `/${rooted.replace(/^\/*/, '/')}`;
+}
 
 /** One session's settings. */
-function sessionSettings({ hooks, guard, writeRoots, protect, secrets, envVars, cwd, sandbox, network, writable, localPorts }: SessionSettingsArgs): Record<string, unknown> {
+function sessionSettings({ hooks, guard, writeRoots, protect, secrets, hidden = [], envVars, cwd, sandbox, network, writable, localPorts }: SessionSettingsArgs): Record<string, unknown> {
   return {
     hooks,
     // Edit rules cover Write too. Git metadata is here as well as in the sandbox: the sandbox holds only shell commands.
-    permissions: { deny: [...[...SECRET_FILES, ...secrets.map(ruleRoot)].map((f) => `Read(${f})`), ...[...protect, ...writeRoots.map((r) => path.join(r, '.git'))].flatMap((p) => [`Edit(${ruleRoot(p)})`, `Edit(${ruleRoot(p)}/**)`]), ...DENIED_COMMANDS] },
+    permissions: { deny: [...[...SECRET_FILES, ...secrets.map((f) => ruleRoot(f)), ...hidden.flatMap((d) => [ruleRoot(d), `${ruleRoot(d)}/**`])].map((f) => `Read(${f})`), ...[...protect, ...writeRoots.map((r) => path.join(r, '.git'))].flatMap((p) => [`Edit(${ruleRoot(p)})`, `Edit(${ruleRoot(p)}/**)`]), ...DENIED_COMMANDS] },
     ...(sandbox && {
       sandbox: {
         enabled: true,
         // A command that fails in the sandbox is not run again outside it.
         allowUnsandboxedCommands: false,
         filesystem: {
-          denyRead: [...SECRET_PATHS, ...secrets],
+          denyRead: [...SECRET_PATHS, ...secrets, ...hidden],
           ...(writable.length && { allowWrite: writable }),
           // Git metadata is Claudestrator's (a hook or core.fsmonitor written there would run on its next git call),
           // and a stage that changes nothing writes nowhere but a temp folder.
@@ -224,4 +234,4 @@ function sessionSettings({ hooks, guard, writeRoots, protect, secrets, envVars, 
 }
 
 export type { SessionSettingsArgs };
-export { sessionSettings, credentialVars, AGENT_ENV, ENV_FILE, REGISTRIES, SECRET_PATHS, GITHUB_TOKENS };
+export { sessionSettings, ruleRoot, credentialVars, AGENT_ENV, ENV_FILE, REGISTRIES, SECRET_PATHS, GITHUB_TOKENS };

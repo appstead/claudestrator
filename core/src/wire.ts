@@ -1010,6 +1010,11 @@ export interface SettingsData {
   sound: SoundLevel;
   workspaceFolder: string | undefined;
   root: string | null;
+  /**
+   * Where the project's tasks are (`inOrch`: in its workspace's `.orch`, not moved yet); `legacy`: what that `.orch`
+   * still holds, for Move: its tasks, also once the project is in the work directory, worktrees and config versions.
+   */
+  state: { root: string; inOrch: boolean; legacy: { tasks: number; worktrees: number; snapshots: number } | null } | null;
   accounts: AccountEntry[];
   account: Account;
   atlassian: { site: string; email: string; hasToken: boolean; fromEnv: boolean; connected: boolean; mcp: { server: string; site: string | undefined } | null };
@@ -1123,6 +1128,13 @@ export interface Rpc {
   removeRepo: { params: { name: string }; result: Void };
   pickRepos: { params: { forSetup?: boolean } | undefined; result: PickedRepos | null };
   pickWorkspace: { params: void; result: string | null };
+  /** Opens the folder of the project's tasks in the file manager. */
+  revealState: { params: void; result: Void };
+  /**
+   * Moves the project's tasks out of its workspace's `.orch` into the work directory, once you say yes. `kept`: what
+   * stayed, with why (a task of the same id is in the work directory already).
+   */
+  moveState: { params: void; result: { moved: boolean; unrepaired: string[]; kept: string[] } };
   addDetected: { params: { repos: AddedRepo[] }; result: Void };
   runGates: { params: { name: string; force?: boolean }; result: RepoGates };
   addContext: { params: void; result: Void };

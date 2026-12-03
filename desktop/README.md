@@ -52,7 +52,7 @@ machines:
 
 ## Claudestrator directory and work directories
 
-- **The Claudestrator directory** is where Claudestrator keeps its own files: `.claudestrator/config.yaml` (agents, scenarios, repos, checks) and `.orch/` (tasks with their plans, reports and transcripts, and the worktrees of tasks that use them). It is `~/Claudestrator` until you choose another one (File → Choose Claudestrator Directory…, or Settings → Claudestrator directory). For the engine, this is the workspace folder that VS Code opens.
+- **The Claudestrator directory** is where Claudestrator keeps its own files: `.claudestrator/config.yaml` (agents, scenarios, repos, checks). Its tasks, with their plans, reports and transcripts, and the worktrees of tasks that use them, are in `~/.claudestrator/projects/<folder>-<key>/`, out of the directory (`workDir` in your own config moves them; see the extension's README, *State*). It is `~/Claudestrator` until you choose another one (File → Choose Claudestrator Directory…, or Settings → Claudestrator directory). For the engine, this is the workspace folder that VS Code opens.
 - **Work directories** are the repositories Claudestrator sees and works in, anywhere on disk (File → Add Work Directories…, or Repos & checks). They go into the config with their absolute paths. Agents read them; a task changes only the ones its plan names.
 
 ## Accounts: the start screen

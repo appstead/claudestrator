@@ -3,7 +3,8 @@
 // system it reads (links, hard links, git metadata), so a test asks it directly.
 import * as fs from 'fs';
 import * as path from 'path';
-import { configPaths } from './config';
+import { protectedPaths } from './config';
+import type { StateLayout } from './state';
 import { exists, ownTempRoot } from './files';
 import { branchAt } from './git';
 import { guardBash, inGitMetadata, inside, outsideLabel } from './guard';
@@ -177,6 +178,7 @@ type Propose = (outside: string, abs: string, tool: string, input: Record<string
 /** What a tool call is checked against: the step's agent and where it may write, as the step started. */
 interface ToolCallCheck {
   workspace: string;
+  layout: StateLayout;
   home?: string | undefined;
   taskId: string;
   step: Step;
@@ -197,12 +199,12 @@ type ToolVerdict = { allow: true; ask: boolean } | { allow: false; reason: strin
 const refuse = (reason: string): ToolVerdict => ({ allow: false, reason });
 
 /** Checks one tool call of an agent's session against the policy of its step. */
-async function checkToolCall({ workspace, home, taskId, step, config, call, writeRoots = [], runsOutside = [], webHosts = [], propose }: ToolCallCheck): Promise<ToolVerdict> {
+async function checkToolCall({ workspace, layout, home, taskId, step, config, call, writeRoots = [], runsOutside = [], webHosts = [], propose }: ToolCallCheck): Promise<ToolVerdict> {
   const { tool, input } = call;
   // StructuredOutput is how an agent hands over its report's data (--json-schema): nothing it reaches.
   if (READ_TOOLS.has(tool) || tool === STRUCTURED_OUTPUT) return { allow: true, ask: false };
   const cwd = writeRoots.length === 1 ? writeRoots[0]! : workspace;
-  const protect = [...configPaths(workspace, config), ownTempRoot()];
+  const protect = [...protectedPaths({ workspace, layout, config }), ownTempRoot()];
   // Commands the guard cannot read are not run: PowerShell's own syntax, and a Monitor that watches anything but a command.
   if (tool === 'PowerShell') return refuse('PowerShell commands are not read by the guard, and native Windows has no sandbox; agents run commands with Bash');
   if (tool === 'Monitor' && typeof input.command !== 'string') return refuse('Monitor watches a command here, nothing else');

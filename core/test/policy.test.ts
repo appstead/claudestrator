@@ -15,6 +15,7 @@ import { mcpServerAllowed, mcpToolAllowed, mcpToolPrefix } from '../src/mcp';
 import type { EngineOptions } from '../src/engine';
 import type { RunnerOptions } from '../src/runner';
 import { plainLauncher, type SandboxPolicy } from '../src/sandbox';
+import { workspaceLayout } from '../src/state';
 
 /** An engine over a workspace with this config, and a way to ask its policy about one tool call of one agent. */
 async function policy(configYaml: string) {
@@ -22,7 +23,7 @@ async function policy(configYaml: string) {
   fs.mkdirSync(path.join(ws, 'api'));
   fs.mkdirSync(path.join(ws, '.claudestrator'));
   fs.writeFileSync(path.join(ws, '.claudestrator', 'config.yaml'), configYaml);
-  const engine = new Engine({ workspace: ws, home: ws, runner: {} as EngineOptions['runner'], hooks: {} as EngineOptions['hooks'] });
+  const engine = new Engine({ workspace: ws, layout: workspaceLayout(ws), home: ws, runner: {} as EngineOptions['runner'], hooks: {} as EngineOptions['hooks'] });
   // The tools an agent lists, and the rest of what a project's config says, count here: they are what the policy is asked about.
   await engine.approveConfig();
   const config = await engine.config();
@@ -86,7 +87,7 @@ test('policy: in a workspace that is itself the repo, agents still never change 
   fs.writeFileSync(path.join(ws, 'agents-lib', 'library.yaml'), 'agents:\n  security: { extends: reviewer, instructions: { mode: append, file: ./prompts/security.md } }\n');
   fs.writeFileSync(path.join(ws, 'agents-lib', 'prompts', 'security.md'), 'Look for secrets.\n');
   fs.writeFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'repos:\n  app: { path: . }\nlibraries: [../agents-lib]\n');
-  const engine = new Engine({ workspace: ws, home: ws, runner: {} as EngineOptions['runner'], hooks: {} as EngineOptions['hooks'] });
+  const engine = new Engine({ workspace: ws, layout: workspaceLayout(ws), home: ws, runner: {} as EngineOptions['runner'], hooks: {} as EngineOptions['hooks'] });
   await engine.approveConfig();
   const config = await engine.config();
   const write = async (tool: string, input: Record<string, unknown>): Promise<boolean> =>
@@ -117,7 +118,7 @@ test('policy: a write through a symlink in the repo to a folder outside it is ou
   fs.symlinkSync(outside, path.join(ws, 'api', 'link'));
   fs.mkdirSync(path.join(ws, '.claudestrator'));
   fs.writeFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'repos:\n  api: {}\n');
-  const engine = new Engine({ workspace: ws, home: ws, runner: {} as EngineOptions['runner'], hooks: {} as EngineOptions['hooks'] });
+  const engine = new Engine({ workspace: ws, layout: workspaceLayout(ws), home: ws, runner: {} as EngineOptions['runner'], hooks: {} as EngineOptions['hooks'] });
   await engine.approveConfig();
   const config = await engine.config();
   const write = async (file: string): Promise<boolean> =>
@@ -141,7 +142,7 @@ test('policy: a link in the repo does not lead a write into git metadata or Clau
   fs.symlinkSync('README.md', path.join(api, 'readme-link'));
   fs.linkSync(path.join(api, '.git', 'config'), path.join(api, 'hard'));
   fs.linkSync(path.join(ws, '.claudestrator', 'config.yaml'), path.join(api, 'settings.yaml'));
-  const engine = new Engine({ workspace: ws, home: ws, runner: {} as EngineOptions['runner'], hooks: {} as EngineOptions['hooks'] });
+  const engine = new Engine({ workspace: ws, layout: workspaceLayout(ws), home: ws, runner: {} as EngineOptions['runner'], hooks: {} as EngineOptions['hooks'] });
   await engine.approveConfig();
   const config = await engine.config();
   const write = async (tool: string, file: string): Promise<string | null> => {
@@ -169,7 +170,7 @@ test('policy: a link swapped in the repo while a file tool call is checked does 
   fs.mkdirSync(path.join(ws, '.claudestrator'));
   fs.writeFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'repos:\n  api: {}\n');
   fs.symlinkSync(path.join(api, 'real'), path.join(api, 'swap'));
-  const engine = new Engine({ workspace: ws, home: ws, runner: {} as EngineOptions['runner'], hooks: {} as EngineOptions['hooks'] });
+  const engine = new Engine({ workspace: ws, layout: workspaceLayout(ws), home: ws, runner: {} as EngineOptions['runner'], hooks: {} as EngineOptions['hooks'] });
   const config = await engine.config();
   const write = async (file: string): Promise<string | null> => {
     const d = await engine.decide({ taskId: 'T-1', step: { stage: 1, agent: 'developer', repo: 'api' }, writeRoots: [api], config, call: { tool: 'Write', input: { file_path: file }, cwd: api }, emitItem: () => {} });
@@ -203,7 +204,7 @@ test("policy: what runs outside the sandbox from a repo (husky's hooks folder, C
   fs.mkdirSync(path.join(ws, '.claudestrator'));
   fs.writeFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'repos:\n  api: {}\n');
   const hooks = { settings: () => ({}), host: () => '127.0.0.1:1' } as unknown as EngineOptions['hooks'];
-  const engine = new Engine({ workspace: ws, home: ws, runner: {} as EngineOptions['runner'], hooks });
+  const engine = new Engine({ workspace: ws, layout: workspaceLayout(ws), home: ws, runner: {} as EngineOptions['runner'], hooks });
   await engine.approveConfig();
   const config = await engine.config();
   const runsOutside = await engine.runsOutside([api]);
@@ -253,7 +254,7 @@ test("policy: what runs outside the sandbox from a repo (husky's hooks folder, C
   assert.ok(settings.sandbox.filesystem.denyWrite.includes(path.join(api, '.husky', '_')));
   assert.ok(settings.permissions.deny.includes(`Edit(/${path.join(api, '.claude')}/**)`) && settings.sandbox.filesystem.denyWrite.includes(path.join(api, '.mcp.json')));
   const recorded: SandboxPolicy[] = [];
-  const checks = new Engine({ workspace: ws, home: ws, runner: {} as EngineOptions['runner'], hooks, sandbox: (p) => (recorded.push(p), plainLauncher) });
+  const checks = new Engine({ workspace: ws, layout: workspaceLayout(ws), home: ws, runner: {} as EngineOptions['runner'], hooks, sandbox: (p) => (recorded.push(p), plainLauncher) });
   checks.sandboxFor(config, [api], { runsOutside });
   assert.ok(recorded[0]!.denyWrite.includes(path.join(api, '.husky', '_')) && recorded[0]!.denyWrite.includes(path.join(api, '.claude')), 'nor do checks and the commit hooks, which run in the sandbox');
 });
@@ -283,7 +284,7 @@ test('policy: an agent reads no dotenv file of the repos, by its Read tool or by
   fs.mkdirSync(path.join(ws, '.claudestrator'));
   fs.writeFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'repos:\n  api: {}\n');
   const hooks = { settings: () => ({}), host: () => '127.0.0.1:1' } as unknown as EngineOptions['hooks'];
-  const engine = new Engine({ workspace: ws, home: ws, runner: {} as EngineOptions['runner'], hooks });
+  const engine = new Engine({ workspace: ws, layout: workspaceLayout(ws), home: ws, runner: {} as EngineOptions['runner'], hooks });
   await engine.approveConfig();
   const config = await engine.config();
   const envFiles = await engine.envFiles([api]);
@@ -304,7 +305,7 @@ test('policy: an MCP read reaches only the hosts the sandbox would, unless the a
   const ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-policy-')));
   fs.mkdirSync(path.join(ws, '.claudestrator'));
   fs.writeFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'policy:\n  network: [npm.acme.corp, "*.docs.acme.corp"]\nagents:\n  auditor: { tools: [Read, Grep, Glob, Bash, mcp__fetch__fetch] }\n');
-  const engine = new Engine({ workspace: ws, home: ws, runner: {} as EngineOptions['runner'], hooks: {} as EngineOptions['hooks'], atlassian: () => ({ site: 'acme.atlassian.net' }) as ReturnType<NonNullable<EngineOptions['atlassian']>> });
+  const engine = new Engine({ workspace: ws, layout: workspaceLayout(ws), home: ws, runner: {} as EngineOptions['runner'], hooks: {} as EngineOptions['hooks'], atlassian: () => ({ site: 'acme.atlassian.net' }) as ReturnType<NonNullable<EngineOptions['atlassian']>> });
   await engine.approveConfig();
   const config = await engine.config();
   const s = { source: { kind: 'jira', key: 'PROJ-1', site: 'acme.atlassian.net' } } as Parameters<Engine['webHosts']>[0];
@@ -338,7 +339,7 @@ test('policy: WebFetch(domain:…) in an agent\'s tools fetches from that domain
   const ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-policy-')));
   fs.mkdirSync(path.join(ws, '.claudestrator'));
   fs.writeFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'agents:\n  researcher: { description: Reads docs, output: plan, instructions: x, tools: [Read, "WebFetch(domain:docs.acme.com)"] }\n');
-  const engine = new Engine({ workspace: ws, home: ws, runner: {} as EngineOptions['runner'], hooks: {} as EngineOptions['hooks'] });
+  const engine = new Engine({ workspace: ws, layout: workspaceLayout(ws), home: ws, runner: {} as EngineOptions['runner'], hooks: {} as EngineOptions['hooks'] });
   await engine.approveConfig();
   const config = await engine.config();
   const may = async (url: string): Promise<boolean> => (await engine.decide({ taskId: 'T-1', step: { stage: 0, agent: 'researcher' }, config, call: { tool: 'WebFetch', input: { url, prompt: 'x' }, cwd: ws }, emitItem: () => {} })).allow;
@@ -352,7 +353,7 @@ test('policy: an agent with no tools of its own gets those of its kind, and a to
   const ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-policy-')));
   fs.mkdirSync(path.join(ws, '.claudestrator'));
   fs.writeFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'repos:\n  api: {}\nagents:\n  checker: { description: Checks, output: verdict, instructions: { mode: replace, text: Check it. } }\n  fixer: { description: Fixes, output: code, instructions: { mode: replace, text: Fix it. } }\n');
-  const engine = new Engine({ workspace: ws, home: ws, runner: {} as EngineOptions['runner'], hooks: {} as EngineOptions['hooks'] });
+  const engine = new Engine({ workspace: ws, layout: workspaceLayout(ws), home: ws, runner: {} as EngineOptions['runner'], hooks: {} as EngineOptions['hooks'] });
   await engine.approveConfig();
   const config = await engine.config();
   assert.deepEqual(config.agents.checker!.tools, ['Read', 'Grep', 'Glob', 'Bash']);
@@ -438,7 +439,7 @@ test('policy: an agent with sandbox: false runs its commands outside the sandbox
   fs.mkdirSync(path.join(ws, '.claudestrator'));
   fs.writeFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'agents:\n  reviewer: { sandbox: false, tools: [Read, Write, Bash] }\n');
   const hooks = { settings: () => ({}), host: () => '127.0.0.1:1' } as unknown as EngineOptions['hooks'];
-  const engine = new Engine({ workspace: ws, home: ws, runner: {} as EngineOptions['runner'], hooks });
+  const engine = new Engine({ workspace: ws, layout: workspaceLayout(ws), home: ws, runner: {} as EngineOptions['runner'], hooks });
   await engine.approveConfig();
   const config = await engine.config();
   const folder = path.join(ws, 'runs');

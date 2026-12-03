@@ -34,6 +34,7 @@ import type { NextAction, RunAction } from '../src/machine';
 import type { ConfigLayer, Layer } from '../src/config';
 import type { RunnerOptions } from '../src/runner';
 import type { ComposerArgs, EngineOptions } from '../src/engine';
+import { workspaceLayout } from '../src/state';
 
 const tr = (s: TaskState | null, e: OrchEvent) => transition(s, e);
 const nx = (s: TaskState) => nextAction(s);
@@ -857,7 +858,7 @@ test('intake: invocations, sources and acceptance criteria', async () => {
 test('store: tasks persist, rejections are logged, torn tails are ignored', async () => {
   const ws = tmp('cs-store-');
   const { pipeline, config: cfg } = defaultPipeline();
-  const svc = new TaskService({ workspace: ws });
+  const svc = new TaskService({ layout: workspaceLayout(ws) });
   const started = await svc.start({ input: 'x', source: { kind: 'text', text: 'x' }, auto: false, pipeline, config: cfg });
   assert.ok(started.created);
   assert.ok(fs.existsSync(path.join(ws, '.orch', '.gitignore')));
@@ -931,7 +932,7 @@ test('task effort: --effort in the text, per-agent choices, and the override rea
   assert.deepEqual(parseInvocation('Fix it --effort high').effort, { '*': 'high' });
   assert.deepEqual(parseInvocation('Fix it --effort developer=max,tester=low').effort, { developer: 'max', tester: 'low' });
   const ws = tmp('cs-teff-');
-  const engine = new Engine({ workspace: ws, home: tmp('cs-h-'), runner: {} as EngineOptions['runner'], hooks: {} as EngineOptions['hooks'] });
+  const engine = new Engine({ workspace: ws, layout: workspaceLayout(ws), home: tmp('cs-h-'), runner: {} as EngineOptions['runner'], hooks: {} as EngineOptions['hooks'] });
   const r = await engine.start({ text: 'Do it --effort medium --no tester', effort: { developer: 'max' } });
   const s = await engine.svc.state(r.taskId);
   assert.deepEqual(s.effort, { planner: 'medium', developer: 'max', reviewer: 'medium' }, 'all enabled agents, a named one wins, skipped ones get nothing');
@@ -1159,7 +1160,7 @@ test('scenarios: the state machine finishes a report scenario without git; intak
   assert.throws(() => parseInvocation('x --scenario Not_A_Name'), /--scenario names a scenario/);
 
   const ws = tmp('cs-ids-');
-  const svc = new TaskService({ workspace: ws });
+  const svc = new TaskService({ layout: workspaceLayout(ws) });
   const jira: Source = { kind: 'jira', key: 'PROJ-9' };
   assert.deepEqual(await svc.idFor({ source: jira, scenario: 'readiness' }), { taskId: 'PROJ-9-check', exists: false });
   await svc.start({ input: 'PROJ-9', source: jira, scenario: 'readiness', auto: false, pipeline: bp(c, { scenario: 'readiness' }), config: c });
@@ -1284,7 +1285,7 @@ test('scenarios: custom scenarios with their own agents, models and effort; buil
   const yaml = fs.readFileSync(config.projectConfigFile(ws), 'utf8');
   assert.match(yaml, /hotfix:\n\s+label: Hotfix\n\s+agents:\n\s+- developer\n\s+- agent: reviewer\n\s+model: sonnet\n\s+effort: low/);
   assert.match(yaml, /audit: false/);
-  const engine = new Engine({ workspace: ws, home: tmp('cs-h-'), runner: {} as EngineOptions['runner'], hooks: {} as EngineOptions['hooks'] });
+  const engine = new Engine({ workspace: ws, layout: workspaceLayout(ws), home: tmp('cs-h-'), runner: {} as EngineOptions['runner'], hooks: {} as EngineOptions['hooks'] });
   const prev = await previewOf(engine, { text: 'Fix the login', scenario: 'hotfix' });
   assert.equal(prev.scenarioName, 'hotfix');
   assert.deepEqual(prev.effort, { reviewer: 'low' });
@@ -1425,7 +1426,7 @@ test('groups and instructions: written in the composer, frozen into a task, and 
 
   // A task keeps them as they were when it started.
   await config.saveGroup({ workspace: ws, home, type: 'epic', label: 'Payments', jira: 'CP-7', instructions: ' Refunds live under /v2/refunds. ' });
-  const engine = new Engine({ workspace: ws, home, runner: {} as EngineOptions['runner'], hooks: {} as EngineOptions['hooks'] });
+  const engine = new Engine({ workspace: ws, layout: workspaceLayout(ws), home, runner: {} as EngineOptions['runner'], hooks: {} as EngineOptions['hooks'] });
   await assert.rejects(() => engine.start({ text: 'x', group: 'gone' }), /no group "gone"/);
   await assert.rejects(() => engine.start({ text: 'x', instructions: ['no-new-deps', 'gone'] }), /no instruction "gone"/);
   const r = await engine.start({ text: 'Add refunds', group: 'payments', instructions: ['no-new-deps', 'mine'] });
@@ -1773,7 +1774,7 @@ test('backup: a restore that would break the config is undone, instruction files
 test('view: a task whose log does not replay gets a whole card, so the list and the sidebar still show the rest', async () => {
   const ws = tmp('cs-corrupt-');
   const { pipeline, config: cfg } = defaultPipeline();
-  const svc = new TaskService({ workspace: ws });
+  const svc = new TaskService({ layout: workspaceLayout(ws) });
   const ok = await svc.start({ input: 'x', source: { kind: 'text', text: 'x' }, auto: false, pipeline, config: cfg });
   const bad = path.join(ws, '.orch', 'tasks', 'T-BROKEN');
   fs.mkdirSync(bad, { recursive: true });
@@ -2011,7 +2012,7 @@ test("env: Claude Code's big JSON files are parsed once per change, and looked a
 test('store: an append keeps the cached state and events current, and a write by another process is still seen', async () => {
   const ws = tmp('cs-store-');
   const { pipeline, config: cfg } = defaultPipeline();
-  const svc = new TaskService({ workspace: ws });
+  const svc = new TaskService({ layout: workspaceLayout(ws) });
   const { taskId } = await svc.start({ input: 'x', source: { kind: 'text', text: 'x' }, auto: false, pipeline, config: cfg });
   const file = path.join(ws, '.orch', 'tasks', taskId, 'events.ndjson');
   const before = await svc.state(taskId);
@@ -2103,7 +2104,7 @@ test('config: the safety policy\'s lists are a few entries, as sandbox-runtime g
 test('view: a task without its ticket yet is titled by what was typed, without the flags', async () => {
   const ws = tmp('cs-title-');
   const { pipeline, config: cfg } = defaultPipeline();
-  const svc = new TaskService({ workspace: ws });
+  const svc = new TaskService({ layout: workspaceLayout(ws) });
   const { taskId } = await svc.start({ input: 'Add the feature everywhere --auto --scenario deliver', source: { kind: 'text', text: 'Add the feature everywhere' }, auto: true, pipeline, config: cfg });
   const engine = { isRunning: () => false, lastError: () => null, pendingPermissions: () => [], live: () => null, tracker: { cost: () => 0, usage: () => null, inTurn: () => false }, svc } as unknown as ViewEngine;
   assert.equal((await summary(engine, { taskId, state: await svc.state(taskId) })).title, 'Add the feature everywhere');

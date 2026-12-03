@@ -1,5 +1,5 @@
-// Task storage: `<workspace>/.orch/tasks/<id>/events.ndjson` is the source of truth and the state is
-// rebuilt from it. Same layout as the claudestrator CLI and plugin, so either can pick a task up.
+// Task storage: `tasks/<id>/events.ndjson` of the project's state folder (state.ts) is the source of truth and the
+// state is rebuilt from it. Same layout as the claudestrator CLI and plugin, so either can pick a task up.
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -10,8 +10,9 @@ import type { TaskEntry } from './view';
 import type { NextAction } from './machine';
 import type { Config, Effort, EventBody, IntakeSettings, EventOf, OrchEvent, NewEvent, Pipeline, Source, TaskGroup, TaskInstruction, TaskState, TransitionErrorCode } from './types';
 import type { TranscriptItem } from './wire';
+import type { StateLayout } from './state';
+import { EngineError } from './errors';
 
-const ORCH_DIR = '.orch';
 /** How many tasks' events the cache holds: the running ones and the ones on screen are always among them. */
 const EVENT_TASKS = 40;
 const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -65,6 +66,38 @@ const LEASE_RENEW_MS = 10000;
  */
 const LEASE_STALE_MS = 10 * 60 * 1000;
 const LEASE_FILE = 'run.lease';
+
+/** In a workspace's `.orch` while its tasks move to the work directory (state-move.ts): no task starts there meanwhile. */
+const MOVING_FILE = 'moving';
+
+/** Whether a live process is moving the tasks out of this `.orch` now. */
+async function movingNow(root: string): Promise<boolean> {
+  const held = await readHolder(path.join(root, MOVING_FILE));
+  return held !== null && !holderGone(held.text);
+}
+
+/**
+ * Marks `.orch` as moving, or throws when another live process is moving it. Returns the release. One that crashed
+ * holding it is taken over.
+ */
+async function startMoving(root: string): Promise<() => Promise<void>> {
+  const file = path.join(root, MOVING_FILE);
+  const mine = holderLine();
+  for (;;) {
+    try {
+      await fs.promises.writeFile(file, mine, { flag: 'wx' });
+      return () => removeIfHeld(file, mine);
+    } catch (e) {
+      // No `.orch`: nothing there to move, and nothing to mark.
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return async () => undefined;
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+      const held = await readHolder(file);
+      if (held === null) continue;
+      if (!holderGone(held.text)) throw new EngineError('busy', "This project's tasks are being moved already, here or in another window");
+      await removeIfHeld(file, held.text);
+    }
+  }
+}
 
 /** Whether a process with this pid is there (EPERM: it is, under another user). */
 function alive(pid: number): boolean {
@@ -182,9 +215,11 @@ class EventStore {
     return events;
   }
 
-  /** Appends an event as the number after the last one, which the caller passes when it knows it, else it is read. */
+  /**
+   * Appends an event as the number after the last one, which the caller passes when it knows it, else it is read. The
+   * folder must be there: one gone (deleted, or moved to the work directory) does not come back with this event alone.
+   */
   async append(event: NewEvent, seq?: number): Promise<OrchEvent> {
-    await fs.promises.mkdir(path.dirname(this.file), { recursive: true });
     const torn = await this.cutTornTail();
     const stored = { seq: seq !== undefined && !torn ? seq : lastSeq(await this.read()) + 1, ...event } as OrchEvent;
     const handle = await fs.promises.open(this.file, 'a');
@@ -287,12 +322,14 @@ interface ReadTranscriptArgs {
 }
 
 class TaskService {
-  workspace: string;
+  layout: StateLayout;
   root: string;
   currentFile: string;
   now: () => Date;
   onAppend: ((taskId: string, event: OrchEvent) => void) | undefined;
   readonly #log: (level: string, message: string, taskId?: string) => void;
+  /** A task's folder was gone when a write came: the host looks again for where the tasks are. */
+  readonly #onGone: ((taskId: string) => void) | undefined;
   readonly #leaseRenewMs: number;
   /**
    * Each task's state, with the signature of the log it was read from, and its events while the task is among the
@@ -310,34 +347,30 @@ class TaskService {
   queued = new Map<string, string[]>();
   writes = new Map<string, Promise<void>>();
 
-  constructor({ workspace, now, onAppend, log, leaseRenewMs }: { workspace: string; now?: (() => Date) | undefined; onAppend?: ((taskId: string, event: OrchEvent) => void) | undefined; log?: ((level: string, message: string, taskId?: string) => void) | undefined; leaseRenewMs?: number | undefined }) {
+  constructor({ layout, now, onAppend, onGone, log, leaseRenewMs }: { layout: StateLayout; now?: (() => Date) | undefined; onAppend?: ((taskId: string, event: OrchEvent) => void) | undefined; onGone?: ((taskId: string) => void) | undefined; log?: ((level: string, message: string, taskId?: string) => void) | undefined; leaseRenewMs?: number | undefined }) {
     this.#log = log ?? (() => undefined);
+    this.#onGone = onGone;
     this.#leaseRenewMs = leaseRenewMs ?? LEASE_RENEW_MS;
-    this.workspace = workspace;
-    this.root = path.join(workspace, ORCH_DIR, 'tasks');
-    this.currentFile = path.join(workspace, ORCH_DIR, 'current');
+    this.layout = layout;
+    this.root = layout.tasks;
+    this.currentFile = layout.current;
     this.now = now || (() => new Date());
     this.onAppend = onAppend;
     this.cache = new Map();
   }
 
-  /** `.orch/` holds machine state and worktrees; it never belongs in a commit. */
-  async ensureOrchDir(): Promise<void> {
-    const dir = path.join(this.workspace, ORCH_DIR);
-    await fs.promises.mkdir(dir, { recursive: true });
-    await fs.promises.writeFile(path.join(dir, '.gitignore'), '*\n', { flag: 'wx' }).catch((e: NodeJS.ErrnoException) => {
-      if (e.code !== 'EEXIST') throw e;
-    });
+  async ensureRoot(): Promise<void> {
+    await this.layout.ensure();
   }
 
-  /** The task last started here (`.orch/current`), shared with the CLI. */
+  /** The task last started here (`current`), shared with the CLI. */
   async currentTask(): Promise<string | null> {
     const id = (await fs.promises.readFile(this.currentFile, 'utf8').catch(() => '')).trim();
     return id && TASK_ID.test(id) && (await this.exists(id)) ? id : null;
   }
 
   async setCurrent(taskId: string): Promise<void> {
-    await this.ensureOrchDir();
+    await this.ensureRoot();
     await fs.promises.writeFile(this.currentFile, `${taskId}\n`);
   }
 
@@ -409,7 +442,9 @@ class TaskService {
     const store = this.store(taskId);
     const hit = this.cache.get(taskId);
     const events = hit && hit.events && hit.sig === (await signatureAsync(store.file)) ? hit.events : undefined;
-    const stored = await store.append(event, events ? lastSeq(events) + 1 : undefined);
+    const stored = await store.append(event, events ? lastSeq(events) + 1 : undefined).catch((e: NodeJS.ErrnoException) => {
+      throw e.code === 'ENOENT' ? this.#gone(taskId) : e;
+    });
     const sig = await signatureAsync(store.file);
     this.written.set(taskId, sig);
     // A new object for a new log, also when nothing changed: what is derived from a state (steps, cost) is cached by
@@ -469,7 +504,9 @@ class TaskService {
     if (first.exists) return { taskId: first.taskId, created: false, state: await this.state(first.taskId) };
     const fresh = !req.taskId && req.source.kind === 'text';
     const base = first.taskId;
-    await this.ensureOrchDir();
+    // One made in .orch while its tasks move would stay behind them, and keep the project there.
+    if (this.layout.legacy && (await movingNow(this.layout.root))) throw new EngineError('busy', "This project's tasks are moving to the work directory: start the task once they have");
+    await this.ensureRoot();
     for (let n = 1; ; n++) {
       const id = n === 1 ? base : `${base}-${n}`;
       const event = this.#created({ taskId: id, req, scenario });
@@ -684,6 +721,12 @@ class TaskService {
     if ((await this.currentTask()) === null) await this.clearCurrent();
   }
 
+  /** A write to a task whose folder is gone: deleted, or its project's tasks moved (another window's Move). */
+  #gone(taskId: string): EngineError {
+    this.#onGone?.(taskId);
+    return new EngineError('state_moved', `${taskId} is no longer in ${this.root}: the task was deleted, or this project's tasks moved`);
+  }
+
   /** Artifact paths are relative to the task folder and may not leave it. */
   artifactFile(taskId: string, rel: string): string {
     const dir = this.dir(taskId);
@@ -694,6 +737,8 @@ class TaskService {
 
   async writeArtifact(taskId: string, rel: string, content: string): Promise<string> {
     const abs = this.artifactFile(taskId, rel);
+    // Below a task folder that is there: a diff opened in a window that has not followed a Move does not make it again.
+    if (!(await this.exists(taskId))) throw this.#gone(taskId);
     await fs.promises.mkdir(path.dirname(abs), { recursive: true });
     await fs.promises.writeFile(abs, content);
     return abs;
@@ -860,4 +905,4 @@ const signatureAsync = (file: string): Promise<string> =>
     () => ''
   );
 
-export { ORCH_DIR, withLock, EventStore, TaskService };
+export { withLock, startMoving, EventStore, TaskService };

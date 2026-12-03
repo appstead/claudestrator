@@ -4,16 +4,18 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { exists } from './files';
 import { prRef, prFetchRef } from './forge';
-import { AS_TEXT, GitRepo, SLOW_GIT_MS, taskDiff, taskRepos, worktreeDir } from './git';
+import { AS_TEXT, GitRepo, SLOW_GIT_MS, taskDiff, taskRepos } from './git';
 import { lastJsonBlock } from './prompt';
 import { reviewPost, type ReviewPost } from './review';
 import { EngineError } from './errors';
 import type { TaskService } from './store';
 import type { Config, EventOf, Source, Step, TaskState } from './types';
+import type { StateLayout } from './state';
 
 /** What the review inputs read of the engine. */
 export interface ReviewContext {
   readonly workspace: string;
+  readonly layout: StateLayout;
   readonly svc: TaskService;
   /** The review diffs being collected, by task and file: the reviewers of a Parallel share one. */
   readonly reviewDiffs: Map<string, Promise<{ path: string; empty: boolean }>>;
@@ -44,7 +46,7 @@ export class ReviewInputs {
     const running = this.ctx.reviewDiffs.get(key);
     if (running) return running;
     const collect = (async () => {
-      const diff = s.spec && s.spec.pr ? await this.prDiff(s, config) : await taskDiff(taskRepos({ workspace: this.ctx.workspace, state: s, config, names: s.repos.map((r) => r.name) }));
+      const diff = s.spec && s.spec.pr ? await this.prDiff(s, config) : await taskDiff(taskRepos({ workspace: this.ctx.workspace, layout: this.ctx.layout, state: s, config, names: s.repos.map((r) => r.name) }));
       return { path: await this.ctx.svc.writeArtifact(s.taskId, rel, diff.text), empty: diff.empty };
     })();
     this.ctx.reviewDiffs.set(key, collect);
@@ -107,7 +109,7 @@ export class ReviewInputs {
     const r = config.repos[pr.repo];
     if (!r) throw new EngineError('pr_repo_unknown', `${pr.repo}, the repo of ${prRef(src)}, is not in the config any more`);
     const main = new GitRepo(path.resolve(this.ctx.workspace, r.path));
-    const dir = worktreeDir({ workspace: this.ctx.workspace, taskId: s.taskId, repo: pr.repo });
+    const dir = this.ctx.layout.worktree(s.taskId, pr.repo);
     const fetch = async (ref: string): Promise<string> => {
       const f = await main.gitWith({ timeoutMs: SLOW_GIT_MS }, 'fetch', '--no-tags', 'origin', ref);
       if (f.code !== 0) throw new EngineError('pr_fetch_failed', `${pr.repo}: git fetch origin ${ref} failed: ${(f.stderr || f.stdout).trim().split('\n').slice(-3).join(' ')}`);
@@ -128,6 +130,6 @@ export class ReviewInputs {
       })
     );
     const diff = await this.ctx.svc.readArtifact(s.taskId, `reviews/r${s.review.round}/diff.patch`).catch(() => '');
-    return reviewPost({ verdicts, summaries, diff, repo: pr.repo, dir: worktreeDir({ workspace: this.ctx.workspace, taskId: s.taskId, repo: pr.repo }), forbidAttribution: config.policy.forbidAiAttribution, omit: s.reviewOmit ?? [] });
+    return reviewPost({ verdicts, summaries, diff, repo: pr.repo, dir: this.ctx.layout.worktree(s.taskId, pr.repo), forbidAttribution: config.policy.forbidAiAttribution, omit: s.reviewOmit ?? [] });
   }
 }

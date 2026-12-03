@@ -14,6 +14,7 @@ import { ClaudeRunner, parseFlags } from '../../src/runner';
 import { HookServer } from '../../src/hookserver';
 import { setChildEnv } from '../../src/git';
 import type { TranscriptItem } from '../../src/wire';
+import { workspaceLayout } from '../../src/state';
 
 const git = (cwd: string, ...args: string[]): string => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
 interface CommitArgs {
@@ -82,7 +83,7 @@ async function main(): Promise<void> {
   const hooks = new HookServer();
   await hooks.listen();
   const runner = new ClaudeRunner({ command: () => claude, version: () => version, flags: () => flags, settingSources: () => ['project', 'local'], env: () => ({}) });
-  const engine = new Engine({ workspace: ws, runner, hooks });
+  const engine = new Engine({ workspace: ws, layout: workspaceLayout(ws), runner, hooks });
   const prompts: string[] = [];
   engine.on('output', ({ item }: { item: TranscriptItem }) => {
     if (item.type === 'prompt') prompts.push(String(item.text));

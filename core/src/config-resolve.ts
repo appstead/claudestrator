@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { INTAKE, SCENARIO_OUTPUT } from './protocol';
-import { ORCH_DIR } from './store';
+import { workDirProblem, type StateLayout } from './state';
 import { ENV_FILE, SECRET_PATHS } from './settings';
 import type { Agent, Config, CustomScenario, Diagnostic, Output, RepoConfig, ScenarioStep, ServiceConfig, TaskGroup } from './types';
 import { flattenSteps } from './steps';
@@ -515,6 +515,24 @@ function tooWide(writable: string[], home: string): string[] {
   });
 }
 
+interface WorkDirErrorsArgs {
+  layers: readonly Layer[];
+  workspace: string;
+  home: string;
+  /** The repos' paths as configured, from the workspace. */
+  repoPaths: readonly (string | undefined)[];
+}
+
+/** What is wrong with `workDir` as the layers say it: named outside your own config, or a folder it may not be. */
+function workDirErrors({ layers, workspace, home, repoPaths }: WorkDirErrorsArgs): Diagnostic | null {
+  const elsewhere = layers.find((l) => l.name !== 'user' && l.config.workDir !== undefined);
+  if (elsewhere) return { level: 'error', code: 'workdir_not_here', ...(elsewhere.file && { source: elsewhere.file }), message: `workDir is set in ${elsewhere.file ?? elsewhere.name}: only your own config (~/.claudestrator/config.yaml) says where the tasks are kept` };
+  const mine = layers.find((l) => l.name === 'user' && l.config.workDir !== undefined);
+  const dirs = [workspace, ...repoPaths.filter((p): p is string => p !== undefined).map((p) => path.resolve(workspace, p))];
+  const problem = mine && workDirProblem({ workDir: mine.config.workDir!, home, dirs });
+  return problem ? { level: 'error', code: 'workdir_unsafe', ...(mine.file && { source: mine.file }), message: problem } : null;
+}
+
 /** How long a service gets to be ready when its config does not say: a database image pulled for the first time is slow. */
 const DEFAULT_SERVICE_TIMEOUT_S = 120;
 
@@ -551,6 +569,9 @@ async function readConfig({ workspace, home, flags }: { workspace: string; home?
     const errors: Diagnostic[] = wideAgents.map((a) => ({ level: 'error', code: 'writable_too_wide', agent: a.name, message: `agent "${a.name}" may write ${a.wide.join(', ')}: your home folder, a folder above it or the whole disk. Name the folder it works in` }));
     return { ok: false, errors, warnings: diagnostics.filter((d) => d.level === 'warning') };
   }
+  // Where the tasks live is yours to say: a project or library that says it would move them where its author chose.
+  const workDirError = workDirErrors({ layers: loadedLayers.layers, workspace, home: homeDir, repoPaths: Object.values(written.repos).map((r) => r.path) });
+  if (workDirError) return { ok: false, errors: [workDirError], warnings: diagnostics.filter((d) => d.level === 'warning') };
   // A file no layer may name is not read: it counts as one that cannot be read (an error for an agent that runs).
   const refused = new Map<string, Error>();
   const ops = [...[...merged.agents.values()].flatMap((d) => d.ops), ...stepFileOps(merged.scenarios)];
@@ -579,10 +600,10 @@ async function readConfig({ workspace, home, flags }: { workspace: string; home?
  * config comes from (library and instruction files may sit inside a repo). An agent that could would turn its own
  * sandbox off or add a gate the next stage runs, and that change never shows in a diff.
  */
-function configPaths(workspace: string, config: Pick<Config, 'sources'>): string[] {
-  const orch = (p: string): string => path.join(workspace, ORCH_DIR, p);
-  // All of .orch but the worktrees, where agents work: what Claudestrator itself writes there (the checks' logs too).
-  return [...new Set([path.join(workspace, CONFIG_DIR), orch('tasks'), orch('current'), orch('gates'), orch('services'), orch('config-snapshots'), orch('.gitignore'), ...config.sources.map((f) => path.resolve(f))])];
+function protectedPaths({ workspace, layout, config }: { workspace: string; layout: StateLayout; config: Pick<Config, 'sources'> }): string[] {
+  // All of the state folder but the worktrees, where agents work: what Claudestrator itself writes there (the checks' logs too).
+  const state = [layout.tasks, layout.current, layout.gates, layout.services, layout.snapshots, layout.own];
+  return [...new Set([path.join(workspace, CONFIG_DIR), ...state, ...config.sources.map((f) => path.resolve(f))])];
 }
 
 /**
@@ -600,4 +621,4 @@ function layerWithoutServiceEnv(layer: ConfigLayer): ConfigLayer {
   return { ...layer, repos };
 }
 
-export { resolveConfig, loadConfig, projectInstructionsProblem, serviceWarnings, configPaths, withoutServiceEnv, layerWithoutServiceEnv };
+export { resolveConfig, loadConfig, projectInstructionsProblem, serviceWarnings, protectedPaths, withoutServiceEnv, layerWithoutServiceEnv };

@@ -14,6 +14,8 @@ import { type ReviewPost } from './review';
 import type { BitbucketClient } from './bitbucket';
 import { TaskService, type DispatchResult } from './store';
 import { exec, getChildEnv, removeWorktrees } from './git';
+import type { StateLayout } from './state';
+import { legacyState, moveLegacyState, type MoveResult } from './state-move';
 import { Services, ServiceApprovals, processRunner, type ServiceRunner, type ServiceStatus } from './services';
 import { type PromptRepo, type StageReport } from './prompt';
 import { renderReport, jiraText } from './report';
@@ -58,6 +60,11 @@ const RETRY_DELAY_MS = 20000;
 
 interface EngineOptions {
   workspace: string;
+  /**
+   * Where the tasks, worktrees and logs are (state.ts `resolveLayout`). Always said: an engine that fell back to `.orch`
+   * would write a task there and take a project whose tasks are in the work directory back.
+   */
+  layout: StateLayout;
   home?: string | undefined;
   runner: Pick<ClaudeRunner, 'start'>;
   hooks: HookServer;
@@ -165,6 +172,7 @@ interface EngineAnswerArgs {
  */
 class Engine extends EventEmitter {
   workspace: string;
+  readonly layout: StateLayout;
   home: string | undefined;
   runner: Pick<ClaudeRunner, 'start'>;
   hooks: HookServer;
@@ -234,6 +242,7 @@ class Engine extends EventEmitter {
   constructor(opts: EngineOptions) {
     super();
     this.workspace = opts.workspace;
+    this.layout = opts.layout;
     this.home = opts.home;
     this.runner = opts.runner;
     this.hooks = opts.hooks;
@@ -252,12 +261,13 @@ class Engine extends EventEmitter {
     this.errors = new Map();
     this.permissions = new Map();
     this.tracker = new LiveTracker((taskId, live) => this.emit('live', { taskId, live }));
-    this.svc = new TaskService({ workspace: opts.workspace, now: opts.now, onAppend: (taskId) => this.emit('changed', taskId), log: (level, message, taskId) => this.log(level, message, taskId) });
+    // A task folder gone under a write: deleted, or another window's Move took the tasks. The host looks again (`gone`).
+    this.svc = new TaskService({ layout: this.layout, now: opts.now, onAppend: (taskId) => this.emit('changed', taskId), onGone: (taskId) => this.emit('gone', taskId), log: (level, message, taskId) => this.log(level, message, taskId) });
     this.stallMs = opts.stallMs ?? STALL_MS;
     this.seen = opts.seen ?? new SeenTasks(memorySeen(), opts.now);
     this.services = new Services({
       runner: opts.serviceRunner ?? processRunner(),
-      logDir: path.join(opts.workspace, '.orch', 'services'),
+      logDir: this.layout.services,
       // Yours, as a terminal of yours has it: a service is a command you approved. Without GitHub's tokens, which none needs.
       env: () => {
         const env = { ...getChildEnv() };
@@ -276,6 +286,7 @@ class Engine extends EventEmitter {
     });
     this.#publisher = new Publisher({
       workspace: this.workspace,
+      layout: this.layout,
       svc: this.svc,
       cli: () => this.cli,
       config: () => this.config(),
@@ -291,6 +302,8 @@ class Engine extends EventEmitter {
       comment: (s, text, what) => this.comment(s, text, what),
       reviewToPost: (s, config) => this.reviewToPost(s, config),
     });
+    // The checks of Repos & checks run before any session reads the other projects; this read is theirs.
+    this.#sandbox.refreshHidden().catch((e: Error) => this.log('warn', `Listing the work directory's projects failed: ${e.message}`));
   }
 
   /** Always read fresh: an edited instruction applies to the very next agent run. */
@@ -549,6 +562,10 @@ class Engine extends EventEmitter {
 
   agentSettings(args: AgentSettingsArgs): Record<string, unknown> {
     return this.#sandbox.agentSettings(args);
+  }
+
+  refreshHidden(): Promise<void> {
+    return this.#sandbox.refreshHidden();
   }
 
   envFiles(dirs: string[]): Promise<string[]> {
@@ -811,10 +828,23 @@ class Engine extends EventEmitter {
     return this.#checkpoints.context(s, cp);
   }
 
+  /**
+   * Moves this project's tasks out of the workspace's `.orch` into its folder in the work directory. Not while a task
+   * runs, here or in another window: its log and worktree would move under it. The host makes an engine for the new
+   * folder after it.
+   */
+  async moveState(): Promise<MoveResult> {
+    const left = await legacyState(this.workspace);
+    if (!left.tasks.length && !left.worktrees.length && !left.snapshots.length) throw new EngineError('state_moved', "This project's tasks are in the work directory already");
+    const busy = [...this.running][0] ?? (await this.svc.runningElsewhere())[0];
+    if (busy) throw new EngineError('busy', `${busy} is running: move the tasks once it stops or waits for you`);
+    return moveLegacyState({ workspace: this.workspace, home: this.home ?? os.homedir() });
+  }
+
   async cleanup(taskId: string, force?: boolean) {
     const s = await this.svc.state(taskId);
     const r = await loadConfig({ workspace: this.workspace, ...(this.home && { home: this.home }) });
-    return removeWorktrees({ workspace: this.workspace, state: s, config: r.ok ? r.config : null, force });
+    return removeWorktrees({ workspace: this.workspace, layout: this.layout, state: s, config: r.ok ? r.config : null, force });
   }
 
   pause(taskId: string, ms: number): Promise<boolean> {

@@ -10,7 +10,8 @@
     "daemon/**/*.ts",
     "test/**/*.ts",
     "../core/src/**/*.ts",
-    "../core/test/fixtures/*.ts"
+    "../core/test/fixtures/*.ts",
+    "../core/test/helpers/home.ts"
   ],
   "exclude": [
     "media",

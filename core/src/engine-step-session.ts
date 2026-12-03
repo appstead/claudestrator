@@ -4,7 +4,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { contentAfter, isProtectedFile, refusedSettings } from './protected';
 import { inside } from './guard';
-import { atStart, worktreeDir } from './git';
+import { atStart, taskRepos } from './git';
+import { memoryLeftBehind } from './memory';
 import { runOf, sameStep } from './machine';
 import { buildAgentPrompt, withStepInstructions, workTurn, type PromptRepo } from './prompt';
 import { CLAUDE_AUTH } from './jira-comment';
@@ -23,6 +24,7 @@ import type { Proposal } from './engine-protected';
 import { REPORT_OUTPUTS, type StepAgent, type StepNext, type StepRun, type StepSession } from './engine-step-types';
 import { type Emits, type EngineLimits, type Logs } from './engine-shared';
 import type { Config, ProtectedChange, Step, TaskState } from './types';
+import type { StateLayout } from './state';
 
 /** How often a turn that failed on the API side (overloaded, a dropped connection) is tried again. */
 const TRANSIENT_RETRIES = 2;
@@ -43,6 +45,7 @@ export interface StartSessionArgs {
 /** What starting a step's session reads of the engine. */
 export interface StepSessionsContext extends Logs, Emits {
   readonly workspace: string;
+  readonly layout: StateLayout;
   readonly svc: TaskService;
   readonly hooks: HookServer;
   readonly runner: Pick<ClaudeRunner, 'start'>;
@@ -64,6 +67,7 @@ export interface StepSessionsContext extends Logs, Emits {
   webHosts(s: TaskState, config: Config): Promise<string[]>;
   envFiles(dirs: string[]): Promise<string[]>;
   agentSettings(args: AgentSettingsArgs): Record<string, unknown>;
+  refreshHidden(): Promise<void>;
   agentEnv(hookEnv: Record<string, string>, config: Config, sandbox?: boolean): Record<string, string>;
   listPrs: Repos['listPrs'];
   startPoints: Repos['startPoints'];
@@ -110,6 +114,17 @@ export class StepSessions {
   }
 
   /**
+   * The workspace's CLAUDE.md files that a step in a worktree of the work directory would not read, as it would in the
+   * workspace's `.orch`. None for a pull request's: its sessions load only your own settings and instructions.
+   */
+  async memoryFor({ state, cwd, repos, config }: { state: TaskState; cwd: string; repos: string[]; config: Config }): Promise<string[]> {
+    const sources = settingSourcesFor(state.source);
+    if (!inside(path.resolve(cwd), this.ctx.layout.root) || (sources && !sources.includes('project'))) return [];
+    const checkouts = taskRepos({ workspace: this.ctx.workspace, layout: this.ctx.layout, state, config, names: repos }).map((r) => r.checkout);
+    return memoryLeftBehind({ workspace: this.ctx.workspace, cwd, checkouts });
+  }
+
+  /**
    * The repos a step's agent reads besides the ones it writes: a planner names the repos its plan works in, and
    * readiness and audit agents read them, so each gets every configured repo, where it is (also outside the workspace
    * folder), by the name the plan must use; a pull request's reviewers read its repo where its head is checked out.
@@ -122,7 +137,7 @@ export class StepSessions {
       REPORT_OUTPUTS.has(stage.output) || stage.output === 'plan'
         ? Object.values(config.repos).map((r) => ({ name: r.name, dir: path.resolve(this.ctx.workspace, r.path), baseBranch: r.baseBranch, ...(r.role && { role: r.role }) }))
         : pr
-          ? [{ name: pr.repo, dir: worktreeDir({ workspace: this.ctx.workspace, taskId, repo: pr.repo }), baseBranch: pr.base, ...(prRepo && prRepo.role && { role: prRepo.role }) }]
+          ? [{ name: pr.repo, dir: this.ctx.layout.worktree(taskId, pr.repo), baseBranch: pr.base, ...(prRepo && prRepo.role && { role: prRepo.role }) }]
           : [];
     // A planner before the task works in its repos reads them as they are checked out, and the task branch starts from
     // origin's base later: it is told where that is and whether the checkout is it. After the work, the checkouts are
@@ -155,10 +170,11 @@ export class StepSessions {
     const action = next.kind === 'run' ? next : runOf(state, step);
     const failed = action.mode === 'retry' ? await this.lastFailure(taskId, step) : null;
     const pr = state.spec && state.spec.pr;
-    const prompt = buildAgentPrompt({ state, next: action, taskDir: this.ctx.svc.dir(taskId), language: config.language, ...(repoDir && { repoDir }), ...(workRepos.length && { workRepos }), ...(review && { diffPath: review.diffPath }), ...(prsPath && { prsPath }), ...(next.kind === 'running' && { rerun: true }), ...(readRepos.length && { repos: readRepos }), ...(pr && { pullRequest: { url: pr.url, repo: pr.repo, base: pr.base, head: pr.head } }), ...(failed && { failed }), ...(review && review.redChecks && { redChecks: review.redChecks }), ...(config.policy.sandbox && { sandboxed: true }), ...(config.policy.checkEnv.length > 0 && { checkEnv: config.policy.checkEnv }) });
     // A stage that writes starts in the repo it writes (the first of them for a stage across repos): Claude Code's
     // sandbox lets a session write its working directories, so the workspace around the repos is never one of them.
     const cwd = repoDir || (workRepos.length ? workRepos[0]!.dir : this.ctx.workspace);
+    const memory = await this.memoryFor({ state, cwd, repos: repoDir && step.repo ? [step.repo] : workRepos.map((r) => r.name), config });
+    const prompt = buildAgentPrompt({ state, next: action, taskDir: this.ctx.svc.dir(taskId), language: config.language, ...(repoDir && { repoDir }), ...(workRepos.length && { workRepos }), ...(review && { diffPath: review.diffPath }), ...(prsPath && { prsPath }), ...(next.kind === 'running' && { rerun: true }), ...(readRepos.length && { repos: readRepos }), ...(pr && { pullRequest: { url: pr.url, repo: pr.repo, base: pr.base, head: pr.head } }), ...(failed && { failed }), ...(review && review.redChecks && { redChecks: review.redChecks }), ...(config.policy.sandbox && { sandboxed: true }), ...(config.policy.checkEnv.length > 0 && { checkEnv: config.policy.checkEnv }), ...(memory.length && { memory }) });
     // A rerun of an interrupted step says so in its transcript too.
     run.emitItem({ type: 'prompt', text: prompt });
 
@@ -196,6 +212,7 @@ export class StepSessions {
       }
     };
     await this.ctx.guardListening();
+    await this.ctx.refreshHidden();
     const hook = this.ctx.hooks.register((call) => {
       // A tool call is a sign of work, also one of a subagent the agent started.
       this.ctx.tracker.touch({ taskId, key });

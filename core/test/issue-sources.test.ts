@@ -15,6 +15,7 @@ import { loadConfig, setRepo } from '../src/config';
 import { git, harness, runTask, waitFor, workspace } from './helpers/e2e';
 import type { ExecResult } from '../src/git';
 import type { Run } from '../src/forge';
+import { workspaceLayout } from '../src/state';
 
 const ok = (stdout: unknown): ExecResult => ({ code: 0, stdout: typeof stdout === 'string' ? stdout : JSON.stringify(stdout), stderr: '' });
 
@@ -205,7 +206,7 @@ test('engine: a readiness check lists the PRs and MRs of a key on GitHub, GitLab
   git(path.join(ws, 'web'), 'remote', 'add', 'origin', 'git@gitlab.com:acme/web.git');
   git(path.join(ws, 'shop'), 'remote', 'add', 'origin', 'git@bitbucket.org:acme/shop.git');
   const runner = new ClaudeRunner({ command: () => 'claude', flags: () => new Set(), settingSources: () => [], env: () => ({}) });
-  const engine = new Engine({ workspace: ws, home: fs.mkdtempSync(path.join(os.tmpdir(), 'cs-home-')), runner, hooks: new HookServer() });
+  const engine = new Engine({ workspace: ws, layout: workspaceLayout(ws), home: fs.mkdtempSync(path.join(os.tmpdir(), 'cs-home-')), runner, hooks: new HookServer() });
   engine.cli = fakeCli([
     [/^gh pr list --search ENG-1 /, () => ok([{ number: 42, title: 'ENG-1 api', url: 'https://github.com/acme/api/pull/42', state: 'MERGED', isDraft: false, headRefName: 'feat/ENG-1-x', baseRefName: 'main', mergedAt: '2026-10-01T00:00:00Z' }])],
     [/^glab api --hostname gitlab\.com projects\/acme%2Fweb\/merge_requests\?state=all.*search=ENG-1/, () => ok([{ iid: 4, title: 'ENG-1 web', web_url: 'https://gitlab.com/acme/web/-/merge_requests/4', state: 'opened', draft: true, source_branch: 'feat/ENG-1-x', target_branch: 'main' }])],
@@ -231,7 +232,7 @@ test('engine: repos.<name>.forge names the forge of an origin whose host does no
   const ws = workspace(['web'], 'repos:\n  web:\n    forge: gitlab\n');
   git(path.join(ws, 'web'), 'remote', 'add', 'origin', 'git@git.acme.com:team/web.git');
   const runner = new ClaudeRunner({ command: () => 'claude', flags: () => new Set(), settingSources: () => [], env: () => ({}) });
-  const engine = new Engine({ workspace: ws, home: fs.mkdtempSync(path.join(os.tmpdir(), 'cs-home-')), runner, hooks: new HookServer() });
+  const engine = new Engine({ workspace: ws, layout: workspaceLayout(ws), home: fs.mkdtempSync(path.join(os.tmpdir(), 'cs-home-')), runner, hooks: new HookServer() });
   const r = await loadConfig({ workspace: ws, home: engine.home! });
   assert.ok(r.ok);
   assert.equal(r.config.repos.web!.forge, 'gitlab');

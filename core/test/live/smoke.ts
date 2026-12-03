@@ -13,6 +13,7 @@ import { ClaudeRunner, parseFlags } from '../../src/runner';
 import { HookServer } from '../../src/hookserver';
 import { setChildEnv } from '../../src/git';
 import type { TranscriptItem } from '../../src/store';
+import { workspaceLayout } from '../../src/state';
 
 const CANARY = `canary-${Math.random().toString(36).slice(2)}`;
 const ESCAPE = path.join(os.homedir(), `cs-live-escape-${process.pid}`);
@@ -81,7 +82,7 @@ async function main(): Promise<void> {
   const hooks = new HookServer();
   await hooks.listen();
   const runner = new ClaudeRunner({ command: () => claude, version: () => version, flags: () => flags, settingSources: () => ['project', 'local'], env: () => ({}) });
-  const engine = new Engine({ workspace: ws, runner, hooks });
+  const engine = new Engine({ workspace: ws, layout: workspaceLayout(ws), runner, hooks });
   const items: TranscriptItem[] = [];
   engine.on('output', ({ item }: { item: TranscriptItem }) => {
     if (item.type !== 'text_delta' && item.type !== 'thinking' && item.type !== 'usage') items.push(item);

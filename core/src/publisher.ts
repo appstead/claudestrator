@@ -15,6 +15,7 @@ import { shq, type Launcher } from './sandbox';
 import type { BitbucketClient } from './bitbucket';
 import type { ReviewPost } from './review';
 import type { TaskService } from './store';
+import type { StateLayout } from './state';
 import type { Config, EventBody, Source, TaskState } from './types';
 import type { CommentResult, Live } from './wire';
 
@@ -32,6 +33,7 @@ interface Stoppable {
 /** What publishing needs of the engine. */
 interface PublishHost {
   workspace: string;
+  layout: StateLayout;
   svc: Pick<TaskService, 'state' | 'record' | 'dir' | 'events'>;
   /** How gh and glab run, as the engine has it now. */
   cli(): Run;
@@ -85,7 +87,7 @@ class Publisher {
     try {
       const message = path.join(tmp, 'message.txt');
       await fs.promises.writeFile(message, body ? `${subject}\n\n${body}\n` : `${subject}\n`);
-      for (const r of taskRepos({ workspace: host.workspace, state: s, config, names: s.repos.map((x) => x.name) })) {
+      for (const r of taskRepos({ workspace: host.workspace, layout: host.layout, state: s, config, names: s.repos.map((x) => x.name) })) {
         if (await this.#stopped(s.taskId, run)) return;
         if (!(await r.git.isRepo())) continue;
         // Claude Code's empty staging folders, left where an agent's session worked, are not the task's: the repo's
@@ -168,7 +170,7 @@ class Publisher {
     const config = await host.config();
     const branch = branchName(s) as string;
     const taskDir = host.svc.dir(s.taskId);
-    const all = taskRepos({ workspace: host.workspace, state: s, config, names: s.repos.map((r) => r.name) });
+    const all = taskRepos({ workspace: host.workspace, layout: host.layout, state: s, config, names: s.repos.map((r) => r.name) });
     const changed = await Promise.all(all.map(async (r) => (await r.git.branchChanges(r.base, branch)).length > 0));
     const repos = all.filter((_, i) => changed[i]);
     const prs = { ...s.prs };

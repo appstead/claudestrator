@@ -60,6 +60,11 @@ test('phone page: the terminals a task opens on the computer (Fix in terminal, R
   assert.equal(gate('telegram', [...REMOTE_METHODS]).allowed(html), '<div><button data-action="answer" data-option="approve">Approve</button></div>');
 });
 
+test("phone page: Settings' Open and Move of the tasks' folder are the computer's, not drawn on the phone", () => {
+  const html = '<div><button data-action="reveal-state">Open</button><button data-action="move-state">Move</button><button data-action="pick-workspace">Browse</button></div>';
+  assert.doesNotMatch(gate('telegram', [...REMOTE_METHODS]).allowed(html), /reveal-state|move-state/);
+});
+
 test("phone page: a menu left with nothing the phone may do is not shown, nor what opens it (the task's More, Fix in chat)", () => {
   const css = fs.readFileSync(path.join(__dirname, '..', '..', 'page', 'app.css'), 'utf8');
   assert.match(css, /^body\.cs-phone \.menu-wrap:not\(:has\(\.menu \[data-action\]\)\) \{ display: none; \}$/m);

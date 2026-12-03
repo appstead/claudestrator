@@ -15,6 +15,7 @@ import { daemonPaths, readInfo, readToken } from '../../core/src/daemon/discover
 import { DAEMON_PROTOCOL, frame, lineReader, parseFromDaemon } from '../../core/src/daemon/protocol';
 import { notifyCommand } from '../daemon/notify';
 import type { FromDaemon, ToDaemon } from '../../core/src/daemon/protocol';
+import { resolveLayout } from '../../core/src/state';
 
 const MAIN = path.join(__dirname, '..', 'daemon', 'main.js');
 const FAKE = path.join(__dirname, '..', '..', 'core', 'test', 'fixtures', 'fake-claude.js');
@@ -120,7 +121,8 @@ test('daemon: it runs a task a window hands it to its first question, tells the 
 
     // The window starts the task; the engine runs it.
     const hooks = new HookServer();
-    const here = new Engine({ workspace: ws, runner: new ClaudeRunner({ command: () => FAKE, flags: () => new Set<string>(), settingSources: () => null, env: () => ({}) }), hooks });
+    // As a window makes it: where its tasks are is where the background engine finds them.
+    const here = new Engine({ workspace: ws, layout: await resolveLayout({ workspace: ws, home }), runner: new ClaudeRunner({ command: () => FAKE, flags: () => new Set<string>(), settingSources: () => null, env: () => ({}) }), hooks });
     const { taskId } = await here.start({ text: 'Plan the feature' });
     assert.deepEqual(await window.call('launch', { taskId }), { type: 'res', id: 1, ok: true, value: null });
     await until(() => window.got.find((m) => m.type === 'checkpoint' && m.taskId === taskId), 60000).catch((e: Error) => assert.fail(`${e.message}: ${fs.readFileSync(paths.log, 'utf8')}`));

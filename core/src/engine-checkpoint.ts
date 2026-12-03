@@ -5,7 +5,7 @@ import * as path from 'path';
 import { publishes } from './protocol';
 import { branchName, onlyHumanFindings } from './machine';
 import { isInstructionsOnly } from './protected';
-import { AS_TEXT, taskRepos, worktreeDir } from './git';
+import { AS_TEXT, taskRepos } from './git';
 import { inGitMetadata } from './guard';
 import { placeFindings, postPreview, type ReviewPost } from './review';
 import { scanDiff } from './secrets';
@@ -13,6 +13,7 @@ import { EngineError } from './errors';
 import type { TaskService, DispatchResult } from './store';
 import type { CheckpointContext, CommentResult, PendingService } from './wire';
 import type { Checkpoint, Config, EventBody, EventOf, TaskState } from './types';
+import type { StateLayout } from './state';
 
 /**
  * An answer's words, the question it answers (`at`), and for a review's post the findings left out. `confirmed` is the
@@ -29,6 +30,7 @@ export interface AnswerArgs {
 /** What the checkpoints read of the engine. */
 export interface CheckpointsContext {
   readonly workspace: string;
+  readonly layout: StateLayout;
   readonly svc: TaskService;
   /** The services a task's checks wait for your approval of, by task. */
   readonly serviceWaits: Map<string, PendingService[]>;
@@ -103,7 +105,7 @@ export class Checkpoints {
         const config = await this.ctx.config();
         const changes = await Promise.all(
           (s.proposed ?? []).map(async (c) => {
-            const repo = taskRepos({ workspace: this.ctx.workspace, state: s, config, names: [c.repo] })[0];
+            const repo = taskRepos({ workspace: this.ctx.workspace, layout: this.ctx.layout, state: s, config, names: [c.repo] })[0];
             const before = repo ? await fs.promises.readFile(path.join(repo.dir, ...c.file.split('/')), 'utf8').catch(() => null) : null;
             return { repo: c.repo, file: c.file, before, after: c.artifact ? await read(c.artifact) : null, instructionsOnly: isInstructionsOnly(c.file) };
           })
@@ -129,7 +131,7 @@ export class Checkpoints {
         const secrets: NonNullable<CheckpointContext['secrets']> = [];
         const hooks: NonNullable<CheckpointContext['hooks']> = [];
         const branch = branchName(s) as string;
-        for (const r of taskRepos({ workspace: this.ctx.workspace, state: s, config, names: s.repos.map((x) => x.name) })) {
+        for (const r of taskRepos({ workspace: this.ctx.workspace, layout: this.ctx.layout, state: s, config, names: s.repos.map((x) => x.name) })) {
           // What will be pushed is the task branch, whatever is checked out now.
           const files = await r.git.branchChanges(r.base, branch);
           const range = `${await r.git.baseRef(r.base, branch)}..${branch}`;
@@ -153,7 +155,7 @@ export class Checkpoints {
         const post = await this.ctx.reviewToPost(s, config);
         const diff = await this.ctx.svc.readArtifact(s.taskId, `reviews/r${s.review.round}/diff.patch`).catch(() => '');
         // Each finding where it would go, for you to leave any out before it does.
-        const items = placeFindings({ verdicts: s.review.verdicts, diff, repo: pr.repo, dir: worktreeDir({ workspace: this.ctx.workspace, taskId: s.taskId, repo: pr.repo }) }).map((i) => ({
+        const items = placeFindings({ verdicts: s.review.verdicts, diff, repo: pr.repo, dir: this.ctx.layout.worktree(s.taskId, pr.repo) }).map((i) => ({
           id: i.id,
           agent: i.agent,
           severity: i.finding.severity,

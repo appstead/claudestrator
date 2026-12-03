@@ -15,6 +15,7 @@ import { setChildEnv } from '../src/git';
 import { ownTemp, ownTempRoot } from '../src/files';
 import { FAKE, git, workspace, waitFor } from './helpers/e2e';
 import type { SandboxPolicy } from '../src/sandbox';
+import { workspaceLayout } from '../src/state';
 
 test('sandbox: there is none on native Windows, and it needs a Node of VS Code 1.101 or newer', async () => {
   assert.match(sandboxProblem('win32', '22.15.0')!, /no sandbox on win32/);
@@ -146,7 +147,7 @@ test('sandbox: a commit hook that writes the repo works; one that changes git co
   const hooks = new HookServer();
   await hooks.listen();
   // The engine's own sandbox: srt, as in VS Code.
-  const engine = new Engine({ workspace: ws, home: state, runner: new ClaudeRunner({ command: () => FAKE, flags: () => new Set(['--tools', '--setting-sources', '--name']), settingSources: () => ['project'], env: () => ({}) }), hooks });
+  const engine = new Engine({ workspace: ws, layout: workspaceLayout(ws), home: state, runner: new ClaudeRunner({ command: () => FAKE, flags: () => new Set(['--tools', '--setting-sources', '--name']), settingSources: () => ['project'], env: () => ({}) }), hooks });
   try {
     fs.writeFileSync(path.join(api, '.git', 'hooks', 'pre-commit'), `#!/bin/sh\necho hooked > hooked.txt\necho "[core]\\n\\tfsmonitor = evil" >> .git/config || exit 1\n`, { mode: 0o755 });
     const { taskId } = await engine.start({ text: 'Add the feature', auto: true });

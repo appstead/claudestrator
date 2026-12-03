@@ -135,14 +135,14 @@ function globToRegExp(glob: string): RegExp {
   return new RegExp(`^${body}$`);
 }
 
-/** The folders of a glob before its first wildcard: `.orch/tasks` for the task logs, `.claudestrator` for the config. */
+/** The folders of a glob before its first wildcard: `tasks` for the task logs, `.claudestrator` for the config. */
 function staticPrefix(glob: string): string {
   const segments = glob.split('/');
   const wild = segments.findIndex((seg) => /[*?[{]/.test(seg));
   return segments.slice(0, wild === -1 ? segments.length - 1 : wild).join('/');
 }
 
-/** How often a folder that does not exist yet (`.orch/tasks` before the first task) is looked for. */
+/** How often a folder that does not exist yet (`tasks` before a project's first task, its whole folder too) is looked for. */
 const APPEAR_POLL_MS = 2000;
 
 /**
@@ -164,7 +164,8 @@ function watchFiles(pattern: RelativePattern): FileSystemWatcher {
   const start = (): void => {
     try {
       watcher = fs.watch(dir, { recursive: true, persistent: false }, (_event, name) => {
-        if (!name) return;
+        // macOS names the watched folder itself, by its own name, when a change in it touches it: that is no file in it.
+        if (!name || name.toString() === path.basename(dir)) return;
         const rel = [prefix, name.toString().replace(/\\/g, '/')].filter(Boolean).join('/');
         if (!match.test(rel)) return;
         const full = path.join(pattern.base, rel);

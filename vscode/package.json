@@ -72,7 +72,7 @@
     "build": "node -e \"require('fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.json && node ../core/scripts/build-page.mjs dist/page",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "eslint .",
-    "test": "npm run build && node --test dist/vscode/test/*.test.js",
+    "test": "npm run build && node --import ./dist/core/test/helpers/home.js --test dist/vscode/test/*.test.js",
     "test:ui": "node --test --test-timeout=240000 test/ui/*.mjs",
     "test:live": "npm run build && node dist/vscode/test/live/background.js && node dist/vscode/test/live/ssh.js",
     "test:live:ssh": "npm run build && node dist/vscode/test/live/ssh.js",

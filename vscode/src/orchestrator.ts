@@ -32,7 +32,7 @@ import * as os from 'os';
 import { probe, expand, accountLabel, statuslineSnapshot, claudeAccounts, which } from '../../core/src/env';
 import { findAwakeTool, awakeArgs, KeepAwake, type Held } from '../../core/src/awake';
 import { spawn } from 'child_process';
-import { projectConfigFile, loadConfig, type ResolveResult } from '../../core/src/config';
+import { projectConfigFile, userConfigFile, loadConfig, type ResolveResult } from '../../core/src/config';
 import type { Defaults } from '../../core/src/defaults';
 import type { Probe, StatuslineSnapshot } from '../../core/src/env';
 import * as view from '../../core/src/view';
@@ -40,6 +40,7 @@ import type { TaskEntry } from '../../core/src/view';
 import type { Diagnostic } from '../../core/src/types';
 import type { Account, AccountEntry, AwakeTool, EngineEvent, LimitWindow, StoredLimits, PermissionRequest, ServerTunnel, TelegramCode, TelegramSettings, TunnelChoice } from '../../core/src/wire';
 import type { FromDaemon, HostSettings, Secrets } from '../../core/src/daemon/protocol';
+import { resolveLayout, type StateLayout } from '../../core/src/state';
 
 /** How long one reading of the tasks serves the task list, the dashboard and the quick pick that refresh together. */
 const CARDS_MS = 1000;
@@ -464,13 +465,15 @@ class Orchestrator {
 
   private async rebuildNow(): Promise<void> {
     const root = await workspaceRoot();
-    if (this.engine && root === this.root) return;
+    // Where its tasks are: the work directory, or the workspace's .orch while that holds tasks (until they move).
+    const layout = root ? await resolveLayout({ workspace: root }) : null;
+    if (this.engine && root === this.root && layout && layout.root === this.engine.layout.root) return;
+    // Another folder: the bot and the phone have this one now. The same one whose tasks moved stays theirs.
+    if (root !== this.root) this.telegram?.workspaceChanged();
     this.root = root;
-    // Another folder: the bot and the phone have this one now.
-    this.telegram?.workspaceChanged();
     this.disposeWatchers();
     if (this.engine && this.engine.running.size) this.retired.push(this.engine);
-    if (!root) {
+    if (!root || !layout) {
       this.engine = null;
       this.fire();
       return;
@@ -493,6 +496,7 @@ class Orchestrator {
     seen.onChange(() => this.fire());
     this.engine = new Engine({
       workspace: root,
+      layout,
       runner,
       hooks: this.hooks,
       seen,
@@ -525,7 +529,11 @@ class Orchestrator {
         else if (name === 'changed') this.keepAwake.sync();
       });
     }
-    this.watch(root);
+    // A write found its task's folder gone: deleted, or moved by a Move the watcher did not see. This window looks again.
+    engine.on('gone', () => {
+      if (engine === this.engine) this.runAside(this.rebuild(), 'Finding where the tasks are');
+    });
+    this.watch(root, engine.layout);
     this.attachBackground();
     this.fire();
     this.runAside(this.askConfigApproval(engine), 'Checking the project config');
@@ -716,7 +724,7 @@ class Orchestrator {
     if (this.background) this.background.call({ method: 'awake', params: { taskId, minutes: awake ? awake.minutes : 0 } }).catch((e: Error) => this._onEngine.fire({ name: 'log', data: { level: 'warn', message: `[background] the computer may sleep while ${taskId} runs: ${e.message}`, taskId } }));
   }
 
-  watch(root: string): void {
+  watch(root: string, layout: StateLayout): void {
     const base = vscode.Uri.file(root);
     let timer: NodeJS.Timeout | undefined;
     let stopped = false;
@@ -736,10 +744,20 @@ class Orchestrator {
         void engine.changedElsewhere(taskId).catch(() => undefined);
       }, changed);
     };
-    const tasks = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(base, '.orch/tasks/*/events.ndjson'));
+    // From the tasks folder, not the project's: outside the workspace VS Code watches a pattern with folders in it
+    // recursively, and the project's folder holds the worktrees, whole checkouts with their builds.
+    const tasks = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(layout.tasks), '*/events.ndjson'));
     tasks.onDidChange(elsewhere);
     tasks.onDidCreate(elsewhere);
     tasks.onDidDelete(changed);
+    // A task's folder going is reported as that folder, never the log inside it (VS Code and the shim alike): another
+    // window's Delete, or its Move out of .orch, which this one follows.
+    const folders = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(layout.tasks), '*'), true, true, false);
+    folders.onDidDelete(() => {
+      changed();
+      if (layout.legacy && !stopped) this.runAside(this.rebuild(), 'Finding where the tasks are');
+    });
+    this.watchers.push(tasks, folders);
     let ctimer: NodeJS.Timeout | undefined;
     const configChanged = (): void => {
       if (stopped) return;
@@ -754,15 +772,29 @@ class Orchestrator {
     cfg.onDidChange(configChanged);
     cfg.onDidCreate(configChanged);
     cfg.onDidDelete(configChanged);
+    // Your own config says where the work directory is (workDir): the engine goes where it says, as every other
+    // window, the background engine and the config's snapshots do, not where it was when the window opened.
+    let utimer: NodeJS.Timeout | undefined;
+    const userChanged = (): void => {
+      if (stopped) return;
+      clearTimeout(utimer);
+      utimer = setTimeout(() => this.runAside(this.rebuild(), 'Finding where the tasks are'), 200);
+    };
+    const mine = userConfigFile(os.homedir());
+    const user = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(path.dirname(mine)), path.basename(mine)));
+    user.onDidChange(userChanged);
+    user.onDidCreate(userChanged);
+    user.onDidDelete(userChanged);
     // The debounce timers end with the watchers: a refresh for a root that was left, or for a disposed orchestrator, never fires.
     const timers: vscode.Disposable = {
       dispose: () => {
         stopped = true;
         clearTimeout(timer);
         clearTimeout(ctimer);
+        clearTimeout(utimer);
       },
     };
-    this.watchers.push(tasks, cfg, timers);
+    this.watchers.push(cfg, user, timers);
   }
 
   disposeWatchers(): void {
@@ -1068,7 +1100,7 @@ class Orchestrator {
     await fs.promises.writeFile(file, JSON.stringify(bridgeMcpConfig(await this.bridge.listen())), { mode: 0o600 });
     await fs.promises.chmod(file, 0o600);
     const configFile = projectConfigFile(root);
-    const prompt = terminalPrompt({ workspace: root, config: r.config, configFile: (await exists(configFile)) ? configFile : null, tasks: await ops.tasks().catch(() => []) });
+    const prompt = terminalPrompt({ workspace: root, tasksDir: this.engine.layout.tasks, config: r.config, configFile: (await exists(configFile)) ? configFile : null, tasks: await ops.tasks().catch(() => []) });
     const agents = terminalAgents(r.config, await this.mcpServerNames());
     const inside = (dir: string): boolean => !path.relative(root, dir).startsWith('..') && !path.isAbsolute(path.relative(root, dir));
     const addDirs = Object.values(r.config.repos).map((x) => path.resolve(root, x.path)).filter((dir) => !inside(dir));

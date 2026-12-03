@@ -9,6 +9,8 @@ import * as path from 'path';
 import type { Engine } from '../../core/src/engine';
 import type { PermissionRequest } from '../../core/src/wire';
 import { approveProjectConfig, pendingProjectApproval, projectConfigFile } from '../../core/src/config';
+import { stateLayout, workspaceLayout } from '../../core/src/state';
+import { workspaceKey } from '../../core/src/daemon/discovery';
 
 // orchestrator.ts loads `vscode`; these methods never reach it.
 /* eslint-disable @typescript-eslint/no-require-imports */
@@ -49,7 +51,13 @@ const vscodeStub = {
     onDidCloseTerminal: (fn: (t: FakeTerminal) => void) => (closeListeners.push(fn), { dispose: () => void closeListeners.splice(closeListeners.indexOf(fn), 1) }),
   },
   EventEmitter,
-  RelativePattern: class {},
+  /** Where a watcher looks and for what, as VS Code's keeps them. */
+  RelativePattern: class {
+    constructor(
+      readonly baseUri: { fsPath: string },
+      readonly pattern: string,
+    ) {}
+  },
   Uri: { file: (fsPath: string) => ({ fsPath }) },
   ThemeIcon: class {},
 };
@@ -312,6 +320,32 @@ function orchestratorFor(PATH: string) {
   return orch;
 }
 
+test("orchestrator: the engine keeps a new folder's tasks in the work directory, an old one's in its .orch until they move", async () => {
+  const orch = orchestratorFor('/nowhere');
+  try {
+    const ws = vscodeStub.workspace.workspaceFolders[0]!.uri.fsPath;
+    await orch.rebuild();
+    const real = fs.realpathSync(ws);
+    assert.equal(orch.engine!.layout.root, path.join(os.homedir(), '.claudestrator', 'projects', `${path.basename(real)}-${workspaceKey(real)}`));
+    assert.ok(!fs.existsSync(path.join(ws, '.orch')));
+
+    // Tasks in .orch: a rebuild finds them there; once they are gone (moved), the next one leaves .orch.
+    fs.mkdirSync(path.join(ws, '.orch', 'tasks', 'T-1'), { recursive: true });
+    orch.root = null;
+    await orch.rebuild();
+    const legacy = orch.engine!;
+    assert.equal(legacy.layout.root, path.join(ws, '.orch'));
+    await orch.rebuild();
+    assert.equal(orch.engine, legacy, 'nothing moved: the same engine');
+    fs.rmSync(path.join(ws, '.orch', 'tasks'), { recursive: true });
+    await orch.rebuild();
+    assert.notEqual(orch.engine, legacy);
+    assert.equal(orch.engine!.layout.legacy, false);
+  } finally {
+    orch.dispose();
+  }
+});
+
 test('orchestrator: a task chosen to stay awake holds the computer with the tool on PATH while it runs, and lets go as it stops or finishes', { skip: process.platform === 'win32' && 'neither tool is on Windows' }, async () => {
   const tool = fakeAwakeTool();
   const orch = orchestratorFor(tool.bin);
@@ -418,7 +452,7 @@ test('orchestrator: Claude Code with Claudestrator opens in the workspace, told 
   const orch = Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, {
     root: ws,
     terminals: new TerminalSessions(hooks),
-    engine: { svc: { list: async () => [] } },
+    engine: { layout: workspaceLayout(ws), svc: { list: async () => [] } },
     context: { globalStorageUri: { fsPath: storage } },
     mcp: { servers: [{ name: 'Grafana', scope: 'user', state: 'connected' }], checking: false, checkedAt: 'now', error: null },
     ensureReady: async () => {},
@@ -516,7 +550,7 @@ test('orchestrator: a config change under a root that was left, or a disposal, d
     const refreshed: string[] = [];
     orch.onDidChangeConfig(() => void refreshed.push('config'));
     orch.refreshDefaults = async () => (refreshed.push('defaults'), null);
-    orch.watch('/ws-a');
+    orch.watch('/ws-a', workspaceLayout('/ws-a'));
     const configChanged = handlers[1]!;
     configChanged();
     t.mock.timers.tick(500);
@@ -529,12 +563,103 @@ test('orchestrator: a config change under a root that was left, or a disposal, d
     t.mock.timers.tick(500);
     assert.deepEqual(refreshed, [], "the old root's change does not run for the new one");
 
-    orch.watch('/ws-b');
+    orch.watch('/ws-b', workspaceLayout('/ws-b'));
     orch.dispose();
     handlers[3]!();
     t.mock.timers.tick(500);
     assert.deepEqual(refreshed, [], 'nor after the orchestrator is gone');
   } finally {
+    vscodeStub.workspace.createFileSystemWatcher = original;
+  }
+});
+
+test("orchestrator: a task folder gone from .orch makes the window look again for where the tasks are; one gone from the work directory changes the list", (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const made: { pattern: string; deleted: (() => void)[] }[] = [];
+  const original = vscodeStub.workspace.createFileSystemWatcher;
+  vscodeStub.workspace.createFileSystemWatcher = ((p: { pattern: string }) => {
+    const w = { pattern: p.pattern, deleted: [] as (() => void)[] };
+    made.push(w);
+    return { onDidChange() {}, onDidCreate() {}, onDidDelete: (fn: () => void) => void w.deleted.push(fn), dispose() {} };
+  }) as unknown as typeof original;
+  const orch = orchestratorFor('/nowhere');
+  const fire = (pattern: string) => made.filter((w) => w.pattern === pattern).forEach((w) => w.deleted.forEach((fn) => fn()));
+  try {
+    let rebuilt = 0;
+    orch.rebuild = async () => void rebuilt++;
+    let changed = 0;
+    orch.onDidChange(() => void changed++);
+
+    orch.watch('/ws-a', workspaceLayout('/ws-a'));
+    fire('*/events.ndjson');
+    t.mock.timers.tick(300);
+    t.mock.timers.tick(120); // the list is told a moment later, in one go
+    assert.deepEqual({ rebuilt, changed }, { rebuilt: 0, changed: 1 }, 'a log deleted (Delete task) only changes the list');
+    fire('*');
+    t.mock.timers.tick(300);
+    t.mock.timers.tick(120);
+    assert.deepEqual({ rebuilt, changed }, { rebuilt: 1, changed: 2 }, 'a folder gone whole: another window moved them, perhaps; this one follows');
+
+    orch.disposeWatchers();
+    made.length = 0;
+    orch.watch('/ws-a', stateLayout({ root: '/home/.claudestrator/projects/ws-a-0123456789ab', legacy: false, workspace: '/ws-a' }));
+    fire('*');
+    t.mock.timers.tick(300);
+    t.mock.timers.tick(120);
+    assert.deepEqual({ rebuilt, changed }, { rebuilt: 1, changed: 3 }, "another window's Delete in the work directory changes the list, and only that");
+  } finally {
+    orch.dispose();
+    vscodeStub.workspace.createFileSystemWatcher = original;
+  }
+});
+
+test("orchestrator: a write that finds its task's folder gone makes the window look again for where the tasks are", async () => {
+  const orch = orchestratorFor('/nowhere');
+  try {
+    const ws = vscodeStub.workspace.workspaceFolders[0]!.uri.fsPath;
+    fs.mkdirSync(path.join(ws, '.orch', 'tasks', 'T-1'), { recursive: true });
+    await orch.rebuild();
+    const legacy = orch.engine!;
+    assert.equal(legacy.layout.legacy, true);
+    // Another window moved them, and no watcher said so.
+    fs.rmSync(path.join(ws, '.orch'), { recursive: true });
+    legacy.emit('gone', 'T-1');
+    await new Promise((r) => setImmediate(r));
+    await orch.rebuilding;
+    assert.notEqual(orch.engine, legacy);
+    assert.equal(orch.engine!.layout.legacy, false);
+  } finally {
+    orch.dispose();
+  }
+});
+
+test('orchestrator: a change to your own config makes the window look again for where the tasks are (workDir), once for a burst', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const watched: { base: string; pattern: string; changed: (() => void)[] }[] = [];
+  const original = vscodeStub.workspace.createFileSystemWatcher;
+  vscodeStub.workspace.createFileSystemWatcher = ((p: { baseUri: { fsPath: string }; pattern: string }) => {
+    const w = { base: p.baseUri.fsPath, pattern: p.pattern, changed: [] as (() => void)[] };
+    watched.push(w);
+    return { onDidChange: (fn: () => void) => void w.changed.push(fn), onDidCreate() {}, onDidDelete() {}, dispose() {} };
+  }) as unknown as typeof original;
+  const orch = orchestratorFor('/nowhere');
+  try {
+    let rebuilt = 0;
+    orch.rebuild = async () => void rebuilt++;
+    orch.watch('/ws-a', stateLayout({ root: '/home/.claudestrator/projects/ws-a-0123456789ab', legacy: false, workspace: '/ws-a' }));
+    assert.deepEqual([watched[0]!.base, watched[0]!.pattern], ['/home/.claudestrator/projects/ws-a-0123456789ab/tasks', '*/events.ndjson'], "the task logs from the tasks folder: none of the worktrees beside it is watched");
+    const user = watched.find((w) => w.pattern === 'config.yaml' && w.base === path.join(os.homedir(), '.claudestrator'));
+    assert.ok(user, JSON.stringify(watched.map((w) => [w.base, w.pattern])));
+    user.changed.forEach((fn) => fn());
+    user.changed.forEach((fn) => fn());
+    t.mock.timers.tick(200);
+    assert.equal(rebuilt, 1);
+    orch.disposeWatchers();
+    user.changed.forEach((fn) => fn());
+    t.mock.timers.tick(200);
+    assert.equal(rebuilt, 1, 'a watcher left behind follows nothing');
+  } finally {
+    orch.dispose();
     vscodeStub.workspace.createFileSystemWatcher = original;
   }
 });

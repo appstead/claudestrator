@@ -923,13 +923,36 @@ interface IntegrationHeadArgs {
     ['config', 'Config files'],
   ];
 
+  /** "a, b and c". */
+  const listed = (parts: string[]) => (parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts.join(''));
+
+  /** Where the project's tasks are, and Move for what the workspace's `.orch` still holds. */
+  function stateField(s: SettingsData) {
+    if (!s.state) return '';
+    const { root, inOrch, legacy } = s.state;
+    const parts = legacy
+      ? [
+          ...(legacy.tasks ? [plural(legacy.tasks, 'task')] : []),
+          ...(legacy.snapshots ? [`${plural(legacy.snapshots, 'earlier version')} of the config`] : []),
+          ...(legacy.worktrees ? [`${plural(legacy.worktrees, 'worktree')}, which tests, linters and the editor see as code there`] : []),
+        ]
+      : [];
+    const head = inOrch ? "This project's tasks are still in <code>.orch/</code> of the workspace." : "<code>.orch/</code> of the workspace still holds this project's state.";
+    const move = parts.length
+      ? `<div class="banner warn">${icon('alert')}<div class="grow"><b>${head}</b> ${esc(listed(parts))}. Move takes them to the work directory, out of your repos.</div><div class="banner-actions"><button class="btn sm" data-action="move-state">Move</button></div></div>`
+      : '';
+    return `<div class="field"><span>Tasks, their worktrees and logs <span class="muted">${inOrch ? 'in the workspace' : 'in the work directory, out of your repos'}</span></span>
+            <div class="input-row"><input class="input mono" value="${esc(root)}" readonly><button class="btn sm" data-action="reveal-state">${icon('folder')}Open</button></div></div>${move}`;
+  }
+
   /** Where Claudestrator works from: in an editor, the folder with the repos; on the desktop, its own directory and the repos it works on. */
   function workspaceSections(s: SettingsData, cfg: ConfigOk['config'] | null) {
     if (!DESKTOP) {
       return `<section class="card settings-card" id="sec-workspace"><h3>${icon('folder')}Workspace</h3>
           <div class="field"><span>Folder with the repos and <code>.claudestrator/</code> <span class="muted">${s.workspaceFolder ? 'chosen here' : 'the first folder open in VS Code'}</span></span>
             <div class="input-row"><input class="input mono" value="${esc(s.root || '')}" readonly><button class="btn sm" data-action="pick-workspace">${icon('folder')}Browse…</button>${s.workspaceFolder ? '<button class="btn ghost sm" data-action="reset-workspace">Use the open folder</button>' : ''}</div>
-            <small class="muted">Tasks live in <code>.orch/</code> of this folder. Repositories can also live elsewhere: add them under Repos &amp; checks.</small></div>
+            <small class="muted">Repositories can also live elsewhere: add them under Repos &amp; checks.</small></div>
+          ${stateField(s)}
         </section>`;
     }
     const root = s.root || '';
@@ -939,7 +962,8 @@ interface IntegrationHeadArgs {
     return `<section class="card settings-card" id="sec-workspace"><h3>${icon('folder')}Claudestrator directory</h3>
           <div class="field"><span>Where Claudestrator keeps its config, tasks, plans and reports <span class="muted">${s.workspaceFolder ? 'chosen here' : 'the default'}</span></span>
             <div class="input-row"><input class="input mono" value="${esc(root)}" readonly><button class="btn sm" data-action="pick-workspace">${icon('folder')}Browse…</button>${s.workspaceFolder ? '<button class="btn ghost sm" data-action="reset-workspace">Use the default</button>' : ''}</div>
-            <small class="muted"><code>.claudestrator/config.yaml</code> is the config; <code>.orch/</code> holds the tasks with their plans, reports and transcripts, and the worktrees of tasks that use them.</small></div>
+            <small class="muted"><code>.claudestrator/config.yaml</code> is the config.</small></div>
+          ${stateField(s)}
         </section>
         <section class="card settings-card" id="sec-workdirs"><h3>${icon('repo')}Work directories</h3>
           <p class="muted small">The repositories Claudestrator sees and works in, anywhere on disk. Agents read them; a task changes only the ones its plan names.</p>
@@ -1020,7 +1044,7 @@ interface IntegrationHeadArgs {
           <div class="field"><span>Git ${tag(['git', 'mode'])}<span class="muted">for new tasks</span></span>
             <div class="radio-cards">
               <label class="radio-card ${cfg && cfg.git.mode === 'branch' ? 'on' : ''}"><input type="radio" name="gm" value="branch" data-change="set-git" ${cfg && cfg.git.mode === 'branch' ? 'checked' : ''}><b>${icon('branch')}Branch in your checkout</b><span>Your repos switch to the task branch; they must be clean. One task at a time.</span></label>
-              <label class="radio-card ${cfg && cfg.git.mode === 'worktree' ? 'on' : ''}"><input type="radio" name="gm" value="worktree" data-change="set-git" ${cfg && cfg.git.mode === 'worktree' ? 'checked' : ''}><b>${icon('folder')}Worktree per task</b><span>Each task gets its own copy in <code>.orch/worktrees</code>. Your checkouts stay untouched; tasks run in parallel.</span></label>
+              <label class="radio-card ${cfg && cfg.git.mode === 'worktree' ? 'on' : ''}"><input type="radio" name="gm" value="worktree" data-change="set-git" ${cfg && cfg.git.mode === 'worktree' ? 'checked' : ''}><b>${icon('folder')}Worktree per task</b><span>Each task gets its own copy in its project's folder, out of your repos. Your checkouts stay untouched; tasks run in parallel.</span></label>
             </div>
           </div>
           <div class="field-row three">
@@ -1095,6 +1119,15 @@ interface IntegrationHeadArgs {
         const dir = await attempt('pickWorkspace');
         if (!dir) return;
         toast(`${DESKTOP ? 'Claudestrator directory' : 'Workspace'}: ${dir}`, 'ok');
+        await window.CS.loadOverview();
+        views.settings.load();
+      },
+      'reveal-state': () => attempt('revealState'),
+      'move-state': async () => {
+        const r = await attempt('moveState');
+        if (!r || !r.moved) return;
+        const notes = [...(r.kept.length ? [`left in .orch: ${r.kept.join('; ')}`] : []), ...(r.unrepaired.length ? [`git could not be told of ${r.unrepaired.join('; ')}: run git worktree repair in it`] : [])];
+        toast(notes.length ? `Moved; ${notes.join('. ')}` : "Moved: this project's tasks are in the work directory now", notes.length ? 'warn' : 'ok');
         await window.CS.loadOverview();
         views.settings.load();
       },

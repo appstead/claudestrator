@@ -8,6 +8,7 @@ import { exec, GitRepo, prepareRepos, removeWorktrees, taskDiff, taskRepos, writ
 import { runGates } from '../src/gates';
 import { git, workspace } from './helpers/e2e';
 import type { Config, RepoConfig, TaskState } from '../src/types';
+import { workspaceLayout } from '../src/state';
 
 const config = { repos: {}, baseBranch: 'main' } as unknown as Pick<Config, 'repos' | 'baseBranch'>;
 
@@ -18,16 +19,16 @@ const task = (repos: string[], gitMode: 'branch' | 'worktree'): TaskState =>
 test('git: branch mode branches clean checkouts, and refuses to touch one with uncommitted work', async () => {
   const ws = workspace(['api', 'web'], '');
   fs.writeFileSync(path.join(ws, 'web', 'wip.txt'), 'mine');
-  const blocked = await prepareRepos({ workspace: ws, state: task(['api', 'web'], 'branch'), config });
+  const blocked = await prepareRepos({ workspace: ws, layout: workspaceLayout(ws), state: task(['api', 'web'], 'branch'), config });
   assert.ok(!blocked.ok && blocked.code === 'repos_not_ready');
   assert.deepEqual(blocked.blocked!.map((b) => [b.repo, b.problem]), [['web', 'uncommitted changes']]);
   assert.equal(git(path.join(ws, 'api'), 'rev-parse', '--abbrev-ref', 'HEAD'), 'main', 'nothing was changed, not even the clean one');
 
   fs.rmSync(path.join(ws, 'web', 'wip.txt'));
-  const ok = await prepareRepos({ workspace: ws, state: task(['api', 'web'], 'branch'), config });
+  const ok = await prepareRepos({ workspace: ws, layout: workspaceLayout(ws), state: task(['api', 'web'], 'branch'), config });
   assert.ok(ok.ok, JSON.stringify(ok));
   for (const repo of ['api', 'web']) assert.equal(git(path.join(ws, repo), 'rev-parse', '--abbrev-ref', 'HEAD'), 'feat/cap-bets');
-  const again = await prepareRepos({ workspace: ws, state: task(['api'], 'branch'), config });
+  const again = await prepareRepos({ workspace: ws, layout: workspaceLayout(ws), state: task(['api'], 'branch'), config });
   assert.ok(again.ok && again.repos.every((r) => r.status === 'ready'), 'a second time finds it ready');
 });
 
@@ -35,9 +36,9 @@ test("git: worktree mode leaves your checkouts alone, the diff covers new files 
   const ws = workspace(['api'], '');
   fs.writeFileSync(path.join(ws, 'api', 'wip.txt'), 'mine: worktrees do not mind');
   const s = task(['api'], 'worktree');
-  const p = await prepareRepos({ workspace: ws, state: s, config });
+  const p = await prepareRepos({ workspace: ws, layout: workspaceLayout(ws), state: s, config });
   assert.ok(p.ok, JSON.stringify(p));
-  const [repo] = taskRepos({ workspace: ws, state: s, config, names: ['api'] });
+  const [repo] = taskRepos({ workspace: ws, layout: workspaceLayout(ws), state: s, config, names: ['api'] });
   assert.equal(repo!.dir, path.join(ws, '.orch', 'worktrees', 'T-1', 'api'));
   assert.equal(git(repo!.dir, 'rev-parse', '--abbrev-ref', 'HEAD'), 'feat/cap-bets');
   assert.equal(git(path.join(ws, 'api'), 'rev-parse', '--abbrev-ref', 'HEAD'), 'main', 'your checkout stays on its branch');
@@ -54,13 +55,13 @@ test("git: worktree mode leaves your checkouts alone, the diff covers new files 
   assert.match(diff.text, /\+export const CAP = 100;/, 'a new file is in the diff');
   assert.doesNotMatch(diff.text, /language: German/, "Claudestrator's own folder is not the user's change");
 
-  const kept = await removeWorktrees({ workspace: ws, state: s, config });
+  const kept = await removeWorktrees({ workspace: ws, layout: workspaceLayout(ws), state: s, config });
   assert.equal(kept[0]!.status, 'kept', 'a worktree with work not committed stays');
   assert.ok(fs.existsSync(repo!.dir));
-  const forced = await removeWorktrees({ workspace: ws, state: s, config, force: true });
+  const forced = await removeWorktrees({ workspace: ws, layout: workspaceLayout(ws), state: s, config, force: true });
   assert.equal(forced[0]!.status, 'removed');
   assert.ok(!fs.existsSync(repo!.dir));
-  assert.deepEqual((await removeWorktrees({ workspace: ws, state: s, config })).map((r) => r.status), ['absent']);
+  assert.deepEqual((await removeWorktrees({ workspace: ws, layout: workspaceLayout(ws), state: s, config })).map((r) => r.status), ['absent']);
 });
 
 test("git: Claudestrator's own git runs no hook, also not one husky keeps in the working tree", async () => {
@@ -75,7 +76,7 @@ test("git: Claudestrator's own git runs no hook, also not one husky keeps in the
     git(api, 'config', 'core.hooksPath', '.husky/_');
     assert.equal(await new GitRepo(api).hooksDir(), path.join(api, '.husky', '_'), 'where git runs them from, absolute');
 
-    const p = await prepareRepos({ workspace: ws, state: task(['api'], mode), config });
+    const p = await prepareRepos({ workspace: ws, layout: workspaceLayout(ws), state: task(['api'], mode), config });
     assert.ok(p.ok, JSON.stringify(p));
     assert.equal(fs.existsSync(marker), false, `${mode}: switching the branch ran no post-checkout`);
     git(api, 'switch', '-q', mode === 'branch' ? 'main' : '-c', ...(mode === 'branch' ? [] : ['other']));
@@ -93,7 +94,7 @@ test('git: a file named outside ASCII is a change like any other, for the checks
   assert.deepEqual(await repo.dirty(), ['?? src/']);
   const gates = await runGates({ repo: { name: 'api', baseBranch: 'main', gates: [{ name: 'lint', cmd: 'true', when: 'src/' }] } as unknown as RepoConfig, dir: api, logDir: path.join(ws, 'logs') });
   assert.equal(gates.status, 'pass', 'a check for src/ runs');
-  const diff = await taskDiff(taskRepos({ workspace: ws, state: task(['api'], 'branch'), config, names: ['api'] }));
+  const diff = await taskDiff(taskRepos({ workspace: ws, layout: workspaceLayout(ws), state: task(['api'], 'branch'), config, names: ['api'] }));
   assert.match(diff.text, /\+export const a = 1;/, 'the new file is in the diff');
   git(api, 'add', '.');
   git(api, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'add');
@@ -108,7 +109,7 @@ test("git: the review diff takes in many new files at once and leaves the checko
   for (let i = 0; i < 300; i++) fs.writeFileSync(path.join(api, 'gen', `f${i}.txt`), `line ${i}\n`);
   fs.appendFileSync(path.join(api, 'README.md'), 'more\n');
   const started = Date.now();
-  const diff = await taskDiff(taskRepos({ workspace: ws, state: task(['api'], 'branch'), config, names: ['api'] }));
+  const diff = await taskDiff(taskRepos({ workspace: ws, layout: workspaceLayout(ws), state: task(['api'], 'branch'), config, names: ['api'] }));
   const ms = Date.now() - started;
   assert.equal((diff.text.match(/^new file mode/gm) || []).length, 300, 'every new file, as a new file');
   assert.match(diff.text, /\+line 299/);
@@ -123,7 +124,7 @@ test('git: when one repo cannot be put on the task branch, the ones before it ar
     const ws = workspace(['api', 'web'], '');
     // web's base does not exist, so its branch cannot be made from it.
     const cfg = { repos: { api: { name: 'api', path: 'api', baseBranch: 'main' }, web: { name: 'web', path: 'web', baseBranch: 'develop' } }, baseBranch: 'main' } as unknown as Pick<Config, 'repos' | 'baseBranch'>;
-    const p = await prepareRepos({ workspace: ws, state: task(['api', 'web'], mode), config: cfg });
+    const p = await prepareRepos({ workspace: ws, layout: workspaceLayout(ws), state: task(['api', 'web'], mode), config: cfg });
     assert.ok(!p.ok && p.code === 'switch_failed' && /web:/.test(p.error), JSON.stringify(p));
     const api = path.join(ws, 'api');
     assert.equal(git(api, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main', `${mode}: api is where it was`);
@@ -136,20 +137,20 @@ test('git: when one repo cannot be put on the task branch, the ones before it ar
 test('git: a worktree an earlier task with the same id kept is never removed to make room', async () => {
   const ws = workspace(['api'], '');
   const first = task(['api'], 'worktree');
-  assert.ok((await prepareRepos({ workspace: ws, state: first, config })).ok);
-  const [repo] = taskRepos({ workspace: ws, state: first, config, names: ['api'] });
+  assert.ok((await prepareRepos({ workspace: ws, layout: workspaceLayout(ws), state: first, config })).ok);
+  const [repo] = taskRepos({ workspace: ws, layout: workspaceLayout(ws), state: first, config, names: ['api'] });
   // Deleting that task kept its worktree for the work it had not committed.
   fs.writeFileSync(path.join(repo!.dir, 'precious.txt'), 'unsaved work');
-  assert.equal((await removeWorktrees({ workspace: ws, state: first, config }))[0]!.status, 'kept');
+  assert.equal((await removeWorktrees({ workspace: ws, layout: workspaceLayout(ws), state: first, config }))[0]!.status, 'kept');
 
   // The same Jira key again: the same folder, another branch.
   const again = { ...first, plan: { ...first.plan!, slug: 'cap-bets-again' } } as TaskState;
-  const p = await prepareRepos({ workspace: ws, state: again, config });
+  const p = await prepareRepos({ workspace: ws, layout: workspaceLayout(ws), state: again, config });
   assert.ok(!p.ok && p.code === 'repos_not_ready', JSON.stringify(p));
   assert.match(p.blocked![0]!.problem, /is there already/);
   assert.equal(fs.readFileSync(path.join(repo!.dir, 'precious.txt'), 'utf8'), 'unsaved work', 'the work is still there');
   assert.equal(git(repo!.dir, 'rev-parse', '--abbrev-ref', 'HEAD'), 'feat/cap-bets', 'and on its own branch');
-  assert.ok((await prepareRepos({ workspace: ws, state: first, config })).ok, 'the task it belongs to finds it ready');
+  assert.ok((await prepareRepos({ workspace: ws, layout: workspaceLayout(ws), state: first, config })).ok, 'the task it belongs to finds it ready');
 });
 
 test("git: a submodule at another commit than the branch says is the checkout's, never the task's change", async () => {
@@ -173,7 +174,7 @@ test("git: a submodule at another commit than the branch says is the checkout's,
   assert.equal((await repo.addAll()).code, 0);
   assert.deepEqual(git(api, 'diff', '--cached', '--name-only').split('\n'), ['feature.txt'], 'the agent\'s file, not the submodule');
   assert.equal(git(api, 'ls-files', '-s', 'vendor/lib').split(' ')[1], y, 'the branch keeps the commit it had');
-  assert.doesNotMatch((await taskDiff(taskRepos({ workspace: ws, state: task(['api'], 'branch'), config, names: ['api'] }))).text, /Subproject commit/);
+  assert.doesNotMatch((await taskDiff(taskRepos({ workspace: ws, layout: workspaceLayout(ws), state: task(['api'], 'branch'), config, names: ['api'] }))).text, /Subproject commit/);
 });
 
 test('git: the diff shows a file as it is, whatever .gitattributes says of it', async () => {
@@ -215,12 +216,12 @@ test("git: a branch another task made holds that task's work, and is not taken f
   const plan = { type: 'feat', slug: 'add-feature', title: 'add', repos: [{ name: 'api', mode: 'full' }], openQuestions: [] };
   const a = { ...task(['api'], 'branch'), taskId: 'T-1', plan } as TaskState;
   const b = { ...task(['api'], 'branch'), taskId: 'T-2', plan } as TaskState;
-  assert.equal((await prepareRepos({ workspace: ws, state: a, config })).ok, true);
+  assert.equal((await prepareRepos({ workspace: ws, layout: workspaceLayout(ws), state: a, config })).ok, true);
   assert.equal(git(path.join(ws, 'api'), 'config', '--get', `branch.${git(path.join(ws, 'api'), 'branch', '--show-current')}.claudestratorTask`), 'T-1');
-  const r = await prepareRepos({ workspace: ws, state: b, config });
+  const r = await prepareRepos({ workspace: ws, layout: workspaceLayout(ws), state: b, config });
   assert.equal(r.ok, false);
   assert.match(JSON.stringify(r), /holds the work of task T-1/);
-  assert.equal((await prepareRepos({ workspace: ws, state: a, config })).ok, true, 'its own task goes on there');
+  assert.equal((await prepareRepos({ workspace: ws, layout: workspaceLayout(ws), state: a, config })).ok, true, 'its own task goes on there');
 });
 
 test("git: Claude Code's empty staging folders go before checks and a commit, and nothing an agent wrote goes with them", async () => {

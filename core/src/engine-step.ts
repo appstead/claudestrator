@@ -15,6 +15,7 @@ import type { StartSessionArgs } from './engine-step-session';
 import type { CompleteStepArgs } from './engine-step-end';
 import { blockedBy, type ReadReport, type RunStepOptions, type StepAgent, type StepNext, type StepRun, type StepSession } from './engine-step-types';
 import type { RecordStoppedArgs } from './engine-turns';
+import type { StateLayout } from './state';
 
 export interface StepReposArgs {
   step: Step;
@@ -32,6 +33,7 @@ export interface StepWorkRepos {
 /** What running a step reads of the engine. */
 export interface StepsContext {
   readonly workspace: string;
+  readonly layout: StateLayout;
   readonly svc: TaskService;
   readonly tracker: LiveTracker;
   readonly limits: EngineLimits | null;
@@ -168,11 +170,11 @@ export class Steps {
     if (!onRepos(stage)) return { repoDir: undefined, workRepos: [] };
     if (!this.ctx.prepared.has(s.taskId)) {
       live({ phase: 'preparing', step, text: `Preparing branch ${branchName(s)}` });
-      const p = await prepareRepos({ workspace: this.ctx.workspace, state: s, config });
+      const p = await prepareRepos({ workspace: this.ctx.workspace, layout: this.ctx.layout, state: s, config });
       if (!p.ok) throw new EngineError(p.code, `${p.error}${p.blocked ? `: ${p.blocked.map((b) => `${b.repo} (${b.problem})`).join(', ')}` : ''}`, { blocked: p.blocked });
       this.ctx.prepared.add(s.taskId);
     }
-    if (step.repo) return { repoDir: taskRepos({ workspace: this.ctx.workspace, state: s, config, names: [step.repo] })[0]!.dir, workRepos: [] };
-    return { repoDir: undefined, workRepos: taskRepos({ workspace: this.ctx.workspace, state: s, config, names: stepRepos(s, step) }).map((r) => ({ name: r.name, dir: r.dir })) };
+    if (step.repo) return { repoDir: taskRepos({ workspace: this.ctx.workspace, layout: this.ctx.layout, state: s, config, names: [step.repo] })[0]!.dir, workRepos: [] };
+    return { repoDir: undefined, workRepos: taskRepos({ workspace: this.ctx.workspace, layout: this.ctx.layout, state: s, config, names: stepRepos(s, step) }).map((r) => ({ name: r.name, dir: r.dir })) };
   }
 }

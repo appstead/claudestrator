@@ -1,7 +1,9 @@
 // What an agent session and a check run in: the settings Claude Code is started with, the sandbox around commands, and
 // which folders and hosts are out of an agent's reach.
+import * as os from 'os';
 import * as path from 'path';
-import { configPaths } from './config';
+import { protectedPaths } from './config';
+import { otherProjects, type StateLayout } from './state';
 import { exists, ownTempRoot } from './files';
 import { GitRepo, getChildEnv } from './git';
 import { withoutCredentials } from './gates';
@@ -28,6 +30,8 @@ export interface AgentSettingsArgs {
 /** What the sandbox and the session settings read of the engine. */
 export interface SandboxContext {
   readonly workspace: string;
+  readonly layout: StateLayout;
+  readonly home: string | undefined;
   readonly hooks: HookServer;
   secretFiles(): string[];
   sandbox(policy: SandboxPolicy): Launcher;
@@ -44,7 +48,15 @@ interface AgentEnvArgs {
 }
 
 export class AgentSandbox {
+  /** The work directory's other projects, as last read: no agent, check or hook of this one reads them. */
+  #hidden: string[] = [];
+
   constructor(private readonly ctx: SandboxContext) {}
+
+  /** Reads the other projects again: before each session, so one made while the engine runs is among them. */
+  async refreshHidden(): Promise<void> {
+    this.#hidden = await otherProjects({ home: this.ctx.home ?? os.homedir(), layout: this.ctx.layout });
+  }
 
   /**
    * A session's settings (`--settings`): the guard hook in front of every tool call, and what Claude Code enforces
@@ -55,8 +67,9 @@ export class AgentSandbox {
       hooks: this.ctx.hooks.settings(),
       guard: this.ctx.hooks.host(),
       writeRoots,
-      protect: [...configPaths(this.ctx.workspace, config), ...runsOutside, ownTempRoot()],
+      protect: [...protectedPaths({ workspace: this.ctx.workspace, layout: this.ctx.layout, config }), ...runsOutside, ownTempRoot()],
       secrets: [...this.ctx.secretFiles(), ...envFiles],
+      hidden: this.#hidden,
       // The guard token is named so Claude Code does not take it for a credential; shell commands still never see it.
       envVars: [...credentialVars(getChildEnv()), TOKEN_ENV],
       cwd,
@@ -85,8 +98,8 @@ export class AgentSandbox {
     if (!config.policy.sandbox || process.platform === 'win32') return undefined;
     return this.ctx.sandbox({
       allowWrite: [...allowWrite, ...config.policy.writable],
-      denyWrite: [...(git ? [] : allowWrite.map((d) => path.join(d, '.git'))), ...runsOutside, ...configPaths(this.ctx.workspace, config)],
-      denyRead: [...SECRET_PATHS, ...this.ctx.secretFiles()],
+      denyWrite: [...(git ? [] : allowWrite.map((d) => path.join(d, '.git'))), ...runsOutside, ...protectedPaths({ workspace: this.ctx.workspace, layout: this.ctx.layout, config })],
+      denyRead: [...SECRET_PATHS, ...this.ctx.secretFiles(), ...this.#hidden],
       network: [...REGISTRIES, ...config.policy.network],
       localPorts: config.policy.localPorts,
     });

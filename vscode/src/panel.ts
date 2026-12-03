@@ -33,6 +33,8 @@ import type { Engine } from '../../core/src/engine';
 import type { BlockedRepo, ComposerArgs, ConfigData, HostMessage, ConfigSummary, HealthSummary, NewAgentParams, PipelineEdit, Preview, ReposData, Route, Rpc, RpcHandlers, SaveGroupParams, SaveInstructionParams, SaveScenarioParams, SettingsData, SetupParams, SkillScope, SyncRun, TaskScreen, Deleted } from '../../core/src/wire';
 import type { Agent, Effort, ScenarioStep, Gate, TaskState } from '../../core/src/types';
 import type { ConfigLayer, RepoLayer } from '../../core/src/config';
+import { legacyState } from '../../core/src/state-move';
+import { projectLayout } from '../../core/src/state';
 
 /** A repo as the page sends it back from the setup wizard or the detected list. */
 interface PickedRepo {
@@ -553,7 +555,7 @@ class PageSession implements RpcHandlers {
     const state = await engine.svc.state(taskId);
     if (!state.repos.length) throw new Error('No repos have changes yet');
     const r = await this.orch.config();
-    const diff = await taskDiff(taskRepos({ workspace: this.root, state, config: r.ok ? r.config : null, names: state.repos.map((x) => x.name) }));
+    const diff = await taskDiff(taskRepos({ workspace: this.root, layout: this.engine.layout, state, config: r.ok ? r.config : null, names: state.repos.map((x) => x.name) }));
     await engine.svc.writeArtifact(taskId, 'diff.patch', diff.text);
     await this.$openFile({ taskId, file: 'diff.patch' });
   }
@@ -561,7 +563,7 @@ class PageSession implements RpcHandlers {
   async $openRepo({ taskId, repo }: { taskId: string; repo: string }) {
     const state = await this.engine.svc.state(taskId);
     const r = await this.orch.config();
-    const [tr] = taskRepos({ workspace: this.root, state, config: r.ok ? r.config : null, names: [repo] });
+    const [tr] = taskRepos({ workspace: this.root, layout: this.engine.layout, state, config: r.ok ? r.config : null, names: [repo] });
     await vscode.commands.executeCommand('revealInExplorer', vscode.Uri.file(tr!.dir));
   }
 
@@ -625,7 +627,7 @@ class PageSession implements RpcHandlers {
     const problem = fixProblem({ status: detail.status.key, error: detail.error, checkpoint: state.checkpoint, checkpointText: context ? context.text : '' });
     if (!problem) throw new Error(`${taskId} has no failure to fix right now`);
     const r = await this.orch.config();
-    const repos = taskRepos({ workspace: this.root, state, config: r.ok ? r.config : null, names: state.repos.map((x) => x.name) }).map((x) => ({ name: x.name, dir: x.dir }));
+    const repos = taskRepos({ workspace: this.root, layout: this.engine.layout, state, config: r.ok ? r.config : null, names: state.repos.map((x) => x.name) }).map((x) => ({ name: x.name, dir: x.dir }));
     const { cwd, addDirs } = fixDirs({ root: this.root, repos, problem });
     const prompt = fixPrompt({ taskId, title: detail.title, branch: detail.branch, repos, taskDir: detail.taskDir, problem });
     // Claude runs in the terminal itself, as for Continue in terminal: the prompt is an argument, never shell text.
@@ -688,7 +690,7 @@ class PageSession implements RpcHandlers {
     const sources = settingSourcesFor(state.source);
     const tail = sources ? ['--setting-sources', sources.join(',')] : [];
     const r = await this.orch.config();
-    const repos = taskRepos({ workspace: this.root, state, config: r.ok ? r.config : null, names: state.repos.map((x) => x.name) }).map((x) => x.dir);
+    const repos = taskRepos({ workspace: this.root, layout: this.engine.layout, state, config: r.ok ? r.config : null, names: state.repos.map((x) => x.name) }).map((x) => x.dir);
     // A session is found again only from the folder it ran in, under the account it ran as.
     const resume = step && step.sessionId && step.cwd && (await exists(step.cwd)) ? { sessionId: step.sessionId, cwd: step.cwd, configDir: step.configDir } : null;
     await this.orch.terminals.open({
@@ -1169,6 +1171,24 @@ class PageSession implements RpcHandlers {
     return reposFromFolders({ root: this.root, folders: picked.map((u) => u.fsPath), taken: { names: existing.map((x) => x.name), dirs: existing.map((x) => path.resolve(this.root, x.path)) } });
   }
 
+  /** Where the project's tasks are, and what Move would take from `.orch`: also what turned up there since they moved. */
+  private async stateSummary(): Promise<SettingsData['state']> {
+    const engine = this.orch.engine;
+    if (!engine) return null;
+    const { tasks, worktrees, snapshots } = await legacyState(engine.workspace);
+    const legacy = tasks.length || worktrees.length || snapshots.length ? { tasks: tasks.length, worktrees: worktrees.length, snapshots: snapshots.length } : null;
+    return { root: engine.layout.root, inOrch: engine.layout.legacy, legacy };
+  }
+
+  async $revealState() {
+    await this.engine.layout.ensure();
+    await vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(path.join(this.engine.layout.root, path.basename(this.engine.layout.own))));
+  }
+
+  async $moveState() {
+    return moveState({ orch: this.orch, confirm: (q) => this.confirm(q) });
+  }
+
   async $pickWorkspace() {
     const [uri] = (await vscode.window.showOpenDialog({ canSelectFolders: true, canSelectFiles: false, defaultUri: vscode.Uri.file(this.root || os.homedir()), openLabel: 'Use as Claudestrator workspace', title: 'The folder that holds your repos and .claudestrator/config.yaml' })) || [];
     if (!uri) return null;
@@ -1254,6 +1274,7 @@ class PageSession implements RpcHandlers {
       sound: soundLevel(s.get('sound')),
       workspaceFolder: s.get<string>('workspaceFolder'),
       root: this.root,
+      state: await this.stateSummary(),
       accounts: await this.orch.accounts(),
       account: await this.orch.account(),
       atlassian: { site: s.get('atlassian.site') || '', email: s.get('atlassian.email') || '', hasToken: Boolean(this.orch.token), fromEnv: !this.orch.token && Boolean(process.env.ATLASSIAN_API_TOKEN), connected: Boolean(auth), mcp: await this.orch.mcpIntakeServer() },
@@ -1428,6 +1449,27 @@ async function askModal({ message, detail, action }: Question): Promise<boolean>
 }
 
 /**
+ * Moves the project's tasks out of the workspace's `.orch` once `confirm` says yes, then makes the engine anew on
+ * their new folder.
+ */
+async function moveState({ orch, confirm = askModal }: { orch: Pick<Orchestrator, 'engine' | 'rebuild'>; confirm?: (q: Question) => Promise<boolean> }): Promise<{ moved: boolean; unrepaired: string[]; kept: string[] }> {
+  const engine = orch.engine;
+  if (!engine) throw new Error('Open a folder to use Claudestrator');
+  const { tasks, worktrees } = await legacyState(engine.workspace);
+  const to = (await projectLayout({ workspace: engine.workspace })).root;
+  const what = tasks.length ? 'Their logs, plans, reports and transcripts' : 'The earlier versions of its config';
+  const yes = await confirm({
+    message: tasks.length ? `Move ${tasks.length === 1 ? 'this project\'s task' : `this project's ${tasks.length} tasks`} out of .orch?` : "Move what this project's .orch still holds?",
+    detail: `${what}${worktrees.length ? `, and ${worktrees.length} worktree${worktrees.length === 1 ? '' : 's'}` : ''}, go to the project's folder in the work directory, ${to}, out of your repos; git is told where each worktree went. The logs of checks run outside a task are dropped. A step's "Continue in terminal" may no longer find its session in a worktree that moved.`,
+    action: 'Move',
+  });
+  if (!yes) return { moved: false, unrepaired: [], kept: [] };
+  const r = await engine.moveState();
+  await orch.rebuild();
+  return { moved: true, unrepaired: r.unrepaired, kept: r.kept };
+}
+
+/**
  * Deletes a task once `confirm` says yes (the editor's modal, unless the phone asked already), with its worktrees when
  * they hold no uncommitted work.
  */
@@ -1436,7 +1478,7 @@ async function deleteTask({ engine, taskId, confirm = askModal }: { engine: Engi
   const worktrees = state.gitMode === 'worktree' && state.repos.length;
   const yes = await confirm({
     message: `Delete task ${taskId}?`,
-    detail: `This removes .orch/tasks/${taskId} (its log, plan, reports and transcripts). Branches and commits in your repos stay.${worktrees ? ' Its worktrees are removed too, if they have no uncommitted work.' : ''}`,
+    detail: `This removes ${engine.svc.dir(taskId)} (its log, plan, reports and transcripts). Branches and commits in your repos stay.${worktrees ? ' Its worktrees are removed too, if they have no uncommitted work.' : ''}`,
     action: 'Delete',
   });
   if (!yes) return { deleted: false };
@@ -1462,4 +1504,4 @@ async function openConfig(root: string, which: string): Promise<void> {
 }
 
 export type { Route, PageView, Question };
-export { PageSession, DashboardPanel, PAGE_SCRIPTS, deleteTask, openConfig };
+export { PageSession, DashboardPanel, PAGE_SCRIPTS, deleteTask, moveState, openConfig };

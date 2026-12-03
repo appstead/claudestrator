@@ -120,4 +120,5 @@ test('skills: the task skill knows every checkpoint a task can wait at, and name
   for (const id of Object.keys(CHECKPOINT_TITLE)) assert.match(md, new RegExp(`^\\| ${id} \\|`, 'm'), id);
   assert.ok(md.includes(`\`${transcriptKey(7, { agent: 'developer', repo: 'api' })}.ndjson\``), 'the example key');
   assert.match(md, /never change it/, 'it reads the task, and leaves its files alone');
+  assert.match(md, /`<work directory>\/projects\/<workspace folder>-<key>\/tasks\/<task id>\/`, where the work directory is `workDir` of `~\/\.claudestrator\/config\.yaml`, else `~\/\.claudestrator`/, 'the work directory as workDir has it, not always the default');
 });

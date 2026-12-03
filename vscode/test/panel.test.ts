@@ -8,6 +8,7 @@ import * as path from 'path';
 
 import { BitbucketClient } from '../../core/src/bitbucket';
 import type { HealthReport, HostMessage, SettingsData, TranscriptItem } from '../../core/src/wire';
+import { projectLayout, stateLayout, workspaceLayout } from '../../core/src/state';
 
 // panel.ts loads `vscode`: the dialogs a test answers, nothing else.
 /* eslint-disable @typescript-eslint/no-require-imports */
@@ -35,6 +36,7 @@ const vscodeStub = {
   EventEmitter: Emitter,
   ConfigurationTarget: { Global: 1 },
   ViewColumn: { Beside: -2 },
+  commands: { executeCommand: async (..._args: unknown[]): Promise<unknown> => undefined },
 };
 const loader = Module as unknown as { _load: (request: string, ...rest: unknown[]) => unknown };
 const load = loader._load;
@@ -318,7 +320,7 @@ test("panel: a pull request's terminals load only the user's settings, as its ag
   const t = terminalsFor(accountChoice);
   const panelOf = (source: unknown) =>
     Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, {
-      orch: { engine: { svc: { state: async () => ({ taskId: 'T-1', source, gitMode: 'branch', repos: [{ name: 'api' }], checkpoint: null }) } }, root: ws, claudeCommand: () => '/usr/local/bin/claude', accountChoice, config: async () => ({ ok: false }), ...t },
+      orch: { engine: { layout: workspaceLayout(ws), svc: { state: async () => ({ taskId: 'T-1', source, gitMode: 'branch', repos: [{ name: 'api' }], checkpoint: null }) } }, root: ws, claudeCommand: () => '/usr/local/bin/claude', accountChoice, config: async () => ({ ok: false }), ...t },
     });
   const sourcesOf = (args: string[]): string[] => args.flatMap((a, i) => (args[i - 1] === '--setting-sources' ? [a] : []));
   try {
@@ -346,6 +348,7 @@ test("panel: Fix in terminal after a pull request's review opens Claude in the w
     Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, {
       orch: {
         engine: {
+          layout: workspaceLayout(ws),
           svc: { state: async () => ({ taskId: 'api-pr-12', review: { verdicts: [{ agent: 'reviewer', artifact: 'a', status: 'changes_requested', findings }] }, reviewOmit: ['0.1'], ...state }), dir: (id: string) => path.join(ws, '.orch', 'tasks', id) },
           // The engine makes it (core/test/pr-review.test.ts); a pull request it cannot fetch is its error to tell.
           prFixWorktree: async () => {
@@ -400,6 +403,7 @@ test("panel: Refine in terminal resumes the planner's session over the plan's fi
     Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, {
       orch: {
         engine: {
+          layout: workspaceLayout(ws),
           svc: { state: async () => ({ taskId: 'T-9', source: { kind: 'text', text: 'x' }, gitMode: 'branch', repos: [{ name: 'api' }], checkpoint: waiting, ...state }), dir: (id: string) => path.join(ws, '.orch', 'tasks', id) },
           checkpointContext: async () => ({ format: 'markdown', text: '## Plan', file: 'plan/planner.md' }),
         },
@@ -542,15 +546,17 @@ test('panel: the sidebar deletes a task and opens config.yaml without a dashboar
   const { deleteTask, openConfig } = await import('../src/panel');
   const done: string[] = [];
   const engine = {
-    svc: { state: async () => ({ source: { kind: 'text', text: 'x' }, gitMode: 'worktree', repos: [{ name: 'api' }] }), runsElsewhere: async () => null },
+    svc: { state: async () => ({ source: { kind: 'text', text: 'x' }, gitMode: 'worktree', repos: [{ name: 'api' }] }), runsElsewhere: async () => null, dir: (id: string) => path.join('/state', 'tasks', id) },
     isRunning: () => true,
     stop: async () => void done.push('stop'),
     settled: async () => void done.push('settled'),
     cleanup: async () => (done.push('cleanup'), []),
     remove: async () => void done.push('remove'),
   } as unknown as Parameters<typeof deleteTask>[0]['engine'];
-  vscodeStub.window.showWarningMessage = async () => undefined;
+  let detail = '';
+  vscodeStub.window.showWarningMessage = async (_m: string, o: { detail: string }) => void (detail = o.detail);
   assert.deepEqual(await deleteTask({ engine, taskId: 'T-1' }), { deleted: false }, 'nothing without your yes');
+  assert.ok(detail.startsWith(`This removes ${path.join('/state', 'tasks', 'T-1')} `), 'the folder it removes, where the task really is');
   assert.deepEqual(done, []);
   vscodeStub.window.showWarningMessage = async () => 'Delete';
   assert.deepEqual(await deleteTask({ engine, taskId: 'T-1' }), { deleted: true });
@@ -938,4 +944,59 @@ test('panel: the policy, a repo\'s checks and services and an agent\'s powers ar
   } finally {
     delete vscodeStub.window.showWarningMessage;
   }
+});
+
+test('panel: Move asks first, with what it takes, then moves the tasks and makes the engine anew on their folder', async () => {
+  const { moveState } = await import('../src/panel');
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-move-panel-'));
+  fs.mkdirSync(path.join(ws, '.orch', 'tasks', 'T-1'), { recursive: true });
+  fs.mkdirSync(path.join(ws, '.orch', 'tasks', 'T-2'), { recursive: true });
+  fs.mkdirSync(path.join(ws, '.orch', 'worktrees', 'T-1', 'api'), { recursive: true });
+  const done: string[] = [];
+  const orch = {
+    engine: { workspace: ws, moveState: async () => (done.push('move'), { unrepaired: ['T-1/api: x'], kept: ['T-2 is there already'] }) },
+    rebuild: async () => void done.push('rebuild'),
+  } as unknown as Parameters<typeof moveState>[0]['orch'];
+  let asked = { message: '', detail: '' };
+  assert.deepEqual(await moveState({ orch, confirm: async (q) => ((asked = q), false) }), { moved: false, unrepaired: [], kept: [] });
+  assert.deepEqual(done, [], 'nothing without your yes');
+  assert.equal(asked.message, "Move this project's 2 tasks out of .orch?");
+  assert.ok(asked.detail.includes(`, and 1 worktree, go to the project's folder in the work directory, ${(await projectLayout({ workspace: ws })).root}, out of your repos`), asked.detail);
+  assert.deepEqual(await moveState({ orch, confirm: async () => true }), { moved: true, unrepaired: ['T-1/api: x'], kept: ['T-2 is there already'] });
+  assert.deepEqual(done, ['move', 'rebuild'], 'moved, then the engine made on the new folder');
+});
+
+test("panel: Open shows the project's folder in the OS, made first when no task has written there yet", async () => {
+  const root = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-reveal-')), 'projects', 'ws-0123456789ab');
+  const layout = stateLayout({ root, legacy: false, workspace: '/ws' });
+  const { p } = panel();
+  Object.assign(p, { orch: { engine: { layout } } });
+  const ran: [string, unknown][] = [];
+  const original = vscodeStub.commands.executeCommand;
+  vscodeStub.commands.executeCommand = async (id: unknown, arg: unknown) => void ran.push([id as string, arg]);
+  try {
+    await p.$revealState();
+    assert.deepEqual(ran, [['revealFileInOS', { fsPath: path.join(root, 'project.json') }]], 'its own file, so the OS opens the folder at it');
+    assert.deepEqual(JSON.parse(fs.readFileSync(layout.own, 'utf8')), { path: '/ws' });
+  } finally {
+    vscodeStub.commands.executeCommand = original;
+  }
+});
+
+test("panel: Settings say where the project's tasks are, and what Move would take while they are in .orch", async () => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-state-panel-'));
+  fs.mkdirSync(path.join(ws, '.orch', 'tasks', 'T-1'), { recursive: true });
+  const { p } = panel();
+  const summary = (engine: unknown) => (Object.assign(p, { orch: { engine } }) as unknown as { stateSummary(): Promise<SettingsData['state']> }).stateSummary();
+  assert.deepEqual(await summary({ workspace: ws, layout: workspaceLayout(ws) }), { root: path.join(ws, '.orch'), inOrch: true, legacy: { tasks: 1, worktrees: 0, snapshots: 0 } });
+  assert.deepEqual(await summary({ workspace: ws, layout: { root: '/h/.claudestrator/projects/ws-1', legacy: false } }), { root: '/h/.claudestrator/projects/ws-1', inOrch: false, legacy: { tasks: 1, worktrees: 0, snapshots: 0 } }, 'a task that turned up in .orch since is offered to Move');
+  // Its last task deleted, a worktree kept for its uncommitted work and the config's versions are still there.
+  fs.rmSync(path.join(ws, '.orch', 'tasks'), { recursive: true });
+  fs.mkdirSync(path.join(ws, '.orch', 'worktrees', 'T-1', 'api'), { recursive: true });
+  fs.mkdirSync(path.join(ws, '.orch', 'config-snapshots'));
+  fs.writeFileSync(path.join(ws, '.orch', 'config-snapshots', 'config-1.yaml'), '');
+  assert.deepEqual(await summary({ workspace: ws, layout: { root: '/h/.claudestrator/projects/ws-1', legacy: false } }), { root: '/h/.claudestrator/projects/ws-1', inOrch: false, legacy: { tasks: 0, worktrees: 1, snapshots: 1 } });
+  fs.rmSync(path.join(ws, '.orch'), { recursive: true });
+  assert.deepEqual(await summary({ workspace: ws, layout: { root: '/h/.claudestrator/projects/ws-1', legacy: false } }), { root: '/h/.claudestrator/projects/ws-1', inOrch: false, legacy: null });
+  assert.equal(await summary(null), null, 'no folder, nothing to say');
 });

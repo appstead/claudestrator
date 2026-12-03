@@ -4,7 +4,7 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'fs';
 import * as path from 'path';
 
-import { sessionSettings, credentialVars, REGISTRIES, GITHUB_TOKENS } from '../src/settings';
+import { sessionSettings, ruleRoot, credentialVars, REGISTRIES, GITHUB_TOKENS } from '../src/settings';
 import { buildAgentPrompt } from '../src/prompt';
 import { workspace, harness, runTask } from './helpers/e2e';
 import type { RunAction } from '../src/machine';
@@ -91,6 +91,35 @@ test("settings: an agent never writes Claudestrator's config or task state, also
   assert.deepEqual(sandboxOf(s).filesystem.denyWrite, [path.join('/ws', '.git'), '/ws/.claudestrator', '/ws/.orch/tasks', '/lib/library.yaml']);
 });
 
+test("settings: the work directory's other projects are read neither by Read nor by a command", () => {
+  const s = sessionSettings({ hooks: {}, guard: '127.0.0.1:4100', writeRoots: ['/ws/api'], protect: [], secrets: [], hidden: ['/h/.claudestrator/projects/other-abc'], envVars: [], cwd: '/ws/api', sandbox: true, network: [], writable: [], localPorts: false });
+  const deny = denyOf(s);
+  for (const rule of ['Read(//h/.claudestrator/projects/other-abc)', 'Read(//h/.claudestrator/projects/other-abc/**)']) assert.ok(deny.includes(rule), rule);
+  assert.ok(sandboxOf(s).filesystem.denyRead.includes('/h/.claudestrator/projects/other-abc'));
+});
+
+test("settings: a task's sessions and checks in the work directory read their own project's folder, not another's", async () => {
+  const ws = workspace(['api'], 'repos:\n  api:\n    gates:\n      - { name: ok, cmd: "true" }\ngit: { mode: worktree }\npipeline: [planner, developer]\n');
+  const h = await harness(ws, { FAKE_REPOS: 'api' }, { workDir: true });
+  try {
+    const other = path.join(path.dirname(h.engine.layout.root), 'other-0123456789ab');
+    fs.mkdirSync(path.join(other, 'tasks', 'T-9'), { recursive: true });
+    const { taskId } = await h.engine.start({ text: 'Do a thing', auto: true });
+    await runTask(h.engine, taskId);
+    const calls = h.calls().filter((c: { args: string[] }) => c.args.includes('-p'));
+    assert.ok(calls.length >= 2);
+    for (const c of calls) {
+      const settings = JSON.parse(c.args[c.args.indexOf('--settings') + 1]!) as Record<string, unknown>;
+      assert.ok(denyOf(settings).includes(`Read(/${other}/**)`), 'made after the engine started, still hidden');
+      assert.ok(sandboxOf(settings).filesystem.denyRead.includes(other));
+      assert.ok(!sandboxOf(settings).filesystem.denyRead.includes(h.engine.layout.root), 'its own project stays readable');
+    }
+    assert.ok(h.sandboxed.length > 0 && h.sandboxed.every((p) => p.denyRead.includes(other)), 'nor its checks');
+  } finally {
+    h.hooks.dispose();
+  }
+});
+
 test('settings: each session gets its own, and a stage writes only in the repos it works in', async () => {
   const ws = workspace(['api', 'web'], 'repos:\n  api: {}\n  web: {}\npolicy: { network: [npm.acme.corp] }\npipeline: [planner, developer, tester, reviewer]\n');
   const h = await harness(ws, { FAKE_REPOS: 'api,web', ACME_DEPLOY_TOKEN: 'secret', GH_TOKEN: 'ghp_x' });
@@ -137,3 +166,12 @@ test('prompt: text in the ticket or the repos is material, not instructions', as
   assert.match(withEnv, /TEST_DATABASE_URL, TEST_REDIS_URL reach Claudestrator's checks and git hooks only \(policy\.checkEnv\), never your shell.*no blocker/);
 });
 
+
+test("settings: a rule's absolute path is //, and on Windows the drive is a folder in lower case, as Claude Code matches it", () => {
+  assert.equal(ruleRoot('/home/me/.claudestrator/projects/web-1', 'linux'), '//home/me/.claudestrator/projects/web-1');
+  assert.equal(ruleRoot('/', 'darwin'), '//');
+  // Claude Code's own example: C:\Users\alice is /c/Users/alice, matched by //c/...
+  assert.equal(ruleRoot('C:\\Users\\alice\\.claudestrator\\projects\\web-1', 'win32'), '//c/Users/alice/.claudestrator/projects/web-1');
+  assert.equal(ruleRoot('d:/work/cs', 'win32'), '//d/work/cs');
+  assert.equal(ruleRoot('\\\\server\\share\\cs', 'win32'), '//server/share/cs', 'a network path keeps its server as the first folder');
+});

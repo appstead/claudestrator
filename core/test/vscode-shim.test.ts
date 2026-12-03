@@ -131,3 +131,30 @@ test('global state: updates at once are written one after another, whole, and th
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("a file watcher: a task's folder renamed away (Move) is a folder deleted, never its log; a log deleted is one", async () => {
+  const tasks = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-shim-watch-')));
+  for (const id of ['T-1', 'T-2']) {
+    fs.mkdirSync(path.join(tasks, id));
+    fs.writeFileSync(path.join(tasks, id, 'events.ndjson'), '{}\n');
+  }
+  const elsewhere = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-shim-moved-')));
+  const folders = shim.workspace.createFileSystemWatcher(new shim.RelativePattern(shim.Uri.file(tasks), '*'));
+  const logs = shim.workspace.createFileSystemWatcher(new shim.RelativePattern(shim.Uri.file(tasks), '*/events.ndjson'));
+  const seen: string[] = [];
+  folders.onDidDelete((u) => void seen.push(`folder ${path.basename(u.fsPath)}`));
+  logs.onDidDelete((u) => void seen.push(`log ${path.basename(path.dirname(u.fsPath))}`));
+  const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 400));
+  try {
+    await settle();
+    fs.renameSync(path.join(tasks, 'T-1'), path.join(elsewhere, 'T-1'));
+    await settle();
+    assert.deepEqual(seen, ['folder T-1'], 'what a Move does: the folder, which the window follows');
+    fs.rmSync(path.join(tasks, 'T-2', 'events.ndjson'));
+    await settle();
+    assert.ok(seen.includes('log T-2'), JSON.stringify(seen));
+  } finally {
+    folders.dispose();
+    logs.dispose();
+  }
+});

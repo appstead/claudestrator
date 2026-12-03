@@ -234,6 +234,7 @@ describe('the command line', () => {
     const { mkdirSync, existsSync, realpathSync } = await import('node:fs');
     const { serveEngine } = await import('../src/engine/serve');
     const { Engine } = await import('../../core/src/engine');
+    const { workspaceLayout } = await import('../../core/src/state');
     const { HookServer } = await import('../../core/src/hookserver');
     const { daemonPaths, readInfo, readToken } = await import('../../core/src/daemon/discovery');
     const { openConnection } = await import('../../core/src/daemon/client');
@@ -247,7 +248,7 @@ describe('the command line', () => {
     const first = dir('Claudestrator');
     const second = dir('Other');
     const hooks = new HookServer();
-    const engineOf = (workspace: string) => new Engine({ workspace, runner: { start: async () => { throw new Error('no agent here'); } } as never, hooks });
+    const engineOf = (workspace: string) => new Engine({ workspace, layout: workspaceLayout(workspace), runner: { start: async () => { throw new Error('no agent here'); } } as never, hooks });
     const listeners: ((e: unknown) => void)[] = [];
     const orch = { root: first, engine: engineOf(first), onEngine: (fn: (e: unknown) => void) => listeners.push(fn), ensureReady: async () => {}, engines: () => [orch.engine], pendingPermissions: () => [] };
     const logged: string[] = [];

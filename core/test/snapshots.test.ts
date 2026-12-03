@@ -9,6 +9,7 @@ import * as path from 'path';
 import * as config from '../src/config';
 import { lineDiff } from '../src/lines';
 import { listSnapshots, readSnapshot, snapshotBefore, snapshotTime } from '../src/snapshots';
+import { resolveLayout } from '../src/state';
 
 const tmp = (prefix: string): string => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
 const at = (minute: number): Date => new Date(Date.UTC(2026, 10, 30, 10, minute, 0, 5));
@@ -86,24 +87,27 @@ test('config: the dashboard keeps the project config as it was before its change
   fs.mkdirSync(path.join(ws, '.claudestrator'));
   const file = config.projectConfigFile(ws);
   fs.writeFileSync(file, '# ours\nbaseBranch: main\n');
-  await config.editProjectConfig(ws, (doc) => doc.setIn(['baseBranch'], 'develop'));
-  const { project } = await config.configSnapshots({ workspace: ws, home: tmp('cs-snap-home-') });
+  const home = tmp('cs-snap-home-');
+  await config.editProjectConfig(ws, (doc) => doc.setIn(['baseBranch'], 'develop'), { home });
+  const { project } = await config.configSnapshots({ workspace: ws, home });
   assert.equal(project.length, 1);
-  const dir = config.projectSnapshotsDir(ws);
-  assert.equal(dir, path.join(ws, '.orch', 'config-snapshots'));
+  const dir = await config.projectSnapshotsDir({ workspace: ws, home });
+  assert.equal(dir, (await resolveLayout({ workspace: ws, home })).snapshots);
+  assert.ok(dir.startsWith(path.join(home, '.claudestrator', 'projects') + path.sep), 'in the work directory');
+  assert.ok(!fs.existsSync(path.join(ws, '.orch')), 'none in the workspace');
   assert.equal(await readSnapshot(dir, project[0]!.name), '# ours\nbaseBranch: main\n', 'as it was, comments and all');
-  assert.ok(config.configPaths(ws, { sources: [] }).includes(dir), 'no agent writes the snapshots');
+  assert.ok(config.protectedPaths({ workspace: ws, layout: await resolveLayout({ workspace: ws, home }), config: { sources: [] } }).includes(dir), 'no agent writes the snapshots');
 
-  const diff = await config.configSnapshotDiff({ workspace: ws, scope: 'project', name: project[0]!.name });
+  const diff = await config.configSnapshotDiff({ workspace: ws, home, scope: 'project', name: project[0]!.name });
   assert.deepEqual(diff.filter((l) => l.kind !== 'same'), [{ kind: 'del', text: 'baseBranch: develop' }, { kind: 'add', text: 'baseBranch: main' }], 'what restoring it would change');
 
-  await config.restoreConfigSnapshot({ workspace: ws, scope: 'project', name: project[0]!.name });
+  await config.restoreConfigSnapshot({ workspace: ws, home, scope: 'project', name: project[0]!.name });
   assert.equal(fs.readFileSync(file, 'utf8'), '# ours\nbaseBranch: main\n');
   const after = await listSnapshots(dir);
   assert.equal(after.length, 2, 'the config it replaced is kept too, at once');
   assert.equal(await readSnapshot(dir, after[0]!.name), '# ours\nbaseBranch: develop\n');
 
   fs.writeFileSync(path.join(dir, 'config-20200101T000000000Z.yaml'), 'repos: [oops]\n');
-  await assert.rejects(config.restoreConfigSnapshot({ workspace: ws, scope: 'project', name: 'config-20200101T000000000Z.yaml' }), /not a valid config any more/);
+  await assert.rejects(config.restoreConfigSnapshot({ workspace: ws, home, scope: 'project', name: 'config-20200101T000000000Z.yaml' }), /not a valid config any more/);
   assert.equal(fs.readFileSync(file, 'utf8'), '# ours\nbaseBranch: main\n', 'nothing written');
 });

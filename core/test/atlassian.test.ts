@@ -9,6 +9,7 @@ import * as path from 'path';
 import { AtlassianClient, AtlassianError, IntakeError, childIssues, classifyInput, otherSite, runIntake } from '../src/intake';
 import { Engine, type EngineOptions } from '../src/engine';
 import type { Source, TaskState } from '../src/types';
+import { workspaceLayout } from '../src/state';
 
 const AUTH = { site: 'acme.atlassian.net', email: 'dev@example.com', token: 't' };
 
@@ -78,7 +79,7 @@ test("atlassian: a link to another site is not read or commented on with this si
 
   // The engine reads it through the account's Atlassian MCP server instead, and comments there too; without one it says why.
   const ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-site-')));
-  const engine = new Engine({ workspace: ws, home: ws, runner: {} as EngineOptions['runner'], hooks: {} as EngineOptions['hooks'], atlassian: () => client });
+  const engine = new Engine({ workspace: ws, layout: workspaceLayout(ws), home: ws, runner: {} as EngineOptions['runner'], hooks: {} as EngineOptions['hooks'], atlassian: () => client });
   const r = await engine.comment({ taskId: 'PROJ-12', source: elsewhere } as TaskState, 'Plan approved.');
   assert.ok(!r.ok && /PROJ-12 is on clientb\.atlassian\.net, and the API token is for acme\.atlassian\.net/.test(r.error ?? ''), r.error);
   assert.equal(none.calls.length, 0, 'no comment on the wrong issue');
