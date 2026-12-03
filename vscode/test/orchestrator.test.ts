@@ -9,7 +9,7 @@ import * as path from 'path';
 import type { Engine } from '../../core/src/engine';
 import type { PermissionRequest } from '../../core/src/wire';
 import { approveProjectConfig, pendingProjectApproval, projectConfigFile } from '../../core/src/config';
-import { workspaceLayout } from '../../core/src/state';
+import { stateLayout, workspaceLayout } from '../../core/src/state';
 import { workspaceKey } from '../../core/src/daemon/discovery';
 
 // orchestrator.ts loads `vscode`; these methods never reach it.
@@ -563,6 +563,41 @@ test('orchestrator: a config change under a root that was left, or a disposal, d
     t.mock.timers.tick(500);
     assert.deepEqual(refreshed, [], 'nor after the orchestrator is gone');
   } finally {
+    vscodeStub.workspace.createFileSystemWatcher = original;
+  }
+});
+
+test("orchestrator: a task log gone from .orch makes the window look again for where the tasks are; one gone from the work directory does not", (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const deleted: (() => void)[] = [];
+  const original = vscodeStub.workspace.createFileSystemWatcher;
+  vscodeStub.workspace.createFileSystemWatcher = () => ({ onDidChange() {}, onDidCreate() {}, onDidDelete: (fn: () => void) => void deleted.push(fn), dispose() {} }) as unknown as typeof watcher;
+  const orch = orchestratorFor('/nowhere');
+  try {
+    let rebuilt = 0;
+    orch.rebuild = async () => void rebuilt++;
+    let changed = 0;
+    orch.onDidChange(() => void changed++);
+
+    orch.watch('/ws-a', workspaceLayout('/ws-a'));
+    deleted[0]!();
+    t.mock.timers.tick(300);
+    t.mock.timers.tick(120); // the list is told a moment later, in one go
+    assert.deepEqual({ rebuilt, changed }, { rebuilt: 1, changed: 1 }, 'another window moved them, perhaps: this one follows');
+
+    orch.disposeWatchers();
+    const first = deleted.length; // the tasks' watcher is the first it makes
+    orch.watch('/ws-a', stateLayout({ root: '/home/.claudestrator/projects/ws-a-0123456789ab', legacy: false, workspace: '/ws-a' }));
+    deleted[first]!();
+    t.mock.timers.tick(300);
+    t.mock.timers.tick(120); // the list is told a moment later, in one go
+    assert.deepEqual({ rebuilt, changed }, { rebuilt: 1, changed: 2 }, 'a task deleted in the work directory only changes the list');
+
+    orch.disposeWatchers();
+    deleted[0]!();
+    assert.equal(rebuilt, 1, 'a watcher left behind follows nothing');
+  } finally {
+    orch.dispose();
     vscodeStub.workspace.createFileSystemWatcher = original;
   }
 });
