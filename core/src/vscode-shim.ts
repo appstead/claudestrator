@@ -164,7 +164,8 @@ function watchFiles(pattern: RelativePattern): FileSystemWatcher {
   const start = (): void => {
     try {
       watcher = fs.watch(dir, { recursive: true, persistent: false }, (_event, name) => {
-        if (!name) return;
+        // macOS names the watched folder itself, by its own name, when a change in it touches it: that is no file in it.
+        if (!name || name.toString() === path.basename(dir)) return;
         const rel = [prefix, name.toString().replace(/\\/g, '/')].filter(Boolean).join('/');
         if (!match.test(rel)) return;
         const full = path.join(pattern.base, rel);
