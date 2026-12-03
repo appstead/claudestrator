@@ -740,7 +740,9 @@ class Orchestrator {
         void engine.changedElsewhere(taskId).catch(() => undefined);
       }, changed);
     };
-    const tasks = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(layout.root), 'tasks/*/events.ndjson'));
+    // From the tasks folder, not the project's: outside the workspace VS Code watches a pattern with folders in it
+    // recursively, and the project's folder holds the worktrees, whole checkouts with their builds.
+    const tasks = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(layout.tasks), '*/events.ndjson'));
     tasks.onDidChange(elsewhere);
     tasks.onDidCreate(elsewhere);
     // A task gone from .orch may be its tasks moving to the work directory (another window's Move): this one follows.

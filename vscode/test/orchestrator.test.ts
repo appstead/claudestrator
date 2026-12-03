@@ -622,6 +622,7 @@ test('orchestrator: a change to your own config makes the window look again for 
     let rebuilt = 0;
     orch.rebuild = async () => void rebuilt++;
     orch.watch('/ws-a', stateLayout({ root: '/home/.claudestrator/projects/ws-a-0123456789ab', legacy: false, workspace: '/ws-a' }));
+    assert.deepEqual([watched[0]!.base, watched[0]!.pattern], ['/home/.claudestrator/projects/ws-a-0123456789ab/tasks', '*/events.ndjson'], "the task logs from the tasks folder: none of the worktrees beside it is watched");
     const user = watched.find((w) => w.pattern === 'config.yaml' && w.base === path.join(os.homedir(), '.claudestrator'));
     assert.ok(user, JSON.stringify(watched.map((w) => [w.base, w.pattern])));
     user.changed.forEach((fn) => fn());
