@@ -529,6 +529,10 @@ class Orchestrator {
         else if (name === 'changed') this.keepAwake.sync();
       });
     }
+    // A write found its task's folder gone: deleted, or moved by a Move the watcher did not see. This window looks again.
+    engine.on('gone', () => {
+      if (engine === this.engine) this.runAside(this.rebuild(), 'Finding where the tasks are');
+    });
     this.watch(root, engine.layout);
     this.attachBackground();
     this.fire();
@@ -745,15 +749,18 @@ class Orchestrator {
     const tasks = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(layout.tasks), '*/events.ndjson'));
     tasks.onDidChange(elsewhere);
     tasks.onDidCreate(elsewhere);
-    // A task gone from .orch may be its tasks moving to the work directory (another window's Move): this one follows.
-    tasks.onDidDelete(
-      layout.legacy
-        ? () => {
-            changed();
-            if (!stopped) this.runAside(this.rebuild(), 'Finding where the tasks are');
-          }
-        : changed,
-    );
+    tasks.onDidDelete(changed);
+    this.watchers.push(tasks);
+    // A task's folder gone from .orch may be its tasks moving to the work directory (another window's Move): this one
+    // follows. Move renames the folder whole, and a watcher reports that folder, never the log inside it.
+    if (layout.legacy) {
+      const folders = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(layout.tasks), '*'), true, true, false);
+      folders.onDidDelete(() => {
+        changed();
+        if (!stopped) this.runAside(this.rebuild(), 'Finding where the tasks are');
+      });
+      this.watchers.push(folders);
+    }
     let ctimer: NodeJS.Timeout | undefined;
     const configChanged = (): void => {
       if (stopped) return;
@@ -790,7 +797,7 @@ class Orchestrator {
         clearTimeout(utimer);
       },
     };
-    this.watchers.push(tasks, cfg, user, timers);
+    this.watchers.push(cfg, user, timers);
   }
 
   disposeWatchers(): void {

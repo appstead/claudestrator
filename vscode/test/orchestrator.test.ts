@@ -573,12 +573,17 @@ test('orchestrator: a config change under a root that was left, or a disposal, d
   }
 });
 
-test("orchestrator: a task log gone from .orch makes the window look again for where the tasks are; one gone from the work directory does not", (t) => {
+test("orchestrator: a task folder gone from .orch makes the window look again for where the tasks are; a log, or one gone from the work directory, does not", (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const deleted: (() => void)[] = [];
+  const made: { pattern: string; deleted: (() => void)[] }[] = [];
   const original = vscodeStub.workspace.createFileSystemWatcher;
-  vscodeStub.workspace.createFileSystemWatcher = () => ({ onDidChange() {}, onDidCreate() {}, onDidDelete: (fn: () => void) => void deleted.push(fn), dispose() {} }) as unknown as typeof watcher;
+  vscodeStub.workspace.createFileSystemWatcher = ((p: { pattern: string }) => {
+    const w = { pattern: p.pattern, deleted: [] as (() => void)[] };
+    made.push(w);
+    return { onDidChange() {}, onDidCreate() {}, onDidDelete: (fn: () => void) => void w.deleted.push(fn), dispose() {} };
+  }) as unknown as typeof original;
   const orch = orchestratorFor('/nowhere');
+  const fire = (pattern: string) => made.filter((w) => w.pattern === pattern).forEach((w) => w.deleted.forEach((fn) => fn()));
   try {
     let rebuilt = 0;
     orch.rebuild = async () => void rebuilt++;
@@ -586,25 +591,46 @@ test("orchestrator: a task log gone from .orch makes the window look again for w
     orch.onDidChange(() => void changed++);
 
     orch.watch('/ws-a', workspaceLayout('/ws-a'));
-    deleted[0]!();
+    fire('*/events.ndjson');
     t.mock.timers.tick(300);
     t.mock.timers.tick(120); // the list is told a moment later, in one go
-    assert.deepEqual({ rebuilt, changed }, { rebuilt: 1, changed: 1 }, 'another window moved them, perhaps: this one follows');
+    assert.deepEqual({ rebuilt, changed }, { rebuilt: 0, changed: 1 }, 'a log deleted (Delete task) only changes the list');
+    fire('*');
+    t.mock.timers.tick(300);
+    t.mock.timers.tick(120);
+    assert.deepEqual({ rebuilt, changed }, { rebuilt: 1, changed: 2 }, 'a folder gone whole: another window moved them, perhaps; this one follows');
 
     orch.disposeWatchers();
-    const first = deleted.length; // the tasks' watcher is the first it makes
+    made.length = 0;
     orch.watch('/ws-a', stateLayout({ root: '/home/.claudestrator/projects/ws-a-0123456789ab', legacy: false, workspace: '/ws-a' }));
-    deleted[first]!();
+    assert.ok(!made.some((w) => w.pattern === '*'), 'in the work directory no folder is watched for a Move');
+    fire('*/events.ndjson');
     t.mock.timers.tick(300);
-    t.mock.timers.tick(120); // the list is told a moment later, in one go
-    assert.deepEqual({ rebuilt, changed }, { rebuilt: 1, changed: 2 }, 'a task deleted in the work directory only changes the list');
-
-    orch.disposeWatchers();
-    deleted[0]!();
-    assert.equal(rebuilt, 1, 'a watcher left behind follows nothing');
+    t.mock.timers.tick(120);
+    assert.deepEqual({ rebuilt, changed }, { rebuilt: 1, changed: 3 }, 'a task deleted in the work directory only changes the list');
   } finally {
     orch.dispose();
     vscodeStub.workspace.createFileSystemWatcher = original;
+  }
+});
+
+test("orchestrator: a write that finds its task's folder gone makes the window look again for where the tasks are", async () => {
+  const orch = orchestratorFor('/nowhere');
+  try {
+    const ws = vscodeStub.workspace.workspaceFolders[0]!.uri.fsPath;
+    fs.mkdirSync(path.join(ws, '.orch', 'tasks', 'T-1'), { recursive: true });
+    await orch.rebuild();
+    const legacy = orch.engine!;
+    assert.equal(legacy.layout.legacy, true);
+    // Another window moved them, and no watcher said so.
+    fs.rmSync(path.join(ws, '.orch'), { recursive: true });
+    legacy.emit('gone', 'T-1');
+    await new Promise((r) => setImmediate(r));
+    await orch.rebuilding;
+    assert.notEqual(orch.engine, legacy);
+    assert.equal(orch.engine!.layout.legacy, false);
+  } finally {
+    orch.dispose();
   }
 });
 
