@@ -184,7 +184,7 @@ test('move: the engine moves the tasks only from .orch and only while none runs,
   const ws = workspace(['api'], 'repos:\n  api: {}\n');
   const h = await harness(ws, { FAKE_REPOS: 'api' });
   try {
-    assert.equal(h.engine.layout.root, workspaceLayout(ws).root, 'without a layout, the engine keeps .orch');
+    assert.equal(h.engine.layout.root, workspaceLayout(ws).root, 'the harness gives it .orch');
     const { taskId } = await h.engine.start({ text: 'Add the feature' });
     h.engine.running.add(taskId);
     await assert.rejects(h.engine.moveState(), (e: Error & { code?: string }) => e.code === 'busy' && e.message.startsWith(`${taskId} is running`));

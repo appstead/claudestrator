@@ -14,7 +14,7 @@ import { type ReviewPost } from './review';
 import type { BitbucketClient } from './bitbucket';
 import { TaskService, type DispatchResult } from './store';
 import { exec, getChildEnv, removeWorktrees } from './git';
-import { workspaceLayout, type StateLayout } from './state';
+import type { StateLayout } from './state';
 import { legacyState, moveLegacyState, type MoveResult } from './state-move';
 import { Services, ServiceApprovals, processRunner, type ServiceRunner, type ServiceStatus } from './services';
 import { type PromptRepo, type StageReport } from './prompt';
@@ -60,8 +60,11 @@ const RETRY_DELAY_MS = 20000;
 
 interface EngineOptions {
   workspace: string;
-  /** Where the tasks, worktrees and logs are: the workspace's `.orch` unless the host says otherwise. */
-  layout?: StateLayout | undefined;
+  /**
+   * Where the tasks, worktrees and logs are (state.ts `resolveLayout`). Always said: an engine that fell back to `.orch`
+   * would write a task there and take a project whose tasks are in the work directory back.
+   */
+  layout: StateLayout;
   home?: string | undefined;
   runner: Pick<ClaudeRunner, 'start'>;
   hooks: HookServer;
@@ -239,7 +242,7 @@ class Engine extends EventEmitter {
   constructor(opts: EngineOptions) {
     super();
     this.workspace = opts.workspace;
-    this.layout = opts.layout ?? workspaceLayout(opts.workspace);
+    this.layout = opts.layout;
     this.home = opts.home;
     this.runner = opts.runner;
     this.hooks = opts.hooks;

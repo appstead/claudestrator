@@ -9,6 +9,7 @@ import * as path from 'path';
 import { Engine, type EngineOptions } from '../src/engine';
 import { CLI_FLAGS, harness, only, runTask, waitFor, workspace } from './helpers/e2e';
 import type { PermissionRequest } from '../src/wire';
+import { workspaceLayout } from '../src/state';
 
 const TASK = { input: 'x', auto: false, pipeline: { mode: 'auto' as const, stages: [], reviewLoop: null }, config: { limits: { reviewRounds: 1, gateAttempts: 1 }, repos: {}, context: [], git: { mode: 'branch' as const } } };
 
@@ -18,7 +19,7 @@ function bare(configYaml = '', opts: Partial<EngineOptions> = {}): Engine {
   fs.mkdirSync(path.join(ws, 'api'));
   fs.mkdirSync(path.join(ws, '.claudestrator'));
   fs.writeFileSync(path.join(ws, '.claudestrator', 'config.yaml'), configYaml);
-  return new Engine({ workspace: ws, home: ws, runner: {} as EngineOptions['runner'], hooks: {} as EngineOptions['hooks'], ...opts });
+  return new Engine({ workspace: ws, layout: workspaceLayout(ws), home: ws, runner: {} as EngineOptions['runner'], hooks: {} as EngineOptions['hooks'], ...opts });
 }
 
 test('engine: the members of a Parallel share what is left of the budget, not each spend all of it', async () => {

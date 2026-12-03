@@ -13,6 +13,7 @@ import { Engine } from '../src/engine';
 import { withStepInstructions } from '../src/prompt';
 import { buildPipeline, scenarioPipeline } from '../src/pipeline';
 import type { EngineOptions } from '../src/engine';
+import { workspaceLayout } from '../src/state';
 
 const tmp = (prefix: string): string => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
 
@@ -105,7 +106,7 @@ test('scenario steps: Open in editor moves the text into prompts/<scenario>/<age
 test('scenario steps: a task keeps the instructions it started with, after the agent\'s own', async () => {
   const home = tmp('cs-steps-h-');
   const ws = workspace(SHIP, { 'prompts/ship/reviewer.md': 'Look at the auth code.\n' });
-  const engine = new Engine({ workspace: ws, home, runner: {} as EngineOptions['runner'], hooks: {} as EngineOptions['hooks'] });
+  const engine = new Engine({ workspace: ws, layout: workspaceLayout(ws), home, runner: {} as EngineOptions['runner'], hooks: {} as EngineOptions['hooks'] });
   const { taskId } = await engine.start({ text: 'Fix the login', scenario: 'ship' });
   const s = await engine.svc.state(taskId);
   assert.deepEqual(s.stepInstructions, { developer: 'Keep the change minimal.', reviewer: 'Look at the auth code.' });
@@ -152,7 +153,7 @@ test('scenario steps: the agent runs with the step\'s instructions after its own
     },
   } as unknown as EngineOptions['runner'];
   const hooks = { listen: async () => {}, host: () => '127.0.0.1', settings: () => ({}), register: () => ({ token: 't', url: 'http://127.0.0.1:1' }), unregister: () => {} } as unknown as EngineOptions['hooks'];
-  const engine = new Engine({ workspace: ws, home, runner, hooks });
+  const engine = new Engine({ workspace: ws, layout: workspaceLayout(ws), home, runner, hooks });
   const { taskId } = await engine.start({ text: 'Plan the login page', scenario: 'plan-only' });
   await engine.run(taskId).catch(() => {});
   assert.ok(started, JSON.stringify(engine.lastError(taskId)));

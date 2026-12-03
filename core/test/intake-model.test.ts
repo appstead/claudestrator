@@ -12,6 +12,7 @@ import { replay } from '../src/machine';
 import { validateConfigLayer } from '../src/protocol';
 import type { EngineOptions } from '../src/engine';
 import type { OrchEvent } from '../src/types';
+import { workspaceLayout } from '../src/state';
 
 const tmp = (prefix: string): string => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
 
@@ -32,7 +33,7 @@ function recording(ws: string, home: string) {
     },
   } as unknown as EngineOptions['runner'];
   const hooks = { listen: async () => {}, host: () => '127.0.0.1', settings: () => ({}), register: () => ({ token: 't', url: 'http://127.0.0.1:1' }), unregister: () => {} } as unknown as EngineOptions['hooks'];
-  const engine = new Engine({ workspace: ws, home, runner, hooks, mcpIntake: async () => ({ server: 'Atlassian' }) });
+  const engine = new Engine({ workspace: ws, layout: workspaceLayout(ws), home, runner, hooks, mcpIntake: async () => ({ server: 'Atlassian' }) });
   return { engine, agents };
 }
 

@@ -14,6 +14,7 @@ import { HookServer } from '../../src/hookserver';
 import { setChildEnv } from '../../src/git';
 import { flowOf } from '../../src/flow';
 import type { FlowItem } from '../../src/flow';
+import { workspaceLayout } from '../../src/state';
 
 const git = (cwd: string, ...args: string[]): string => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
 
@@ -74,7 +75,7 @@ async function main(): Promise<void> {
   const hooks = new HookServer();
   await hooks.listen();
   const runner = new ClaudeRunner({ command: () => claude, version: () => version, flags: () => flags, settingSources: () => ['project', 'local'], env: () => ({}) });
-  const engine = new Engine({ workspace: ws, runner, hooks });
+  const engine = new Engine({ workspace: ws, layout: workspaceLayout(ws), runner, hooks });
   engine.on('log', (l: { level: string; message: string }) => console.log(`  [${l.level}] ${l.message}`));
 
   const results: [string, boolean, string][] = [];

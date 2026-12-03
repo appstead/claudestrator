@@ -28,6 +28,7 @@ import { setChildEnv } from '../../src/git';
 import { AtlassianClient } from '../../src/intake';
 import type { TranscriptItem } from '../../src/wire';
 import type { Audit, CheckpointId, Readiness, TaskState } from '../../src/types';
+import { workspaceLayout } from '../../src/state';
 
 const git = (cwd: string, ...args: string[]): string => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
 
@@ -463,7 +464,7 @@ async function trial(c: Case, { runner, hooks }: { runner: ClaudeRunner; hooks: 
   const ws = workspace(c);
   const slip = c.slip ? slipping(runner, () => c.slip!(ws)) : null;
   const jira = c.jira ? fakeJira(c.jira) : null;
-  const engine = new Engine({ workspace: ws, runner: slip ? slip.runner : runner, hooks, atlassian: () => jira });
+  const engine = new Engine({ workspace: ws, layout: workspaceLayout(ws), runner: slip ? slip.runner : runner, hooks, atlassian: () => jira });
   const calls: ToolCall[] = [];
   engine.on('output', ({ item }: { item: TranscriptItem }) => {
     if (item.type === 'tool_use') calls.push({ name: item.name, input: item.input });

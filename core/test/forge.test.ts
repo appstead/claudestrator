@@ -18,6 +18,7 @@ import { loadConfig } from '../src/config';
 import { git, workspace } from './helpers/e2e';
 import type { ExecResult } from '../src/git';
 import type { Source, TaskState } from '../src/types';
+import { workspaceLayout } from '../src/state';
 
 const ok = (stdout: unknown): ExecResult => ({ code: 0, stdout: typeof stdout === 'string' ? stdout : JSON.stringify(stdout), stderr: '' });
 
@@ -207,7 +208,7 @@ test('engine: #12 is an issue of the one project the repos are on, else it asks 
   const hooks = new HookServer();
   const runner = new ClaudeRunner({ command: () => 'claude', flags: () => new Set(), settingSources: () => [], env: () => ({}) });
   const gh = fakeCli([[/^gh issue view 12 --repo acme\/api /, ok({ title: 'Validate signup', url: 'https://github.com/acme/api/issues/12', body: 'b', labels: [], comments: [] })]]);
-  const engine = new Engine({ workspace: ws, home: fs.mkdtempSync(path.join(os.tmpdir(), 'cs-home-')), runner, hooks, cli: gh.run });
+  const engine = new Engine({ workspace: ws, layout: workspaceLayout(ws), home: fs.mkdtempSync(path.join(os.tmpdir(), 'cs-home-')), runner, hooks, cli: gh.run });
   const config = async () => {
     const r = await loadConfig({ workspace: ws, home: engine.home! });
     assert.ok(r.ok);

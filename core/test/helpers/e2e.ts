@@ -15,7 +15,7 @@ import { plainLauncher, type SandboxPolicy } from '../../src/sandbox';
 import type { TranscriptItem } from '../../src/store';
 import type { ComposerArgs } from '../../src/engine';
 import type { EventOf, EventType, OrchEvent, TaskState } from '../../src/types';
-import { resolveLayout } from '../../src/state';
+import { resolveLayout, workspaceLayout } from '../../src/state';
 
 /** What the engine emits for every transcript item of a running agent. */
 interface OutputEvent {
@@ -60,7 +60,7 @@ async function harness(ws: string, env: Record<string, string> = {}, { flags = C
   const runner = new ClaudeRunner({ command: () => FAKE, flags: () => new Set(flags), settingSources: () => ['project'], env: () => ({}) });
   // Checks and hooks run plainly here, with the policy they would get recorded; test/sandbox.test.ts runs the real one.
   const sandboxed: SandboxPolicy[] = [];
-  const engine = new Engine({ workspace: ws, ...(workDir && { layout: await resolveLayout({ workspace: ws, home: state }) }), home: state, runner, hooks, account: () => runner.opts.env().CLAUDE_CONFIG_DIR || '', sandbox: (policy) => (sandboxed.push(policy), plainLauncher) });
+  const engine = new Engine({ workspace: ws, layout: workDir ? await resolveLayout({ workspace: ws, home: state }) : workspaceLayout(ws), home: state, runner, hooks, account: () => runner.opts.env().CLAUDE_CONFIG_DIR || '', sandbox: (policy) => (sandboxed.push(policy), plainLauncher) });
   const outputs: OutputEvent[] = [];
   engine.on('output', (o: OutputEvent) => outputs.push(o));
   const calls = () => fs.readFileSync(path.join(state, 'calls.ndjson'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));

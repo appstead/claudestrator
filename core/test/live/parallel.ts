@@ -12,6 +12,7 @@ import { Engine } from '../../src/engine';
 import { ClaudeRunner, parseFlags, type ClaudeSession, type SessionRequest } from '../../src/runner';
 import { HookServer } from '../../src/hookserver';
 import { setChildEnv } from '../../src/git';
+import { workspaceLayout } from '../../src/state';
 
 const BUDGET = 2;
 const git = (cwd: string, ...args: string[]): string => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
@@ -84,7 +85,7 @@ async function main(): Promise<void> {
       return session;
     },
   };
-  const engine = new Engine({ workspace: ws, runner, hooks });
+  const engine = new Engine({ workspace: ws, layout: workspaceLayout(ws), runner, hooks });
   engine.on('log', (l: { level: string; message: string }) => console.log(`  [${l.level}] ${l.message}`));
 
   const results: [string, boolean, string][] = [];

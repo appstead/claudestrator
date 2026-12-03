@@ -22,6 +22,7 @@ import { classifyInput } from '../../src/intake';
 import * as mcp from '../../src/mcp';
 import { ClaudeRunner, parseFlags } from '../../src/runner';
 import type { Source } from '../../src/types';
+import { workspaceLayout } from '../../src/state';
 
 let failed = 0;
 const results: string[] = [];
@@ -137,7 +138,7 @@ async function main(): Promise<void> {
         mcpConfig: () => mcp.writeUserMcpConfig(mcpFile, configDir),
         env: () => (configDir ? { CLAUDE_CONFIG_DIR: configDir } : {}),
       });
-      const engine = new Engine({ workspace: ws, runner, hooks, mcpIntake: async (tracker) => (tracker === 'linear' ? { server: server.name, site: undefined } : null), secretFiles: () => [mcpFile] });
+      const engine = new Engine({ workspace: ws, layout: workspaceLayout(ws), runner, hooks, mcpIntake: async (tracker) => (tracker === 'linear' ? { server: server.name, site: undefined } : null), secretFiles: () => [mcpFile] });
       try {
         const { taskId } = await engine.start({ text: process.env.LIVE_LINEAR_ISSUE! });
         const spec = await engine.readTicket(await engine.svc.state(taskId));

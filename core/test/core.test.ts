@@ -932,7 +932,7 @@ test('task effort: --effort in the text, per-agent choices, and the override rea
   assert.deepEqual(parseInvocation('Fix it --effort high').effort, { '*': 'high' });
   assert.deepEqual(parseInvocation('Fix it --effort developer=max,tester=low').effort, { developer: 'max', tester: 'low' });
   const ws = tmp('cs-teff-');
-  const engine = new Engine({ workspace: ws, home: tmp('cs-h-'), runner: {} as EngineOptions['runner'], hooks: {} as EngineOptions['hooks'] });
+  const engine = new Engine({ workspace: ws, layout: workspaceLayout(ws), home: tmp('cs-h-'), runner: {} as EngineOptions['runner'], hooks: {} as EngineOptions['hooks'] });
   const r = await engine.start({ text: 'Do it --effort medium --no tester', effort: { developer: 'max' } });
   const s = await engine.svc.state(r.taskId);
   assert.deepEqual(s.effort, { planner: 'medium', developer: 'max', reviewer: 'medium' }, 'all enabled agents, a named one wins, skipped ones get nothing');
@@ -1285,7 +1285,7 @@ test('scenarios: custom scenarios with their own agents, models and effort; buil
   const yaml = fs.readFileSync(config.projectConfigFile(ws), 'utf8');
   assert.match(yaml, /hotfix:\n\s+label: Hotfix\n\s+agents:\n\s+- developer\n\s+- agent: reviewer\n\s+model: sonnet\n\s+effort: low/);
   assert.match(yaml, /audit: false/);
-  const engine = new Engine({ workspace: ws, home: tmp('cs-h-'), runner: {} as EngineOptions['runner'], hooks: {} as EngineOptions['hooks'] });
+  const engine = new Engine({ workspace: ws, layout: workspaceLayout(ws), home: tmp('cs-h-'), runner: {} as EngineOptions['runner'], hooks: {} as EngineOptions['hooks'] });
   const prev = await previewOf(engine, { text: 'Fix the login', scenario: 'hotfix' });
   assert.equal(prev.scenarioName, 'hotfix');
   assert.deepEqual(prev.effort, { reviewer: 'low' });
@@ -1426,7 +1426,7 @@ test('groups and instructions: written in the composer, frozen into a task, and 
 
   // A task keeps them as they were when it started.
   await config.saveGroup({ workspace: ws, home, type: 'epic', label: 'Payments', jira: 'CP-7', instructions: ' Refunds live under /v2/refunds. ' });
-  const engine = new Engine({ workspace: ws, home, runner: {} as EngineOptions['runner'], hooks: {} as EngineOptions['hooks'] });
+  const engine = new Engine({ workspace: ws, layout: workspaceLayout(ws), home, runner: {} as EngineOptions['runner'], hooks: {} as EngineOptions['hooks'] });
   await assert.rejects(() => engine.start({ text: 'x', group: 'gone' }), /no group "gone"/);
   await assert.rejects(() => engine.start({ text: 'x', instructions: ['no-new-deps', 'gone'] }), /no instruction "gone"/);
   const r = await engine.start({ text: 'Add refunds', group: 'payments', instructions: ['no-new-deps', 'mine'] });

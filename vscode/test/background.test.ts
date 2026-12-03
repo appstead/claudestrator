@@ -15,6 +15,7 @@ import { alive, daemonPaths, readInfo } from '../../core/src/daemon/discovery';
 import * as view from '../../core/src/view';
 import { DaemonClient } from '../src/daemon-client';
 import type { FromDaemon } from '../../core/src/daemon/protocol';
+import { workspaceLayout } from '../../core/src/state';
 
 const MAIN = path.join(__dirname, '..', 'daemon', 'main.js');
 const FAKE = path.join(__dirname, '..', '..', 'core', 'test', 'fixtures', 'fake-claude.js');
@@ -62,7 +63,7 @@ test('background: tasks outlive the window that started them; another window ans
   const clients: DaemonClient[] = [];
 
   function window(version: string) {
-    const engine = new Engine({ workspace: ws, runner: new ClaudeRunner({ command: () => FAKE, flags: () => new Set<string>(), settingSources: () => null, env: () => ({}) }), hooks });
+    const engine = new Engine({ workspace: ws, layout: workspaceLayout(ws), runner: new ClaudeRunner({ command: () => FAKE, flags: () => new Set<string>(), settingSources: () => null, env: () => ({}) }), hooks });
     const pushes: FromDaemon[] = [];
     const fellBack: string[] = [];
     const client = new DaemonClient({
