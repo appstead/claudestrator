@@ -220,7 +220,7 @@ test('terminal: the session is told the repos, agents, scenarios and tasks, and 
   assert.match(prompt, /- deliver: Deliver\. Plan → your approval/);
   assert.match(prompt, /start it with mcp__claudestrator__start_task/);
   assert.match(prompt, /- T-1: Cap bets \(deliver, Approve the plan, updated 2026-11-18\)/);
-  assert.ok(prompt.includes(path.join(ws, '.orch', 'tasks')));
+  assert.ok(prompt.includes(`${path.join(ws, '.orch', 'tasks')}/<task id>/: its event log (events.ndjson)`), 'the name the log has');
 
   const agents = terminalAgents(config, ['Grafana', 'Atlassian', 'claude.ai Slack']);
   const watcher = agents.watcher!;

@@ -110,7 +110,7 @@ function terminalPrompt({ workspace, tasksDir, config, configFile, tasks }: Prom
     ...scenarios,
     ``,
     `## Tasks`,
-    `Each task's files are in ${tasksDir}/<task id>/: its event log (events.jsonl), the agents' transcripts, plans, reports and check logs. Read them to say what happened in a task and why.`,
+    `Each task's files are in ${tasksDir}/<task id>/: its event log (events.ndjson), the agents' transcripts, plans, reports and check logs. Read them to say what happened in a task and why.`,
     ...(listed.length ? listed : ['- none yet']),
     ``,
     `## Config`,
