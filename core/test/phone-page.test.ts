@@ -55,6 +55,11 @@ test('phone page: the controls of requests it may not ask are not drawn; the oth
   assert.equal(gate(undefined).allowed(html), html);
 });
 
+test("phone page: Fix in terminal after a pull request's review, a terminal on the computer, is not drawn on the phone", () => {
+  const html = '<div><button data-action="fix-review-terminal">Fix</button><button data-action="answer" data-option="approve">Approve</button></div>';
+  assert.equal(gate('telegram', [...REMOTE_METHODS]).allowed(html), '<div><button data-action="answer" data-option="approve">Approve</button></div>');
+});
+
 test('phone page: no control is tied to a request the phone may ask, so none of them is wrongly left out', () => {
   const { CONTROL_METHOD } = gate('telegram', []);
   assert.ok(Object.keys(CONTROL_METHOD).length > 40);
