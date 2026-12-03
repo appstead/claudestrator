@@ -32,7 +32,7 @@ import * as os from 'os';
 import { probe, expand, accountLabel, statuslineSnapshot, claudeAccounts, which } from '../../core/src/env';
 import { findAwakeTool, awakeArgs, KeepAwake, type Held } from '../../core/src/awake';
 import { spawn } from 'child_process';
-import { projectConfigFile, loadConfig, type ResolveResult } from '../../core/src/config';
+import { projectConfigFile, userConfigFile, loadConfig, type ResolveResult } from '../../core/src/config';
 import type { Defaults } from '../../core/src/defaults';
 import type { Probe, StatuslineSnapshot } from '../../core/src/env';
 import * as view from '../../core/src/view';
@@ -766,15 +766,29 @@ class Orchestrator {
     cfg.onDidChange(configChanged);
     cfg.onDidCreate(configChanged);
     cfg.onDidDelete(configChanged);
+    // Your own config says where the work directory is (workDir): the engine goes where it says, as every other
+    // window, the background engine and the config's snapshots do, not where it was when the window opened.
+    let utimer: NodeJS.Timeout | undefined;
+    const userChanged = (): void => {
+      if (stopped) return;
+      clearTimeout(utimer);
+      utimer = setTimeout(() => this.runAside(this.rebuild(), 'Finding where the tasks are'), 200);
+    };
+    const mine = userConfigFile(os.homedir());
+    const user = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(path.dirname(mine)), path.basename(mine)));
+    user.onDidChange(userChanged);
+    user.onDidCreate(userChanged);
+    user.onDidDelete(userChanged);
     // The debounce timers end with the watchers: a refresh for a root that was left, or for a disposed orchestrator, never fires.
     const timers: vscode.Disposable = {
       dispose: () => {
         stopped = true;
         clearTimeout(timer);
         clearTimeout(ctimer);
+        clearTimeout(utimer);
       },
     };
-    this.watchers.push(tasks, cfg, timers);
+    this.watchers.push(tasks, cfg, user, timers);
   }
 
   disposeWatchers(): void {

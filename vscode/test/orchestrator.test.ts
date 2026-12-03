@@ -51,7 +51,13 @@ const vscodeStub = {
     onDidCloseTerminal: (fn: (t: FakeTerminal) => void) => (closeListeners.push(fn), { dispose: () => void closeListeners.splice(closeListeners.indexOf(fn), 1) }),
   },
   EventEmitter,
-  RelativePattern: class {},
+  /** Where a watcher looks and for what, as VS Code's keeps them. */
+  RelativePattern: class {
+    constructor(
+      readonly baseUri: { fsPath: string },
+      readonly pattern: string,
+    ) {}
+  },
   Uri: { file: (fsPath: string) => ({ fsPath }) },
   ThemeIcon: class {},
 };
@@ -595,6 +601,36 @@ test("orchestrator: a task log gone from .orch makes the window look again for w
 
     orch.disposeWatchers();
     deleted[0]!();
+    assert.equal(rebuilt, 1, 'a watcher left behind follows nothing');
+  } finally {
+    orch.dispose();
+    vscodeStub.workspace.createFileSystemWatcher = original;
+  }
+});
+
+test('orchestrator: a change to your own config makes the window look again for where the tasks are (workDir), once for a burst', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const watched: { base: string; pattern: string; changed: (() => void)[] }[] = [];
+  const original = vscodeStub.workspace.createFileSystemWatcher;
+  vscodeStub.workspace.createFileSystemWatcher = ((p: { baseUri: { fsPath: string }; pattern: string }) => {
+    const w = { base: p.baseUri.fsPath, pattern: p.pattern, changed: [] as (() => void)[] };
+    watched.push(w);
+    return { onDidChange: (fn: () => void) => void w.changed.push(fn), onDidCreate() {}, onDidDelete() {}, dispose() {} };
+  }) as unknown as typeof original;
+  const orch = orchestratorFor('/nowhere');
+  try {
+    let rebuilt = 0;
+    orch.rebuild = async () => void rebuilt++;
+    orch.watch('/ws-a', stateLayout({ root: '/home/.claudestrator/projects/ws-a-0123456789ab', legacy: false, workspace: '/ws-a' }));
+    const user = watched.find((w) => w.pattern === 'config.yaml' && w.base === path.join(os.homedir(), '.claudestrator'));
+    assert.ok(user, JSON.stringify(watched.map((w) => [w.base, w.pattern])));
+    user.changed.forEach((fn) => fn());
+    user.changed.forEach((fn) => fn());
+    t.mock.timers.tick(200);
+    assert.equal(rebuilt, 1);
+    orch.disposeWatchers();
+    user.changed.forEach((fn) => fn());
+    t.mock.timers.tick(200);
     assert.equal(rebuilt, 1, 'a watcher left behind follows nothing');
   } finally {
     orch.dispose();
