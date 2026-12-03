@@ -346,7 +346,7 @@ description: Finds out why a Claudestrator task failed, stopped, got blocked or 
 
 # Looking into a Claudestrator task
 
-Everything a task did is on disk, in its project's folder: \`~/.claudestrator/projects/<workspace folder>-<key>/tasks/<task id>/\` (Settings → Workspace says which; the task's ⋯ menu → Reveal task folder opens it). A project whose tasks have not moved yet keeps them in its workspace, in \`.orch/tasks/<task id>/\`. Read it; never change it. The event log is the task's source of truth, and the dashboard rebuilds the task from it: an edit there breaks the task. What to do about a problem is done in the dashboard, in the config, in the instructions, or in the code, never in the task's folder.
+Everything a task did is on disk, in its project's folder in the work directory: \`<work directory>/projects/<workspace folder>-<key>/tasks/<task id>/\`, where the work directory is \`workDir\` of \`~/.claudestrator/config.yaml\`, else \`~/.claudestrator\` (Settings → Workspace shows the folder; the task's ⋯ menu → Reveal task folder opens it). A project whose tasks have not moved yet keeps them in its workspace, in \`.orch/tasks/<task id>/\`. Read it; never change it. The event log is the task's source of truth, and the dashboard rebuilds the task from it: an edit there breaks the task. What to do about a problem is done in the dashboard, in the config, in the instructions, or in the code, never in the task's folder.
 
 ## Where things are
 
