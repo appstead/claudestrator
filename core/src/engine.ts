@@ -599,6 +599,13 @@ class Engine extends EventEmitter {
     return this.#review.reviewToPost(s, config);
   }
 
+  /** Where a reviewed pull request is fixed by hand: its worktree, made again at the pull request's tip if it is gone. */
+  async prFixWorktree(taskId: string): Promise<string> {
+    const s = await this.svc.state(taskId);
+    if (s.source.kind !== 'pr' || !s.spec || !s.spec.pr) throw new EngineError('pr_review', `${taskId} is not the review of a pull request`);
+    return this.#review.fixWorktree(s, await this.config());
+  }
+
   stopOnBudget(taskId: string, args: { budget: number; spent: number }): Promise<void> {
     return this.#runs.stopOnBudget(taskId, args);
   }

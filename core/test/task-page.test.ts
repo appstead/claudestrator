@@ -255,6 +255,46 @@ test('task page: a question that waits for you sends the answers, the proposed o
   assert.equal(answer![1].feedback, "My answers to the open questions of the plan:\n1. Exact match or a /24 <network>?\n   → exact match (your answer, kept)\n2. Log the mismatch?\n   → yes, as a metric (your answer, kept)", 'no words of your own needed');
 });
 
+/** The menu of the plan's other ways on, and what is drawn before and after it. */
+const planActions = (html: string) => {
+  const m = html.match(/<div class="cp-actions">([\s\S]*?)<span class="menu-wrap cp-more">([\s\S]*?)<\/div><\/span>([\s\S]*?)<span class="muted small kbd-hint">/);
+  assert.ok(m, 'the plan has a More menu among its actions');
+  const opts = (s: string) => [...s.matchAll(/data-(?:option|action)="([^"]+)"/g)].map((x) => x[1]).filter((o) => o !== 'answer' && o !== 'eff-menu');
+  return { before: opts(m[1]!), menu: opts(m[2]!), after: opts(m[3]!) };
+};
+
+test('task page: a plan shows Approve plan and Stop task; posting to Jira, Request changes and Refine in terminal wait in More', async () => {
+  const jira = { ...planScreen('CP-514', { kind: 'jira', label: 'CP-514' }), checkpointFull: { id: 'approve-plan' as const, options: ['approve', 'approve-post', 'change', 'stop'], at: 'now' } };
+  const { regions } = await taskScreen(jira);
+  assert.deepEqual(planActions(regions['task-checkpoint']!), { before: ['approve'], menu: ['approve-post', 'change', 'refine-plan'], after: ['stop'] });
+  assert.match(regions['task-checkpoint']!, /<button data-action="refine-plan"[^>]*><i data-icon="terminal"><\/i>Refine in terminal<\/button>/);
+  // Without Jira, Request changes and Refine in terminal; Request changes still takes the words in the box.
+  const plain = await taskScreen(planScreen('T-9', null));
+  assert.deepEqual(planActions(plain.regions['task-checkpoint']!), { before: ['approve'], menu: ['change', 'refine-plan'], after: ['stop'] });
+  assert.match(plain.regions['task-checkpoint']!, /id="cp-feedback"/);
+  // Another checkpoint keeps its buttons as they were.
+  const step = await taskScreen({ ...planScreen('T-9', null), checkpointFull: { id: 'approve-step' as const, options: ['approve', 'retry', 'stop'], at: 'now', step: { stage: 1, agent: 'developer' } }, checkpointContext: { format: 'markdown' as const, text: 'Done.' } });
+  assert.doesNotMatch(step.regions['task-checkpoint']!, /cp-more|refine-plan/);
+  assert.match(step.regions['task-checkpoint']!, /data-option="retry" data-kind="secondary"/);
+});
+
+test('task page: a revision with your answers is a button of its own, out of the menu', async () => {
+  const { regions, view } = await taskScreen(questionScreen());
+  view.changes['q-pick']!(radio(0, 'o0'));
+  assert.deepEqual(planActions(regions['task-checkpoint']!), { before: ['change'], menu: ['refine-plan'], after: ['stop'] });
+});
+
+test('task page: Refine in terminal opens the terminal over the plan and says to approve it here after', async () => {
+  const toasts: unknown[] = [];
+  const { view, calls } = await taskScreen(planScreen('T-9', null), { shell: { toast: (...a: unknown[]) => toasts.push(a) } });
+  await view.actions['refine-plan']!({});
+  assert.deepEqual(sent(calls), [['refinePlan', { taskId: 'T-9' }]]);
+  assert.deepEqual(toasts, [['Claude Code opened in a terminal with the plan. Once it is as you want it, approve it here.', 'ok']]);
+  // A terminal over the plan says what is next.
+  const { regions } = await taskScreen({ ...planScreen('T-9', null), terminals: [{ id: 't1', kind: 'plan', title: 'Plan · T-9', taskId: 'T-9', state: 'done', since: 0 }] });
+  assert.match(regions['task-alerts']!, /Plan · T-9 finished its turn\.<\/b> Once the plan is as you want it, approve it here\./);
+});
+
 test("task page: New task starts the work a question's answer leaves out, with where it came from", async () => {
   const routes: unknown[] = [];
   const { view } = await taskScreen(questionScreen(), { shell: { go: (r: unknown) => routes.push(JSON.parse(JSON.stringify(r))) } });
@@ -282,4 +322,136 @@ test("task page: Why? opens what the engine says holds the task, and closes it a
   const done = await taskScreen({ status: { key: 'done', tone: 'ok', label: 'Done', group: 'done', resumable: false }, why: [] }, { ui: { whyOpen: true } });
   assert.doesNotMatch(done.regions['task-header']!, /why-toggle/);
   assert.doesNotMatch(done.regions['task-alerts']!, /Why it is here/);
+});
+
+/** A delivery that opened draft PRs in two repos, in a group, with the PR review scenario there. */
+const PUBLISHED = {
+  taskId: 'CP-1089',
+  status: { key: 'done', tone: 'ok', label: 'PRs opened', group: 'done', resumable: false },
+  phase: 'done',
+  outcome: 'published',
+  checkpointFull: null,
+  group: { id: 'g1', type: 'epic', label: 'Crash' },
+  prs: { api: 'https://github.com/acme/api/pull/12', web: 'https://github.com/acme/web/pull/7' },
+};
+const WITH_PR_REVIEW = { config: { ok: true, custom: [{ id: 'pr-review' }] } };
+
+test('task page: the draft PRs a delivery opened are listed to review, each ticked, a reviewed one not and linked to its review', async () => {
+  const fresh = await taskScreen(PUBLISHED, { overview: WITH_PR_REVIEW });
+  const card = fresh.regions['task-result']!;
+  assert.match(card, /<h2>Review the pull requests<\/h2>/);
+  assert.match(card, /<input type="checkbox" data-change="prr-pick" data-url="https:\/\/github\.com\/acme\/api\/pull\/12" checked>[\s\S]*?<b>api<\/b>/);
+  assert.match(card, /data-url="https:\/\/github\.com\/acme\/web\/pull\/7" checked>[\s\S]*?<b>web<\/b>/);
+  assert.match(card, /data-action="review-prs"><i data-icon="play"><\/i>Review 2 PRs<\/button>/);
+
+  const review = { taskId: 'api-pr-12', createdAt: '2026-12-01', source: { kind: 'pr', label: 'acme/api#12', url: 'https://github.com/acme/api/pull/12/' }, status: { label: 'Waiting' } };
+  const reviewed = await taskScreen(PUBLISHED, { overview: { ...WITH_PR_REVIEW, tasks: [review] } });
+  const again = reviewed.regions['task-result']!;
+  assert.match(again, /data-url="https:\/\/github\.com\/acme\/api\/pull\/12">[\s\S]*?<button class="chip" data-action="open-task" data-id="api-pr-12" title="Its review: Waiting">/, 'unticked, with its review a click away');
+  assert.match(again, /Review 1 PR<\/button>/);
+
+  const others = [
+    await taskScreen({ ...PUBLISHED, outcome: 'local', prs: {} }, { overview: WITH_PR_REVIEW }),
+    await taskScreen(PUBLISHED, { overview: { config: { ok: true, custom: [] } } }),
+  ];
+  for (const o of others) assert.doesNotMatch(o.regions['task-result'] ?? '', /Review the pull requests/, 'kept local, or no PR review scenario here: nothing to review');
+});
+
+test('task page: Review starts a PR review task for each pull request ticked, in the delivery\'s group', async () => {
+  const screen = await taskScreen(PUBLISHED, { overview: WITH_PR_REVIEW });
+  await screen.view.actions['review-prs']!({});
+  assert.deepEqual(sent(screen.calls), [
+    ['start', { text: 'https://github.com/acme/api/pull/12', scenario: 'pr-review', group: 'g1' }],
+    ['start', { text: 'https://github.com/acme/web/pull/7', scenario: 'pr-review', group: 'g1' }],
+  ]);
+
+  const one = await taskScreen(PUBLISHED, { overview: WITH_PR_REVIEW });
+  await one.view.changes['prr-pick']!({ checked: false, dataset: { url: 'https://github.com/acme/web/pull/7' } });
+  assert.match(one.regions['task-result']!, /data-url="https:\/\/github\.com\/acme\/web\/pull\/7">/, 'drawn unticked');
+  assert.match(one.regions['task-result']!, /Review 1 PR<\/button>/);
+  await one.view.actions['review-prs']!({});
+  assert.deepEqual(sent(one.calls), [['start', { text: 'https://github.com/acme/api/pull/12', scenario: 'pr-review', group: 'g1' }]], 'the unticked one is left out');
+});
+
+/** The shell with the host answering `start` as `answer` says (null: refused), and the toasts and routes recorded. */
+function startingShell(answer: (text: string) => { taskId: string; created: boolean } | null, during?: () => void, overview?: () => void) {
+  const toasts: [string, string][] = [];
+  const routes: unknown[] = [];
+  const started: unknown[] = [];
+  let overviews = 0;
+  const shell = {
+    attempt: async (method: string, params: { text: string }) => {
+      started.push(JSON.parse(JSON.stringify([method, params])));
+      if (during) during();
+      return answer(params.text);
+    },
+    toast: (text: string, kind: string) => toasts.push([text, kind]),
+    go: (route: unknown) => routes.push(JSON.parse(JSON.stringify(route))),
+    loadOverview: async () => {
+      overviews++;
+      if (overview) overview();
+    },
+  };
+  return { shell, toasts, routes, started, overviews: () => overviews };
+}
+
+const API_PR = 'https://github.com/acme/api/pull/12';
+const WEB_PR = 'https://github.com/acme/web/pull/7';
+const reviewCard = (taskId: string, url: string, createdAt: string) => ({ taskId, createdAt, source: { kind: 'pr', label: taskId, url }, status: { label: 'Running' } });
+
+test('task page: once the reviews start, they are said, the overview is read again, and each PR shows its review, unticked', async () => {
+  // The host has the two reviews now: the overview read again lists them.
+  const reviews = () => void ((screen.S.overview as Record<string, unknown>).tasks = [reviewCard('api-pr-12', API_PR, '2026-12-02T10:00:00Z'), reviewCard('web-pr-7', WEB_PR, '2026-12-02T10:00:01Z')]);
+  const s = startingShell((text) => ({ taskId: text === API_PR ? 'api-pr-12' : 'web-pr-7', created: true }), undefined, reviews);
+  const screen = await taskScreen(PUBLISHED, { overview: WITH_PR_REVIEW, shell: s.shell });
+  await screen.view.changes['prr-pick']!({ checked: true, dataset: { url: WEB_PR } });
+  await screen.view.actions['review-prs']!({});
+  assert.deepEqual(s.toasts, [['Started 2 reviews: api-pr-12, web-pr-7', 'ok']]);
+  const card = screen.regions['task-result']!;
+  assert.match(card, /data-url="https:\/\/github\.com\/acme\/api\/pull\/12">[\s\S]*?data-id="api-pr-12"/, 'unticked, with its review');
+  assert.match(card, /data-url="https:\/\/github\.com\/acme\/web\/pull\/7">[\s\S]*?data-id="web-pr-7"/, 'what you ticked is forgotten: reviewed now, unticked');
+  assert.match(card, /data-action="review-prs" disabled>[\s\S]*?Review 0 PRs<\/button>/, 'nothing left to review');
+  assert.equal(s.overviews(), 1);
+  assert.deepEqual(s.routes, [], 'the screen stays: the reviews are a click away');
+});
+
+test('task page: a review that cannot start leaves the others to, and only those started are said', async () => {
+  const s = startingShell((text) => (text === API_PR ? null : { taskId: 'web-pr-7', created: true }));
+  const screen = await taskScreen(PUBLISHED, { overview: WITH_PR_REVIEW, shell: s.shell });
+  await screen.view.actions['review-prs']!({});
+  assert.deepEqual(s.started.map((x) => (x as [string, { text: string }])[1].text), [API_PR, WEB_PR], 'the second after the first was refused');
+  assert.deepEqual(s.toasts, [['Started web-pr-7', 'ok']]);
+
+  const none = startingShell(() => null);
+  const refused = await taskScreen(PUBLISHED, { overview: WITH_PR_REVIEW, shell: none.shell });
+  await refused.view.actions['review-prs']!({});
+  assert.deepEqual(none.toasts, [], 'the host said why (attempt shows it); nothing started, nothing more to say');
+  assert.equal(none.overviews(), 0);
+  assert.match(refused.regions['task-result']!, /Review 2 PRs<\/button>/, 'still ticked, to try again');
+});
+
+test('task page: while the reviews start, the boxes and the button wait; with nothing ticked the button is off and says so', async () => {
+  let drawn = '';
+  const s = startingShell(() => ({ taskId: 'x', created: true }), () => (drawn ||= screen.regions['task-result']!));
+  const screen = await taskScreen(PUBLISHED, { overview: WITH_PR_REVIEW, shell: s.shell });
+  await screen.view.actions['review-prs']!({});
+  assert.match(drawn, /data-url="https:\/\/github\.com\/acme\/api\/pull\/12" checked disabled>/);
+  assert.match(drawn, /class="btn primary sm busy" data-action="review-prs" disabled>/);
+  assert.doesNotMatch(screen.regions['task-result']!, /busy|checked disabled/, 'over once they started');
+
+  const off = startingShell(() => null);
+  const empty = await taskScreen(PUBLISHED, { overview: WITH_PR_REVIEW, shell: off.shell });
+  await empty.view.changes['prr-pick']!({ checked: false, dataset: { url: API_PR } });
+  await empty.view.changes['prr-pick']!({ checked: false, dataset: { url: WEB_PR } });
+  assert.match(empty.regions['task-result']!, /data-action="review-prs" disabled>[\s\S]*?Review 0 PRs<\/button>/);
+  await empty.view.actions['review-prs']!({});
+  assert.deepEqual(off.started, [], 'nothing ticked: nothing started');
+  assert.deepEqual(off.toasts, [['Tick the pull requests to review', 'warn']]);
+});
+
+test('task page: a pull request reviewed more than once links to its latest review', async () => {
+  const tasks = [reviewCard('api-pr-12', API_PR, '2026-12-01T10:00:00Z'), reviewCard('api-pr-12-3', API_PR, '2026-12-02T09:00:00Z'), reviewCard('api-pr-12-2', API_PR, '2026-12-01T18:00:00Z')];
+  const { regions } = await taskScreen(PUBLISHED, { overview: { ...WITH_PR_REVIEW, tasks } });
+  const ids = [...regions['task-result']!.matchAll(/data-action="open-task" data-id="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(ids, ['api-pr-12-3']);
 });

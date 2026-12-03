@@ -447,7 +447,7 @@ async function readPullRequest({ src, run, bitbucket }: ReadPullRequestArgs): Pr
     const d = obj(parseJson({ res, forge: 'github', what }));
     return {
       title: str(d.title),
-      url: str(d.url) || `https://${src.host}/${src.project}/pull/${src.number}`,
+      url: str(d.url) || prPage(src),
       body: str(d.body),
       labels: [],
       comments: list(d.comments)
@@ -465,7 +465,7 @@ async function readPullRequest({ src, run, bitbucket }: ReadPullRequestArgs): Pr
   const refs = obj(d.diff_refs);
   return {
     title: str(d.title),
-    url: str(d.web_url) || `https://${src.host}/${src.project}/-/merge_requests/${src.number}`,
+    url: str(d.web_url) || prPage(src),
     body: str(d.description),
     labels: list(d.labels).map(str).filter(Boolean),
     comments: (notes.code === 0 ? list(parseJson({ res: notes, forge: 'gitlab', what })) : [])
@@ -478,6 +478,16 @@ async function readPullRequest({ src, run, bitbucket }: ReadPullRequestArgs): Pr
     ...(str(refs.base_sha) && { baseSha: str(refs.base_sha) }),
     ...(str(refs.start_sha) && { startSha: str(refs.start_sha) }),
   };
+}
+
+/**
+ * A pull request's page, as its forge lays out its links: what a task names it by until its forge has said (a review
+ * task before it read its pull request, or one that could not).
+ */
+function prPage(src: PrSource): string {
+  if (src.forge === 'github') return `https://${src.host}/${src.project}/pull/${src.number}`;
+  if (src.forge === 'gitlab') return `https://${src.host}/${src.project}/-/merge_requests/${src.number}`;
+  return `https://${src.host}/${src.project}/pull-requests/${src.number}`;
 }
 
 /**
@@ -594,4 +604,4 @@ async function postReview({ src, pr, post, run, bitbucket, tmp, already }: PostA
 }
 
 export type { ChangeRequestItem, ChangeRequests, CreateArgs, ForgeIssue, ForgeIssueRead, ForgePullRequest, Outcome, Posted, PostedComments, Remote, Run };
-export { CLI, ForgeError, changeRequests, commentKey, forgeOfHost, issueLine, issueRef, parseRemote, postReview, prFetchRef, prRef, readIssue, readPullRequest, sameHost };
+export { CLI, ForgeError, changeRequests, commentKey, forgeOfHost, issueLine, issueRef, parseRemote, postReview, prFetchRef, prPage, prRef, readIssue, readPullRequest, sameHost };

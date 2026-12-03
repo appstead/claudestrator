@@ -5,7 +5,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-import { changeRequests, issueLine, parseRemote, readIssue, sameHost, ForgeError, type Run } from '../src/forge';
+import { changeRequests, issueLine, parseRemote, prPage, readIssue, sameHost, ForgeError, type Run } from '../src/forge';
 import { classifyInput, deriveTaskId, planFromTicket, runIntake, sourceRef, IntakeError } from '../src/intake';
 import { forgeCli } from '../src/env';
 import { guardBash, type GuardContext } from '../src/guard';
@@ -297,4 +297,10 @@ test('env: a forge CLI is found, its version and account read, and what is wrong
   assert.equal(gh.error, 'not logged in (run: gh auth login)');
   fs.rmSync(path.join(bin, 'glab'));
   assert.deepEqual(await forgeCli({ cmd: 'glab', PATH: bin, env, needed: 'needed only for GitLab' }), { path: null, ok: false, error: 'not installed (needed only for GitLab)' });
+});
+
+test("forge: a pull request's page, as each forge links it, a self-hosted one too", () => {
+  assert.equal(prPage({ kind: 'pr', forge: 'github', host: 'github.com', project: 'acme/api', number: 12 }), 'https://github.com/acme/api/pull/12');
+  assert.equal(prPage({ kind: 'pr', forge: 'gitlab', host: 'git.acme.com', project: 'grp/sub/web', number: 7 }), 'https://git.acme.com/grp/sub/web/-/merge_requests/7');
+  assert.equal(prPage({ kind: 'pr', forge: 'bitbucket', host: 'bitbucket.org', project: 'acme/api', number: 3 }), 'https://bitbucket.org/acme/api/pull-requests/3');
 });

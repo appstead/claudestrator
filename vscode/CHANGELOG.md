@@ -1,3 +1,10 @@
+## [0.27.1](https://github.com/yurii-bondar/claudestrator/compare/claudestrator-v0.27.0...claudestrator-v0.27.1) (2026-12-02)
+
+### Bug Fixes
+
+* **core:** what waits for approval is said in a line per setting of all the agents that set it, and per repo's checks ([d44d29e](https://github.com/yurii-bondar/claudestrator/commit/d44d29eada7fbb0b8676bf56ee78cba2369809c6))
+* **vscode:** the approval window lists its lines with bullets ([5cb67d4](https://github.com/yurii-bondar/claudestrator/commit/5cb67d4bcf0562d589f5457f8b894ac7fed6ad73))
+
 ## [0.27.0](https://github.com/yurii-bondar/claudestrator/compare/claudestrator-v0.26.0...claudestrator-v0.27.0) (2026-12-02)
 
 ### Features

@@ -81,6 +81,7 @@ test('PR review: a pull request link is reviewed in a worktree at its head, and 
     assert.equal(p.problem, undefined);
 
     const { taskId } = await h.engine.start({ text: PR });
+    assert.equal((await view.detail(h.engine, taskId)).source!.url, PR, "linked to its pull request before reading it: a delivery's Review PRs finds it at once");
     let s = await runTask(h.engine, taskId);
     assert.equal(s.checkpoint && s.checkpoint.id, 'post-review', JSON.stringify(h.engine.lastError(taskId)));
     assert.equal(s.spec!.title, 'Cap bets at 100');
@@ -134,7 +135,7 @@ test('PR review: a pull request link is reviewed in a worktree at its head, and 
 });
 
 test('PR review: with the appsec reviewer on, the two review at once; finishing without posting posts nothing; a second run is a new task', async () => {
-  const { ws, sha } = prWorkspace('repos:\n  api: {}\nagents:\n  appsec-reviewer: { enabled: true }\n');
+  const { ws, sha } = prWorkspace('repos:\n  api: {}\nagents:\n  appsec-reviewer: { enabled: true }\ngroups:\n  crash: { type: epic, label: Crash }\n');
   const h = await harness(ws, { FAKE_REPOS: 'api', FAKE_PR_FINDINGS: FINDINGS });
   const posted: Record<string, unknown>[] = [];
   h.engine.cli = fakeGh(sha, posted);
@@ -154,8 +155,36 @@ test('PR review: with the appsec reviewer on, the two review at once; finishing 
     assert.equal(posted.length, 0);
     assert.equal((await view.detail(h.engine, taskId)).status.label, 'Reviewed');
 
+    // Fix in terminal: the review's worktree went with it; one is made again at the pull request's tip, and kept.
+    const tree = worktreeDir({ workspace: ws, taskId, repo: 'api' });
+    await h.engine.cleanup(taskId, true); // as a run that ends at done does
+    assert.equal(fs.existsSync(tree), false, "the review's worktree is gone once it is done");
+    assert.equal(await h.engine.prFixWorktree(taskId), tree);
+    assert.equal(git(tree, 'rev-parse', 'HEAD'), sha, "at the pull request's tip");
+    fs.writeFileSync(path.join(tree, 'fix.txt'), 'begun\n');
+    assert.equal(await h.engine.prFixWorktree(taskId), tree);
+    assert.equal(fs.readFileSync(path.join(tree, 'fix.txt'), 'utf8'), 'begun\n', 'a fix begun there stays as it is');
+    assert.deepEqual((await h.engine.cleanup(taskId)).map((x) => [x.repo, x.status]), [['api', 'kept']], 'Remove worktrees keeps one with work in it');
+    fs.rmSync(path.join(tree, 'fix.txt'));
+    assert.deepEqual(await h.engine.cleanup(taskId), [{ repo: 'api', status: 'removed' }]);
+    await assert.rejects(h.engine.prFixWorktree('T-none'), /no task|not found|T-none/);
+
     const again = await h.engine.start({ text: PR });
     assert.equal(again.taskId, 'api-pr-12-2', 'the pull request may have moved: a new review');
+    assert.equal(again.created, true);
+
+    // As the task screen's Review again and a delivery's Review N PRs start it: the scenario named, in a group. One
+    // not finished yet is continued, not started twice.
+    const named = await h.engine.start({ text: PR, scenario: 'pr-review', group: 'crash' });
+    assert.deepEqual(named, { taskId: 'api-pr-12-2', created: false }, 'the review not finished is the one continued');
+    await runTask(h.engine, again.taskId);
+    await h.engine.answer({ taskId: again.taskId, checkpointId: 'post-review', option: 'skip' });
+    await waitFor(async () => (h.engine.isRunning(again.taskId) ? null : true));
+    const third = await h.engine.start({ text: PR, scenario: 'pr-review', group: 'crash' });
+    assert.equal(third.taskId, 'api-pr-12-3');
+    const s3 = await h.engine.svc.state(third.taskId);
+    assert.equal(s3.scenarioName, 'pr-review');
+    assert.equal(s3.group && s3.group.label, 'Crash', "in the delivery's group");
   } finally {
     h.hooks.dispose();
   }

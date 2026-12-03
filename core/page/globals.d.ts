@@ -182,6 +182,9 @@ interface UiState {
   /** What "Fix in chat" runs Claude Code with: a model alias or id (`inherit`: the account's default), an effort or ''. */
   fixModel?: string;
   fixEffort?: string;
+  /** What "Fix in terminal" after a pull request's review runs Claude Code with; unset: Opus at high effort. */
+  reviewFixModel?: string;
+  reviewFixEffort?: string;
   [flag: string]: unknown;
 }
 

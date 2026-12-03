@@ -1,7 +1,7 @@
 // "Fix in chat": a failure the task screen shows (a hook that rejected the commit, red checks, an agent that failed,
 // an error the run ended with) handed to an interactive Claude Code session, with what it needs to find the cause.
 import * as path from 'path';
-import type { Checkpoint, CheckpointId, Effort } from './types';
+import type { Checkpoint, CheckpointId, Effort, Finding, PullRequestInfo, RecordedVerdict } from './types';
 import type { FixSource } from './wire';
 
 interface FixProblem {
@@ -109,6 +109,79 @@ function fixPrompt({ taskId, title, branch, repos, taskDir, problem }: PromptArg
   return lines.join('\n');
 }
 
+/** The findings of a pull request's review that you left in: `omit` holds the ids (`<verdict>.<finding>`) you unticked. */
+function reviewFindings(verdicts: readonly RecordedVerdict[], omit: readonly string[] = []): Finding[] {
+  return verdicts.flatMap((v, vi) => v.findings.filter((_, fi) => !omit.includes(`${vi}.${fi}`)));
+}
+
+interface ReviewFixArgs {
+  taskId: string;
+  pr: PullRequestInfo;
+  /** Where the chat starts: a worktree of the pull request's repo, made at its tip. */
+  dir: string;
+  taskDir: string;
+  findings: readonly Finding[];
+  /** The config forbids naming an AI in commits (`policy.forbidAiAttribution`). */
+  noAttribution: boolean;
+}
+
+/**
+ * What the chat after a pull request's review starts with: fix what the review found, on top of the PR's branch, and
+ * push it there. Its worktree is detached (the branch may be checked out elsewhere), so the push names the branch.
+ */
+function reviewFixPrompt({ taskId, pr, dir, taskDir, findings, noAttribution }: ReviewFixArgs): string {
+  const where = (f: Finding) => (f.file ? `${f.file}${f.line !== undefined ? `:${f.line}` : ''} ` : '');
+  const lines = [
+    'Fix by review comments and push to PR.',
+    '',
+    `Pull request: ${pr.url} (${pr.head} → ${pr.base}), in the repo ${pr.repo}.`,
+    `This folder (${dir}) is a worktree of its own, made at the tip of the pull request's branch, with no branch checked out. The review read ${pr.headSha.slice(0, 12)}.`,
+    `The review is Claudestrator task ${taskId}; its reviewers' reports are in ${taskDir}/reviews.`,
+    '',
+  ];
+  if (findings.length) lines.push('What the review found:', ...findings.map((f) => `- [${f.severity}] ${where(f)}${f.problem}${f.fix ? ` → ${f.fix}` : ''}`));
+  else lines.push('The review found nothing to fix here: read the comments on the pull request, if any.');
+  lines.push(
+    '',
+    'How:',
+    `- first \`git fetch origin ${pr.head}\`: if the branch has commits this folder lacks, start from its tip (\`git switch --detach FETCH_HEAD\`);`,
+    "- fix what holds; where a finding is wrong, leave the code and tell me why;",
+    "- run the repo's checks for what you changed;",
+    `- commit, then push to the PR's branch: \`git push origin HEAD:${pr.head}\`. Never force-push;`,
+    ...(noAttribution ? ['- name no AI in the commit message (no Co-Authored-By or Generated-with lines);'] : []),
+    '- do not merge the pull request or post comments on it.'
+  );
+  return lines.join('\n');
+}
+
+interface RefinePlanArgs {
+  taskId: string;
+  /** The plan as the developers will read it once you approve it. */
+  planFile: string;
+  ticketFile: string;
+}
+
+/**
+ * What the chat over a plan that waits for your approval starts with: talk it over, and change it in its file, which the
+ * developers read once you approve it. What the engine took from its data block (repos, branch) stays as it was.
+ */
+function refinePlanPrompt({ taskId, planFile, ticketFile }: RefinePlanArgs): string {
+  return [
+    `Let's talk over the plan of Claudestrator task ${taskId} before I approve it, and change it where I ask.`,
+    '',
+    `The plan: ${planFile}`,
+    `The ticket: ${ticketFile}`,
+    '',
+    'How:',
+    '- answer my questions about the plan; read the code to answer them, but change no code and no repository: this is planning only;',
+    "- when I ask for a change, edit the plan file in place: keep its shape, a section per repository headed with its name, and the json block at its end;",
+    "- its repositories, type and branch name stay as they are: if the plan needs another repository, tell me, and I ask the planner for it with Request changes on the task's screen;",
+    "- when I am happy with it, I approve the plan on the task's screen: the developers read this file as it is then.",
+    '',
+    'Start by asking me what I want to discuss or change.',
+  ].join('\n');
+}
+
 /** A model as `claude --model` takes it: an alias (`opus`, `opus[1m]`) or a full id; never something read as an option. */
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:[\]-]{0,99}$/;
 
@@ -121,4 +194,4 @@ function fixArgs({ prompt, model, effort, addDirs, settings }: { prompt: string;
 }
 
 export type { FixProblem };
-export { fixProblem, fixableCheckpoint, fixDirs, fixPrompt, fixArgs, clip, MODEL_ID };
+export { fixProblem, fixableCheckpoint, fixDirs, fixPrompt, fixArgs, clip, reviewFindings, reviewFixPrompt, refinePlanPrompt, MODEL_ID };
