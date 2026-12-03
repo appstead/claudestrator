@@ -40,7 +40,7 @@ import type { TaskEntry } from '../../core/src/view';
 import type { Diagnostic } from '../../core/src/types';
 import type { Account, AccountEntry, AwakeTool, EngineEvent, LimitWindow, StoredLimits, PermissionRequest, ServerTunnel, TelegramCode, TelegramSettings, TunnelChoice } from '../../core/src/wire';
 import type { FromDaemon, HostSettings, Secrets } from '../../core/src/daemon/protocol';
-import type { StateLayout } from '../../core/src/state';
+import { resolveLayout, type StateLayout } from '../../core/src/state';
 
 /** How long one reading of the tasks serves the task list, the dashboard and the quick pick that refresh together. */
 const CARDS_MS = 1000;
@@ -465,13 +465,15 @@ class Orchestrator {
 
   private async rebuildNow(): Promise<void> {
     const root = await workspaceRoot();
-    if (this.engine && root === this.root) return;
+    // Where its tasks are: the work directory, or the workspace's .orch while that holds tasks (until they move).
+    const layout = root ? await resolveLayout({ workspace: root }) : null;
+    if (this.engine && root === this.root && layout && layout.root === this.engine.layout.root) return;
+    // Another folder: the bot and the phone have this one now. The same one whose tasks moved stays theirs.
+    if (root !== this.root) this.telegram?.workspaceChanged();
     this.root = root;
-    // Another folder: the bot and the phone have this one now.
-    this.telegram?.workspaceChanged();
     this.disposeWatchers();
     if (this.engine && this.engine.running.size) this.retired.push(this.engine);
-    if (!root) {
+    if (!root || !layout) {
       this.engine = null;
       this.fire();
       return;
@@ -494,6 +496,7 @@ class Orchestrator {
     seen.onChange(() => this.fire());
     this.engine = new Engine({
       workspace: root,
+      layout,
       runner,
       hooks: this.hooks,
       seen,
@@ -740,7 +743,15 @@ class Orchestrator {
     const tasks = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(layout.root), 'tasks/*/events.ndjson'));
     tasks.onDidChange(elsewhere);
     tasks.onDidCreate(elsewhere);
-    tasks.onDidDelete(changed);
+    // A task gone from .orch may be its tasks moving to the work directory (another window's Move): this one follows.
+    tasks.onDidDelete(
+      layout.legacy
+        ? () => {
+            changed();
+            if (!stopped) this.runAside(this.rebuild(), 'Finding where the tasks are');
+          }
+        : changed,
+    );
     let ctimer: NodeJS.Timeout | undefined;
     const configChanged = (): void => {
       if (stopped) return;

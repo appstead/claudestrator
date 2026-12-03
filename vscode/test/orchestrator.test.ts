@@ -10,6 +10,7 @@ import type { Engine } from '../../core/src/engine';
 import type { PermissionRequest } from '../../core/src/wire';
 import { approveProjectConfig, pendingProjectApproval, projectConfigFile } from '../../core/src/config';
 import { workspaceLayout } from '../../core/src/state';
+import { workspaceKey } from '../../core/src/daemon/discovery';
 
 // orchestrator.ts loads `vscode`; these methods never reach it.
 /* eslint-disable @typescript-eslint/no-require-imports */
@@ -312,6 +313,32 @@ function orchestratorFor(PATH: string) {
   orch.health = { PATH, claude: { ok: false }, git: {}, gh: {}, glab: {} };
   return orch;
 }
+
+test("orchestrator: the engine keeps a new folder's tasks in the work directory, an old one's in its .orch until they move", async () => {
+  const orch = orchestratorFor('/nowhere');
+  try {
+    const ws = vscodeStub.workspace.workspaceFolders[0]!.uri.fsPath;
+    await orch.rebuild();
+    const real = fs.realpathSync(ws);
+    assert.equal(orch.engine!.layout.root, path.join(os.homedir(), '.claudestrator', 'projects', `${path.basename(real)}-${workspaceKey(real)}`));
+    assert.ok(!fs.existsSync(path.join(ws, '.orch')));
+
+    // Tasks in .orch: a rebuild finds them there; once they are gone (moved), the next one leaves .orch.
+    fs.mkdirSync(path.join(ws, '.orch', 'tasks', 'T-1'), { recursive: true });
+    orch.root = null;
+    await orch.rebuild();
+    const legacy = orch.engine!;
+    assert.equal(legacy.layout.root, path.join(ws, '.orch'));
+    await orch.rebuild();
+    assert.equal(orch.engine, legacy, 'nothing moved: the same engine');
+    fs.rmSync(path.join(ws, '.orch', 'tasks'), { recursive: true });
+    await orch.rebuild();
+    assert.notEqual(orch.engine, legacy);
+    assert.equal(orch.engine!.layout.legacy, false);
+  } finally {
+    orch.dispose();
+  }
+});
 
 test('orchestrator: a task chosen to stay awake holds the computer with the tool on PATH while it runs, and lets go as it stops or finishes', { skip: process.platform === 'win32' && 'neither tool is on Windows' }, async () => {
   const tool = fakeAwakeTool();
