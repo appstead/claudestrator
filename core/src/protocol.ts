@@ -34,7 +34,7 @@ const RUNS: Runs[] = ['per-repo', 'all-repos'];
 const AGENT_COLORS = ['red', 'blue', 'green', 'yellow', 'purple', 'orange', 'pink', 'cyan'];
 const AGENT_NAME = /^[a-z][a-z0-9-]*$/;
 /**
- * A repo's name: a folder name of its own, since a worktree lives at `.orch/worktrees/<task>/<name>`. No separator and
+ * A repo's name: a folder name of its own, since a worktree lives at `worktrees/<task>/<name>` of the project's state folder (state.ts). No separator and
  * no `..`, which would put that folder (and its removal) somewhere else.
  */
 const REPO_NAME = /^(?![.-])(?!.*\.\.)[A-Za-z0-9._-]+$/;
@@ -369,6 +369,7 @@ const CONFIG_LAYER = T.obj({
   'policy?': T.obj({ 'protectedBranches?': T.arr(T.str(1), 0, SANDBOX_LIST), 'draftPrsOnly?': T.bool(), 'forbidAiAttribution?': T.bool(), 'allowNoVerify?': T.bool(), 'sandbox?': T.bool(), 'localPorts?': T.bool(), 'network?': T.arr(T.re(/^[A-Za-z0-9*.:[\]-]+$/, 'a host name, e.g. npm.acme.corp or *.acme.corp'), 0, SANDBOX_LIST), 'writable?': T.arr(T.re(/^(~[\\/]|\/|[A-Za-z]:[\\/])(?=.*[^\\/~.\s])/, 'a folder below ~ or the filesystem root, e.g. ~/.cache/go-build'), 0, SANDBOX_LIST), 'checkEnv?': T.arr(T.re(/^[A-Za-z_][A-Za-z0-9_]*$/, 'a variable name, e.g. DATABASE_URL'), 0, SANDBOX_LIST), 'protectedChanges?': T.oneOf(PROTECTED_MODES) }),
   'git?': T.obj({ 'mode?': T.oneOf(['branch', 'worktree']) }),
   'editor?': T.str(1),
+  'workDir?': T.re(/^(~$|~[\\/]|\/|[A-Za-z]:[\\/])/, 'a folder from ~ or the filesystem root, e.g. ~/claudestrator'),
   'context?': T.arr(T.str(1)),
   'groups?': T.rec(entryId, GROUP),
   'instructions?': T.rec(entryId, INSTRUCTION),

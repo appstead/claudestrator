@@ -76,6 +76,8 @@ interface ConfigLayer {
   git?: { mode?: GitMode };
   /** The claudestrator CLI's; the extension leaves it to it. */
   editor?: string;
+  /** Your own config's only: the work directory, where each project keeps its tasks and worktrees (state.ts). */
+  workDir?: string;
   context?: string[];
   groups?: Record<string, GroupLayer>;
   instructions?: Record<string, InstructionLayer>;

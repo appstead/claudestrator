@@ -6,7 +6,7 @@ import * as YAML from 'yaml';
 import { AsyncLocalStorage } from 'async_hooks';
 import { isDeepStrictEqual } from 'util';
 import { validateConfigLayer, validateAgentPatch, SCENARIO_OUTPUT, JIRA_KEY, BRANCH_PATTERN } from './protocol';
-import { workspaceLayout } from './state';
+import { resolveLayout } from './state';
 import { commonLines, lineDiff, type DiffLine } from './lines';
 import { listSnapshots, readSnapshot, snapshotBefore } from './snapshots';
 import type { ConfigSnapshot } from './wire';
@@ -64,13 +64,13 @@ async function readProjectLayer(workspace: string): Promise<ConfigLayer> {
  */
 async function editProjectConfig(workspace: string, mutate: (doc: YAML.Document) => unknown, { home }: { home?: string | undefined } = {}): Promise<string> {
   const before = await looseningTokens({ workspace, home });
-  const file = await editYamlFile(projectConfigFile(workspace), mutate, { validate: validateConfigLayer, what: `${CONFIG_DIR}/${CONFIG_FILE}`, snapshots: projectSnapshotsDir(workspace) });
+  const file = await editYamlFile(projectConfigFile(workspace), mutate, { validate: validateConfigLayer, what: `${CONFIG_DIR}/${CONFIG_FILE}`, snapshots: await projectSnapshotsDir({ workspace, home }) });
   await approveEdit({ workspace, before, home });
   return file;
 }
 
 /** Where earlier versions of the project's config.yaml are kept: with the task state, never in a commit. */
-const projectSnapshotsDir = (workspace: string): string => workspaceLayout(workspace).snapshots;
+const projectSnapshotsDir = async ({ workspace, home }: { workspace: string; home?: string | undefined }): Promise<string> => (await resolveLayout({ workspace, home })).snapshots;
 /** And of your own config.yaml, next to it. */
 const userSnapshotsDir = (home: string = os.homedir()): string => path.join(home, CONFIG_DIR, 'config-snapshots');
 
@@ -110,18 +110,18 @@ interface SnapshotOf {
 }
 
 /** A config.yaml and the folder of its snapshots. */
-const snapshotPlace = ({ workspace, home, scope }: SnapshotOf): { file: string; dir: string } =>
-  scope === 'project' ? { file: projectConfigFile(workspace), dir: projectSnapshotsDir(workspace) } : { file: userConfigFile(home), dir: userSnapshotsDir(home) };
+const snapshotPlace = async ({ workspace, home, scope }: SnapshotOf): Promise<{ file: string; dir: string }> =>
+  scope === 'project' ? { file: projectConfigFile(workspace), dir: await projectSnapshotsDir({ workspace, home }) } : { file: userConfigFile(home), dir: userSnapshotsDir(home) };
 
 /** The earlier versions of the project's config and of yours, newest first. */
 async function configSnapshots({ workspace, home }: Omit<SnapshotOf, 'scope'>): Promise<{ project: ConfigSnapshot[]; user: ConfigSnapshot[] }> {
-  const [project, user] = await Promise.all([listSnapshots(projectSnapshotsDir(workspace)), listSnapshots(userSnapshotsDir(home))]);
+  const [project, user] = await Promise.all([listSnapshots(await projectSnapshotsDir({ workspace, home })), listSnapshots(userSnapshotsDir(home))]);
   return { project, user };
 }
 
 /** What restoring a snapshot would change in the config as it is now: its lines out, the snapshot's in. */
 async function configSnapshotDiff({ name, ...of }: SnapshotOf & { name: string }): Promise<DiffLine[]> {
-  const { file, dir } = snapshotPlace(of);
+  const { file, dir } = await snapshotPlace(of);
   return lineDiff({ before: (await readIfThere(file)) ?? '', after: await readSnapshot(dir, name) });
 }
 
@@ -130,8 +130,8 @@ async function configSnapshotDiff({ name, ...of }: SnapshotOf & { name: string }
  * snapshot first, so the restore can be undone the same way.
  */
 function restoreConfigSnapshot({ name, ...of }: SnapshotOf & { name: string }): Promise<string> {
-  const { file, dir } = snapshotPlace(of);
   return serialized(async () => {
+    const { file, dir } = await snapshotPlace(of);
     const text = await readSnapshot(dir, name);
     const doc = YAML.parseDocument(text);
     if (doc.errors.length) throw new Error(`${name}: ${doc.errors[0]!.message}`);

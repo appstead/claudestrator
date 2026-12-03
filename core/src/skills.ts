@@ -338,20 +338,20 @@ Never put a secret in a config: the project's is committed. Never loosen the pol
 - Every policy setting you added is the narrowest that works, and the user knows why it is there.
 `;
 
-/** How to find out what happened to a task from its files in .orch/tasks, and what to do about it. */
+/** How to find out what happened to a task from its files, and what to do about it. */
 const TASK_SKILL = `---
 name: claudestrator-task
-description: Finds out why a Claudestrator task failed, stopped, got blocked or did something unexpected, from its files in .orch/tasks (the event log, the agents' transcripts and reports, the checks' logs), and says what to change and what to press in the dashboard. Use when asked why a Claudestrator task is stuck, red, blocked, failed, expensive or wrong, or to look into a task by its id.
+description: Finds out why a Claudestrator task failed, stopped, got blocked or did something unexpected, from its files (the event log, the agents' transcripts and reports, the checks' logs), and says what to change and what to press in the dashboard. Use when asked why a Claudestrator task is stuck, red, blocked, failed, expensive or wrong, or to look into a task by its id.
 ---
 
 # Looking into a Claudestrator task
 
-Everything a task did is on disk, in the workspace folder Claudestrator works in (Settings → Workspace): \`.orch/tasks/<task id>/\`. Read it; never change it. The event log is the task's source of truth, and the dashboard rebuilds the task from it: an edit there breaks the task. What to do about a problem is done in the dashboard, in the config, in the instructions, or in the code, never in \`.orch/\`.
+Everything a task did is on disk, in its project's folder: \`~/.claudestrator/projects/<workspace folder>-<key>/tasks/<task id>/\` (Settings → Workspace says which; the task's ⋯ menu → Reveal task folder opens it). A project whose tasks have not moved yet keeps them in its workspace, in \`.orch/tasks/<task id>/\`. Read it; never change it. The event log is the task's source of truth, and the dashboard rebuilds the task from it: an edit there breaks the task. What to do about a problem is done in the dashboard, in the config, in the instructions, or in the code, never in the task's folder.
 
 ## Where things are
 
 ~~~
-.orch/tasks/<id>/
+tasks/<id>/
   events.ndjson               # one JSON event per line, in order: the source of truth
   ticket.md, ticket.json      # the ticket as the agents read it
   plan/<agent>.md             # the plan, with its json at the end
@@ -363,7 +363,7 @@ Everything a task did is on disk, in the workspace folder Claudestrator works in
   gates/r<round>/<repo>.<check>.log        # each check's whole output
   transcripts/<seq>-<agent>[-<repo>].ndjson   # each step's session: prompt, text, tool calls and results
   run.lease                   # the window that runs it now
-.orch/worktrees/<id>/<repo>   # in worktree mode, where the task's code is
+worktrees/<id>/<repo>         # in worktree mode and for a pull request's review, where the task's code is
 ~~~
 
 The events that tell the story:

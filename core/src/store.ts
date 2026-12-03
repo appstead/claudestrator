@@ -321,13 +321,8 @@ class TaskService {
     this.cache = new Map();
   }
 
-  /** The state folder holds machine state and worktrees; it never belongs in a commit. */
   async ensureRoot(): Promise<void> {
-    const dir = this.layout.root;
-    await fs.promises.mkdir(dir, { recursive: true });
-    await fs.promises.writeFile(path.join(dir, '.gitignore'), '*\n', { flag: 'wx' }).catch((e: NodeJS.ErrnoException) => {
-      if (e.code !== 'EEXIST') throw e;
-    });
+    await this.layout.ensure();
   }
 
   /** The task last started here (`current`), shared with the CLI. */
