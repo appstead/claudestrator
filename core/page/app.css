@@ -1617,6 +1617,8 @@ body.vscode-high-contrast .acc-state.warn { border: 1px solid var(--cs-status-wa
 body.cs-phone :is(
   .pipe-row[data-pipe^="scenario"] :is(.pipe-x, .menu-wrap, .pipe-runs), button:is([data-action="nav"]:is([data-name="repos"], [data-name="mcp"], [data-name="settings"]), [data-action="nav-settings"])
 ) { display: none; }
+/* A menu left with nothing the phone may do (the task's More, Fix in chat's model and effort) goes, with what opens it. */
+body.cs-phone .menu-wrap:not(:has(.menu [data-action])) { display: none; }
 /* What edits the config stays on the page for reading, and does nothing. */
 body.cs-phone :is(
   [data-change^="agent-"], [data-change^="set-"], [data-change="tg-tunnel"],

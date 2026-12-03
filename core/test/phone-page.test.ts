@@ -60,6 +60,14 @@ test('phone page: the terminals a task opens on the computer (Fix in terminal, R
   assert.equal(gate('telegram', [...REMOTE_METHODS]).allowed(html), '<div><button data-action="answer" data-option="approve">Approve</button></div>');
 });
 
+test("phone page: a menu left with nothing the phone may do is not shown, nor what opens it (the task's More, Fix in chat)", () => {
+  const css = fs.readFileSync(path.join(__dirname, '..', '..', 'page', 'app.css'), 'utf8');
+  assert.match(css, /^body\.cs-phone \.menu-wrap:not\(:has\(\.menu \[data-action\]\)\) \{ display: none; \}$/m);
+  // What is left of the task's More on the phone: no control in the menu, only the button that opens it.
+  const more = '<div class="menu-wrap"><button data-action="task-menu">…</button><div class="menu"><button data-action="open-diff">Diff</button><button data-action="reveal">Reveal</button><button data-action="delete-task">Delete</button></div></div>';
+  assert.doesNotMatch(gate('telegram', [...REMOTE_METHODS]).allowed(more), /data-action="(open-diff|reveal|delete-task)"/);
+});
+
 test('phone page: no control is tied to a request the phone may ask, so none of them is wrongly left out', () => {
   const { CONTROL_METHOD } = gate('telegram', []);
   assert.ok(Object.keys(CONTROL_METHOD).length > 40);
