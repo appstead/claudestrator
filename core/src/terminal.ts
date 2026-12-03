@@ -76,6 +76,8 @@ const agentLine = (a: Agent): string => `- ${a.name} (${a.output}${a.model && a.
 
 interface PromptArgs {
   workspace: string;
+  /** The folder of the workspace's tasks, one folder each (StateLayout.tasks). */
+  tasksDir: string;
   config: Config;
   /** The config file of the workspace, when it has one. */
   configFile: string | null;
@@ -87,7 +89,7 @@ interface PromptArgs {
 const TASKS_LISTED = 15;
 
 /** What the session is told, after Claude Code's own system prompt (`--append-system-prompt`). */
-function terminalPrompt({ workspace, config, configFile, tasks }: PromptArgs): string {
+function terminalPrompt({ workspace, tasksDir, config, configFile, tasks }: PromptArgs): string {
   const tool = (name: string): string => `mcp__${BRIDGE_NAME}__${name}`;
   const repos = Object.values(config.repos).map((r) => `- ${r.name}: ${path.resolve(workspace, r.path)} (base branch ${r.baseBranch}${r.role ? `; ${r.role}` : ''})`);
   const scenarios = scenarioLines(config).map((s) => `- ${s.id}: ${s.label}${s.description ? `. ${s.description}` : ''}`);
@@ -108,7 +110,7 @@ function terminalPrompt({ workspace, config, configFile, tasks }: PromptArgs): s
     ...scenarios,
     ``,
     `## Tasks`,
-    `Each task's files are in ${path.join(workspace, '.orch', 'tasks')}/<task id>/: its event log (events.jsonl), the agents' transcripts, plans, reports and check logs. Read them to say what happened in a task and why.`,
+    `Each task's files are in ${tasksDir}/<task id>/: its event log (events.jsonl), the agents' transcripts, plans, reports and check logs. Read them to say what happened in a task and why.`,
     ...(listed.length ? listed : ['- none yet']),
     ``,
     `## Config`,

@@ -553,7 +553,7 @@ class PageSession implements RpcHandlers {
     const state = await engine.svc.state(taskId);
     if (!state.repos.length) throw new Error('No repos have changes yet');
     const r = await this.orch.config();
-    const diff = await taskDiff(taskRepos({ workspace: this.root, state, config: r.ok ? r.config : null, names: state.repos.map((x) => x.name) }));
+    const diff = await taskDiff(taskRepos({ workspace: this.root, layout: this.engine.layout, state, config: r.ok ? r.config : null, names: state.repos.map((x) => x.name) }));
     await engine.svc.writeArtifact(taskId, 'diff.patch', diff.text);
     await this.$openFile({ taskId, file: 'diff.patch' });
   }
@@ -561,7 +561,7 @@ class PageSession implements RpcHandlers {
   async $openRepo({ taskId, repo }: { taskId: string; repo: string }) {
     const state = await this.engine.svc.state(taskId);
     const r = await this.orch.config();
-    const [tr] = taskRepos({ workspace: this.root, state, config: r.ok ? r.config : null, names: [repo] });
+    const [tr] = taskRepos({ workspace: this.root, layout: this.engine.layout, state, config: r.ok ? r.config : null, names: [repo] });
     await vscode.commands.executeCommand('revealInExplorer', vscode.Uri.file(tr!.dir));
   }
 
@@ -625,7 +625,7 @@ class PageSession implements RpcHandlers {
     const problem = fixProblem({ status: detail.status.key, error: detail.error, checkpoint: state.checkpoint, checkpointText: context ? context.text : '' });
     if (!problem) throw new Error(`${taskId} has no failure to fix right now`);
     const r = await this.orch.config();
-    const repos = taskRepos({ workspace: this.root, state, config: r.ok ? r.config : null, names: state.repos.map((x) => x.name) }).map((x) => ({ name: x.name, dir: x.dir }));
+    const repos = taskRepos({ workspace: this.root, layout: this.engine.layout, state, config: r.ok ? r.config : null, names: state.repos.map((x) => x.name) }).map((x) => ({ name: x.name, dir: x.dir }));
     const { cwd, addDirs } = fixDirs({ root: this.root, repos, problem });
     const prompt = fixPrompt({ taskId, title: detail.title, branch: detail.branch, repos, taskDir: detail.taskDir, problem });
     // Claude runs in the terminal itself, as for Continue in terminal: the prompt is an argument, never shell text.
@@ -688,7 +688,7 @@ class PageSession implements RpcHandlers {
     const sources = settingSourcesFor(state.source);
     const tail = sources ? ['--setting-sources', sources.join(',')] : [];
     const r = await this.orch.config();
-    const repos = taskRepos({ workspace: this.root, state, config: r.ok ? r.config : null, names: state.repos.map((x) => x.name) }).map((x) => x.dir);
+    const repos = taskRepos({ workspace: this.root, layout: this.engine.layout, state, config: r.ok ? r.config : null, names: state.repos.map((x) => x.name) }).map((x) => x.dir);
     // A session is found again only from the folder it ran in, under the account it ran as.
     const resume = step && step.sessionId && step.cwd && (await exists(step.cwd)) ? { sessionId: step.sessionId, cwd: step.cwd, configDir: step.configDir } : null;
     await this.orch.terminals.open({
@@ -1436,7 +1436,7 @@ async function deleteTask({ engine, taskId, confirm = askModal }: { engine: Engi
   const worktrees = state.gitMode === 'worktree' && state.repos.length;
   const yes = await confirm({
     message: `Delete task ${taskId}?`,
-    detail: `This removes .orch/tasks/${taskId} (its log, plan, reports and transcripts). Branches and commits in your repos stay.${worktrees ? ' Its worktrees are removed too, if they have no uncommitted work.' : ''}`,
+    detail: `This removes ${engine.svc.dir(taskId)} (its log, plan, reports and transcripts). Branches and commits in your repos stay.${worktrees ? ' Its worktrees are removed too, if they have no uncommitted work.' : ''}`,
     action: 'Delete',
   });
   if (!yes) return { deleted: false };

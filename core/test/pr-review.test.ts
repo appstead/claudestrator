@@ -7,7 +7,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 import * as view from '../src/view';
-import { worktreeDir } from '../src/git';
+import { workspaceLayout } from '../src/state';
 import { git, harness, previewOf, runTask, waitFor, workspace } from './helpers/e2e';
 import type { ExecResult } from '../src/git';
 import type { Run } from '../src/forge';
@@ -90,7 +90,7 @@ test('PR review: a pull request link is reviewed in a worktree at its head, and 
     assert.deepEqual(s.repos, [{ name: 'api', mode: 'full', baseBranch: 'main' }]);
 
     // Read at the PR's head, in a worktree; your checkout stays on main, as it was.
-    const dir = worktreeDir({ workspace: ws, taskId, repo: 'api' });
+    const dir = workspaceLayout(ws).worktree(taskId, 'api');
     assert.equal(git(dir, 'rev-parse', 'HEAD'), sha);
     assert.equal(git(api, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
     assert.equal(git(api, 'status', '--porcelain'), '');
@@ -156,7 +156,7 @@ test('PR review: with the appsec reviewer on, the two review at once; finishing 
     assert.equal((await view.detail(h.engine, taskId)).status.label, 'Reviewed');
 
     // Fix in terminal: the review's worktree went with it; one is made again at the pull request's tip, and kept.
-    const tree = worktreeDir({ workspace: ws, taskId, repo: 'api' });
+    const tree = workspaceLayout(ws).worktree(taskId, 'api');
     await h.engine.cleanup(taskId, true); // as a run that ends at done does
     assert.equal(fs.existsSync(tree), false, "the review's worktree is gone once it is done");
     assert.equal(await h.engine.prFixWorktree(taskId), tree);

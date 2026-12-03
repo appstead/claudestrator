@@ -65,7 +65,7 @@ export {
 export {
   resolveConfig,
   loadConfig,
-  configPaths,
+  protectedPaths,
   serviceWarnings,
   projectInstructionsProblem,
   withoutServiceEnv,

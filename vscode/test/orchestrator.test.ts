@@ -9,6 +9,7 @@ import * as path from 'path';
 import type { Engine } from '../../core/src/engine';
 import type { PermissionRequest } from '../../core/src/wire';
 import { approveProjectConfig, pendingProjectApproval, projectConfigFile } from '../../core/src/config';
+import { workspaceLayout } from '../../core/src/state';
 
 // orchestrator.ts loads `vscode`; these methods never reach it.
 /* eslint-disable @typescript-eslint/no-require-imports */
@@ -418,7 +419,7 @@ test('orchestrator: Claude Code with Claudestrator opens in the workspace, told 
   const orch = Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, {
     root: ws,
     terminals: new TerminalSessions(hooks),
-    engine: { svc: { list: async () => [] } },
+    engine: { layout: workspaceLayout(ws), svc: { list: async () => [] } },
     context: { globalStorageUri: { fsPath: storage } },
     mcp: { servers: [{ name: 'Grafana', scope: 'user', state: 'connected' }], checking: false, checkedAt: 'now', error: null },
     ensureReady: async () => {},
@@ -516,7 +517,7 @@ test('orchestrator: a config change under a root that was left, or a disposal, d
     const refreshed: string[] = [];
     orch.onDidChangeConfig(() => void refreshed.push('config'));
     orch.refreshDefaults = async () => (refreshed.push('defaults'), null);
-    orch.watch('/ws-a');
+    orch.watch('/ws-a', workspaceLayout('/ws-a'));
     const configChanged = handlers[1]!;
     configChanged();
     t.mock.timers.tick(500);
@@ -529,7 +530,7 @@ test('orchestrator: a config change under a root that was left, or a disposal, d
     t.mock.timers.tick(500);
     assert.deepEqual(refreshed, [], "the old root's change does not run for the new one");
 
-    orch.watch('/ws-b');
+    orch.watch('/ws-b', workspaceLayout('/ws-b'));
     orch.dispose();
     handlers[3]!();
     t.mock.timers.tick(500);

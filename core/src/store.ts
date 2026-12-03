@@ -1,5 +1,5 @@
-// Task storage: `<workspace>/.orch/tasks/<id>/events.ndjson` is the source of truth and the state is
-// rebuilt from it. Same layout as the claudestrator CLI and plugin, so either can pick a task up.
+// Task storage: `tasks/<id>/events.ndjson` of the project's state folder (state.ts) is the source of truth and the
+// state is rebuilt from it. Same layout as the claudestrator CLI and plugin, so either can pick a task up.
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -10,8 +10,8 @@ import type { TaskEntry } from './view';
 import type { NextAction } from './machine';
 import type { Config, Effort, EventBody, IntakeSettings, EventOf, OrchEvent, NewEvent, Pipeline, Source, TaskGroup, TaskInstruction, TaskState, TransitionErrorCode } from './types';
 import type { TranscriptItem } from './wire';
+import type { StateLayout } from './state';
 
-const ORCH_DIR = '.orch';
 /** How many tasks' events the cache holds: the running ones and the ones on screen are always among them. */
 const EVENT_TASKS = 40;
 const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -287,7 +287,7 @@ interface ReadTranscriptArgs {
 }
 
 class TaskService {
-  workspace: string;
+  layout: StateLayout;
   root: string;
   currentFile: string;
   now: () => Date;
@@ -310,34 +310,34 @@ class TaskService {
   queued = new Map<string, string[]>();
   writes = new Map<string, Promise<void>>();
 
-  constructor({ workspace, now, onAppend, log, leaseRenewMs }: { workspace: string; now?: (() => Date) | undefined; onAppend?: ((taskId: string, event: OrchEvent) => void) | undefined; log?: ((level: string, message: string, taskId?: string) => void) | undefined; leaseRenewMs?: number | undefined }) {
+  constructor({ layout, now, onAppend, log, leaseRenewMs }: { layout: StateLayout; now?: (() => Date) | undefined; onAppend?: ((taskId: string, event: OrchEvent) => void) | undefined; log?: ((level: string, message: string, taskId?: string) => void) | undefined; leaseRenewMs?: number | undefined }) {
     this.#log = log ?? (() => undefined);
     this.#leaseRenewMs = leaseRenewMs ?? LEASE_RENEW_MS;
-    this.workspace = workspace;
-    this.root = path.join(workspace, ORCH_DIR, 'tasks');
-    this.currentFile = path.join(workspace, ORCH_DIR, 'current');
+    this.layout = layout;
+    this.root = layout.tasks;
+    this.currentFile = layout.current;
     this.now = now || (() => new Date());
     this.onAppend = onAppend;
     this.cache = new Map();
   }
 
-  /** `.orch/` holds machine state and worktrees; it never belongs in a commit. */
-  async ensureOrchDir(): Promise<void> {
-    const dir = path.join(this.workspace, ORCH_DIR);
+  /** The state folder holds machine state and worktrees; it never belongs in a commit. */
+  async ensureRoot(): Promise<void> {
+    const dir = this.layout.root;
     await fs.promises.mkdir(dir, { recursive: true });
     await fs.promises.writeFile(path.join(dir, '.gitignore'), '*\n', { flag: 'wx' }).catch((e: NodeJS.ErrnoException) => {
       if (e.code !== 'EEXIST') throw e;
     });
   }
 
-  /** The task last started here (`.orch/current`), shared with the CLI. */
+  /** The task last started here (`current`), shared with the CLI. */
   async currentTask(): Promise<string | null> {
     const id = (await fs.promises.readFile(this.currentFile, 'utf8').catch(() => '')).trim();
     return id && TASK_ID.test(id) && (await this.exists(id)) ? id : null;
   }
 
   async setCurrent(taskId: string): Promise<void> {
-    await this.ensureOrchDir();
+    await this.ensureRoot();
     await fs.promises.writeFile(this.currentFile, `${taskId}\n`);
   }
 
@@ -469,7 +469,7 @@ class TaskService {
     if (first.exists) return { taskId: first.taskId, created: false, state: await this.state(first.taskId) };
     const fresh = !req.taskId && req.source.kind === 'text';
     const base = first.taskId;
-    await this.ensureOrchDir();
+    await this.ensureRoot();
     for (let n = 1; ; n++) {
       const id = n === 1 ? base : `${base}-${n}`;
       const event = this.#created({ taskId: id, req, scenario });
@@ -860,4 +860,4 @@ const signatureAsync = (file: string): Promise<string> =>
     () => ''
   );
 
-export { ORCH_DIR, withLock, EventStore, TaskService };
+export { withLock, EventStore, TaskService };

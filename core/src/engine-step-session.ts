@@ -4,7 +4,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { contentAfter, isProtectedFile, refusedSettings } from './protected';
 import { inside } from './guard';
-import { atStart, worktreeDir } from './git';
+import { atStart } from './git';
 import { runOf, sameStep } from './machine';
 import { buildAgentPrompt, withStepInstructions, workTurn, type PromptRepo } from './prompt';
 import { CLAUDE_AUTH } from './jira-comment';
@@ -23,6 +23,7 @@ import type { Proposal } from './engine-protected';
 import { REPORT_OUTPUTS, type StepAgent, type StepNext, type StepRun, type StepSession } from './engine-step-types';
 import { type Emits, type EngineLimits, type Logs } from './engine-shared';
 import type { Config, ProtectedChange, Step, TaskState } from './types';
+import type { StateLayout } from './state';
 
 /** How often a turn that failed on the API side (overloaded, a dropped connection) is tried again. */
 const TRANSIENT_RETRIES = 2;
@@ -43,6 +44,7 @@ export interface StartSessionArgs {
 /** What starting a step's session reads of the engine. */
 export interface StepSessionsContext extends Logs, Emits {
   readonly workspace: string;
+  readonly layout: StateLayout;
   readonly svc: TaskService;
   readonly hooks: HookServer;
   readonly runner: Pick<ClaudeRunner, 'start'>;
@@ -122,7 +124,7 @@ export class StepSessions {
       REPORT_OUTPUTS.has(stage.output) || stage.output === 'plan'
         ? Object.values(config.repos).map((r) => ({ name: r.name, dir: path.resolve(this.ctx.workspace, r.path), baseBranch: r.baseBranch, ...(r.role && { role: r.role }) }))
         : pr
-          ? [{ name: pr.repo, dir: worktreeDir({ workspace: this.ctx.workspace, taskId, repo: pr.repo }), baseBranch: pr.base, ...(prRepo && prRepo.role && { role: prRepo.role }) }]
+          ? [{ name: pr.repo, dir: this.ctx.layout.worktree(taskId, pr.repo), baseBranch: pr.base, ...(prRepo && prRepo.role && { role: prRepo.role }) }]
           : [];
     // A planner before the task works in its repos reads them as they are checked out, and the task branch starts from
     // origin's base later: it is told where that is and whether the checkout is it. After the work, the checkouts are

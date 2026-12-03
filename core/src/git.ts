@@ -4,7 +4,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { spawn } from 'child_process';
 import { exists, ownTemp } from './files';
-import { ORCH_DIR } from './store';
+import { ORCH_DIR, type StateLayout } from './state';
 import { branchName } from './machine';
 import type { Config, TaskState } from './types';
 import type { BlockedRepo as Blocked } from './wire';
@@ -459,14 +459,6 @@ async function branchAt(dir: string): Promise<string | null> {
   }
 }
 
-interface WorktreeDirArgs {
-  workspace: string;
-  taskId: string;
-  repo: string;
-}
-
-const worktreeDir = ({ workspace, taskId, repo }: WorktreeDirArgs): string => path.join(workspace, ORCH_DIR, 'worktrees', taskId, repo);
-
 /**
  * Where a task branch would start (`ref` at `sha`) and how the checkout stands against it: on `branch` at `head`,
  * `ahead` commits it does not have, `behind` it lacks, `dirty` files uncommitted. `fetched`: origin was asked just now.
@@ -498,6 +490,8 @@ type RepoLookup = Pick<Config, 'repos' | 'baseBranch'>;
 
 interface TaskReposArgs {
   workspace: string;
+  /** Where the task's worktrees are. */
+  layout: StateLayout;
   state: TaskState;
   config: RepoLookup | null | undefined;
   names: string[];
@@ -507,13 +501,13 @@ interface TaskReposArgs {
  * Where each repo of a task lives, and the base its branch starts from: the plan's for that repo, else the config's.
  * Repos missing from the config sit at `<workspace>/<name>` on the default base.
  */
-function taskRepos({ workspace, state, config, names }: TaskReposArgs): TaskRepo[] {
+function taskRepos({ workspace, layout, state, config, names }: TaskReposArgs): TaskRepo[] {
   return names.map((name) => {
     const r = config && config.repos[name];
     const planned = state.repos.find((x) => x.name === name);
     const checkout = path.resolve(workspace, (r && r.path) || name);
     // A pull request under review is read in a worktree at its head, whatever the git mode: your checkout stays as it is.
-    const dir = state.gitMode === 'worktree' || state.source.kind === 'pr' ? worktreeDir({ workspace, taskId: state.taskId, repo: name }) : checkout;
+    const dir = state.gitMode === 'worktree' || state.source.kind === 'pr' ? layout.worktree(state.taskId, name) : checkout;
     return { name, checkout, dir, base: (planned && planned.baseBranch) || (r && r.baseBranch) || (config && config.baseBranch) || 'main', git: new GitRepo(dir) };
   });
 }
@@ -534,6 +528,7 @@ type Prepared =
 
 interface PrepareReposArgs {
   workspace: string;
+  layout: StateLayout;
   state: TaskState;
   config: RepoLookup | null | undefined;
 }
@@ -543,10 +538,10 @@ interface PrepareReposArgs {
  * Branch mode switches the user's checkout (which must be clean); worktree mode adds a worktree per repo
  * and never touches the checkout. Idempotent.
  */
-async function prepareRepos({ workspace, state, config }: PrepareReposArgs): Promise<Prepared> {
+async function prepareRepos({ workspace, layout, state, config }: PrepareReposArgs): Promise<Prepared> {
   const branch = branchName(state);
   if (!branch) return { ok: false, code: 'no_plan', error: 'no plan yet, so no branch name; prepare repos after the plan is approved' };
-  const repos = taskRepos({ workspace, state, config, names: state.repos.map((r) => r.name) });
+  const repos = taskRepos({ workspace, layout, state, config, names: state.repos.map((r) => r.name) });
   const worktree = state.gitMode === 'worktree';
 
   const blocked: Blocked[] = [];
@@ -649,16 +644,17 @@ async function taskDiff(repos: TaskRepo[]): Promise<{ text: string; empty: boole
 
 interface RemoveWorktreesArgs {
   workspace: string;
+  layout: StateLayout;
   state: TaskState;
   config: RepoLookup | null | undefined;
   force?: boolean | undefined;
 }
 
 /** Removes a finished task's worktrees. Refuses a worktree with uncommitted work unless `force`. */
-async function removeWorktrees({ workspace, state, config, force = false }: RemoveWorktreesArgs): Promise<{ repo: string; status: string; error?: string }[]> {
+async function removeWorktrees({ workspace, layout, state, config, force = false }: RemoveWorktreesArgs): Promise<{ repo: string; status: string; error?: string }[]> {
   if (state.gitMode !== 'worktree' && state.source.kind !== 'pr') return [];
   const out: { repo: string; status: string; error?: string }[] = [];
-  for (const { name, checkout, dir } of taskRepos({ workspace, state, config, names: state.repos.map((r) => r.name) })) {
+  for (const { name, checkout, dir } of taskRepos({ workspace, layout, state, config, names: state.repos.map((r) => r.name) })) {
     if (!(await exists(dir))) {
       out.push({ repo: name, status: 'absent' });
       continue;
@@ -670,4 +666,4 @@ async function removeWorktrees({ workspace, state, config, force = false }: Remo
 }
 
 export type { ExecResult, ExecOptions, TaskRepo, Prepared, PrepareErrorCode, PrepareResult, StartPoint };
-export { nonInteractiveGit, AS_TEXT, OWNER_KEY, writeStagingDirs, exec, launch, setShim, setChildEnv, getChildEnv, GitRepo, branchAt, worktreeDir, taskRepos, prepareRepos, taskDiff, removeWorktrees, isOwn, atStart, SLOW_GIT_MS };
+export { nonInteractiveGit, AS_TEXT, OWNER_KEY, writeStagingDirs, exec, launch, setShim, setChildEnv, getChildEnv, GitRepo, branchAt, taskRepos, prepareRepos, taskDiff, removeWorktrees, isOwn, atStart, SLOW_GIT_MS };

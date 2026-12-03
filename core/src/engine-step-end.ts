@@ -16,6 +16,7 @@ import { REPORT_OUTPUTS, blockedBy, type ReadReport, type StepRun, type StepSess
 import type { Logs } from './engine-shared';
 import type { Config, EventBody, GatesStatus } from './types';
 import type { DispatchResult } from './store';
+import type { StateLayout } from './state';
 
 /** How often a report that does not read goes back to the agent to correct. */
 const REPORT_RETRIES = 2;
@@ -29,6 +30,7 @@ export interface CompleteStepArgs {
 /** What the end of a step reads of the engine. */
 export interface StepEndContext extends Logs {
   readonly workspace: string;
+  readonly layout: StateLayout;
   readonly svc: TaskService;
   /** The tasks whose repos are prepared on the task branch. */
   readonly prepared: Set<string>;
@@ -69,7 +71,7 @@ export class StepEnd {
           // session makes again before its next command.
           await new GitRepo(r.dir).removeWriteStaging();
           // "Only if changed" compares with the base this task's branch started from; so do the services' files.
-          const repo = { ...config.repos[r.name]!, baseBranch: taskRepos({ workspace: this.ctx.workspace, state, config, names: [r.name] })[0]!.base };
+          const repo = { ...config.repos[r.name]!, baseBranch: taskRepos({ workspace: this.ctx.workspace, layout: this.ctx.layout, state, config, names: [r.name] })[0]!.base };
           if (repo.services.length) run.live({ phase: 'gates', step, key, text: `Starting the services of ${r.name}` });
           const services = await this.ctx.prepareServices({ taskId, repo, dir: r.dir, signal: stop.signal });
           if ('problem' in services) {

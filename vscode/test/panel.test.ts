@@ -8,6 +8,7 @@ import * as path from 'path';
 
 import { BitbucketClient } from '../../core/src/bitbucket';
 import type { HealthReport, HostMessage, SettingsData, TranscriptItem } from '../../core/src/wire';
+import { workspaceLayout } from '../../core/src/state';
 
 // panel.ts loads `vscode`: the dialogs a test answers, nothing else.
 /* eslint-disable @typescript-eslint/no-require-imports */
@@ -318,7 +319,7 @@ test("panel: a pull request's terminals load only the user's settings, as its ag
   const t = terminalsFor(accountChoice);
   const panelOf = (source: unknown) =>
     Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, {
-      orch: { engine: { svc: { state: async () => ({ taskId: 'T-1', source, gitMode: 'branch', repos: [{ name: 'api' }], checkpoint: null }) } }, root: ws, claudeCommand: () => '/usr/local/bin/claude', accountChoice, config: async () => ({ ok: false }), ...t },
+      orch: { engine: { layout: workspaceLayout(ws), svc: { state: async () => ({ taskId: 'T-1', source, gitMode: 'branch', repos: [{ name: 'api' }], checkpoint: null }) } }, root: ws, claudeCommand: () => '/usr/local/bin/claude', accountChoice, config: async () => ({ ok: false }), ...t },
     });
   const sourcesOf = (args: string[]): string[] => args.flatMap((a, i) => (args[i - 1] === '--setting-sources' ? [a] : []));
   try {
@@ -346,6 +347,7 @@ test("panel: Fix in terminal after a pull request's review opens Claude in the w
     Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, {
       orch: {
         engine: {
+          layout: workspaceLayout(ws),
           svc: { state: async () => ({ taskId: 'api-pr-12', review: { verdicts: [{ agent: 'reviewer', artifact: 'a', status: 'changes_requested', findings }] }, reviewOmit: ['0.1'], ...state }), dir: (id: string) => path.join(ws, '.orch', 'tasks', id) },
           // The engine makes it (core/test/pr-review.test.ts); a pull request it cannot fetch is its error to tell.
           prFixWorktree: async () => {
@@ -400,6 +402,7 @@ test("panel: Refine in terminal resumes the planner's session over the plan's fi
     Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, {
       orch: {
         engine: {
+          layout: workspaceLayout(ws),
           svc: { state: async () => ({ taskId: 'T-9', source: { kind: 'text', text: 'x' }, gitMode: 'branch', repos: [{ name: 'api' }], checkpoint: waiting, ...state }), dir: (id: string) => path.join(ws, '.orch', 'tasks', id) },
           checkpointContext: async () => ({ format: 'markdown', text: '## Plan', file: 'plan/planner.md' }),
         },
@@ -542,15 +545,17 @@ test('panel: the sidebar deletes a task and opens config.yaml without a dashboar
   const { deleteTask, openConfig } = await import('../src/panel');
   const done: string[] = [];
   const engine = {
-    svc: { state: async () => ({ source: { kind: 'text', text: 'x' }, gitMode: 'worktree', repos: [{ name: 'api' }] }), runsElsewhere: async () => null },
+    svc: { state: async () => ({ source: { kind: 'text', text: 'x' }, gitMode: 'worktree', repos: [{ name: 'api' }] }), runsElsewhere: async () => null, dir: (id: string) => path.join('/state', 'tasks', id) },
     isRunning: () => true,
     stop: async () => void done.push('stop'),
     settled: async () => void done.push('settled'),
     cleanup: async () => (done.push('cleanup'), []),
     remove: async () => void done.push('remove'),
   } as unknown as Parameters<typeof deleteTask>[0]['engine'];
-  vscodeStub.window.showWarningMessage = async () => undefined;
+  let detail = '';
+  vscodeStub.window.showWarningMessage = async (_m: string, o: { detail: string }) => void (detail = o.detail);
   assert.deepEqual(await deleteTask({ engine, taskId: 'T-1' }), { deleted: false }, 'nothing without your yes');
+  assert.ok(detail.startsWith(`This removes ${path.join('/state', 'tasks', 'T-1')} `), 'the folder it removes, where the task really is');
   assert.deepEqual(done, []);
   vscodeStub.window.showWarningMessage = async () => 'Delete';
   assert.deepEqual(await deleteTask({ engine, taskId: 'T-1' }), { deleted: true });

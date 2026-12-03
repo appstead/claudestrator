@@ -6,7 +6,7 @@ import * as YAML from 'yaml';
 import { AsyncLocalStorage } from 'async_hooks';
 import { isDeepStrictEqual } from 'util';
 import { validateConfigLayer, validateAgentPatch, SCENARIO_OUTPUT, JIRA_KEY, BRANCH_PATTERN } from './protocol';
-import { ORCH_DIR } from './store';
+import { workspaceLayout } from './state';
 import { commonLines, lineDiff, type DiffLine } from './lines';
 import { listSnapshots, readSnapshot, snapshotBefore } from './snapshots';
 import type { ConfigSnapshot } from './wire';
@@ -70,7 +70,7 @@ async function editProjectConfig(workspace: string, mutate: (doc: YAML.Document)
 }
 
 /** Where earlier versions of the project's config.yaml are kept: with the task state, never in a commit. */
-const projectSnapshotsDir = (workspace: string): string => path.join(workspace, ORCH_DIR, 'config-snapshots');
+const projectSnapshotsDir = (workspace: string): string => workspaceLayout(workspace).snapshots;
 /** And of your own config.yaml, next to it. */
 const userSnapshotsDir = (home: string = os.homedir()): string => path.join(home, CONFIG_DIR, 'config-snapshots');
 

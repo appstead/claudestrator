@@ -1,7 +1,8 @@
 // What an agent session and a check run in: the settings Claude Code is started with, the sandbox around commands, and
 // which folders and hosts are out of an agent's reach.
 import * as path from 'path';
-import { configPaths } from './config';
+import { protectedPaths } from './config';
+import type { StateLayout } from './state';
 import { exists, ownTempRoot } from './files';
 import { GitRepo, getChildEnv } from './git';
 import { withoutCredentials } from './gates';
@@ -28,6 +29,7 @@ export interface AgentSettingsArgs {
 /** What the sandbox and the session settings read of the engine. */
 export interface SandboxContext {
   readonly workspace: string;
+  readonly layout: StateLayout;
   readonly hooks: HookServer;
   secretFiles(): string[];
   sandbox(policy: SandboxPolicy): Launcher;
@@ -55,7 +57,7 @@ export class AgentSandbox {
       hooks: this.ctx.hooks.settings(),
       guard: this.ctx.hooks.host(),
       writeRoots,
-      protect: [...configPaths(this.ctx.workspace, config), ...runsOutside, ownTempRoot()],
+      protect: [...protectedPaths({ workspace: this.ctx.workspace, layout: this.ctx.layout, config }), ...runsOutside, ownTempRoot()],
       secrets: [...this.ctx.secretFiles(), ...envFiles],
       // The guard token is named so Claude Code does not take it for a credential; shell commands still never see it.
       envVars: [...credentialVars(getChildEnv()), TOKEN_ENV],
@@ -85,7 +87,7 @@ export class AgentSandbox {
     if (!config.policy.sandbox || process.platform === 'win32') return undefined;
     return this.ctx.sandbox({
       allowWrite: [...allowWrite, ...config.policy.writable],
-      denyWrite: [...(git ? [] : allowWrite.map((d) => path.join(d, '.git'))), ...runsOutside, ...configPaths(this.ctx.workspace, config)],
+      denyWrite: [...(git ? [] : allowWrite.map((d) => path.join(d, '.git'))), ...runsOutside, ...protectedPaths({ workspace: this.ctx.workspace, layout: this.ctx.layout, config })],
       denyRead: [...SECRET_PATHS, ...this.ctx.secretFiles()],
       network: [...REGISTRIES, ...config.policy.network],
       localPorts: config.policy.localPorts,

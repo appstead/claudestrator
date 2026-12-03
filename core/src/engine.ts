@@ -14,6 +14,7 @@ import { type ReviewPost } from './review';
 import type { BitbucketClient } from './bitbucket';
 import { TaskService, type DispatchResult } from './store';
 import { exec, getChildEnv, removeWorktrees } from './git';
+import { workspaceLayout, type StateLayout } from './state';
 import { Services, ServiceApprovals, processRunner, type ServiceRunner, type ServiceStatus } from './services';
 import { type PromptRepo, type StageReport } from './prompt';
 import { renderReport, jiraText } from './report';
@@ -58,6 +59,8 @@ const RETRY_DELAY_MS = 20000;
 
 interface EngineOptions {
   workspace: string;
+  /** Where the tasks, worktrees and logs are: the workspace's `.orch` unless the host says otherwise. */
+  layout?: StateLayout | undefined;
   home?: string | undefined;
   runner: Pick<ClaudeRunner, 'start'>;
   hooks: HookServer;
@@ -165,6 +168,7 @@ interface EngineAnswerArgs {
  */
 class Engine extends EventEmitter {
   workspace: string;
+  readonly layout: StateLayout;
   home: string | undefined;
   runner: Pick<ClaudeRunner, 'start'>;
   hooks: HookServer;
@@ -234,6 +238,7 @@ class Engine extends EventEmitter {
   constructor(opts: EngineOptions) {
     super();
     this.workspace = opts.workspace;
+    this.layout = opts.layout ?? workspaceLayout(opts.workspace);
     this.home = opts.home;
     this.runner = opts.runner;
     this.hooks = opts.hooks;
@@ -252,12 +257,12 @@ class Engine extends EventEmitter {
     this.errors = new Map();
     this.permissions = new Map();
     this.tracker = new LiveTracker((taskId, live) => this.emit('live', { taskId, live }));
-    this.svc = new TaskService({ workspace: opts.workspace, now: opts.now, onAppend: (taskId) => this.emit('changed', taskId), log: (level, message, taskId) => this.log(level, message, taskId) });
+    this.svc = new TaskService({ layout: this.layout, now: opts.now, onAppend: (taskId) => this.emit('changed', taskId), log: (level, message, taskId) => this.log(level, message, taskId) });
     this.stallMs = opts.stallMs ?? STALL_MS;
     this.seen = opts.seen ?? new SeenTasks(memorySeen(), opts.now);
     this.services = new Services({
       runner: opts.serviceRunner ?? processRunner(),
-      logDir: path.join(opts.workspace, '.orch', 'services'),
+      logDir: this.layout.services,
       // Yours, as a terminal of yours has it: a service is a command you approved. Without GitHub's tokens, which none needs.
       env: () => {
         const env = { ...getChildEnv() };
@@ -276,6 +281,7 @@ class Engine extends EventEmitter {
     });
     this.#publisher = new Publisher({
       workspace: this.workspace,
+      layout: this.layout,
       svc: this.svc,
       cli: () => this.cli,
       config: () => this.config(),
@@ -814,7 +820,7 @@ class Engine extends EventEmitter {
   async cleanup(taskId: string, force?: boolean) {
     const s = await this.svc.state(taskId);
     const r = await loadConfig({ workspace: this.workspace, ...(this.home && { home: this.home }) });
-    return removeWorktrees({ workspace: this.workspace, state: s, config: r.ok ? r.config : null, force });
+    return removeWorktrees({ workspace: this.workspace, layout: this.layout, state: s, config: r.ok ? r.config : null, force });
   }
 
   pause(taskId: string, ms: number): Promise<boolean> {

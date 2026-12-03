@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { INTAKE, SCENARIO_OUTPUT } from './protocol';
-import { ORCH_DIR } from './store';
+import type { StateLayout } from './state';
 import { ENV_FILE, SECRET_PATHS } from './settings';
 import type { Agent, Config, CustomScenario, Diagnostic, Output, RepoConfig, ScenarioStep, ServiceConfig, TaskGroup } from './types';
 import { flattenSteps } from './steps';
@@ -579,10 +579,10 @@ async function readConfig({ workspace, home, flags }: { workspace: string; home?
  * config comes from (library and instruction files may sit inside a repo). An agent that could would turn its own
  * sandbox off or add a gate the next stage runs, and that change never shows in a diff.
  */
-function configPaths(workspace: string, config: Pick<Config, 'sources'>): string[] {
-  const orch = (p: string): string => path.join(workspace, ORCH_DIR, p);
-  // All of .orch but the worktrees, where agents work: what Claudestrator itself writes there (the checks' logs too).
-  return [...new Set([path.join(workspace, CONFIG_DIR), orch('tasks'), orch('current'), orch('gates'), orch('services'), orch('config-snapshots'), orch('.gitignore'), ...config.sources.map((f) => path.resolve(f))])];
+function protectedPaths({ workspace, layout, config }: { workspace: string; layout: StateLayout; config: Pick<Config, 'sources'> }): string[] {
+  // All of the state folder but the worktrees, where agents work: what Claudestrator itself writes there (the checks' logs too).
+  const state = [layout.tasks, layout.current, layout.gates, layout.services, layout.snapshots, path.join(layout.root, '.gitignore')];
+  return [...new Set([path.join(workspace, CONFIG_DIR), ...state, ...config.sources.map((f) => path.resolve(f))])];
 }
 
 /**
@@ -600,4 +600,4 @@ function layerWithoutServiceEnv(layer: ConfigLayer): ConfigLayer {
   return { ...layer, repos };
 }
 
-export { resolveConfig, loadConfig, projectInstructionsProblem, serviceWarnings, configPaths, withoutServiceEnv, layerWithoutServiceEnv };
+export { resolveConfig, loadConfig, projectInstructionsProblem, serviceWarnings, protectedPaths, withoutServiceEnv, layerWithoutServiceEnv };

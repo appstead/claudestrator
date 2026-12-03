@@ -13,10 +13,12 @@ import type { Classified } from './intake';
 import type { TaskService } from './store';
 import type { RepoStatus } from './wire';
 import type { Config, PlanRepo, Source, TaskState } from './types';
+import type { StateLayout } from './state';
 
 /** What the repo queries read of the engine. */
 export interface ReposContext {
   readonly workspace: string;
+  readonly layout: StateLayout;
   readonly svc: TaskService;
   readonly cli: Run;
   bitbucket(): BitbucketClient | null;
@@ -85,7 +87,7 @@ export class Repos {
 
   /** Whether `branch` is there already, here or on origin, in any of these repos of a task: the repos it is in. */
   async branchTaken(state: TaskState, config: Config, branch: string, names: string[]): Promise<string[]> {
-    const repos = await filterAsync(taskRepos({ workspace: this.ctx.workspace, state, config, names }), async (x) => {
+    const repos = await filterAsync(taskRepos({ workspace: this.ctx.workspace, layout: this.ctx.layout, state, config, names }), async (x) => {
       const git = new GitRepo(x.checkout);
       return (await git.hasBranch(branch)) || (await git.git('rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`)).code === 0;
     });
@@ -95,7 +97,7 @@ export class Repos {
   /** The plan's repos whose named base origin does not have; one origin could not be asked about is not refused. */
   async basesMissing(state: TaskState, config: Config, repos: PlanRepo[]): Promise<PlanRepo[]> {
     const named = repos.filter((r) => r.baseBranch);
-    return filterAsync(named, async (r) => (await new GitRepo(taskRepos({ workspace: this.ctx.workspace, state, config, names: [r.name] })[0]!.checkout).originHas(r.baseBranch!)) === false);
+    return filterAsync(named, async (r) => (await new GitRepo(taskRepos({ workspace: this.ctx.workspace, layout: this.ctx.layout, state, config, names: [r.name] })[0]!.checkout).originHas(r.baseBranch!)) === false);
   }
 
   /**
@@ -107,7 +109,7 @@ export class Repos {
     const chosen = state.baseBranch;
     const group = state.group && state.group.baseBranch;
     if (!chosen && !group) return repos;
-    const has = (name: string, branch: string): Promise<boolean> => new GitRepo(taskRepos({ workspace: this.ctx.workspace, state, config, names: [name] })[0]!.checkout).originHas(branch).then((x) => x === true);
+    const has = (name: string, branch: string): Promise<boolean> => new GitRepo(taskRepos({ workspace: this.ctx.workspace, layout: this.ctx.layout, state, config, names: [name] })[0]!.checkout).originHas(branch).then((x) => x === true);
     return Promise.all(
       repos.map(async (r) => {
         if (chosen && (await has(r.name, chosen))) return { ...r, baseBranch: chosen };
@@ -127,7 +129,7 @@ export class Repos {
     const out = new Map<string, { base: string; start: StartPoint | null }>();
     await Promise.all(
       planned.map(async (r) => {
-        const [repo] = taskRepos({ workspace: this.ctx.workspace, state: { ...state, repos: planned }, config, names: [r.name] });
+        const [repo] = taskRepos({ workspace: this.ctx.workspace, layout: this.ctx.layout, state: { ...state, repos: planned }, config, names: [r.name] });
         out.set(r.name, { base: repo!.base, start: await new GitRepo(repo!.checkout).startPoint(repo!.base) });
       })
     );

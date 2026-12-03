@@ -9,6 +9,7 @@ import { taskRepos } from './git';
 import { EngineError } from './errors';
 import type { TaskService } from './store';
 import type { Config, ProtectedChange, ProtectedMode, TaskState } from './types';
+import type { StateLayout } from './state';
 
 /** A change an agent wrote to a file of a repo's settings, held until its step ends. */
 export interface Proposal {
@@ -30,6 +31,7 @@ export interface KeepProposalsArgs {
 /** What keeping and applying those changes reads of the engine. */
 export interface ProtectedContext {
   readonly workspace: string;
+  readonly layout: StateLayout;
   readonly svc: TaskService;
   config(): Promise<Config>;
 }
@@ -69,7 +71,7 @@ export class ProtectedChanges {
     // One tried with a command has no content to write: it stays yours to make.
     const written = (s.proposed ?? []).filter((c): c is ProtectedChange & { artifact: string } => Boolean(c.artifact));
     for (const c of written) {
-      const repo = taskRepos({ workspace: this.ctx.workspace, state: s, config, names: [c.repo] })[0];
+      const repo = taskRepos({ workspace: this.ctx.workspace, layout: this.ctx.layout, state: s, config, names: [c.repo] })[0];
       if (!repo) throw new EngineError('protected_repo', `${c.repo} is not a repo of this task`);
       const content = await fs.promises.readFile(this.ctx.svc.artifactFile(s.taskId, c.artifact), 'utf8').catch(() => null);
       if (content === null) throw new EngineError('protected_missing', `the change to ${c.repo}/${c.file} is no longer in the task folder (${c.artifact})`);

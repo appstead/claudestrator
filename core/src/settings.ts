@@ -171,7 +171,7 @@ interface SessionSettingsArgs {
   /** Where the session may write; empty for a stage that changes nothing. */
   writeRoots: string[];
   /**
-   * What it never writes, inside its write roots too: Claudestrator's config and task state (`configPaths`), and what
+   * What it never writes, inside its write roots too: Claudestrator's config and task state (`protectedPaths`), and what
    * of the repos runs outside the sandbox (`Engine.runsOutside`: git's hooks folder, Claude Code's settings).
    */
   protect: string[];

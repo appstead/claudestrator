@@ -12,6 +12,7 @@ import { approveProjectConfig, loadConfig } from '../src/config';
 import { harness, workspace } from './helpers/e2e';
 import type { Config } from '../src/types';
 import type { Engine } from '../src/engine';
+import { workspaceLayout } from '../src/state';
 
 /** Operations that record what they were asked, and answer as a workspace with one task would. */
 function fakeOps() {
@@ -213,7 +214,7 @@ test('terminal: the session is told the repos, agents, scenarios and tasks, and 
   const r = await loadConfig({ workspace: ws, home: path.join(ws, 'home') });
   assert.ok(r.ok);
   const config: Config = r.config;
-  const prompt = terminalPrompt({ workspace: ws, config, configFile: path.join(ws, '.claudestrator', 'config.yaml'), tasks: [{ taskId: 'T-1', title: 'Cap bets', scenario: 'deliver', status: 'Approve the plan', state: 'waiting', updatedAt: '2026-11-18' }] });
+  const prompt = terminalPrompt({ workspace: ws, tasksDir: workspaceLayout(ws).tasks, config, configFile: path.join(ws, '.claudestrator', 'config.yaml'), tasks: [{ taskId: 'T-1', title: 'Cap bets', scenario: 'deliver', status: 'Approve the plan', state: 'waiting', updatedAt: '2026-11-18' }] });
   assert.ok(prompt.includes(`- api: ${path.join(ws, 'api')} (base branch main; the bets API)`), prompt);
   assert.match(prompt, /- watcher \(audit, haiku[^)]*\): Reads the dashboards\./);
   assert.match(prompt, /- deliver: Deliver\. Plan → your approval/);

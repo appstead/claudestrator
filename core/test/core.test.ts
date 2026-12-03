@@ -34,6 +34,7 @@ import type { NextAction, RunAction } from '../src/machine';
 import type { ConfigLayer, Layer } from '../src/config';
 import type { RunnerOptions } from '../src/runner';
 import type { ComposerArgs, EngineOptions } from '../src/engine';
+import { workspaceLayout } from '../src/state';
 
 const tr = (s: TaskState | null, e: OrchEvent) => transition(s, e);
 const nx = (s: TaskState) => nextAction(s);
@@ -857,7 +858,7 @@ test('intake: invocations, sources and acceptance criteria', async () => {
 test('store: tasks persist, rejections are logged, torn tails are ignored', async () => {
   const ws = tmp('cs-store-');
   const { pipeline, config: cfg } = defaultPipeline();
-  const svc = new TaskService({ workspace: ws });
+  const svc = new TaskService({ layout: workspaceLayout(ws) });
   const started = await svc.start({ input: 'x', source: { kind: 'text', text: 'x' }, auto: false, pipeline, config: cfg });
   assert.ok(started.created);
   assert.ok(fs.existsSync(path.join(ws, '.orch', '.gitignore')));
@@ -1159,7 +1160,7 @@ test('scenarios: the state machine finishes a report scenario without git; intak
   assert.throws(() => parseInvocation('x --scenario Not_A_Name'), /--scenario names a scenario/);
 
   const ws = tmp('cs-ids-');
-  const svc = new TaskService({ workspace: ws });
+  const svc = new TaskService({ layout: workspaceLayout(ws) });
   const jira: Source = { kind: 'jira', key: 'PROJ-9' };
   assert.deepEqual(await svc.idFor({ source: jira, scenario: 'readiness' }), { taskId: 'PROJ-9-check', exists: false });
   await svc.start({ input: 'PROJ-9', source: jira, scenario: 'readiness', auto: false, pipeline: bp(c, { scenario: 'readiness' }), config: c });
@@ -1773,7 +1774,7 @@ test('backup: a restore that would break the config is undone, instruction files
 test('view: a task whose log does not replay gets a whole card, so the list and the sidebar still show the rest', async () => {
   const ws = tmp('cs-corrupt-');
   const { pipeline, config: cfg } = defaultPipeline();
-  const svc = new TaskService({ workspace: ws });
+  const svc = new TaskService({ layout: workspaceLayout(ws) });
   const ok = await svc.start({ input: 'x', source: { kind: 'text', text: 'x' }, auto: false, pipeline, config: cfg });
   const bad = path.join(ws, '.orch', 'tasks', 'T-BROKEN');
   fs.mkdirSync(bad, { recursive: true });
@@ -2011,7 +2012,7 @@ test("env: Claude Code's big JSON files are parsed once per change, and looked a
 test('store: an append keeps the cached state and events current, and a write by another process is still seen', async () => {
   const ws = tmp('cs-store-');
   const { pipeline, config: cfg } = defaultPipeline();
-  const svc = new TaskService({ workspace: ws });
+  const svc = new TaskService({ layout: workspaceLayout(ws) });
   const { taskId } = await svc.start({ input: 'x', source: { kind: 'text', text: 'x' }, auto: false, pipeline, config: cfg });
   const file = path.join(ws, '.orch', 'tasks', taskId, 'events.ndjson');
   const before = await svc.state(taskId);
@@ -2103,7 +2104,7 @@ test('config: the safety policy\'s lists are a few entries, as sandbox-runtime g
 test('view: a task without its ticket yet is titled by what was typed, without the flags', async () => {
   const ws = tmp('cs-title-');
   const { pipeline, config: cfg } = defaultPipeline();
-  const svc = new TaskService({ workspace: ws });
+  const svc = new TaskService({ layout: workspaceLayout(ws) });
   const { taskId } = await svc.start({ input: 'Add the feature everywhere --auto --scenario deliver', source: { kind: 'text', text: 'Add the feature everywhere' }, auto: true, pipeline, config: cfg });
   const engine = { isRunning: () => false, lastError: () => null, pendingPermissions: () => [], live: () => null, tracker: { cost: () => 0, usage: () => null, inTurn: () => false }, svc } as unknown as ViewEngine;
   assert.equal((await summary(engine, { taskId, state: await svc.state(taskId) })).title, 'Add the feature everywhere');

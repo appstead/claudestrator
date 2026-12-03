@@ -9,6 +9,7 @@ import * as path from 'path';
 import * as config from '../src/config';
 import { lineDiff } from '../src/lines';
 import { listSnapshots, readSnapshot, snapshotBefore, snapshotTime } from '../src/snapshots';
+import { workspaceLayout } from '../src/state';
 
 const tmp = (prefix: string): string => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
 const at = (minute: number): Date => new Date(Date.UTC(2026, 10, 30, 10, minute, 0, 5));
@@ -92,7 +93,7 @@ test('config: the dashboard keeps the project config as it was before its change
   const dir = config.projectSnapshotsDir(ws);
   assert.equal(dir, path.join(ws, '.orch', 'config-snapshots'));
   assert.equal(await readSnapshot(dir, project[0]!.name), '# ours\nbaseBranch: main\n', 'as it was, comments and all');
-  assert.ok(config.configPaths(ws, { sources: [] }).includes(dir), 'no agent writes the snapshots');
+  assert.ok(config.protectedPaths({ workspace: ws, layout: workspaceLayout(ws), config: { sources: [] } }).includes(dir), 'no agent writes the snapshots');
 
   const diff = await config.configSnapshotDiff({ workspace: ws, scope: 'project', name: project[0]!.name });
   assert.deepEqual(diff.filter((l) => l.kind !== 'same'), [{ kind: 'del', text: 'baseBranch: develop' }, { kind: 'add', text: 'baseBranch: main' }], 'what restoring it would change');

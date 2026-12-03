@@ -40,6 +40,7 @@ import type { TaskEntry } from '../../core/src/view';
 import type { Diagnostic } from '../../core/src/types';
 import type { Account, AccountEntry, AwakeTool, EngineEvent, LimitWindow, StoredLimits, PermissionRequest, ServerTunnel, TelegramCode, TelegramSettings, TunnelChoice } from '../../core/src/wire';
 import type { FromDaemon, HostSettings, Secrets } from '../../core/src/daemon/protocol';
+import type { StateLayout } from '../../core/src/state';
 
 /** How long one reading of the tasks serves the task list, the dashboard and the quick pick that refresh together. */
 const CARDS_MS = 1000;
@@ -525,7 +526,7 @@ class Orchestrator {
         else if (name === 'changed') this.keepAwake.sync();
       });
     }
-    this.watch(root);
+    this.watch(root, engine.layout);
     this.attachBackground();
     this.fire();
     this.runAside(this.askConfigApproval(engine), 'Checking the project config');
@@ -716,7 +717,7 @@ class Orchestrator {
     if (this.background) this.background.call({ method: 'awake', params: { taskId, minutes: awake ? awake.minutes : 0 } }).catch((e: Error) => this._onEngine.fire({ name: 'log', data: { level: 'warn', message: `[background] the computer may sleep while ${taskId} runs: ${e.message}`, taskId } }));
   }
 
-  watch(root: string): void {
+  watch(root: string, layout: StateLayout): void {
     const base = vscode.Uri.file(root);
     let timer: NodeJS.Timeout | undefined;
     let stopped = false;
@@ -736,7 +737,7 @@ class Orchestrator {
         void engine.changedElsewhere(taskId).catch(() => undefined);
       }, changed);
     };
-    const tasks = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(base, '.orch/tasks/*/events.ndjson'));
+    const tasks = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(layout.root), 'tasks/*/events.ndjson'));
     tasks.onDidChange(elsewhere);
     tasks.onDidCreate(elsewhere);
     tasks.onDidDelete(changed);
@@ -1068,7 +1069,7 @@ class Orchestrator {
     await fs.promises.writeFile(file, JSON.stringify(bridgeMcpConfig(await this.bridge.listen())), { mode: 0o600 });
     await fs.promises.chmod(file, 0o600);
     const configFile = projectConfigFile(root);
-    const prompt = terminalPrompt({ workspace: root, config: r.config, configFile: (await exists(configFile)) ? configFile : null, tasks: await ops.tasks().catch(() => []) });
+    const prompt = terminalPrompt({ workspace: root, tasksDir: this.engine.layout.tasks, config: r.config, configFile: (await exists(configFile)) ? configFile : null, tasks: await ops.tasks().catch(() => []) });
     const agents = terminalAgents(r.config, await this.mcpServerNames());
     const inside = (dir: string): boolean => !path.relative(root, dir).startsWith('..') && !path.isAbsolute(path.relative(root, dir));
     const addDirs = Object.values(r.config.repos).map((x) => path.resolve(root, x.path)).filter((dir) => !inside(dir));

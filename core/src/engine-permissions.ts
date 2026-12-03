@@ -9,6 +9,7 @@ import type { LiveTracker } from './live';
 import type { Live, PermissionRequest, TranscriptItem } from './wire';
 import type { Config, Step, StepRef } from './types';
 import { stepLabel, type Emits, type Logs, type PermissionAnswer } from './engine-shared';
+import type { StateLayout } from './state';
 
 /** An "Ask me" question gets this long, a little less than Claude Code waits for the guard (HOOK_TIMEOUT_S). */
 const PERMISSION_TIMEOUT_MS = (HOOK_TIMEOUT_S - 30) * 1000;
@@ -36,6 +37,7 @@ export interface PendingPermission {
 /** What the permission policy reads of the engine. */
 export interface PermissionsContext extends Logs, Emits {
   readonly workspace: string;
+  readonly layout: StateLayout;
   readonly home: string | undefined;
   readonly svc: TaskService;
   readonly tracker: LiveTracker;
@@ -74,7 +76,7 @@ export class Permissions {
     };
     // A stopped task's agent is being interrupted: what it still asks for does not run.
     if ((await ctx.svc.exists(taskId)) && (await ctx.svc.state(taskId)).status === 'stopped') return blocked('the task was stopped');
-    const verdict = await checkToolCall({ workspace: ctx.workspace, home: ctx.home, taskId, step, config, call, writeRoots, runsOutside, webHosts, propose });
+    const verdict = await checkToolCall({ workspace: ctx.workspace, layout: ctx.layout, home: ctx.home, taskId, step, config, call, writeRoots, runsOutside, webHosts, propose });
     if (!verdict.allow) return blocked(verdict.reason);
     if (!verdict.ask || !ctx.askPermissions()) return { allow: true };
     const answer = await this.ask(taskId, step, call);

@@ -10,6 +10,7 @@ import type { Launcher } from './sandbox';
 import type { Emits } from './engine-shared';
 import type { PendingService } from './wire';
 import type { Config, RepoConfig } from './types';
+import type { StateLayout } from './state';
 
 /** How much of what the agents changed in a service's files its approval shows. */
 const SERVICE_DIFF_CHARS = 8000;
@@ -27,6 +28,7 @@ export type ServiceEnv = { env: Record<string, string> } | { problem: string };
 /** What the checks and their services read of the engine. */
 export interface ChecksContext extends Emits {
   readonly workspace: string;
+  readonly layout: StateLayout;
   /** The repos' services that run now, shared by the tasks that need them. */
   readonly services: Services;
   /** Which services you let run outside the sandbox, as they are. */
@@ -54,7 +56,7 @@ export class RepoChecks {
     try {
       const services = await this.prepareServices({ taskId: user, repo, dir });
       if ('problem' in services) return { repo: repoName, status: 'fail' as const, results: [{ repo: repoName, gate: '(services)', status: 'fail' as const, unfixable: services.problem }], summary: `FAIL ${repoName} services: ${services.problem}` };
-      return await runGates({ repo, dir, logDir: path.join(this.ctx.workspace, '.orch', 'gates'), force, launch: this.ctx.sandboxFor(config, [dir], { runsOutside: await this.ctx.runsOutside([dir]) }), keepEnv: config.policy.checkEnv, env: services.env });
+      return await runGates({ repo, dir, logDir: this.ctx.layout.gates, force, launch: this.ctx.sandboxFor(config, [dir], { runsOutside: await this.ctx.runsOutside([dir]) }), keepEnv: config.policy.checkEnv, env: services.env });
     } finally {
       await this.ctx.services.release(user);
     }
