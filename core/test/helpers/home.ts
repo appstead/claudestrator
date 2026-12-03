@@ -9,4 +9,6 @@ if (!process.env.CS_REAL_HOME) {
   const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-test-home-')));
   process.env.HOME = home;
   process.env.USERPROFILE = home;
+  // Gone with the process that made it: one per test file, each run, would pile up in the temp folder.
+  process.on('exit', () => fs.rmSync(home, { recursive: true, force: true }));
 }
