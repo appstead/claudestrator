@@ -51,7 +51,7 @@ interface SnapshotArgs {
 /**
  * Copies `file` as it is now into `dir`, unless the newest snapshot is younger than `everyMs` or holds the same text,
  * then keeps the newest `keep`. Returns the snapshot taken, or null. The folder ignores itself in git: the project's
- * may sit in its workspace's `.orch/`, the user's in a dotfiles repo.
+ * may still sit in its workspace's `.orch/`, the user's in a dotfiles repo.
  */
 async function snapshotBefore({ file, dir, now, keep = KEEP, everyMs = EVERY_MS }: SnapshotArgs): Promise<Snapshot | null> {
   const text = await fs.promises.readFile(file, 'utf8').catch(() => null);
