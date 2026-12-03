@@ -101,6 +101,18 @@ test('move: an interrupted Move is finished by the next: a copy already whole st
   assert.ok(!fs.existsSync(path.join(ws, '.orch')));
 });
 
+test('move: a worktree git cannot be told of still moves, and Move says which and why', async () => {
+  const { ws, home } = legacyWorkspace();
+  // Its repo is gone: the worktree's .git names a folder that is not there.
+  fs.rmSync(path.join(ws, 'api'), { recursive: true, force: true });
+  const r = await moveLegacyState({ workspace: ws, home });
+  assert.equal(r.worktrees, 1);
+  assert.equal(r.unrepaired.length, 1);
+  assert.match(r.unrepaired[0]!, /^T-1\/api: \S/, 'the worktree, and what git said');
+  assert.equal(fs.readFileSync(path.join(r.layout.worktree('T-1', 'api'), 'wip.txt'), 'utf8'), 'not committed yet');
+  assert.ok(!fs.existsSync(path.join(ws, '.orch')));
+});
+
 test('move: what Move does not know stays in .orch, and so does .orch', async () => {
   const { ws, home } = legacyWorkspace();
   fs.writeFileSync(path.join(ws, '.orch', 'notes.txt'), 'mine');

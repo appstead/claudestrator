@@ -9,7 +9,7 @@ import * as path from 'path';
 import { loadConfig } from '../src/config';
 import { workspaceKey } from '../src/daemon/discovery';
 import { memoryLeftBehind } from '../src/memory';
-import { resolveLayout, workDirOf, workDirProblem, workspaceLayout } from '../src/state';
+import { otherProjects, resolveLayout, workDirOf, workDirProblem, workspaceLayout } from '../src/state';
 import { git, harness, only, runTask, text, waitFor, workspace } from './helpers/e2e';
 import * as view from '../src/view';
 
@@ -147,4 +147,38 @@ test('state: a task in worktree mode keeps its log and worktree in the work dire
   } finally {
     h.hooks.dispose();
   }
+});
+
+test("state: the other projects are the work directory's project folders but this one, read when asked", async () => {
+  const home = tmp('cs-state-home-');
+  const ws = tmp('cs-state-ws-');
+  const layout = await resolveLayout({ workspace: ws, home });
+  assert.deepEqual(await otherProjects({ home, layout }), [], 'no projects folder yet');
+
+  const projects = path.join(home, '.claudestrator', 'projects');
+  await layout.ensure();
+  fs.mkdirSync(path.join(projects, 'web-0123456789ab'));
+  fs.writeFileSync(path.join(projects, 'notes.txt'), 'a file is no project');
+  assert.deepEqual(await otherProjects({ home, layout }), [path.join(projects, 'web-0123456789ab')]);
+
+  fs.mkdirSync(path.join(projects, 'api-ba9876543210'));
+  assert.deepEqual((await otherProjects({ home, layout })).sort(), [path.join(projects, 'api-ba9876543210'), path.join(projects, 'web-0123456789ab')], 'one made since is among them');
+
+  userConfig(home, 'workDir: ~/elsewhere\n');
+  assert.deepEqual(await otherProjects({ home, layout }), [], "the configured work directory's, not the default's");
+});
+
+test('state: a .orch whose tasks folder holds only files is no project to stay in; a workDir that is no text falls back', async () => {
+  const home = tmp('cs-state-home-');
+  const ws = tmp('cs-state-ws-');
+  fs.mkdirSync(path.join(ws, '.orch', 'tasks'), { recursive: true });
+  fs.writeFileSync(path.join(ws, '.orch', 'tasks', '.DS_Store'), '');
+  assert.equal((await resolveLayout({ workspace: ws, home })).legacy, false);
+
+  for (const yaml of ['workDir: 42\n', 'workDir: "  "\n', 'workDir:\n', '- a list\n']) {
+    userConfig(home, yaml);
+    assert.equal(await workDirOf(home), path.join(home, '.claudestrator'), yaml);
+  }
+  userConfig(home, 'workDir: "  ~  "\n');
+  assert.equal(await workDirOf(home), home, 'trimmed, and ~ alone is the home folder (the config check refuses it)');
 });
