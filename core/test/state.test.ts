@@ -190,6 +190,16 @@ test('state: a .orch whose tasks folder holds only files is no project to stay i
     userConfig(home, yaml);
     assert.equal(await workDirOf(home), path.join(home, '.claudestrator'), yaml);
   }
-  userConfig(home, 'workDir: "  ~  "\n');
-  assert.equal(await workDirOf(home), home, 'trimmed, and ~ alone is the home folder (the config check refuses it)');
+  userConfig(home, 'workDir: "  ~/cs  "\n');
+  assert.equal(await workDirOf(home), path.join(home, 'cs'), 'trimmed');
+});
+
+test('state: a workDir the config refuses is not used: each host would put the tasks somewhere else, or in your home folder', async () => {
+  const home = tmp('cs-state-home-');
+  // Relative: from each process's own working folder. ~ and /: your own folders, which agents would then not read.
+  for (const value of ['cs-tasks', './cs', '~', '/', path.dirname(home), '${HOME}/cs']) {
+    userConfig(home, `workDir: "${value}"\n`);
+    assert.equal(await workDirOf(home), path.join(home, '.claudestrator'), value);
+  }
+  assert.match(workDirProblem({ workDir: 'cs-tasks', home, dirs: [] })!, /no full path/);
 });

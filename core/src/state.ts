@@ -84,8 +84,21 @@ const workspaceLayout = (workspace: string): StateLayout => stateLayout({ root: 
 const expandHome = (p: string, home: string): string => (p === '~' ? home : p.startsWith('~/') || p.startsWith('~\\') ? path.join(home, p.slice(2)) : p);
 
 /**
+ * `workDir` as the folder it names, or null when it names none of its own: a relative path (each process would take
+ * it from its own working folder: the window, the background engine and the desktop app each somewhere else), your
+ * home folder, one above it, or the whole disk.
+ */
+function workDirFolder(value: string, home: string): string | null {
+  const expanded = expandHome(value.trim(), home);
+  if (!path.isAbsolute(expanded)) return null;
+  const abs = path.resolve(expanded);
+  return abs === path.parse(abs).root || within(path.resolve(home), abs) ? null : abs;
+}
+
+/**
  * The work directory: `workDir` of your own config.yaml, else `~/.claudestrator`. Read from that file alone, so a
- * config with an error elsewhere still finds the tasks; the config's own check says what is wrong with the value.
+ * config with an error elsewhere still finds the tasks; a value the config's own check refuses is not used either
+ * (that check says what is wrong with it), so no host puts the tasks where another would not look.
  */
 async function workDirOf(home: string): Promise<string> {
   const fallback = path.join(home, '.claudestrator');
@@ -98,7 +111,7 @@ async function workDirOf(home: string): Promise<string> {
     return fallback;
   }
   const value = doc && typeof doc === 'object' ? (doc as { workDir?: unknown }).workDir : undefined;
-  return typeof value === 'string' && value.trim() ? path.resolve(expandHome(value.trim(), home)) : fallback;
+  return (typeof value === 'string' && workDirFolder(value, home)) || fallback;
 }
 
 /** A project's folder in the work directory: its folder's name, for people, and its key, for a folder of one. */
@@ -158,8 +171,8 @@ interface WorkDirProblemArgs {
  * directory's read rules would then hide from the agents.
  */
 function workDirProblem({ workDir, home, dirs }: WorkDirProblemArgs): string | null {
-  const abs = path.resolve(expandHome(workDir, home));
-  if (abs === path.parse(abs).root || within(path.resolve(home), abs)) return `workDir ${workDir} is your home folder, one above it or the whole disk: name a folder of its own, e.g. ~/.claudestrator`;
+  const abs = workDirFolder(workDir, home);
+  if (abs === null) return `workDir ${workDir} is your home folder, one above it, the whole disk or no full path: name a folder of its own, e.g. ~/.claudestrator`;
   const resolved = dirs.map((d) => path.resolve(d));
   const holder = resolved.find((d) => within(abs, d));
   if (holder) return `workDir ${workDir} is inside ${holder}, where agents write: name a folder outside the workspace and its repos`;
