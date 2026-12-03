@@ -5,6 +5,7 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { spawnSync } from 'child_process';
 
 import { legacyState, moveLegacyState } from '../src/state-move';
 import { projectLayout, resolveLayout, workspaceLayout } from '../src/state';
@@ -146,6 +147,37 @@ test('move: what Move does not know stays in .orch, and so does .orch', async ()
   await moveLegacyState({ workspace: ws, home });
   assert.deepEqual(fs.readdirSync(path.join(ws, '.orch')).sort(), ['.gitignore', 'notes.txt']);
   assert.equal((await resolveLayout({ workspace: ws, home })).legacy, false, 'with no task in it, .orch no longer holds the project');
+});
+
+test('move: a task another window runs stays, the rest move, and none moves with a lease or lock of its own', async () => {
+  const { ws, home } = legacyWorkspace();
+  // T-2 runs in another live process: its lease, renewed just now.
+  fs.writeFileSync(path.join(ws, '.orch', 'tasks', 'T-2', 'run.lease'), `${process.ppid} other\n`);
+  const r = await moveLegacyState({ workspace: ws, home });
+  assert.deepEqual({ tasks: r.tasks, worktrees: r.worktrees }, { tasks: 1, worktrees: 1 });
+  assert.deepEqual(r.kept, [`T-2: it runs (process ${process.ppid}), and moves with the next Move once it stops`]);
+  assert.ok(fs.existsSync(path.join(ws, '.orch', 'tasks', 'T-2', 'events.ndjson')), 'left where it runs');
+  assert.deepEqual(fs.readdirSync(path.join(r.layout.tasks, 'T-1')).sort(), ['events.ndjson', 'plan'], 'what Move held it with stays behind');
+  assert.ok(!fs.existsSync(path.join(ws, '.orch', 'moving')), 'Move is over');
+});
+
+test('move: no task starts in .orch while its tasks move, and a second Move waits for the first', async () => {
+  const ws = workspace(['api'], 'repos:\n  api: {}\n');
+  const h = await harness(ws, { FAKE_REPOS: 'api' });
+  try {
+    fs.mkdirSync(path.join(ws, '.orch'), { recursive: true });
+    // Another live process is moving them.
+    fs.writeFileSync(path.join(ws, '.orch', 'moving'), `${process.ppid} other\n`);
+    await assert.rejects(h.engine.start({ text: 'Add the feature' }), (e: Error & { code?: string }) => e.code === 'busy' && /moving to the work directory/.test(e.message));
+    await assert.rejects(moveLegacyState({ workspace: ws, home: h.state }), (e: Error & { code?: string }) => e.code === 'busy' && /being moved already/.test(e.message));
+    // It crashed: its mark counts for nothing.
+    const dead = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' });
+    fs.writeFileSync(path.join(ws, '.orch', 'moving'), `${dead.stdout} other\n`);
+    const { taskId } = await h.engine.start({ text: 'Add the feature' });
+    assert.ok(fs.existsSync(h.engine.svc.dir(taskId)));
+  } finally {
+    h.hooks.dispose();
+  }
 });
 
 test('move: the engine moves the tasks only from .orch and only while none runs, here or in another window', async () => {

@@ -2,13 +2,15 @@
 // and `current` first, then each task with its worktrees (git told where each went) before its folder, since a task
 // left in `.orch` keeps the project there. One folder at a time, each whole or not at all, so Move run again after an
 // interruption carries on where it stopped. A folder the work directory has already, and no Move copied, stays where
-// it is on both sides: Move says so and leaves it to you.
+// it is on both sides: Move says so and leaves it to you. A task moves under its lease and lock, so no window runs or
+// answers it meanwhile, and no task starts in `.orch` until Move is done.
 import * as fs from 'fs';
 import * as path from 'path';
 
 import { exists } from './files';
 import { GitRepo } from './git';
 import { filterAsync } from './tool-policy';
+import { startMoving, TaskService } from './store';
 import { projectLayout, workspaceLayout, type StateLayout } from './state';
 
 /** What a project's `.orch` holds that Move takes. */
@@ -88,18 +90,33 @@ interface MoveResult {
   worktrees: number;
   /** Worktrees git could not be told of, with why: they are there, and `git worktree repair` in one fixes it. */
   unrepaired: string[];
-  /** What stays in `.orch`, with why: a task or worktree the work directory has one of the same name of. */
+  /** What stays in `.orch`, with why: a task that runs, or one the work directory has a task or worktree of that name of. */
   kept: string[];
 }
 
 /**
  * Moves the project's tasks, worktrees and config snapshots from `.orch` into its folder in the work directory, and
- * drops the logs of checks and services run outside a task. The caller makes sure no task runs.
+ * drops the logs of checks and services run outside a task. A task that runs, here or in another window, stays.
  */
 async function moveLegacyState({ workspace, home }: { workspace: string; home: string }): Promise<MoveResult> {
   const old = workspaceLayout(workspace);
   const layout = await projectLayout({ workspace, home });
+  const done = await startMoving(old.root);
+  try {
+    return await moveAll({ old, layout, workspace });
+  } finally {
+    await done();
+    // What is left is .orch's own .gitignore, or something Move does not know: that stays.
+    if ((await fs.promises.readdir(old.root).catch(() => [] as string[])).every((n) => n === '.gitignore')) await fs.promises.rm(old.root, { recursive: true, force: true });
+  }
+}
+
+/** What the files a task holds while it runs or is written are: they stay with the folder they were taken in. */
+const HELD = ['run.lease', '.lock'];
+
+async function moveAll({ old, layout, workspace }: { old: StateLayout; layout: StateLayout; workspace: string }): Promise<MoveResult> {
   const { tasks, worktrees } = await legacyState(workspace);
+  const svc = new TaskService({ layout: old });
   await layout.ensure();
   const out: MoveResult = { layout, tasks: 0, worktrees: 0, unrepaired: [], kept: [] };
   // A folder there that no Move copied whole: another task or worktree of that name.
@@ -126,19 +143,34 @@ async function moveLegacyState({ workspace, home }: { workspace: string; home: s
       out.kept.push(...clashes.map((x) => `${x}${TAKEN}`), ...(clashes.includes(taskId) ? [] : [`${taskId}: stays with its worktree`]));
       continue;
     }
-    for (const w of own) await moveWorktree(w);
-    await moveFolder({ src: path.join(old.tasks, taskId), dst: path.join(layout.tasks, taskId), root: layout.root });
+    // Its lease: no window runs it while it moves; its lock: none writes to its log meanwhile (an answer, a stop).
+    const lease = await svc.takeLease(taskId);
+    if (!lease.ok) {
+      out.kept.push(`${taskId}: it runs (process ${lease.pid}), and moves with the next Move once it stops`);
+      continue;
+    }
+    const dst = path.join(layout.tasks, taskId);
+    try {
+      await svc.locked(taskId, async () => {
+        for (const w of own) await moveWorktree(w);
+        await moveFolder({ src: path.join(old.tasks, taskId), dst, root: layout.root });
+      });
+    } finally {
+      await lease.release();
+      for (const f of HELD) await fs.promises.rm(path.join(dst, f), { force: true });
+    }
     out.tasks++;
   }
   // Worktrees of a task whose folder is gone (deleted, the worktree kept for its uncommitted work).
   for (const w of worktrees.filter((x) => !tasks.includes(x.split('/')[0]!))) if (!(await moveWorktree(w))) out.kept.push(`${w}${TAKEN}`);
 
+  // One started just before Move marked .orch, after it listed the tasks.
+  for (const t of (await legacyState(workspace)).tasks.filter((x) => !tasks.includes(x))) out.kept.push(`${t}: started while the tasks moved; Move again to take it`);
+
   await fs.promises.rm(path.join(layout.root, '.moving'), { recursive: true, force: true });
   for (const logs of [old.gates, old.services]) await fs.promises.rm(logs, { recursive: true, force: true });
   for (const t of await dirsIn(old.worktrees)) await removeIfEmpty(path.join(old.worktrees, t));
   for (const dir of [old.worktrees, old.tasks, old.snapshots]) await removeIfEmpty(dir);
-  // What is left is .orch's own .gitignore, or something Move does not know: that stays.
-  if ((await fs.promises.readdir(old.root).catch(() => [] as string[])).every((n) => n === '.gitignore')) await fs.promises.rm(old.root, { recursive: true, force: true });
   return out;
 }
 

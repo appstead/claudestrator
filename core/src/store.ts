@@ -67,6 +67,38 @@ const LEASE_RENEW_MS = 10000;
 const LEASE_STALE_MS = 10 * 60 * 1000;
 const LEASE_FILE = 'run.lease';
 
+/** In a workspace's `.orch` while its tasks move to the work directory (state-move.ts): no task starts there meanwhile. */
+const MOVING_FILE = 'moving';
+
+/** Whether a live process is moving the tasks out of this `.orch` now. */
+async function movingNow(root: string): Promise<boolean> {
+  const held = await readHolder(path.join(root, MOVING_FILE));
+  return held !== null && !holderGone(held.text);
+}
+
+/**
+ * Marks `.orch` as moving, or throws when another live process is moving it. Returns the release. One that crashed
+ * holding it is taken over.
+ */
+async function startMoving(root: string): Promise<() => Promise<void>> {
+  const file = path.join(root, MOVING_FILE);
+  const mine = holderLine();
+  for (;;) {
+    try {
+      await fs.promises.writeFile(file, mine, { flag: 'wx' });
+      return () => removeIfHeld(file, mine);
+    } catch (e) {
+      // No `.orch`: nothing there to move, and nothing to mark.
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return async () => undefined;
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+      const held = await readHolder(file);
+      if (held === null) continue;
+      if (!holderGone(held.text)) throw new EngineError('busy', "This project's tasks are being moved already, here or in another window");
+      await removeIfHeld(file, held.text);
+    }
+  }
+}
+
 /** Whether a process with this pid is there (EPERM: it is, under another user). */
 function alive(pid: number): boolean {
   try {
@@ -472,6 +504,8 @@ class TaskService {
     if (first.exists) return { taskId: first.taskId, created: false, state: await this.state(first.taskId) };
     const fresh = !req.taskId && req.source.kind === 'text';
     const base = first.taskId;
+    // One made in .orch while its tasks move would stay behind them, and keep the project there.
+    if (this.layout.legacy && (await movingNow(this.layout.root))) throw new EngineError('busy', "This project's tasks are moving to the work directory: start the task once they have");
     await this.ensureRoot();
     for (let n = 1; ; n++) {
       const id = n === 1 ? base : `${base}-${n}`;
@@ -871,4 +905,4 @@ const signatureAsync = (file: string): Promise<string> =>
     () => ''
   );
 
-export { withLock, EventStore, TaskService };
+export { withLock, startMoving, EventStore, TaskService };
