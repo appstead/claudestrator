@@ -750,17 +750,14 @@ class Orchestrator {
     tasks.onDidChange(elsewhere);
     tasks.onDidCreate(elsewhere);
     tasks.onDidDelete(changed);
-    this.watchers.push(tasks);
-    // A task's folder gone from .orch may be its tasks moving to the work directory (another window's Move): this one
-    // follows. Move renames the folder whole, and a watcher reports that folder, never the log inside it.
-    if (layout.legacy) {
-      const folders = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(layout.tasks), '*'), true, true, false);
-      folders.onDidDelete(() => {
-        changed();
-        if (!stopped) this.runAside(this.rebuild(), 'Finding where the tasks are');
-      });
-      this.watchers.push(folders);
-    }
+    // A task's folder going is reported as that folder, never the log inside it (VS Code and the shim alike): another
+    // window's Delete, or its Move out of .orch, which this one follows.
+    const folders = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(layout.tasks), '*'), true, true, false);
+    folders.onDidDelete(() => {
+      changed();
+      if (layout.legacy && !stopped) this.runAside(this.rebuild(), 'Finding where the tasks are');
+    });
+    this.watchers.push(tasks, folders);
     let ctimer: NodeJS.Timeout | undefined;
     const configChanged = (): void => {
       if (stopped) return;

@@ -573,7 +573,7 @@ test('orchestrator: a config change under a root that was left, or a disposal, d
   }
 });
 
-test("orchestrator: a task folder gone from .orch makes the window look again for where the tasks are; a log, or one gone from the work directory, does not", (t) => {
+test("orchestrator: a task folder gone from .orch makes the window look again for where the tasks are; one gone from the work directory changes the list", (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const made: { pattern: string; deleted: (() => void)[] }[] = [];
   const original = vscodeStub.workspace.createFileSystemWatcher;
@@ -603,11 +603,10 @@ test("orchestrator: a task folder gone from .orch makes the window look again fo
     orch.disposeWatchers();
     made.length = 0;
     orch.watch('/ws-a', stateLayout({ root: '/home/.claudestrator/projects/ws-a-0123456789ab', legacy: false, workspace: '/ws-a' }));
-    assert.ok(!made.some((w) => w.pattern === '*'), 'in the work directory no folder is watched for a Move');
-    fire('*/events.ndjson');
+    fire('*');
     t.mock.timers.tick(300);
     t.mock.timers.tick(120);
-    assert.deepEqual({ rebuilt, changed }, { rebuilt: 1, changed: 3 }, 'a task deleted in the work directory only changes the list');
+    assert.deepEqual({ rebuilt, changed }, { rebuilt: 1, changed: 3 }, "another window's Delete in the work directory changes the list, and only that");
   } finally {
     orch.dispose();
     vscodeStub.workspace.createFileSystemWatcher = original;
