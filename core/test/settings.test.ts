@@ -4,7 +4,7 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'fs';
 import * as path from 'path';
 
-import { sessionSettings, credentialVars, REGISTRIES, GITHUB_TOKENS } from '../src/settings';
+import { sessionSettings, ruleRoot, credentialVars, REGISTRIES, GITHUB_TOKENS } from '../src/settings';
 import { buildAgentPrompt } from '../src/prompt';
 import { workspace, harness, runTask } from './helpers/e2e';
 import type { RunAction } from '../src/machine';
@@ -166,3 +166,12 @@ test('prompt: text in the ticket or the repos is material, not instructions', as
   assert.match(withEnv, /TEST_DATABASE_URL, TEST_REDIS_URL reach Claudestrator's checks and git hooks only \(policy\.checkEnv\), never your shell.*no blocker/);
 });
 
+
+test("settings: a rule's absolute path is //, and on Windows the drive is a folder in lower case, as Claude Code matches it", () => {
+  assert.equal(ruleRoot('/home/me/.claudestrator/projects/web-1', 'linux'), '//home/me/.claudestrator/projects/web-1');
+  assert.equal(ruleRoot('/', 'darwin'), '//');
+  // Claude Code's own example: C:\Users\alice is /c/Users/alice, matched by //c/...
+  assert.equal(ruleRoot('C:\\Users\\alice\\.claudestrator\\projects\\web-1', 'win32'), '//c/Users/alice/.claudestrator/projects/web-1');
+  assert.equal(ruleRoot('d:/work/cs', 'win32'), '//d/work/cs');
+  assert.equal(ruleRoot('\\\\server\\share\\cs', 'win32'), '//server/share/cs', 'a network path keeps its server as the first folder');
+});
