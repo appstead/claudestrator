@@ -258,7 +258,8 @@ class Engine extends EventEmitter {
     this.errors = new Map();
     this.permissions = new Map();
     this.tracker = new LiveTracker((taskId, live) => this.emit('live', { taskId, live }));
-    this.svc = new TaskService({ layout: this.layout, now: opts.now, onAppend: (taskId) => this.emit('changed', taskId), log: (level, message, taskId) => this.log(level, message, taskId) });
+    // A task folder gone under a write: deleted, or another window's Move took the tasks. The host looks again (`gone`).
+    this.svc = new TaskService({ layout: this.layout, now: opts.now, onAppend: (taskId) => this.emit('changed', taskId), onGone: (taskId) => this.emit('gone', taskId), log: (level, message, taskId) => this.log(level, message, taskId) });
     this.stallMs = opts.stallMs ?? STALL_MS;
     this.seen = opts.seen ?? new SeenTasks(memorySeen(), opts.now);
     this.services = new Services({

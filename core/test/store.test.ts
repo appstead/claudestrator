@@ -158,6 +158,30 @@ test('store: an event recorded after its task was deleted does not bring the tas
   assert.deepEqual(await svc.list(), []);
 });
 
+test('store: a task moved away under a write (another window\'s Move) is not made again in .orch, and the host is told', async () => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-moved-'));
+  const gone: string[] = [];
+  const svc = new TaskService({ layout: workspaceLayout(ws), onGone: (id) => void gone.push(id) });
+  const pipeline = { mode: 'full', stages: [{ agent: 'planner', output: 'plan', scope: 'task', approval: true }], reviewLoop: null };
+  const config = { limits: { reviewRounds: 2, gateAttempts: 2 }, repos: {}, context: [], git: { mode: 'branch' } };
+  const { taskId } = await svc.start({ input: 'hi', source: { kind: 'text', text: 'hi' }, auto: false, pipeline, config } as unknown as Parameters<TaskService['start']>[0]);
+  const elsewhere = path.join(ws, 'moved');
+  // The folder leaves while this write holds the task's lock: the moment between the lock and the append.
+  await assert.rejects(
+    () =>
+      svc.locked(taskId, async () => {
+        fs.renameSync(svc.dir(taskId), elsewhere);
+        return svc.append({ taskId, event: { type: 'agent_stopped', agent: 'planner', payload: {}, at: '' } as unknown as Parameters<TaskService['append']>[0]['event'] });
+      }),
+    (e: Error & { code?: string }) => e.code === 'state_moved'
+  );
+  assert.ok(!fs.existsSync(svc.dir(taskId)), 'no folder with one event left behind');
+  // A diff opened on a task that moved does not make its folder either.
+  await assert.rejects(() => svc.writeArtifact(taskId, 'diff.patch', 'x'), (e: Error & { code?: string }) => e.code === 'state_moved');
+  assert.ok(!fs.existsSync(svc.dir(taskId)));
+  assert.deepEqual(gone, [taskId, taskId], 'the host hears of each, to look again for where the tasks are');
+});
+
 test('store: a lease another engine of this process holds counts as elsewhere, so a task never runs twice here', async () => {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-lease-'));
   const a = new TaskService({ layout: workspaceLayout(workspace) });
