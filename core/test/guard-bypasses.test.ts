@@ -29,3 +29,23 @@ test('guard: gh api and glab api write whatever way their short flags are spelle
     allowed: ['gh api repos/o/r', 'gh api -X GET repos/o/r/pulls', 'gh api -i repos/o/r', 'gh api -X GET -f per_page=100 repos/o/r/pulls', 'gh api -H Accept:x repos/o/r', 'glab api projects/1'],
   });
 });
+
+test('guard: git, gh and glab take no subcommand or option an agent hands them through xargs or parallel', async () => {
+  await expect({
+    refused: [
+      'echo push | xargs git',
+      'printf push | xargs -0 git',
+      'xargs -a f git',
+      'echo -f main HEAD | xargs git branch',
+      'echo origin main:main | xargs git fetch',
+      'echo set-url origin x | xargs git remote',
+      'echo -X DELETE r | xargs gh api',
+      'echo push | parallel git',
+      'ls | xargs -I{} git {}',
+      'ls | xargs -I{} git branch {}',
+      'ls | xargs -I{} git log {} -- x',
+      'echo -X DELETE | xargs glab api',
+    ],
+    allowed: ['ls | xargs -I{} git log -- {}', 'git ls-files | xargs -I % git log -1 -- %', 'ls | parallel git log -- {}', 'ls | xargs -n 1 echo'],
+  });
+});

@@ -145,6 +145,18 @@ function cdTarget(cmd: string, args: string[]): string | null {
   return to;
 }
 
+/** The commands whose subcommands and options decide what the guard lets an agent do. */
+const FED_CLIS = new Set(['git', 'gh', 'glab']);
+
+/**
+ * Whether what xargs or parallel read only fills arguments after a `--` past the subcommand (`xargs -I{} git log -- {}`):
+ * there it is a path, never a subcommand or an option. Appended to the end (no replace string), it can be either.
+ */
+function inputAfterDashes(args: string[]): boolean {
+  const dashes = args.indexOf('--');
+  return dashes >= 1 && args.some((a) => a.includes(INPUT)) && args.every((a, i) => i > dashes || !a.includes(INPUT));
+}
+
 interface CheckSimpleArgs {
   simple: Simple;
   dir: Dir;
@@ -170,6 +182,7 @@ async function checkSimple({ simple, dir, ctx }: CheckSimpleArgs): Promise<Verdi
   const cmd = commandName(first);
   const env = ctx.agent ? gitEnvRefusal({ cmd, env: split.env, args }) : null;
   if (env) return env;
+  if (ctx.agent && split.fed && FED_CLIS.has(cmd) && !inputAfterDashes(args)) return deny(`${cmd} with arguments xargs or parallel read from input is not allowed: the guard cannot see them, and they can be a subcommand or an option; name them, or put the input after -- (xargs -I{} ${cmd} … -- {})`);
   // xargs and parallel add what they read from input to the command: a recursive delete of paths nobody sees.
   if (split.fed && cmd === 'rm' && recursive(args)) return deny('rm -r of paths xargs or parallel read from input is not allowed: the guard cannot see them; name them, or use find … -exec rm -r {} +');
   if (split.fed && ctx.writeRoots && fedWriter(cmd, args)) return deny(`${cmd} of paths xargs or parallel read from input is not allowed: the guard cannot see them; name them, or use find … -exec ${cmd} … {} +`);
