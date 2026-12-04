@@ -274,10 +274,6 @@ async function forgeCli({ cmd, PATH, env, needed }: ForgeCliArgs): Promise<GhPro
  * `<config dir>/statusline/<session>.json`): limits and the session's model and effort, before any agent ran.
  */
 /** A rate-limit entry of the status line JSON. */
-interface RawLimit {
-  used_percentage?: number | null;
-  resets_at?: number;
-}
 interface LimitSnapshot {
   pct: number;
   resetsAt: number | undefined;
@@ -324,14 +320,25 @@ async function readStatusline(configDir: string): Promise<StatuslineSnapshot | n
   }
   if (!newest) return null;
   try {
-    const s = JSON.parse(await fs.promises.readFile(path.join(dir, newest.name), 'utf8')) as { five_hour?: RawLimit; seven_day?: RawLimit; updated_at?: number; model?: string; effort?: string };
-    const lim = (l?: RawLimit): LimitSnapshot | undefined => (l && l.used_percentage != null ? { pct: Math.round(Number(l.used_percentage)), resetsAt: l.resets_at } : undefined);
-    const out: StatuslineSnapshot = { fiveHour: lim(s.five_hour), sevenDay: lim(s.seven_day), at: (s.updated_at ? s.updated_at * 1000 : newest.mtimeMs), source: 'statusline', ...(s.model && { model: s.model }), ...(s.effort && { effort: s.effort }) };
+    // What the user's status line script wrote: each field read for what it is, one of another type not at all.
+    const s = fields(JSON.parse(await fs.promises.readFile(path.join(dir, newest.name), 'utf8')));
+    const lim = (raw: unknown): LimitSnapshot | undefined => {
+      const l = fields(raw);
+      const pct = finite(l.used_percentage);
+      return pct === undefined ? undefined : { pct: Math.round(pct), resetsAt: finite(l.resets_at) };
+    };
+    const updated = finite(s.updated_at);
+    const model = typeof s.model === 'string' && s.model ? s.model : undefined;
+    const effort = typeof s.effort === 'string' && s.effort ? s.effort : undefined;
+    const out: StatuslineSnapshot = { fiveHour: lim(s.five_hour), sevenDay: lim(s.seven_day), at: updated ? updated * 1000 : newest.mtimeMs, source: 'statusline', ...(model && { model }), ...(effort && { effort }) };
     return out.fiveHour || out.sevenDay ? out : null;
   } catch {
     return null;
   }
 }
+
+const fields = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
+const finite = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
 
 export type { ClaudeAccount, Probe, StatuslineSnapshot };
 export { loginShellPath, which, expand, accountLabel, claudeAccounts, probe, forgeCli, statuslineSnapshot, npmShimTarget, readJsonFresh };

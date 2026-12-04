@@ -106,3 +106,14 @@ test('limits: two tasks started together in branch mode: one runs, the other wai
     h.hooks.dispose();
   }
 });
+
+test("limits: a status line snapshot's fields of another type are not read; a usage that is no number is none", async () => {
+  const account = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-acct-odd-'));
+  fs.mkdirSync(path.join(account, 'statusline'));
+  const file = path.join(account, 'statusline', 's1.json');
+  fs.writeFileSync(file, JSON.stringify({ five_hour: { used_percentage: 'lots', resets_at: 1 }, seven_day: { used_percentage: 40.4, resets_at: 'soon' }, updated_at: 'now', model: { id: 'x' }, effort: 3 }));
+  const mtime = fs.statSync(file).mtimeMs;
+  assert.deepEqual(await statuslineSnapshot(account, 1_000_000), { fiveHour: undefined, sevenDay: { pct: 40, resetsAt: undefined }, at: mtime, source: 'statusline' });
+  fs.writeFileSync(file, JSON.stringify({ five_hour: 'full' }));
+  assert.equal(await statuslineSnapshot(account, 1_010_000), null, 'nothing it can show');
+});
