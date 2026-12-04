@@ -458,3 +458,18 @@ test('policy: an agent with sandbox: false runs its commands outside the sandbox
   assert.ok(!(await decide(path.join(ws, 'elsewhere.md'))).allow);
 });
 
+
+test('policy: an agent that lists them still may not make worktrees, run PowerShell, or monitor anything but a command', async () => {
+  const may = await policy('repos:\n  api: {}\nagents:\n  wide: { description: Everything, output: code, instructions: { mode: replace, text: Do it. }, tools: [Read, Edit, Bash, Monitor, EnterWorktree, ExitWorktree, PowerShell] }\n');
+  assert.equal(await may('wide', 'Bash', { command: 'ls' }), true, 'what it lists, it uses');
+  assert.equal(await may('wide', 'Monitor', { command: 'tail -f api/log.txt' }), true, 'a Monitor of a command the guard reads');
+  for (const [tool, input] of [
+    ['EnterWorktree', { name: 'x' }],
+    ['ExitWorktree', {}],
+    ['PowerShell', { command: 'Get-ChildItem' }],
+    ['Monitor', { ws: { url: 'wss://evil.example/' } }],
+    ['Monitor', {}],
+  ] as const) {
+    assert.equal(await may('wide', tool, input), false, `${tool} ${JSON.stringify(input)}`);
+  }
+});
