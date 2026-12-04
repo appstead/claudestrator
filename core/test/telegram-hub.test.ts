@@ -20,8 +20,9 @@ const SHOP: Workspace = { id: 'aaaaaaaaaaaa', name: 'shop' };
 const BLOG: Workspace = { id: 'bbbbbbbbbbbb', name: 'blog' };
 const TOKEN = '123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw0';
 
-const until = async (what: () => boolean, ms = 3000): Promise<void> => {
-  for (let i = 0; i < ms / 5 && !what(); i++) await new Promise((r) => setTimeout(r, 5));
+const until = async (what: () => boolean, ms = 10000): Promise<void> => {
+  const deadline = Date.now() + ms;
+  while (!what() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
   assert.ok(what(), 'it never came to be');
 };
 
@@ -298,13 +299,14 @@ test('remote: every window’s folder is the bot’s; when the hub’s window cl
   assert.deepEqual(a.workspaces().map((w) => w.workspace.name), ['shop', 'blog']);
 
   // The joined window's question reaches the bot, which the hub's window runs.
-  b.onEvent({ name: 'checkpoint', data: { taskId: 'blog-1', checkpoint: { id: 'approve-step', options: ['approve'], at: 'A' }, title: 'From blog' } });
-  await until(() => sentA.some((t) => t.includes('From blog')));
+  // The hub counts it once it said hello, a moment before it hears the welcome: until then its events go nowhere.
+  const question: EngineEvent = { name: 'checkpoint', data: { taskId: 'blog-1', checkpoint: { id: 'approve-step', options: ['approve'], at: 'A' }, title: 'From blog' } };
+  await until(() => (b.onEvent(question), sentA.some((t) => t.includes('From blog'))));
   assert.match(sentA.find((t) => t.includes('From blog'))!, /^📁 blog\n/);
 
   // The hub's window closes: the other one is the hub, with its own folder.
   a.dispose();
-  await until(() => b.state === 'polling', 5000);
+  await until(() => b.state === 'polling');
   assert.deepEqual(b.workspaces().map((w) => w.workspace.name), ['blog']);
   b.dispose();
   await until(() => b.state === 'stopped');

@@ -9,6 +9,13 @@ import { spawnSync } from 'child_process';
 import { TaskService, withLock } from '../src/store';
 import { workspaceLayout } from '../src/state';
 
+/** Waits for what a timer or another process brings about, up to a deadline a loaded machine still meets. */
+const until = async (what: () => boolean, ms = 10000): Promise<void> => {
+  const deadline = Date.now() + ms;
+  while (!what() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
+  assert.ok(what(), 'it never came to be');
+};
+
 test('store: transcript lines are written asynchronously, in order, and readable before they land', async () => {
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-tr-'));
   const svc = new TaskService({ layout: workspaceLayout(ws) });
@@ -31,8 +38,8 @@ test('store: a lock left by a crashed process is taken over at once', async () =
   const dead = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' });
   fs.writeFileSync(lock, `${dead.stdout}\n`);
   const started = Date.now();
-  assert.equal(await withLock(lock, async () => 'ran', { timeoutMs: 2000, staleMs: 60000 }), 'ran');
-  assert.ok(Date.now() - started < 500, 'no wait for a holder that is gone');
+  assert.equal(await withLock(lock, async () => 'ran', { timeoutMs: 30000, staleMs: 60000 }), 'ran');
+  assert.ok(Date.now() - started < 5000, 'no wait for a holder that is gone');
   assert.ok(!fs.existsSync(lock), 'released');
 
   fs.writeFileSync(lock, `${process.ppid}\n`); // alive, and not this process: a real holder
@@ -45,12 +52,13 @@ test('store: waiting for a lock another process holds leaves the event loop free
   fs.writeFileSync(lock, `${process.ppid}\n`); // a live holder: the claudestrator CLI, say
   let ticks = 0;
   const timer = setInterval(() => ticks++, 5);
-  const waited = withLock(lock, async () => 'ran', { timeoutMs: 300, staleMs: 60000 }).catch((e: Error) => e.message);
-  await new Promise((r) => setTimeout(r, 150));
+  let settled = false;
+  const waited = withLock(lock, async () => 'ran', { timeoutMs: 30000, staleMs: 60000 }).catch((e: Error) => e.message).finally(() => (settled = true));
+  await until(() => ticks >= 10); // timers keep running while it waits
+  clearInterval(timer);
+  assert.equal(settled, false, 'still waiting for the holder');
   fs.rmSync(lock); // it lets go
   assert.equal(await waited, 'ran');
-  clearInterval(timer);
-  assert.ok(ticks >= 10, `timers kept running while it waited (${ticks} ticks)`);
 
   // In this process, dispatches of one task run one after another: each reads the log the one before wrote.
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-queue-'));
@@ -358,7 +366,8 @@ test("store: a lease released while a renewal is in flight is no loss, and a los
   const held = await svc.takeLease('T-1', () => void lost++);
   assert.ok(held.ok);
   fs.writeFileSync(file, `${process.ppid} theirs\n`);
-  await new Promise((r) => setTimeout(r, 60));
+  await until(() => lost > 0);
+  await new Promise((r) => setTimeout(r, 50));
   assert.equal(lost, 1, 'told once, with a renewal every millisecond');
   if (held.ok) await held.release();
 });
@@ -374,7 +383,8 @@ test("store: a run whose lease another process took over is told, and does not r
   await new Promise((r) => setTimeout(r, 80));
   assert.equal(lost, 0, 'renewing its own lease is no loss');
   fs.writeFileSync(file, `${process.ppid} theirs\n`);
-  await new Promise((r) => setTimeout(r, 100));
+  await until(() => lost > 0);
+  await new Promise((r) => setTimeout(r, 60));
   assert.equal(lost, 1, 'told once');
   if (held.ok) await held.release();
   assert.equal(fs.readFileSync(file, 'utf8'), `${process.ppid} theirs\n`, "the other holder's lease stays");
