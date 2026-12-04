@@ -909,13 +909,52 @@ class TaskService {
     const items: TranscriptItem[] = [];
     for (const line of text.split('\n')) {
       if (!line) continue;
+      let item: TranscriptItem | null;
       try {
-        items.push(JSON.parse(line));
+        item = transcriptItem(JSON.parse(line));
       } catch {
-        // torn line
+        continue; // a torn line
       }
+      // One that is no item (a hand edit, a line of another format) is left out: what reads it relies on its fields.
+      if (item) items.push(item);
     }
     return items.length > limit ? items.slice(-limit) : items;
+  }
+}
+
+const isText = (v: unknown): v is string => typeof v === 'string';
+const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+const GATE_STATUSES: ReadonlySet<unknown> = new Set(['pass', 'fail', 'skipped']);
+
+/** A transcript line as it was written: by its type, with the fields that type has. Null for anything else. */
+function transcriptItem(v: unknown): TranscriptItem | null {
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return null;
+  const r = v as Record<string, unknown>;
+  if (r.t !== undefined && !isCount(r.t)) return null;
+  const item = r as unknown as TranscriptItem;
+  switch (r.type) {
+    case 'prompt':
+    case 'text':
+    case 'text_delta':
+      return isText(r.text) ? item : null;
+    case 'thinking':
+      return item;
+    case 'tool_use':
+      return isText(r.id) && isText(r.name) ? item : null;
+    case 'tool_result':
+      return isText(r.id) && typeof r.isError === 'boolean' && isText(r.text) ? item : null;
+    case 'blocked':
+      return isText(r.tool) && isText(r.reason) ? item : null;
+    case 'user':
+      return isText(r.text) && (r.from === undefined || isText(r.from)) ? item : null;
+    case 'gates':
+      return GATE_STATUSES.has(r.status) && isCount(r.attempt) && isText(r.summary) && (r.results === undefined || Array.isArray(r.results)) ? item : null;
+    case 'turn_end':
+      return typeof r.ok === 'boolean' && isCount(r.costUsd) && isCount(r.turns) ? item : null;
+    case 'usage':
+      return (r.model === undefined || isText(r.model)) && (r.effort === undefined || r.effort === null || isText(r.effort)) && isCount(r.ctxTokens) && isCount(r.tokens) && isCount(r.costUsd) ? item : null;
+    default:
+      return null;
   }
 }
 

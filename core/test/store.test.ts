@@ -416,3 +416,25 @@ test("store: what another process appended to a task's log is read alone, on wha
   fs.writeFileSync(file, `${lines.join('\n')}\n${JSON.stringify({ seq: 3, type: 'note', message: 'a much longer note than any before it, so that the log is longer than it was', at: new Date().toISOString() })}\n`);
   assert.deepEqual((await reader.events(taskId)).map((e) => (e.type === 'note' ? e.message : e.type)), ['task_created', 'one', 'a much longer note than any before it, so that the log is longer than it was']);
 });
+
+test('store: a transcript line that is no item of its type is left out; the rest read as written', async () => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-tr-bad-'));
+  const svc = new TaskService({ layout: workspaceLayout(ws) });
+  fs.mkdirSync(svc.dir('T-1'), { recursive: true });
+  const good = [
+    { type: 'prompt', text: 'Do it' },
+    { type: 'tool_use', id: 'u1', name: 'Bash', input: { command: 'ls' }, t: 1 },
+    { type: 'tool_result', id: 'u1', isError: false, text: 'a.ts' },
+    { type: 'thinking' },
+    { type: 'user', text: 'and this' },
+    { type: 'gates', status: 'pass', attempt: 1, summary: 'ok' },
+    { type: 'turn_end', ok: true, costUsd: 0.1, turns: 2 },
+    { type: 'usage', model: 'claude-x', effort: null, ctxTokens: 10, tokens: 20, costUsd: 0.1 },
+  ];
+  const bad = ['5', 'null', '"text"', '[]', '{"type":"tool_use","name":"Bash"}', '{"type":"text","text":3}', '{"type":"gates","status":"maybe","attempt":1,"summary":"x"}', '{"type":"nope"}', '{"type":"text","text":"x","t":"now"}'];
+  const lines = [JSON.stringify(good[0]), ...bad.slice(0, 5), ...good.slice(1).map((g) => JSON.stringify(g)), ...bad.slice(5), '{"type":"te'];
+  const file = svc.transcriptFile('T-1', '0001-dev');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, lines.join('\n'));
+  assert.deepEqual(await svc.readTranscript({ taskId: 'T-1', key: '0001-dev' }), good);
+});
