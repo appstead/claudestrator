@@ -49,7 +49,9 @@ test('hooks: a session is asked about its own tool calls, and only with its toke
     const broken = server.register(() => {
       throw new Error('boom');
     });
-    assert.match((await post({ url: server.url!, body: read, token: broken.token })).reason!, /Claudestrator error: boom/, 'a failing policy denies');
+    const failed = await post({ url: server.url!, body: read, token: broken.token });
+    assert.equal(failed.decision, 'deny', 'a failing policy denies');
+    assert.match(failed.reason!, /Claudestrator error: boom/, 'and says why');
     assert.equal((await fetch(server.url!.replace('/pretooluse', '/other'), { method: 'POST', body: '{}' })).status, 404);
     assert.equal((await fetch(server.url!)).status, 404, 'only POST');
   } finally {
