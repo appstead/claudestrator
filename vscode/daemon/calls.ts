@@ -33,7 +33,7 @@ export function engineCalls(a: CallsArgs): <M extends DaemonMethod>(method: M, p
   /** The bridge's operations over this engine; `ready`: after the health checks, for what runs an agent. */
   const ops = async ({ ready }: { ready: boolean }) => {
     const orch = await a.orchestrator();
-    if (ready) await orch.ensureReady();
+    if (ready) await orch.health.ensureReady();
     return engineOps(() => orch.engine);
   };
   const call = async (method: DaemonMethod, params: DaemonCalls[DaemonMethod]['params']): Promise<unknown> => {
@@ -41,7 +41,7 @@ export function engineCalls(a: CallsArgs): <M extends DaemonMethod>(method: M, p
       case 'launch': {
         notDraining();
         const orch = await a.orchestrator();
-        await orch.ensureReady();
+        await orch.health.ensureReady();
         orch.engine!.runHere((params as DaemonCalls['launch']['params']).taskId);
         return null;
       }
@@ -60,9 +60,9 @@ export function engineCalls(a: CallsArgs): <M extends DaemonMethod>(method: M, p
       case 'awake': {
         const { taskId, minutes } = params as DaemonCalls['awake']['params'];
         const orch = await a.orchestrator();
-        await orch.ensureReady();
-        if (minutes === 0) orch.keepAwake.drop(taskId);
-        else orch.keepAwake.want(taskId, minutes);
+        await orch.health.ensureReady();
+        if (minutes === 0) orch.health.keepAwake.drop(taskId);
+        else orch.health.keepAwake.want(taskId, minutes);
         return null;
       }
       case 'settings': {

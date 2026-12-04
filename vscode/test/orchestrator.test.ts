@@ -128,7 +128,7 @@ test("orchestrator: the background engine's agents' questions are listed with th
     engine: here.e,
     retired: [],
     background,
-    keepAwake: { want: (...a: unknown[]) => void awake.push(['want', ...a]), drop: (...a: unknown[]) => void awake.push(['drop', ...a]) },
+    health: { keepAwake: { want: (...a: unknown[]) => void awake.push(['want', ...a]), drop: (...a: unknown[]) => void awake.push(['drop', ...a]) } },
     remotePermissions: new Map(),
     _onEngine: { fire: (e: { name: string; data: unknown }) => fired.push(e) },
     fire: () => {},
@@ -289,8 +289,7 @@ test('orchestrator: removing an account signs out in each of its folders, leaves
     context: { globalState: { get: (k: string) => state.get(k), update: async (k: string, v: unknown) => void state.set(k, v) } },
     auth: new Map([[home, { loggedIn: true }]]),
     accounts: async () => listed,
-    ensureReady: async () => undefined,
-    claudeCommand: () => claude,
+    health: { ensureReady: async () => undefined, claudeCommand: () => claude },
     accountChoice: () => ({ shownDir: '/acc/.claude-work' }),
     setAccount: async (d?: string | null) => void chosen.push(d),
     fire: () => {},
@@ -333,7 +332,7 @@ function orchestratorFor(PATH: string) {
   const state = new Map<string, unknown>();
   const globalState = { get: (k: string) => state.get(k), update: async (k: string, v: unknown) => void state.set(k, v) };
   const orch = new Orchestrator({ subscriptions: [], globalState, workspaceState: globalState } as unknown as import('vscode').ExtensionContext);
-  orch.health = { PATH, claude: { ok: false }, git: {}, gh: {}, glab: {} };
+  orch.health.current = { PATH, claude: { ok: false }, git: {}, gh: {}, glab: {} };
   return orch;
 }
 
@@ -367,20 +366,20 @@ test('orchestrator: a task chosen to stay awake holds the computer with the tool
   const tool = fakeAwakeTool();
   const orch = orchestratorFor(tool.bin);
   try {
-    assert.equal((await orch.checkAwake()).path, path.join(tool.bin, tool.name), 'found on the PATH a terminal has');
+    assert.equal((await orch.health.checkAwake()).path, path.join(tool.bin, tool.name), 'found on the PATH a terminal has');
     await orch.rebuild();
     const engine = orch.engine!;
 
     engine.running.add('T-1');
-    orch.keepAwake.want('T-1', null);
+    orch.health.keepAwake.want('T-1', null);
     await until(() => tool.read() !== '', 'the tool to start');
     assert.match(tool.read(), tool.name === 'caffeinate' ? new RegExp(`^-i -m -s -w ${process.pid}\\n`) : new RegExp(`--pid=${process.pid} -f /dev/null\\n`), 'it ends with this process');
-    assert.ok(orch.keepAwake.holding);
+    assert.ok(orch.health.keepAwake.holding);
 
     // The engine says the task stopped running (it waits for you): the computer may sleep.
     engine.running.delete('T-1');
     engine.emit('changed', 'T-1');
-    assert.equal(orch.keepAwake.holding, false);
+    assert.equal(orch.health.keepAwake.holding, false);
     await until(() => /stopped/.test(tool.read()), 'the tool to be stopped');
 
     // It runs on after your answer: awake again, as long as it runs.
@@ -391,8 +390,8 @@ test('orchestrator: a task chosen to stay awake holds the computer with the tool
 
     // Finished: its choice is done with, though the engine has not let go of it yet.
     engine.emit('finished', { taskId: 'T-1', state: {} });
-    assert.equal(orch.keepAwake.of('T-1'), null);
-    assert.equal(orch.keepAwake.holding, false);
+    assert.equal(orch.health.keepAwake.of('T-1'), null);
+    assert.equal(orch.health.keepAwake.holding, false);
     await until(() => /stopped/.test(tool.read()), 'the tool to be stopped once it finished');
   } finally {
     orch.dispose();
@@ -402,9 +401,9 @@ test('orchestrator: a task chosen to stay awake holds the computer with the tool
 test('orchestrator: closing the window lets the computer sleep; a tool that does not start says so and holds nothing', { skip: process.platform === 'win32' && 'neither tool is on Windows' }, async () => {
   const tool = fakeAwakeTool();
   const orch = orchestratorFor(tool.bin);
-  await orch.checkAwake();
+  await orch.health.checkAwake();
   orch.engine = { isRunning: (id: string) => id === 'T-1' } as unknown as Engine;
-  orch.keepAwake.want('T-1', 30);
+  orch.health.keepAwake.want('T-1', 30);
   await until(() => tool.read() !== '', 'the tool to start');
   orch.dispose();
   await until(() => /stopped/.test(tool.read()), 'the tool to be stopped with the window');
@@ -412,23 +411,23 @@ test('orchestrator: closing the window lets the computer sleep; a tool that does
   const broken = orchestratorFor(tool.bin);
   const said: { level: string; message: string }[] = [];
   broken.onEngine((e) => e.name === 'log' && void said.push(e.data));
-  broken.awakeTool = { name: tool.name as 'caffeinate', path: path.join(tool.bin, 'gone'), install: null, about: 'x' };
+  broken.health.awakeTool = { name: tool.name as 'caffeinate', path: path.join(tool.bin, 'gone'), install: null, about: 'x' };
   broken.engine = { isRunning: () => true } as unknown as Engine;
-  broken.keepAwake.want('T-1', null);
+  broken.health.keepAwake.want('T-1', null);
   await until(() => said.length > 0, 'a warning');
   assert.match(said[0]!.message, new RegExp(`${tool.name} did not start, so the computer may sleep`));
-  await until(() => !broken.keepAwake.holding, 'nothing held');
+  await until(() => !broken.health.keepAwake.holding, 'nothing held');
   broken.dispose();
 });
 
 test('orchestrator: Install… types the command into a terminal for you to run, and looks for the tool again when it closes', async () => {
   const orch = orchestratorFor('/nowhere');
-  orch.awakeTool = { name: 'systemd-inhibit', path: null, install: 'sudo apt-get install -y systemd', about: 'systemd-inhibit (part of systemd) is not installed' };
+  orch.health.awakeTool = { name: 'systemd-inhibit', path: null, install: 'sudo apt-get install -y systemd', about: 'systemd-inhibit (part of systemd) is not installed' };
   let looked = 0;
-  orch.checkAwake = async () => (looked++, orch.awakeTool!);
+  orch.health.checkAwake = async () => (looked++, orch.health.awakeTool!);
   terminals.length = 0;
   const listening = closeListeners.length;
-  orch.installAwake();
+  orch.health.installAwake();
   assert.deepEqual(terminals.map((t) => [t.name, t.sent, t.shown]), [['Install systemd-inhibit', ['sudo apt-get install -y systemd'], true]], 'typed, not run for you: it asks for your password');
   for (const fn of [...closeListeners]) fn({ name: 'another', options: {}, sent: [], shown: false });
   assert.equal(looked, 0, 'another terminal closing changes nothing');
@@ -436,8 +435,8 @@ test('orchestrator: Install… types the command into a terminal for you to run,
   assert.equal(looked, 1);
   assert.equal(closeListeners.length, listening, 'it stops listening');
 
-  orch.awakeTool = { name: 'caffeinate', path: '/usr/bin/caffeinate', install: null, about: 'caffeinate, built into macOS' };
-  assert.throws(() => orch.installAwake(), /nothing to install/);
+  orch.health.awakeTool = { name: 'caffeinate', path: '/usr/bin/caffeinate', install: null, about: 'caffeinate, built into macOS' };
+  assert.throws(() => orch.health.installAwake(), /nothing to install/);
   orch.dispose();
 });
 
@@ -475,10 +474,9 @@ test('orchestrator: Claude Code with Claudestrator opens in the workspace, told 
     terminals: new TerminalSessions(hooks, { get: () => undefined, set: async () => {} }),
     engine: { layout: workspaceLayout(ws), svc: { list: async () => [] } },
     context,
-    ensureReady: async () => {},
+    health: { ensureReady: async () => {}, claudeCommand: () => '/opt/bin/claude' },
     config: async () => loadConfig({ workspace: ws, home }),
     agentEnv: () => ({ CLAUDE_CONFIG_DIR: home }),
-    claudeCommand: () => '/opt/bin/claude',
     accountChoice: () => ({ dir: '/home/me/.claude-work' }),
   });
   const mcp = mcpService({ root: ws, account: home, dir: () => orch.mcpDir() });
@@ -656,6 +654,7 @@ test('orchestrator: a window takes back its terminals before anything else of it
     rebuild: async () => void calls.push('engine'),
   });
   await orch.init();
+  orch.configSub?.dispose();
   assert.deepEqual(calls, ['terminals', 'secrets', 'engine']);
 });
 
@@ -664,8 +663,7 @@ test('orchestrator: a changed setting is heard in every host: the folder, the Cl
   const orch = Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, {
     accountChoice: () => ({ dir: null }),
     rebuild: async () => void calls.push('engine'),
-    refreshHealth: async () => void calls.push('health'),
-    refreshDefaults: async () => void calls.push('defaults'),
+    health: { refresh: async () => void calls.push('health'), refreshDefaults: async () => void calls.push('defaults') },
     runAside: (p: Promise<unknown>) => void p,
   });
   orch.watchSettings();
@@ -757,7 +755,7 @@ test('orchestrator: a config change under a root that was left, or a disposal, d
     const orch = orchestratorFor('/nowhere');
     const refreshed: string[] = [];
     orch.onDidChangeConfig(() => void refreshed.push('config'));
-    orch.refreshDefaults = async () => (refreshed.push('defaults'), null);
+    orch.health.refreshDefaults = async () => (refreshed.push('defaults'), null);
     orch.watch('/ws-a', workspaceLayout('/ws-a'));
     const configChanged = handlers[1]!;
     configChanged();

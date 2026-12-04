@@ -217,11 +217,11 @@ test('panel: Continue in terminal runs Claude itself, so no shell reads a path w
   const t = terminalsFor(accountChoice);
   try {
     for (const claude of ['C:\\Program Files\\Claude\\claude.exe', 'C:\\Users\\me\\AppData\\Roaming\\npm\\claude.cmd']) {
-      const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { engine: { svc: { state: async () => ({ source: { kind: 'text', text: 'x' } }) } }, root: 'C:\\ws', claudeCommand: () => claude, accountChoice, ...t } });
+      const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { engine: { svc: { state: async () => ({ source: { kind: 'text', text: 'x' } }) } }, root: 'C:\\ws', health: { claudeCommand: () => claude }, accountChoice, ...t } });
       await p.$resumeTerminal({ taskId: 'T-1', key: 'k' });
     }
     setShim('C:\\npm global\\claude.cmd', { file: 'C:\\Program Files\\nodejs\\node.exe', args: ['C:\\npm global\\node_modules\\@anthropic-ai\\claude-code\\cli.js'] });
-    const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { engine: { svc: { state: async () => ({ source: { kind: 'text', text: 'x' } }) } }, root: 'C:\\ws', claudeCommand: () => 'C:\\npm global\\claude.cmd', accountChoice, ...t } });
+    const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { engine: { svc: { state: async () => ({ source: { kind: 'text', text: 'x' } }) } }, root: 'C:\\ws', health: { claudeCommand: () => 'C:\\npm global\\claude.cmd' }, accountChoice, ...t } });
     await p.$resumeTerminal({ taskId: 'T-1', key: 'k' });
     assert.deepEqual(
       t.terminals.list('T-1').map((s) => [s.kind, s.title, s.repo, s.state]),
@@ -261,7 +261,7 @@ test('panel: Fix in chat opens Claude in the repo of the failure, with it as the
   const accountChoice = () => ({ dir: '/home/me/.claude-work' });
   const t = terminalsFor(accountChoice);
   const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, {
-    orch: { engine, root: ws, claudeCommand: () => '/usr/local/bin/claude', accountChoice, config: async () => ({ ok: false }), ...t },
+    orch: { engine, root: ws, health: { claudeCommand: () => '/usr/local/bin/claude' }, accountChoice, config: async () => ({ ok: false }), ...t },
   });
   /** The arguments after the prompt, the settings in their place: they are checked on their own. */
   const rest = (args: string[]) => args.slice(1).map((a, i, all) => (all[i - 1] === '--settings' ? '<settings>' : a));
@@ -320,7 +320,7 @@ test("panel: a pull request's terminals load only the user's settings, as its ag
   const t = terminalsFor(accountChoice);
   const panelOf = (source: unknown) =>
     Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, {
-      orch: { engine: { layout: workspaceLayout(ws), svc: { state: async () => ({ taskId: 'T-1', source, gitMode: 'branch', repos: [{ name: 'api' }], checkpoint: null }) } }, root: ws, claudeCommand: () => '/usr/local/bin/claude', accountChoice, config: async () => ({ ok: false }), ...t },
+      orch: { engine: { layout: workspaceLayout(ws), svc: { state: async () => ({ taskId: 'T-1', source, gitMode: 'branch', repos: [{ name: 'api' }], checkpoint: null }) } }, root: ws, health: { claudeCommand: () => '/usr/local/bin/claude' }, accountChoice, config: async () => ({ ok: false }), ...t },
     });
   const sourcesOf = (args: string[]): string[] => args.flatMap((a, i) => (args[i - 1] === '--setting-sources' ? [a] : []));
   try {
@@ -356,7 +356,7 @@ test("panel: Fix in terminal after a pull request's review opens Claude in the w
             return tree;
           },
         },
-        root: ws, claudeCommand: () => '/usr/local/bin/claude', accountChoice, config: async () => config, ...t,
+        root: ws, health: { claudeCommand: () => '/usr/local/bin/claude' }, accountChoice, config: async () => config, ...t,
       },
     });
   try {
@@ -407,7 +407,7 @@ test("panel: Refine in terminal resumes the planner's session over the plan's fi
           svc: { state: async () => ({ taskId: 'T-9', source: { kind: 'text', text: 'x' }, gitMode: 'branch', repos: [{ name: 'api' }], checkpoint: waiting, ...state }), dir: (id: string) => path.join(ws, '.orch', 'tasks', id) },
           checkpointContext: async () => ({ format: 'markdown', text: '## Plan', file: 'plan/planner.md' }),
         },
-        root: ws, claudeCommand: () => '/usr/local/bin/claude', accountChoice, config: async () => ({ ok: false, error: 'x' }), ...t,
+        root: ws, health: { claudeCommand: () => '/usr/local/bin/claude' }, accountChoice, config: async () => ({ ok: false, error: 'x' }), ...t,
       },
     });
   try {
@@ -460,7 +460,7 @@ test('panel: the task screen says where its failure has a Fix in chat', async ()
     svc: { exists: async () => true, state: async () => ({ checkpoint, pipeline: { stages: [], reviewLoop: null } }), readArtifact: async () => '' },
     checkpointContext: async () => ({ format: 'log', text: 'lint: 1 error' }),
   };
-  const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { engine, keepAwake: { of: (id: string) => (id === 'T-1' ? { until: null } : null) }, terminals: { list: () => [] }, pendingPermissions: () => [] }, pipelineEdit: async () => null });
+  const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { engine, health: { keepAwake: { of: (id: string) => (id === 'T-1' ? { until: null } : null) } }, terminals: { list: () => [] }, pendingPermissions: () => [] }, pipelineEdit: async () => null });
   try {
     const screen = await p.$task({ taskId: 'T-1' });
     assert.equal(screen.fix, 'checkpoint');
@@ -485,7 +485,7 @@ test('panel: a finished task whose screen is in view is no longer new; a hidden 
     seen: { see: (taskId: string, at: string) => void seen.push([taskId, at]) },
   };
   const view = { visible: false };
-  const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { view, orch: { engine, keepAwake: { of: () => null }, terminals: { list: () => [] }, pendingPermissions: () => [] }, pipelineEdit: async () => null });
+  const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { view, orch: { engine, health: { keepAwake: { of: () => null } }, terminals: { list: () => [] }, pendingPermissions: () => [] }, pipelineEdit: async () => null });
   try {
     await p.$task({ taskId: 'T-1' });
     assert.deepEqual(seen, [], 'a hidden panel: nobody looked');
@@ -604,15 +604,14 @@ test("panel: a deleted task's screen hears so, and goes home", async () => {
 /** A panel over an orchestrator with only what Settings and the tools' health read. */
 function integrationsPanel(orch: Record<string, unknown>) {
   const base = {
-    health: null,
     accounts: async () => [],
     account: async () => null,
     telegramSettings: async () => ({ hasToken: false, bot: null, paired: null, code: null, state: null, app: null, tunnel: 'cloudflared', server: { host: '', url: '', port: 8787 } }),
-    ensureReady: async () => {},
   };
   const credentials = { hasAtlassianToken: false, hasBitbucketToken: false, atlassianAuth: () => null, bitbucketAuth: () => null, ...(orch.credentials as object | undefined) };
+  const health = { current: null, awakeTool: null, defaults: null, ensureReady: async () => {}, ...(orch.health as object | undefined) };
   const mcp = { state: { servers: [], checking: false, checkedAt: null, error: null }, intakeServer: async () => null, ...(orch.mcp as object | undefined) };
-  return Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { ...base, root: '/ws', ...orch, credentials, mcp } });
+  return Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { ...base, root: '/ws', ...orch, credentials, mcp, health } });
 }
 
 test('panel: only an account the host found is chosen (a folder with settings.json runs hooks); none picks the default', async () => {
@@ -659,7 +658,7 @@ test('panel: the MCP servers you hide are kept on this machine and left out of t
     { name: 'jenkins', scope: 'user', state: 'failed' },
   ];
   const checkedAt = new Date().toISOString();
-  const p = integrationsPanel({ mcp: { state: { servers, checking: false, checkedAt, error: null }, view: () => ({ servers, checking: false, checkedAt, error: null }) }, health: { claude: {}, git: {}, gh: {}, glab: {} } });
+  const p = integrationsPanel({ mcp: { state: { servers, checking: false, checkedAt, error: null }, view: () => ({ servers, checking: false, checkedAt, error: null }) }, health: { current: { claude: {}, git: {}, gh: {}, glab: {} } } });
   Object.assign(p, { context: { globalState: { get: (k: string) => stored.get(k), update: async (k: string, v: unknown) => void stored.set(k, v) } } });
 
   await p.$setMcpHidden({ name: 'jenkins', hidden: true });
@@ -679,7 +678,7 @@ test('panel: a task started to keep the computer awake does so, and the choice c
   const calls: unknown[][] = [];
   const setAwake = (...a: unknown[]) => void calls.push(['setAwake', ...a]);
   const engine = { start: async () => ({ taskId: 'T-1', created: true }), launch: () => {} };
-  const p = integrationsPanel({ engine, setAwake, health: { claude: { ok: true } } });
+  const p = integrationsPanel({ engine, setAwake, health: { current: { claude: { ok: true } } } });
   await p.$start({ text: 'fix it', awake: { minutes: 120 } });
   await p.$start({ text: 'and this' });
   await p.$setAwake({ taskId: 'T-1', awake: { minutes: null } });
@@ -717,7 +716,7 @@ test("panel: the overview counts only the MCP servers you did not hide, and says
     { name: 'jenkins', scope: 'user', state: 'failed' },
   ];
   const awakeTool = { name: 'caffeinate', path: '/usr/bin/caffeinate', install: null, about: 'caffeinate, built into macOS' };
-  const p = integrationsPanel({ root: '', engine: null, cards: async () => [], mcp: { state: { servers, checking: false, checkedAt: null, error: null } }, awakeTool, hasProjectConfig: async () => false, limits: async () => null, defaults: null, pendingPermissions: () => [] });
+  const p = integrationsPanel({ root: '', engine: null, cards: async () => [], mcp: { state: { servers, checking: false, checkedAt: null, error: null } }, health: { awakeTool }, hasProjectConfig: async () => false, limits: async () => null, pendingPermissions: () => [] });
   Object.assign(p, { context: { globalState: { get: (k: string) => stored.get(k), update: async (k: string, v: unknown) => void stored.set(k, v) } } });
   const o = await p.$overview();
   assert.deepEqual(o.mcp, { total: 2, connected: 1, problems: 1, installed: 0, checking: false }, 'the rail warns of jenkins only');
@@ -729,7 +728,7 @@ test("panel: the overview counts only the MCP servers you did not hide, and says
 test('panel: Check again and Install… reach the orchestrator', async () => {
   const done: string[] = [];
   const tool = { name: 'systemd-inhibit', path: '/usr/bin/systemd-inhibit', install: null, about: 'systemd-inhibit, part of systemd' };
-  const p = integrationsPanel({ checkAwake: async () => (done.push('check'), tool), installAwake: () => void done.push('install') });
+  const p = integrationsPanel({ health: { checkAwake: async () => (done.push('check'), tool), installAwake: () => void done.push('install') } });
   assert.deepEqual(await p.$checkAwake(), tool);
   await p.$installAwake();
   assert.deepEqual(done, ['check', 'install']);
@@ -767,7 +766,7 @@ test('panel: Bitbucket is saved trimmed, and tested only once it can be', async 
 test("panel: the tools' health has GitLab's CLI and the Linear MCP server, next to GitHub's and Atlassian's", async () => {
   const cli = (ok: boolean, extra: Record<string, unknown> = {}) => ({ ok, path: ok ? '/usr/bin/x' : null, version: ok ? '1.0' : undefined, account: ok ? 'ann' : undefined, error: ok ? undefined : 'not installed (needed only for GitLab)', ...extra });
   const health = { checkedAt: 'now', claude: { ok: true }, git: { ok: true, version: '2' }, gh: cli(true), glab: cli(false) };
-  const p = integrationsPanel({ health, mcp: { intakeServer: async (t: string) => (t === 'linear' ? { server: 'linear' } : { server: 'Atlassian', site: 'acme.atlassian.net' }) } });
+  const p = integrationsPanel({ health: { current: health }, mcp: { intakeServer: async (t: string) => (t === 'linear' ? { server: 'linear' } : { server: 'Atlassian', site: 'acme.atlassian.net' }) } });
   const h = (await p.healthSummary()) as HealthReport;
   assert.deepEqual(h.glab, { ok: false, version: undefined, account: undefined, error: 'not installed (needed only for GitLab)', installed: false });
   assert.deepEqual(h.gh, { ok: true, version: '1.0', account: 'ann', error: undefined, installed: true });
@@ -815,7 +814,7 @@ test('panel: Resolve with Claude opens Claude Code in the repo whose merge stopp
   const t = terminalsFor(accountChoice);
   ctx.after(t.close);
   const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, {
-    orch: { claudeCommand: () => '/opt/bin/claude', accountChoice, ...t },
+    orch: { health: { claudeCommand: () => '/opt/bin/claude' }, accountChoice, ...t },
     syncRun: {
       runId: 'r1',
       repos: [
@@ -862,7 +861,7 @@ test("panel: a task of another machine is answered there; an answer that sends s
 test("panel: an answer from the page reaches the engine as the person's own, so a push is not refused there", async () => {
   const calls: unknown[] = [];
   const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, {
-    orch: { ensureReady: async () => {}, engine: { answer: async (a: unknown) => void calls.push(a) } },
+    orch: { health: { ensureReady: async () => {} }, engine: { answer: async (a: unknown) => void calls.push(a) } },
   });
   await p.$answer({ taskId: 'T-1', checkpointId: 'confirm-push', option: 'push', at: 'A' });
   assert.deepEqual(calls, [{ taskId: 'T-1', checkpointId: 'confirm-push', option: 'push', args: { feedback: undefined, at: 'A', omit: undefined, confirmed: true } }]);
@@ -875,7 +874,7 @@ function confirmingPanel({ gates, answer }: { gates: Record<string, { name: stri
   const asked: { message: string; detail: string }[] = [];
   vscodeStub.window.showWarningMessage = async (message: string, options: { detail: string }) => (asked.push({ message, detail: options.detail }), answer);
   const refreshed: string[] = [];
-  const p = integrationsPanel({ root: ws, config: async () => ({ ok: true, config: { repos } }), refreshHealth: async () => void refreshed.push('health') });
+  const p = integrationsPanel({ root: ws, config: async () => ({ ok: true, config: { repos } }), health: { refresh: async () => void refreshed.push('health') } });
   return { p, ws, asked, refreshed };
 }
 

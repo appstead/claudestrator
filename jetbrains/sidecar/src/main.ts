@@ -62,7 +62,7 @@ const taskId = (params: CallParams): string => {
 const calls: Record<string, (params: CallParams) => Promise<unknown>> = {
   async runTask(params) {
     const o = orch!;
-    await o.ensureReady();
+    await o.health.ensureReady();
     await o.engine!.resume(taskId(params));
   },
   async stopTask(params) {
@@ -75,12 +75,12 @@ const calls: Record<string, (params: CallParams) => Promise<unknown>> = {
     await showDashboard().$openConfig({ which: 'project' });
   },
   async checkHealth() {
-    return orch!.refreshHealth();
+    return orch!.health.refresh();
   },
   async refresh() {
     const o = orch!;
     await o.rebuild();
-    await o.refreshHealth();
+    await o.health.refresh();
     void pushState();
   },
   async permissionReply(params) {

@@ -276,7 +276,7 @@ class PageSession implements RpcHandlers {
         .filter(([n]) => c.agents[n])
         .map(([n, scenario, st = {}]) => {
           const a: Agent = { ...c.agents[n]!, ...(st.model && { model: st.model }), ...(st.effort && { effort: st.effort }) };
-          return { name: n, scenario, color: a.color, output: a.output, runs: a.runs, enabled: a.enabled, description: a.description, model: a.model, effort: a.effort, ...(st.model && { ownModel: true }), ...(st.effort && { ownEffort: true }), ...(st.instructions && { instructions: st.instructions }), ...(st.instructionsFile && { instructionsFile: st.instructionsFile }), actual: effectiveFor({ agent: a, defaults: this.orch.defaults }) };
+          return { name: n, scenario, color: a.color, output: a.output, runs: a.runs, enabled: a.enabled, description: a.description, model: a.model, effort: a.effort, ...(st.model && { ownModel: true }), ...(st.effort && { ownEffort: true }), ...(st.instructions && { instructions: st.instructions }), ...(st.instructionsFile && { instructionsFile: st.instructionsFile }), actual: effectiveFor({ agent: a, defaults: this.orch.health.defaults }) };
         }),
       // Custom scenarios for the composer's menu and the Scenarios page, and the built-in ones that were removed.
       custom: Object.values(c.custom).map((sc) => ({ id: sc.id, label: sc.label, description: sc.description, kind: sc.kind, ...(sc.source && { source: sc.source }), ...(sc.intake && { intake: sc.intake }) })),
@@ -294,10 +294,10 @@ class PageSession implements RpcHandlers {
   }
 
   async healthSummary(): Promise<HealthSummary> {
-    const h = this.orch.health;
+    const h = this.orch.health.current;
     if (!h) {
       // The dashboard is the first to need them: start the checks; the page refreshes when they are done.
-      void this.orch.ensureReady();
+      void this.orch.health.ensureReady();
       return { checking: true };
     }
     const account = await this.orch.account();
@@ -332,16 +332,16 @@ class PageSession implements RpcHandlers {
       accounts: await this.orch.accounts(),
       accountAliases: this.accountAliases(),
       mcp: summarizeMcp({ servers: this.orch.mcp.state.servers, hidden: this.mcpHidden(), checking: this.orch.mcp.state.checking }),
-      awake: this.orch.awakeTool,
-      defaults: this.orch.defaults ? { models: this.orch.defaults.models, byModel: this.orch.defaults.byModel } : null,
+      awake: this.orch.health.awakeTool,
+      defaults: this.orch.health.defaults ? { models: this.orch.health.defaults.models, byModel: this.orch.health.defaults.byModel } : null,
       permissions: this.orch.pendingPermissions(),
       machines: this.orch.machines ? this.orch.machines.list() : null,
     };
   }
 
   async $health({ refresh }: { refresh?: boolean }) {
-    if (refresh) await this.orch.refreshHealth();
-    else await this.orch.ensureReady();
+    if (refresh) await this.orch.health.refresh();
+    else await this.orch.health.ensureReady();
     return this.healthSummary();
   }
 
@@ -353,9 +353,10 @@ class PageSession implements RpcHandlers {
   }
 
   async $start({ awake, ...p }: Rpc['start']['params']) {
-    await this.orch.ensureReady();
-    if (!(this.orch.health && this.orch.health.claude.ok)) {
-      const problem = (this.orch.health && this.orch.health.claude.error) || 'Claude Code CLI was not found';
+    await this.orch.health.ensureReady();
+    const health = this.orch.health.current;
+    if (!(health && health.claude.ok)) {
+      const problem = (health && health.claude.error) || 'Claude Code CLI was not found';
       const go = await this.confirm({ message: `${problem}, so agents cannot run.`, detail: 'Install or update Claude Code, or set its path in Claudestrator → Settings. The task is created either way and you can run it later.', action: 'Create Task Anyway' });
       if (!go) throw Object.assign(new Error(problem), { code: 'cancelled' });
     }
@@ -437,11 +438,11 @@ class PageSession implements RpcHandlers {
   }
 
   async $checkAwake() {
-    return this.orch.checkAwake();
+    return this.orch.health.checkAwake();
   }
 
   async $installAwake() {
-    this.orch.installAwake();
+    this.orch.health.installAwake();
   }
 
   async $task({ taskId }: { taskId: string }): Promise<TaskScreen> {
@@ -462,7 +463,7 @@ class PageSession implements RpcHandlers {
       ticket: await engine.svc.readArtifact(taskId, 'ticket.md'),
       pipelineEdit: await this.pipelineEdit(state),
       flow: flowOf(state),
-      awake: this.orch.keepAwake.of(taskId),
+      awake: this.orch.health.keepAwake.of(taskId),
       terminals: this.orch.terminals.list(taskId),
       // Also those of the background engine's agents.
       permissions: this.orch.pendingPermissions().filter((p) => p.taskId === taskId),
@@ -493,7 +494,7 @@ class PageSession implements RpcHandlers {
   }
 
   async $run({ taskId }: { taskId: string }) {
-    await this.orch.ensureReady();
+    await this.orch.health.ensureReady();
     await this.engine.resume(taskId);
   }
 
@@ -503,19 +504,19 @@ class PageSession implements RpcHandlers {
   }
 
   async $answer({ taskId, checkpointId, option, feedback, at, omit }: Rpc['answer']['params']) {
-    await this.orch.ensureReady();
+    await this.orch.health.ensureReady();
     // The page is the person's own: its button is the yes. The phone's page reaches this only after the server asked
     // for `confirmed` (core/src/remote/server.ts), and the engine refuses a publishing answer without it for every other caller.
     await this.engine.answer({ taskId, checkpointId, option, args: { feedback, at, omit, confirmed: true } });
   }
 
   async $postReport({ taskId }: { taskId: string }) {
-    await this.orch.ensureReady();
+    await this.orch.health.ensureReady();
     return this.engine.postReport(taskId);
   }
 
   async $retryComment({ taskId, seq }: { taskId: string; seq: number }) {
-    await this.orch.ensureReady();
+    await this.orch.health.ensureReady();
     return this.engine.retryComment(taskId, seq);
   }
 
@@ -609,7 +610,7 @@ class PageSession implements RpcHandlers {
       title: `Claude · ${step.agent}${step.repo ? `@${step.repo}` : ''}`,
       taskId,
       repo: step.repo,
-      command: this.orch.claudeCommand(),
+      command: this.orch.health.claudeCommand(),
       args: (settings) => ['--resume', sessionId, '--settings', settings, ...(sources ? ['--setting-sources', sources.join(',')] : [])],
       cwd: step.cwd && (await exists(step.cwd)) ? step.cwd : this.root,
       env: this.orch.terminalEnv(dir),
@@ -639,7 +640,7 @@ class PageSession implements RpcHandlers {
       title: `Fix · ${taskId}`,
       taskId,
       repo: problem.step?.repo,
-      command: this.orch.claudeCommand(),
+      command: this.orch.health.claudeCommand(),
       args: (settings) => [...fixArgs({ prompt, model, effort, addDirs, settings }), ...(sources ? ['--setting-sources', sources.join(',')] : [])],
       cwd: (await exists(cwd)) ? cwd : this.root,
       env: this.orch.terminalEnv(),
@@ -666,7 +667,7 @@ class PageSession implements RpcHandlers {
       title: `Fix review · ${taskId}`,
       taskId,
       repo: pr.repo,
-      command: this.orch.claudeCommand(),
+      command: this.orch.health.claudeCommand(),
       args: (settings) => [...fixArgs({ prompt, model, effort, addDirs: [], settings }), ...(sources ? ['--setting-sources', sources.join(',')] : [])],
       cwd: dir,
       env: this.orch.terminalEnv(),
@@ -698,7 +699,7 @@ class PageSession implements RpcHandlers {
       kind: 'plan',
       title: `Plan · ${taskId}`,
       taskId,
-      command: this.orch.claudeCommand(),
+      command: this.orch.health.claudeCommand(),
       args: (settings) => (resume ? [prompt, '--resume', resume.sessionId, '--settings', settings, ...tail] : [...fixArgs({ prompt, addDirs: repos, settings }), ...tail]),
       cwd: resume ? resume.cwd : this.root,
       env: this.orch.terminalEnv(resume ? (resume.configDir ?? this.orch.accountChoice().dir) : undefined),
@@ -835,10 +836,10 @@ class PageSession implements RpcHandlers {
       instructionsPreview: a.instructions.slice(0, 600),
       instructionsLength: a.instructions.length,
       overridden: Boolean(layer.agents && layer.agents[a.name]),
-      actual: effectiveFor({ agent: a, defaults: this.orch.defaults }),
+      actual: effectiveFor({ agent: a, defaults: this.orch.health.defaults }),
       builtin: cfg.builtinAgentNames().includes(a.name),
     }));
-    const defaults = this.orch.defaults ? { models: this.orch.defaults.models, byModel: this.orch.defaults.byModel } : null;
+    const defaults = this.orch.health.defaults ? { models: this.orch.health.defaults.models, byModel: this.orch.health.defaults.byModel } : null;
     return { ...base, ok: true, warnings: [...r.warnings, ...pipeline.warnings].map((w) => w.message), config: { ...cfg.withoutServiceEnv(r.config), agents: undefined }, agents, pipeline, outline: outline(pipeline), defaults };
   }
 
@@ -1127,7 +1128,7 @@ class PageSession implements RpcHandlers {
       kind: 'merge',
       title: `Merge · ${repo}`,
       repo,
-      command: this.orch.claudeCommand(),
+      command: this.orch.health.claudeCommand(),
       args: (settings) => [prompt, '--settings', settings],
       cwd: x.dir,
       env: this.orch.terminalEnv(),
@@ -1303,8 +1304,8 @@ class PageSession implements RpcHandlers {
       await this.confirmRun({ message: `Run ${value} as Claude Code?`, detail: 'Every agent starts this program, with your permissions.' });
     }
     await settings().update(key, value, vscode.ConfigurationTarget.Global);
-    if (key === 'claudePath') await this.orch.refreshHealth();
-    else if (key === 'settingSources') this.orch.runAside(this.orch.refreshDefaults(true), 'Reading the models and defaults');
+    if (key === 'claudePath') await this.orch.health.refresh();
+    else if (key === 'settingSources') this.orch.runAside(this.orch.health.refreshDefaults(true), 'Reading the models and defaults');
   }
 
   async $pickClaude() {

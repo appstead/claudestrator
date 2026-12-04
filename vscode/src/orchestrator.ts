@@ -16,12 +16,12 @@ import type { EngineHost } from '../../core/src/daemon/discovery';
 import type { LauncherArgs } from './cli-install';
 import { BridgeServer, engineOps } from '../../core/src/bridge';
 import { bridgeMcpConfig, terminalAgents, terminalArgs, terminalPrompt } from '../../core/src/terminal';
-import { setChildEnv, getChildEnv } from '../../core/src/git';
-import { resolveDefaults } from '../../core/src/defaults';
+import { getChildEnv } from '../../core/src/git';
 import * as mcp from '../../core/src/mcp';
 import { exec } from '../../core/src/git';
 import { Credentials, CREDENTIAL_KEYS } from './credentials';
 import { McpService } from './mcp-service';
+import { HealthChecks } from './health';
 import { settings } from './settings';
 import { TelegramRemote } from '../../core/src/remote/remote';
 import { tunnelKind } from '../../core/src/remote/tunnel';
@@ -30,16 +30,13 @@ import { TelegramError, botIdOf, httpTelegram, parseMe } from '../../core/src/re
 import { PairingFile, newCode, pairedWith } from '../../core/src/remote/pairing';
 import type { BotEngine } from '../../core/src/remote/bot';
 import * as os from 'os';
-import { probe, expand, accountLabel, statuslineSnapshot, claudeAccounts, which } from '../../core/src/env';
-import { findAwakeTool, awakeArgs, KeepAwake, type Held } from '../../core/src/awake';
-import { spawn } from 'child_process';
+import { expand, accountLabel, statuslineSnapshot, claudeAccounts, which } from '../../core/src/env';
 import { projectConfigFile, userConfigFile, loadConfig, type ResolveResult } from '../../core/src/config';
-import type { Defaults } from '../../core/src/defaults';
-import type { Probe, StatuslineSnapshot } from '../../core/src/env';
+import type { StatuslineSnapshot } from '../../core/src/env';
 import * as view from '../../core/src/view';
 import type { TaskEntry } from '../../core/src/view';
 import type { Diagnostic } from '../../core/src/types';
-import type { Account, AccountEntry, AwakeTool, EngineEvent, LimitWindow, StoredLimits, PermissionRequest, ServerTunnel, TelegramCode, TelegramSettings, TunnelChoice } from '../../core/src/wire';
+import type { Account, AccountEntry, EngineEvent, LimitWindow, StoredLimits, PermissionRequest, ServerTunnel, TelegramCode, TelegramSettings, TunnelChoice } from '../../core/src/wire';
 import type { FromDaemon, HostSettings, Secrets } from '../../core/src/daemon/protocol';
 import { resolveLayout, type StateLayout } from '../../core/src/state';
 
@@ -60,18 +57,6 @@ const BRIDGE_PORT = 'claudestrator.terminalBridgePort';
 const BRIDGE_SECRET_KEY = 'claudestrator.terminalBridgeToken';
 /** The Telegram bot's token, from @BotFather: whoever has it can sign in to the bot's Mini App, so it is a secret. */
 const TELEGRAM_SECRET_KEY = 'claudestrator.telegramToken';
-
-/** What the machine check found. After a failed probe only `error` and a failed `claude` are known. */
-interface Health {
-  error?: string;
-  PATH?: string;
-  env?: NodeJS.ProcessEnv;
-  claude: Partial<Probe['claude']> & { ok: boolean };
-  git: Partial<Probe['git']>;
-  gh: Partial<Probe['gh']>;
-  glab: Partial<Probe['glab']>;
-  checkedAt?: string;
-}
 
 interface AuthInfo {
   loggedIn: boolean;
@@ -121,11 +106,11 @@ class Orchestrator {
   hooks: HookServer;
   /** Claude Code sessions in the terminals opened from here, with what each is doing. */
   terminals: TerminalSessions;
-  health: Health | null;
   engine: Engine | null;
   /** Engines replaced while their tasks ran (the workspace folder changed): kept until those end, so closing the window stops them too. */
   retired: Engine[] = [];
   root: string | null;
+  readonly health: HealthChecks;
   readonly credentials: Credentials;
   /** Bitbucket Cloud's API token, from VS Code's secret storage. */
   /** The Telegram bot's token, and the bot it runs (remote.ts): one per process with a token, one of which polls. */
@@ -150,35 +135,32 @@ class Orchestrator {
   claudeLoginTerminal: vscode.Terminal | null;
   lastAccount: string | null | undefined;
   configSub: vscode.Disposable | undefined;
-  ready: Promise<Health> | undefined;
-  defaults: Defaults | null | undefined;
-  defaultsKey: string | undefined;
   /** The health probe running now, and the defaults asked of the CLI now (by their key): one of each at a time. */
-  checking: Promise<Health> | null = null;
-  resolving: { key: string; run: Promise<Defaults | null | undefined> } | null = null;
   fireTimer: NodeJS.Timeout | null | undefined;
   /** What waits on a terminal: ended with the orchestrator, not left polling past it. */
   #owned = new Set<vscode.Disposable>();
-  /** What keeps the computer awake here, once looked for (with the health checks). */
-  awakeTool: AwakeTool | null = null;
-  /** The tasks that keep the computer awake while they run. */
-  keepAwake = new KeepAwake({
-    start: () => this.holdAwake(),
-    running: (taskId) => this.engines().some((e) => e.isRunning(taskId)),
-    now: () => Date.now(),
-    later: (fn, ms) => {
-      const t = setTimeout(fn, ms);
-      return () => clearTimeout(t);
-    },
-  });
-
   constructor(context: vscode.ExtensionContext) {
     this.context = context;
     this.hooks = new HookServer();
     this.terminals = new TerminalSessions(this.hooks, { get: () => context.workspaceState.get(TERMINAL_PORT), set: (port) => context.workspaceState.update(TERMINAL_PORT, port) });
     this.terminals.onDidChange(() => this.fire());
     this.terminals.onDidEmpty((kind) => void (kind === 'claude' && this.forgetBridge().catch(() => undefined)));
-    this.health = null;
+    this.health = new HealthChecks({
+      root: () => this.root,
+      config: () => this.config(),
+      account: () => this.accountChoice().dir,
+      env: () => this.agentEnv(),
+      found: () => {
+        this.runAside(this.refreshAuth(), 'Reading the Claude accounts');
+        if (!this.mcp.state.checkedAt) void this.mcp.refresh();
+      },
+      changed: () => this.fire(),
+      defaultsChanged: () => this._onDidChangeConfig.fire(),
+      warn: (message) => this._onEngine.fire({ name: 'log', data: { level: 'warn', message } }),
+      running: (taskId) => this.engines().some((e) => e.isRunning(taskId)),
+      own: (stop) => this.own(stop),
+      runAside: (work, what) => this.runAside(work, what),
+    });
     this.engine = null;
     this.root = null;
     this.credentials = new Credentials({ secrets: context.secrets, changed: () => this.background?.pushSettings() });
@@ -197,7 +179,7 @@ class Orchestrator {
       dir: () => this.mcpDir(),
       root: () => this.root,
       account: () => this.accountChoice().dir,
-      command: () => this.claudeCommand(),
+      command: () => this.health.claudeCommand(),
       env: () => this.agentEnv(),
       changed: () => this.fire(),
       emit: (e) => this._onEngine.fire(e),
@@ -216,8 +198,8 @@ class Orchestrator {
     this.lastAccount = this.accountChoice().dir;
     this.configSub = vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration('claudestrator.workspaceFolder')) void this.rebuild();
-      if (e.affectsConfiguration('claudestrator.claudePath')) this.runAside(this.refreshHealth(), 'Finding Claude Code');
-      else if (e.affectsConfiguration('claudestrator.settingSources')) this.runAside(this.refreshDefaults(true), 'Reading the models and defaults');
+      if (e.affectsConfiguration('claudestrator.claudePath')) this.runAside(this.health.refresh(), 'Finding Claude Code');
+      else if (e.affectsConfiguration('claudestrator.settingSources')) this.runAside(this.health.refreshDefaults(true), 'Reading the models and defaults');
       if (e.affectsConfiguration('claudestrator.background')) this.attachBackground();
       // The fields of your server are saved one by one: the tunnel changes once they all are.
       if (['telegramTunnel', 'telegramTunnelHost', 'telegramTunnelUrl', 'telegramTunnelPort'].some((k) => e.affectsConfiguration(`claudestrator.${k}`))) {
@@ -297,7 +279,7 @@ class Orchestrator {
       },
       files: phone ? phone.phoneFiles(this) : null,
       tunnel: tunnelKind(this.telegramTunnel(), this.telegramServer()),
-      findTunnel: (command) => which(command, (this.health && this.health.PATH) || getChildEnv().PATH),
+      findTunnel: (command) => which(command, this.health.path()),
       log: (level, message) => this._onEngine.fire({ name: 'log', data: { level, message } }),
     });
   }
@@ -311,7 +293,7 @@ class Orchestrator {
   botEngine(): BotEngine {
     const ops = engineOps(() => this.engine);
     const ready = async (): Promise<void> => {
-      await this.ensureReady();
+      await this.health.ensureReady();
     };
     return {
       ops: {
@@ -368,71 +350,6 @@ class Orchestrator {
     await new PairingFile(os.homedir()).write({ paired: null, pending: null });
   }
 
-  /**
-   * Probes the CLI, git and gh again. A call while a probe runs gets that probe: a setting changed from the dashboard
-   * asks once from the panel and once from the settings listener.
-   */
-  refreshHealth(): Promise<Health> {
-    if (this.checking) return this.checking;
-    const run = this.checkHealth().finally(() => {
-      if (this.checking === run) this.checking = null;
-    });
-    this.checking = run;
-    this.ready = run;
-    return run;
-  }
-
-  private async checkHealth(): Promise<Health> {
-    const s = settings();
-    try {
-      this.health = await probe({ claudePath: s.get<string>('claudePath') as string });
-      setChildEnv(this.health.env!);
-      this.runAside(this.refreshDefaults(true), 'Reading the models and defaults');
-      this.runAside(this.refreshAuth(), 'Reading the Claude accounts');
-      if (!this.mcp.state.checkedAt) void this.mcp.refresh();
-      await this.checkAwake();
-    } catch (e) {
-      this.health = { error: (e as Error).message, claude: { ok: false, error: (e as Error).message }, git: {}, gh: {}, glab: {} };
-    }
-    this.fire();
-    return this.health;
-  }
-
-  /** Looks for the tool that keeps the computer awake, on the PATH a terminal has. */
-  async checkAwake(): Promise<AwakeTool> {
-    const PATH = (this.health && this.health.PATH) || getChildEnv().PATH;
-    this.awakeTool = await findAwakeTool({ platform: process.platform, which: (cmd) => which(cmd, PATH) });
-    this.fire();
-    return this.awakeTool;
-  }
-
-  /** Starts the tool, which ends with this process; null when there is none (a task's choice then holds nothing). */
-  private holdAwake(): Held | null {
-    const tool = this.awakeTool;
-    if (!tool || !tool.name || !tool.path) return null;
-    const child = spawn(tool.path, awakeArgs(tool.name, process.pid), { stdio: 'ignore' });
-    child.on('error', (e) => this._onEngine.fire({ name: 'log', data: { level: 'warn', message: `${tool.name} did not start, so the computer may sleep: ${e.message}` } }));
-    return { kill: () => void child.kill(), onExit: (fn) => void child.once('exit', fn).once('error', fn) };
-  }
-
-  /**
-   * Opens a terminal with the command that installs the tool (Linux), for you to run: it asks for your password. The
-   * tool is looked for again when the terminal closes.
-   */
-  installAwake(): void {
-    const command = this.awakeTool && this.awakeTool.install;
-    if (!command) throw new Error('There is nothing to install here');
-    const terminal = vscode.window.createTerminal({ name: 'Install systemd-inhibit', iconPath: new vscode.ThemeIcon('coffee') });
-    terminal.show();
-    terminal.sendText(command);
-    const sub = vscode.window.onDidCloseTerminal((t) => {
-      if (t !== terminal) return;
-      owner.dispose();
-      void this.checkAwake();
-    });
-    const owner = this.own(() => sub.dispose());
-  }
-
   /** Registers what must stop with the orchestrator; disposing the result stops it at once, and only once. */
   own(stop: () => void): vscode.Disposable {
     const owner: vscode.Disposable = { dispose: () => this.#owned.delete(owner) && stop() };
@@ -455,11 +372,6 @@ class Orchestrator {
       clearInterval(poll);
       sub.dispose();
     });
-  }
-
-  /** The health checks, run the first time they are needed (a task, the dashboard, a command) and then kept. */
-  async ensureReady(): Promise<void> {
-    await (this.ready ?? this.refreshHealth());
   }
 
   /** (Re)creates the engine for the current workspace root. Running tasks of the old one keep going. */
@@ -488,9 +400,9 @@ class Orchestrator {
       return;
     }
     const runner = new ClaudeRunner({
-      command: () => (this.health && this.health.claude && this.health.claude.path) || expand(settings().get<string>('claudePath') || '') || 'claude',
-      version: () => (this.health && this.health.claude ? this.health.claude.version : undefined),
-      flags: () => new Set((this.health && this.health.claude && this.health.claude.flags) || DEFAULT_FLAGS),
+      command: () => this.health.claudeCommand(),
+      version: () => this.health.current?.claude.version,
+      flags: () => new Set(this.health.current?.claude.flags || DEFAULT_FLAGS),
       settingSources: () => settings().get<string[]>('settingSources') || null,
       mcpConfig: () => mcp.writeUserMcpConfig(this.mcp.agentFile(), this.agentEnv().CLAUDE_CONFIG_DIR),
       mcpServers: () => this.mcp.serverNames(),
@@ -534,8 +446,8 @@ class Orchestrator {
         // what changes them.
         if (['changed', 'permission', 'permissionDone', 'limits'].includes(name)) this.fire();
         // A task that starts or stops running holds the computer awake or lets it go; a finished one is done with it.
-        if (name === 'finished') this.keepAwake.drop((data as { taskId: string }).taskId);
-        else if (name === 'changed') this.keepAwake.sync();
+        if (name === 'finished') this.health.keepAwake.drop((data as { taskId: string }).taskId);
+        else if (name === 'changed') this.health.keepAwake.sync();
       });
     }
     // A write found its task's folder gone: deleted, or moved by a Move the watcher did not see. This window looks again.
@@ -728,8 +640,8 @@ class Orchestrator {
 
   /** Keeps the computer awake while the task runs (null: none), here and in the background engine. */
   setAwake(taskId: string, awake: { minutes: number | null } | null): void {
-    if (awake) this.keepAwake.want(taskId, awake.minutes);
-    else this.keepAwake.drop(taskId);
+    if (awake) this.health.keepAwake.want(taskId, awake.minutes);
+    else this.health.keepAwake.drop(taskId);
     if (this.background) this.background.call({ method: 'awake', params: { taskId, minutes: awake ? awake.minutes : 0 } }).catch((e: Error) => this._onEngine.fire({ name: 'log', data: { level: 'warn', message: `[background] the computer may sleep while ${taskId} runs: ${e.message}`, taskId } }));
   }
 
@@ -773,7 +685,7 @@ class Orchestrator {
       clearTimeout(ctimer);
       ctimer = setTimeout(() => {
         this._onDidChangeConfig.fire();
-        this.runAside(this.refreshDefaults(), 'Reading the models and defaults');
+        this.runAside(this.health.refreshDefaults(), 'Reading the models and defaults');
         if (this.engine) this.runAside(this.askConfigApproval(this.engine), 'Checking the project config');
       }, 200);
     };
@@ -869,38 +781,6 @@ class Orchestrator {
   }
 
   /**
-   * What "default" model and effort really are for this account and settings, per model the agents use.
-   * Asked from the CLI (no model request); refreshed when the account, settings sources or agents' models change.
-   */
-  async refreshDefaults(force?: boolean): Promise<Defaults | null | undefined> {
-    if (!this.root || !this.health || !this.health.claude || !this.health.claude.ok) return this.defaults;
-    const r = await this.config();
-    const aliases = ['inherit', ...(r.ok ? Object.values(r.config.agents).map((a) => a.model) : [])];
-    const sources = settings().get<string[]>('settingSources') || null;
-    const dir = this.accountChoice().dir;
-    const key = JSON.stringify([this.root, dir, sources, [...new Set(aliases)].sort()]);
-    if (!force && key === this.defaultsKey) return this.defaults;
-    if (this.resolving && this.resolving.key === key) return this.resolving.run;
-    this.defaultsKey = key;
-    const env = this.agentEnv();
-    const command = this.health.claude.path as string;
-    const root = this.root;
-    const run = (async () => {
-      const d = await resolveDefaults({ command, cwd: root, env, settingSources: sources, aliases });
-      if (d && key === this.defaultsKey) {
-        this.defaults = d;
-        this._onDidChangeConfig.fire();
-        this.fire();
-      }
-      return this.defaults;
-    })().finally(() => {
-      if (this.resolving && this.resolving.run === run) this.resolving = null;
-    });
-    this.resolving = { key, run };
-    return run;
-  }
-
-  /**
    * The Claude Code account (config folder) the agents, MCP checks and limits use, and where that choice comes from:
    * this extension's setting, then the account ctx-man made active for VS Code terminals or the Claude Code
    * extension, then VS Code's own environment, else the default (~/.claude with ~/.claude.json).
@@ -944,7 +824,8 @@ class Orchestrator {
 
   /** `claude auth status` for every account (local, no request to a model). */
   async refreshAuth(): Promise<void> {
-    if (!this.health || !this.health.claude || !this.health.claude.ok) return;
+    const health = this.health.current;
+    if (!health || !health.claude || !health.claude.ok) return;
     const home = path.join(os.homedir(), '.claude');
     const base = { ...getChildEnv() };
     delete base.ELECTRON_RUN_AS_NODE;
@@ -954,7 +835,7 @@ class Orchestrator {
         // The default account is the one without CLAUDE_CONFIG_DIR (its config is ~/.claude.json).
         if (a.dir === home) delete env.CLAUDE_CONFIG_DIR;
         else env.CLAUDE_CONFIG_DIR = a.dir;
-        const r = await exec(this.claudeCommand(), ['auth', 'status', '--json'], { cwd: os.homedir(), env, timeoutMs: 20000 });
+        const r = await exec(this.health.claudeCommand(), ['auth', 'status', '--json'], { cwd: os.homedir(), env, timeoutMs: 20000 });
         try {
           const j: unknown = JSON.parse(r.stdout);
           if (typeof j !== 'object' || j === null) return;
@@ -975,7 +856,7 @@ class Orchestrator {
   claudeLogin(then?: (ok: boolean) => unknown): void {
     if (this.claudeLoginTerminal && !this.claudeLoginTerminal.exitStatus) return this.claudeLoginTerminal.show();
     const { dir, label } = this.accountChoice();
-    const terminal = vscode.window.createTerminal({ name: `Claude sign-in · ${label}`, shellPath: this.claudeCommand(), shellArgs: ['auth', 'login'], cwd: os.homedir(), env: { PATH: getChildEnv().PATH, CLAUDE_CONFIG_DIR: dir || null }, iconPath: new vscode.ThemeIcon('account') });
+    const terminal = vscode.window.createTerminal({ name: `Claude sign-in · ${label}`, shellPath: this.health.claudeCommand(), shellArgs: ['auth', 'login'], cwd: os.homedir(), env: { PATH: getChildEnv().PATH, CLAUDE_CONFIG_DIR: dir || null }, iconPath: new vscode.ThemeIcon('account') });
     terminal.show();
     this.claudeLoginTerminal = terminal;
     this.untilEnded(terminal, () => {
@@ -1007,7 +888,7 @@ class Orchestrator {
     const listed = await this.accounts();
     const gone = dirs.filter((d) => listed.some((a) => a.dir === d));
     if (!gone.length) throw new Error('No such Claude Code account here');
-    await this.ensureReady();
+    await this.health.ensureReady();
     const home = path.join(os.homedir(), '.claude');
     const base = { ...getChildEnv() };
     delete base.ELECTRON_RUN_AS_NODE;
@@ -1016,7 +897,7 @@ class Orchestrator {
       // The default account is the one without CLAUDE_CONFIG_DIR, as in refreshAuth.
       if (dir === home) delete env.CLAUDE_CONFIG_DIR;
       else env.CLAUDE_CONFIG_DIR = dir;
-      const r = await exec(this.claudeCommand(), ['auth', 'logout'], { cwd: os.homedir(), env, timeoutMs: 20000 });
+      const r = await exec(this.health.claudeCommand(), ['auth', 'logout'], { cwd: os.homedir(), env, timeoutMs: 20000 });
       if (r.code !== 0) throw new Error(`Could not sign out in ${dir}: ${(r.stderr || r.stdout).trim() || `exit ${r.code}`}`);
       this.auth.delete(dir);
     }
@@ -1070,7 +951,7 @@ class Orchestrator {
   onAccountChanged(): void {
     this.mcp.forget();
     this.runAside(this.refreshAuth(), 'Reading the Claude accounts');
-    this.runAside(this.refreshDefaults(true), 'Reading the models and defaults');
+    this.runAside(this.health.refreshDefaults(true), 'Reading the models and defaults');
     void this.mcp.refresh();
     this.fire();
   }
@@ -1119,7 +1000,7 @@ class Orchestrator {
   async openClaudeTerminal(): Promise<void> {
     const root = this.root;
     if (!root || !this.engine) throw new Error('Open a workspace folder first');
-    await this.ensureReady();
+    await this.health.ensureReady();
     const r = await this.config();
     if (!r.ok) throw new Error(`The config has errors: ${r.errors.map((e) => e.message).join('; ')}`);
     const ops = engineOps(() => this.engine);
@@ -1139,7 +1020,7 @@ class Orchestrator {
     await this.terminals.open({
       kind: 'claude',
       title: 'Claude · Claudestrator',
-      command: this.claudeCommand(),
+      command: this.health.claudeCommand(),
       args: (settings) => terminalArgs({ prompt, agents, mcpConfig: file, addDirs, settings }),
       cwd: root,
       env: this.terminalEnv(),
@@ -1160,10 +1041,6 @@ class Orchestrator {
     delete env.ELECTRON_RUN_AS_NODE;
     delete env.CLAUDECODE;
     return env;
-  }
-
-  claudeCommand(): string {
-    return (this.health && this.health.claude && this.health.claude.path) || expand(settings().get<string>('claudePath') || '') || 'claude';
   }
 
   // ---------- MCP ----------
@@ -1247,7 +1124,7 @@ class Orchestrator {
     clearTimeout(this.tunnelTimer);
     this.telegram?.dispose();
     if (this.background) this.background.dispose();
-    this.keepAwake.dispose();
+    this.health.dispose();
     if (this.bridge) this.bridge.dispose();
     if (this.configSub) this.configSub.dispose();
     this.disposeWatchers();
@@ -1262,5 +1139,5 @@ class Orchestrator {
   }
 }
 
-export type { Account, ConfigResult, Health, StoredLimits };
+export type { Account, ConfigResult, StoredLimits };
 export { Orchestrator, workspaceRoot };

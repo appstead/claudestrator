@@ -215,7 +215,7 @@ function activate(context: vscode.ExtensionContext) {
     reg('claudestrator.runTask', async (arg) => {
       const taskId = commandTaskId(arg) || (await pickTask('Resume which task?', (c) => c.status.resumable));
       if (!taskId) return;
-      await orch.ensureReady();
+      await orch.health.ensureReady();
       try {
         await orch.engine!.resume(taskId);
       } catch (e) {
@@ -253,7 +253,7 @@ function activate(context: vscode.ExtensionContext) {
       return openConfig(orch.root, 'project');
     }),
     reg('claudestrator.checkHealth', async () => {
-      const h = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Checking Claude Code, Git and GitHub CLI…' }, () => orch.refreshHealth());
+      const h = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Checking Claude Code, Git and GitHub CLI…' }, () => orch.health.refresh());
       const line = ({ ok, name, text }: LineArgs): string => `${ok ? '✓' : '✗'} ${name}${text ? `: ${text}` : ''}`;
       const detail = [line({ ok: h.claude.ok, name: 'Claude Code', text: h.claude.version || h.claude.error }), line({ ok: h.git.ok, name: 'Git', text: h.git.version }), line({ ok: h.gh.ok, name: 'GitHub CLI', text: h.gh.ok ? h.gh.account || h.gh.version : h.gh.error })].join('\n');
       vscode.window.showInformationMessage(h.claude.ok && h.git.ok ? 'Claudestrator is ready.' : 'Claudestrator needs attention.', { modal: true, detail });
@@ -276,7 +276,7 @@ function activate(context: vscode.ExtensionContext) {
     }),
     reg('claudestrator.refresh', async () => {
       await orch.rebuild();
-      await orch.refreshHealth();
+      await orch.health.refresh();
       await refresh();
     }),
     vscode.workspace.onDidChangeWorkspaceFolders(() => void orch.rebuild())
