@@ -502,13 +502,14 @@ test('orchestrator: Claude Code with Claudestrator opens in the workspace, told 
   }
 });
 
-test('orchestrator: after a reload the terminals Claudestrator opened find a server on the port they post to', async () => {
+test('orchestrator: after a reload the terminals Claudestrator opened find a server on the port they post to', async (t) => {
   terminals.length = 0;
   const stored = new Map<string, unknown>();
   const memory = { get: () => stored.get('port'), set: async (port: number | undefined) => void stored.set('port', port) };
   const open = (sessions: InstanceType<typeof TerminalSessions>) => sessions.open({ kind: 'claude', title: 'Claude', command: '/opt/bin/claude', args: (settings) => ['--settings', settings], cwd: os.tmpdir(), env: {}, icon: 'x' });
   const before = new HookServer();
   const sessions = new TerminalSessions(before, memory);
+  t.after(() => (sessions.dispose(), before.dispose()));
   await open(sessions);
   const settings = JSON.parse((terminals[0]!.options as { shellArgs: string[] }).shellArgs[1]!) as { hooks: { PostToolUse: { hooks: { url: string }[] }[] } };
   const url = settings.hooks.PostToolUse[0]!.hooks[0]!.url;
@@ -519,21 +520,17 @@ test('orchestrator: after a reload the terminals Claudestrator opened find a ser
 
   const after = new HookServer();
   const reloaded = new TerminalSessions(after, memory);
-  try {
-    await reloaded.resume();
-    const res = await fetch(url, { method: 'POST', headers: { Authorization: `Bearer ${'0'.repeat(48)}` }, body: '{}' });
-    assert.deepEqual([res.status, await res.text()], [200, '{}'], 'answered with nothing, not refused');
-    await open(reloaded);
-    await open(reloaded);
-    assert.equal(stored.get('port'), after.port());
-    for (const l of [...closeListeners]) l(terminals[1]!);
-    assert.equal(stored.get('port'), after.port(), 'one of two closed: the other still posts there');
-    for (const l of [...closeListeners]) l(terminals[2]!);
-    assert.equal(stored.get('port'), undefined, 'the last terminal closed: nothing to listen for');
-  } finally {
-    reloaded.dispose();
-    after.dispose();
-  }
+  t.after(() => (reloaded.dispose(), after.dispose()));
+  await reloaded.resume();
+  const res = await fetch(url, { method: 'POST', headers: { Authorization: `Bearer ${'0'.repeat(48)}` }, body: '{}' });
+  assert.deepEqual([res.status, await res.text()], [200, '{}'], 'answered with nothing, not refused');
+  await open(reloaded);
+  await open(reloaded);
+  assert.equal(stored.get('port'), after.port());
+  for (const l of [...closeListeners]) l(terminals[1]!);
+  assert.equal(stored.get('port'), after.port(), 'one of two closed: the other still posts there');
+  for (const l of [...closeListeners]) l(terminals[2]!);
+  assert.equal(stored.get('port'), undefined, 'the last terminal closed: nothing to listen for');
   for (const port of [undefined, 'x', 0, 1.5, 70000]) {
     const fresh = new HookServer();
     try {
