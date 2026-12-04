@@ -131,10 +131,12 @@ test('bridge: listened for twice at once it is one server; after a reload it lis
 test('bridge: a wait ends when the session that asked hangs up, and when the bridge goes', async (t) => {
   const { ops } = fakeOps();
   const aborted: string[] = [];
+  const waiting: string[] = [];
   const waits: BridgeOps = {
     ...ops,
     wait: ({ taskId, signal }) =>
       new Promise((_, reject) => {
+        waiting.push(taskId);
         signal?.addEventListener('abort', () => (aborted.push(taskId), reject(new Error('the session that waited went away'))));
       }),
   };
@@ -151,14 +153,14 @@ test('bridge: a wait ends when the session that asked hangs up, and when the bri
 
   const hangUp = new AbortController();
   const first = ask('T-1', hangUp.signal).catch(() => 'hung up');
-  await new Promise((r) => setTimeout(r, 50));
+  await until(() => waiting.length === 1);
   hangUp.abort();
   assert.equal(await first, 'hung up');
   await until(() => aborted.length === 1);
   assert.deepEqual(aborted, ['T-1']);
 
   const second = ask('T-2').catch(() => 'closed');
-  await new Promise((r) => setTimeout(r, 50));
+  await until(() => waiting.length === 2);
   server.dispose();
   await until(() => aborted.length === 2);
   assert.deepEqual(aborted, ['T-1', 'T-2'], 'the bridge went: no wait is left behind');
