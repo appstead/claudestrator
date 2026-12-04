@@ -50,6 +50,13 @@ export interface RunsContext extends Logs, Emits {
 export class Runs {
   /** The tasks whose run lost its lease to another process: the run ends instead of working beside it. */
   readonly #leaseLost = new Set<string>();
+  /**
+   * Tasks being let in: running, but not yet weighed against the others (their checkouts, the cap). They are not what
+   * another is weighed against, or two started together would each see the other and both be refused.
+   */
+  readonly #admitting = new Set<string>();
+  /** Tasks are let in one at a time: each is weighed against those let in before it. */
+  #admission: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly ctx: RunsContext,
@@ -102,12 +109,17 @@ export class Runs {
     const touchesRepos = (st: TaskState): boolean => st.gitMode === 'branch' && st.pipeline.stages.some(onRepos);
     if (!touchesRepos(await this.ctx.svc.state(taskId))) return null;
     // Here, and in another window (or the background engine) on this workspace: its tasks switch the same checkouts.
-    for (const other of new Set([...this.ctx.running, ...(await this.ctx.svc.runningElsewhere())])) {
+    for (const other of new Set([...this.#letIn(), ...(await this.ctx.svc.runningElsewhere())])) {
       if (other === taskId) continue;
       const s = await this.ctx.svc.state(other).catch(() => null);
       if (s && touchesRepos(s)) return `${other} is running${this.ctx.running.has(other) ? '' : ' in another window'} and branch mode shares your checkouts. Wait for it, or switch Git mode to worktrees in Settings.`;
     }
     return null;
+  }
+
+  /** The tasks running here that were let in. */
+  #letIn(): string[] {
+    return [...this.ctx.running].filter((id) => !this.#admitting.has(id));
   }
 
   async checkExclusive(taskId: string): Promise<void> {
@@ -119,7 +131,7 @@ export class Runs {
   async capacityHold(taskId: string, config?: Config): Promise<string | null> {
     const cap = (config ?? (await this.ctx.config())).limits.parallelTasks;
     if (cap === undefined) return null;
-    const others = [...new Set([...this.ctx.running, ...(await this.ctx.svc.runningElsewhere())])].filter((id) => id !== taskId);
+    const others = [...new Set([...this.#letIn(), ...(await this.ctx.svc.runningElsewhere())])].filter((id) => id !== taskId);
     return others.length >= cap ? `${others.join(', ')} ${others.length === 1 ? 'is' : 'are'} running, as many tasks as limits.parallelTasks (${cap}) allows; resume ${taskId} when one of them finishes` : null;
   }
 
@@ -152,6 +164,7 @@ export class Runs {
     if (this.ctx.running.has(taskId)) throw new EngineError('already_running', `task ${taskId} is already running`);
     // Taken before the first await: two launches of one task never both pass the check.
     this.ctx.running.add(taskId);
+    this.#admitting.add(taskId);
     let lease: Awaited<ReturnType<TaskService['takeLease']>>;
     try {
       lease = await this.ctx.svc.takeLease(taskId, () => {
@@ -162,11 +175,24 @@ export class Runs {
       if (!lease.ok) throw new EngineError('running_elsewhere', lease.pid === process.pid ? `${taskId} still runs in this window, from before its workspace folder changed; wait for it, or stop it` : `${taskId} runs in another window (process ${lease.pid}); it goes on there`);
     } catch (e) {
       this.ctx.running.delete(taskId);
+      this.#admitting.delete(taskId);
       throw e;
     }
+    const admit = this.#admission.then(async () => {
+      try {
+        await this.checkExclusive(taskId);
+        await this.checkCapacity(taskId);
+      } catch (e) {
+        // Out before the next is weighed: it is not running.
+        this.ctx.running.delete(taskId);
+        throw e;
+      } finally {
+        this.#admitting.delete(taskId);
+      }
+    });
+    this.#admission = admit.catch(() => undefined);
     try {
-      await this.checkExclusive(taskId);
-      await this.checkCapacity(taskId);
+      await admit;
     } catch (e) {
       this.ctx.running.delete(taskId);
       await lease.release();
