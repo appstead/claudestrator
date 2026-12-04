@@ -95,6 +95,11 @@ test('hub: a peer brings its folder; its events come up, and the hub asks it, an
   assert.ok(blog.did.includes('answer blog-1 approve'));
   await remote.engine.ops.answer({ taskId: 'blog-1', option: 'push', at: 'A', confirmed: true });
   assert.ok(blog.did.includes('answer blog-1 push confirmed'), 'the person’s yes goes with the answer');
+  assert.deepEqual(await remote.engine.ops.scenarios(), [{ id: 'deliver', label: 'Deliver', description: '' }]);
+  assert.deepEqual(await remote.engine.ops.start({ text: 'Cap bets', scenario: 'deliver' }), { taskId: 'blog-2', created: true }, 'what it started, from its folder');
+  await remote.engine.ops.stop('blog-2');
+  await remote.engine.ops.resume('blog-2');
+  assert.deepEqual(blog.did.slice(-3), ['start deliver: Cap bets', 'stop blog-2', 'resume blog-2'], 'each with what it was given');
 
   // A page session in its folder: opened there, asked there, its posts come back.
   const posted: unknown[] = [];
