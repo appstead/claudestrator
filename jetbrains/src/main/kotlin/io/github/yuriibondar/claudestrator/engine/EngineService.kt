@@ -148,6 +148,7 @@ class EngineService(private val project: Project) : Disposable {
                     "workspaceFolders" to listOf(workDir).map { com.google.gson.JsonPrimitive(it) },
                     "settings" to settingsJson(),
                     "storageDir" to storageDir().toString(),
+                    "globalStorageDir" to globalStorageDir().toString(),
                     "extensionDir" to engineDir.toString(),
                     "version" to pluginVersion(),
                 ),
@@ -175,6 +176,9 @@ class EngineService(private val project: Project) : Disposable {
 
     /** One folder per project: the engine writes its hook and MCP files there, and two windows must not share them. */
     private fun storageDir(): Path = PathManager.getSystemDir().resolve("claudestrator").resolve(project.locationHash)
+
+    /** The global state's folder, one for all the projects, as VS Code's global state is one for all its windows. */
+    private fun globalStorageDir(): Path = PathManager.getSystemDir().resolve("claudestrator").resolve("global")
 
     /** What Gradle wrote into the jar (generateVersionFile in build.gradle.kts): the plugin's version and its folder's name. */
     private val built: java.util.Properties by lazy {

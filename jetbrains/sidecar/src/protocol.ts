@@ -5,7 +5,8 @@ import type { Notice } from '../../../core/src/notices';
 
 /** Plugin → sidecar. */
 export type Incoming =
-  | { type: 'init'; workspaceFolders: string[]; settings: Settings; storageDir: string; extensionDir: string; version: string }
+  /** `storageDir` is the project's own folder; `globalStorageDir` the one all projects share (their global state). */
+  | { type: 'init'; workspaceFolders: string[]; settings: Settings; storageDir: string; globalStorageDir: string; extensionDir: string; version: string }
   | { type: 'settings'; settings: Settings; changed: string[] }
   | { type: 'page'; msg: unknown }
   | { type: 'dashboard'; route?: unknown; reveal?: boolean }

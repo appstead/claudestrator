@@ -17,8 +17,8 @@ export function parseIncoming(line: string): Incoming | null {
   switch (raw.type) {
     case 'init':
       if (!isStrings(raw.workspaceFolders) || !isObject(raw.settings)) return null;
-      if (typeof raw.storageDir !== 'string' || typeof raw.extensionDir !== 'string' || typeof raw.version !== 'string') return null;
-      return { type: 'init', workspaceFolders: raw.workspaceFolders, settings: raw.settings as Settings, storageDir: raw.storageDir, extensionDir: raw.extensionDir, version: raw.version };
+      if (typeof raw.storageDir !== 'string' || typeof raw.globalStorageDir !== 'string' || typeof raw.extensionDir !== 'string' || typeof raw.version !== 'string') return null;
+      return { type: 'init', workspaceFolders: raw.workspaceFolders, settings: raw.settings as Settings, storageDir: raw.storageDir, globalStorageDir: raw.globalStorageDir, extensionDir: raw.extensionDir, version: raw.version };
     case 'settings':
       if (!isObject(raw.settings) || !isStrings(raw.changed)) return null;
       return { type: 'settings', settings: raw.settings as Settings, changed: raw.changed };
