@@ -604,7 +604,7 @@ test("panel: a deleted task's screen hears so, and goes home", async () => {
 /** A panel over an orchestrator with only what Settings and the tools' health read. */
 function integrationsPanel(orch: Record<string, unknown>) {
   const base = {
-    telegramSettings: async () => ({ hasToken: false, bot: null, paired: null, code: null, state: null, app: null, tunnel: 'cloudflared', server: { host: '', url: '', port: 8787 } }),
+    telegram: { settings: async () => ({ hasToken: false, bot: null, paired: null, code: null, state: null, app: null, tunnel: 'cloudflared', server: { host: '', url: '', port: 8787 } }) },
   };
   const credentials = { hasAtlassianToken: false, hasBitbucketToken: false, atlassianAuth: () => null, bitbucketAuth: () => null, ...(orch.credentials as object | undefined) };
   const accounts = { list: async () => [], current: async () => null, limits: async () => null, ...(orch.accounts as object | undefined) };

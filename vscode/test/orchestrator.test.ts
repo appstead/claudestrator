@@ -679,6 +679,7 @@ test('orchestrator: a changed setting is heard in every host: the folder, the Cl
     accounts: { remember: () => {}, follow: () => {} },
     rebuild: async () => void calls.push('engine'),
     health: { refresh: async () => void calls.push('health'), refreshDefaults: async () => void calls.push('defaults') },
+    telegram: { settingChanged: () => false },
     runAside: (p: Promise<unknown>) => void p,
   });
   orch.watchSettings();

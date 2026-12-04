@@ -1283,7 +1283,7 @@ class PageSession implements RpcHandlers {
       account: await this.orch.accounts.current(),
       atlassian: { site: s.get('atlassian.site') || '', email: s.get('atlassian.email') || '', hasToken: credentials.hasAtlassianToken, fromEnv: !credentials.hasAtlassianToken && Boolean(process.env.ATLASSIAN_API_TOKEN), connected: Boolean(auth), mcp: await this.orch.mcp.intakeServer() },
       bitbucket: { email: s.get('bitbucket.email') || '', hasToken: credentials.hasBitbucketToken, fromEnv: !credentials.hasBitbucketToken && Boolean(process.env.BITBUCKET_API_TOKEN), connected: Boolean(credentials.bitbucketAuth()) },
-      telegram: await this.orch.telegramSettings(),
+      telegram: await this.orch.telegram.settings(),
       health: await this.healthSummary(),
     };
   }
@@ -1336,15 +1336,15 @@ class PageSession implements RpcHandlers {
   }
 
   async $saveTelegram({ token }: { token: string }) {
-    await this.orch.saveTelegram(token);
+    await this.orch.telegram.save(token);
   }
 
   async $telegramPair() {
-    return this.orch.telegramPair();
+    return this.orch.telegram.pair();
   }
 
   async $telegramUnpair() {
-    await this.orch.telegramUnpair();
+    await this.orch.telegram.unpair();
   }
 }
 
