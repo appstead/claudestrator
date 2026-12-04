@@ -8,6 +8,7 @@ import manifest from '../../vscode/package.json';
 import { defaultsFrom, openSettings, settingProblem } from '../src/engine/settings';
 import { noticeFor, noticeLevel } from '../src/engine/notices';
 import { terminalScript } from '../src/engine/terminal';
+import { reportUncaught } from '../src/engine/uncaught';
 import { createShimHost, type SecretStore } from '../src/engine/host';
 import type { EngineEvent } from '../../core/src/wire';
 import type { MainRequest } from '../src/shared/protocol';
@@ -296,4 +297,17 @@ describe('the command line', () => {
     expect(logged).toEqual([]);
     rmSync(home, { recursive: true, force: true });
   }, 30_000);
+});
+
+describe('an error nobody caught', () => {
+  test('goes to the log and to the window, and the engine goes on', () => {
+    const logged: { level: string; message: string }[] = [];
+    const sent: unknown[] = [];
+    reportUncaught({ error: new Error('boom'), log: (d) => void logged.push(d), send: (m) => void sent.push(m) });
+    expect(logged[0]?.level).toBe('error');
+    expect(logged[0]?.message).toContain('uncaught: Error: boom');
+    expect(sent).toEqual([{ type: 'error', message: 'boom' }]);
+    reportUncaught({ error: 'not an Error', log: null, send: (m) => void sent.push(m) });
+    expect(sent[1]).toEqual({ type: 'error', message: 'not an Error' });
+  });
 });

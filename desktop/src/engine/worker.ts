@@ -13,6 +13,7 @@ import manifest from '../../../vscode/package.json';
 import { LOG_FILE, type Command, type FromEngine, type MainRequest, type ToEngine } from '../shared/protocol';
 import { createShimHost, keychain } from './host';
 import { noticeFor, noticeLevel } from './notices';
+import { reportUncaught } from './uncaught';
 import { defaultsFrom, openSettings } from './settings';
 import { createTerminals, type Terminals } from './terminal';
 import { openMachines } from './machines';
@@ -22,6 +23,8 @@ import { installLauncher, refreshLauncher } from '../../../vscode/src/cli-instal
 declare const self: Worker;
 
 const send = (msg: FromEngine): void => self.postMessage(msg);
+/** The log, once open: an uncaught error is written there too. */
+let engineLog: ((data: { level: string; message: string }) => void) | null = null;
 
 // ---------- to the page: what is posted in one turn of the loop crosses to the main thread at once ----------
 
@@ -83,6 +86,7 @@ async function start(msg: Extract<ToEngine, { type: 'init' }>): Promise<Started>
 
   // What VS Code's output channel shows, in a file (Help → Show Log), and what it shows as notifications.
   const log = await openLog(path.join(msg.storageDir, LOG_FILE));
+  engineLog = log;
   orch.onEngine((e) => {
     if (e.name === 'log') log(e.data);
     const notice = noticeFor(e, noticeLevel(settings.all()['claudestrator.notifications']));
@@ -215,4 +219,5 @@ self.onmessage = (event: MessageEvent<ToEngine>) => {
   void handle(started, msg).catch((e: Error) => console.error('[engine]', msg.type, e.stack || e.message));
 };
 
-process.on('unhandledRejection', (e) => console.error('[engine] unhandled rejection', e));
+process.on('uncaughtException', (error) => reportUncaught({ error, log: engineLog, send }));
+process.on('unhandledRejection', (error) => reportUncaught({ error, log: engineLog, send }));

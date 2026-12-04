@@ -26,6 +26,8 @@ export type Command = 'pickRoot' | 'revealRoot' | 'openConfig' | 'installCli';
 export type FromEngine =
   | { type: 'ready' }
   | { type: 'fatal'; message: string }
+  /** An error nobody caught: the engine goes on, and the log has it. */
+  | { type: 'error'; message: string }
   /** Messages for the page, as many as were posted in one turn of the worker's loop. */
   | { type: 'posts'; msgs: unknown[] }
   | { type: 'revealDashboard' }
