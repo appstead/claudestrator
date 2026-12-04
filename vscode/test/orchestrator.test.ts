@@ -34,8 +34,16 @@ interface FakeTerminal {
   name: string;
   /** What it was created with: the process it runs, its folder and environment. */
   options: Record<string, unknown>;
+  creationOptions?: Record<string, unknown>;
   sent: string[];
   shown: boolean;
+  closed?: boolean;
+}
+
+/** Closes a fake terminal as VS Code does: it is no longer open, and the window hears so. */
+function close(t: FakeTerminal): void {
+  t.closed = true;
+  for (const l of [...closeListeners]) l(t);
 }
 const terminals: FakeTerminal[] = [];
 const closeListeners: ((t: FakeTerminal) => void)[] = [];
@@ -44,11 +52,15 @@ const vscodeStub = {
   workspace: { getConfiguration: () => ({ get: (key: string) => setting[key] }), workspaceFolders: [] as { uri: { fsPath: string } }[], createFileSystemWatcher: () => watcher, onDidChangeConfiguration: () => ({ dispose() {} }) },
   window: {
     createTerminal: (options: { name: string }) => {
-      const t: FakeTerminal & { show(): void; sendText(text: string): void } = { name: options.name, options, sent: [], shown: false, show: () => void (t.shown = true), sendText: (text: string) => void t.sent.push(text) };
+      const t: FakeTerminal & { show(): void; sendText(text: string): void } = { name: options.name, options, creationOptions: options, sent: [], shown: false, show: () => void (t.shown = true), sendText: (text: string) => void t.sent.push(text) };
       terminals.push(t);
       return t;
     },
     onDidCloseTerminal: (fn: (t: FakeTerminal) => void) => (closeListeners.push(fn), { dispose: () => void closeListeners.splice(closeListeners.indexOf(fn), 1) }),
+    /** What is open in the window: the terminals a test made and has not closed. */
+    get terminals() {
+      return terminals.filter((t) => !t.closed);
+    },
   },
   EventEmitter,
   /** Where a watcher looks and for what, as VS Code's keeps them. */
@@ -527,9 +539,11 @@ test('orchestrator: after a reload the terminals Claudestrator opened find a ser
   await open(reloaded);
   await open(reloaded);
   assert.equal(stored.get('port'), after.port());
-  for (const l of [...closeListeners]) l(terminals[1]!);
+  close(terminals[1]!);
   assert.equal(stored.get('port'), after.port(), 'one of two closed: the other still posts there');
-  for (const l of [...closeListeners]) l(terminals[2]!);
+  close(terminals[2]!);
+  assert.equal(stored.get('port'), after.port(), 'the one from before the reload still posts there');
+  close(terminals[0]!);
   assert.equal(stored.get('port'), undefined, 'the last terminal closed: nothing to listen for');
   for (const port of [undefined, 'x', 0, 1.5, 70000]) {
     const fresh = new HookServer();
@@ -560,6 +574,54 @@ test('orchestrator: a terminal opened before anything listens takes the remember
     sessions.dispose();
     hooks.dispose();
   }
+});
+
+test('orchestrator: after a reload the port stays while a terminal from before it is open, however many new ones close', async (t) => {
+  terminals.length = 0;
+  const stored = new Map<string, unknown>();
+  const memory = { get: () => stored.get('port'), set: async (port: number | undefined) => void stored.set('port', port) };
+  const open = (sessions: InstanceType<typeof TerminalSessions>, kind: 'claude' | 'fix' = 'claude') => sessions.open({ kind, title: kind, command: '/opt/bin/claude', args: (settings) => ['--settings', settings], cwd: os.tmpdir(), env: {}, icon: 'x' });
+  const before = new HookServer();
+  const sessions = new TerminalSessions(before, memory);
+  t.after(() => (sessions.dispose(), before.dispose()));
+  await open(sessions);
+  await open(sessions, 'fix');
+  const port = before.port();
+  terminals.push({ name: 'a shell of yours', options: {}, creationOptions: { env: { CLAUDESTRATOR_TERMINAL: 'nonsense' } }, sent: [], shown: false });
+  sessions.dispose();
+  before.dispose();
+
+  const after = new HookServer();
+  const reloaded = new TerminalSessions(after, memory);
+  t.after(() => (reloaded.dispose(), after.dispose()));
+  const emptied: string[] = [];
+  reloaded.onDidEmpty((kind) => void emptied.push(kind));
+  await reloaded.resume();
+  assert.equal(after.port(), port);
+  assert.deepEqual(reloaded.list(), [], 'what they do is no longer heard: not listed');
+  assert.equal(reloaded.alive('claude'), true, 'but open');
+  await open(reloaded);
+  close(terminals.at(-1)!);
+  assert.equal(stored.get('port'), port, 'a new one closed: the old ones still post there');
+  assert.equal(reloaded.alive('claude'), true);
+  close(terminals[0]!);
+  assert.deepEqual(emptied, ['claude'], 'the last Claude terminal closed');
+  assert.equal(stored.get('port'), port, 'the Fix terminal is still open');
+  close(terminals[1]!);
+  assert.deepEqual(emptied, ['claude', 'fix']);
+  assert.equal(stored.get('port'), undefined, 'none left: nothing to listen for');
+});
+
+test('orchestrator: a window takes back its terminals before anything else of it starts', async () => {
+  const calls: string[] = [];
+  const orch = Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, {
+    accountChoice: () => ({ dir: null }),
+    terminals: { resume: async () => void calls.push('terminals') },
+    reloadSecrets: async () => void calls.push('secrets'),
+    rebuild: async () => void calls.push('engine'),
+  });
+  await orch.init();
+  assert.deepEqual(calls, ['terminals', 'secrets', 'engine']);
 });
 
 test("orchestrator: the terminals' port is kept in the window's workspace state", async () => {

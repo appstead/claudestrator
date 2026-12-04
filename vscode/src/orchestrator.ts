@@ -233,7 +233,8 @@ class Orchestrator {
     });
     // The guard's server starts with the first agent (Engine.guardListening), not with VS Code: unless the terminals
     // this window opened before a reload still post to it.
-    void this.terminals.resume().catch(() => undefined);
+    // Before anything else listens: a port the system picks must not take the one they post to.
+    await this.terminals.resume().catch(() => undefined);
     await this.reloadSecrets();
     // No processes at activation: the health checks (and the model, sign-in and MCP checks after them) start the
     // first time something needs them, see ensureReady.
