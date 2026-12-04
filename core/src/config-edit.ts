@@ -17,9 +17,9 @@ import type { AgentStepLayer, FlatStep } from './steps';
 import type { AgentLayer, ConfigLayer, CustomScenarioLayer, GroupLayer, InstructionLayer, IntakeLayer, RepoLayer } from './config-types';
 import { CONFIG_DIR, CONFIG_FILE, PROMPTS_DIR, clone, defined, projectConfigFile, readIfThere, userConfigFile, within } from './config-util';
 import { BUILTIN, builtinScenarioIds } from './config-builtin';
-import { loadLayers, mergeLayers } from './config-layers';
+import { loadLayers, mergeLayers, readProjectLayer } from './config-layers';
 import { loadConfig, projectInstructionsProblem } from './config-resolve';
-import { approveEdit, looseningTokens } from './config-approval';
+import { approveEdit, approveProjectConfig, writtenLoosenings } from './config-approval';
 
 /**
  * In a change `withConfigRollback` runs: the files it edits or writes, each with the text it last wrote there
@@ -49,24 +49,25 @@ function serialized<T>(fn: () => Promise<T>): Promise<T> {
   return run;
 }
 
-/** The project layer as plain data ({} when the file does not exist or does not parse). */
-async function readProjectLayer(workspace: string): Promise<ConfigLayer> {
-  try {
-    return YAML.parse((await readIfThere(projectConfigFile(workspace))) ?? '') ?? {};
-  } catch {
-    return {};
-  }
+/** The project layer for a change that builds on it; a file with errors stops the change, saying them. */
+async function validProjectLayer(workspace: string): Promise<ConfigLayer> {
+  const { layer, issues } = await readProjectLayer(workspace);
+  if (!layer) throw new Error(`${CONFIG_DIR}/${CONFIG_FILE} has errors; fix them first: ${issues.join('; ')}`);
+  return layer;
 }
 
 /**
  * Edits the project layer in place, keeping comments and formatting, and refuses a result
  * that no longer validates. Returns the file path.
  */
-async function editProjectConfig(workspace: string, mutate: (doc: YAML.Document) => unknown, { home }: { home?: string | undefined } = {}): Promise<string> {
-  const before = await looseningTokens({ workspace, home });
-  const file = await editYamlFile(projectConfigFile(workspace), mutate, { validate: validateConfigLayer, what: `${CONFIG_DIR}/${CONFIG_FILE}`, snapshots: await projectSnapshotsDir({ workspace, home }) });
-  await approveEdit({ workspace, before, home });
-  return file;
+function editProjectConfig(workspace: string, mutate: (doc: YAML.Document) => unknown, { home }: { home?: string | undefined } = {}): Promise<string> {
+  // The file before and after, read in the same turn as the edit: another edit's writes are not taken for this one's.
+  return serialized(async () => {
+    const before = await writtenLoosenings({ workspace, home });
+    const file = await editYamlFile(projectConfigFile(workspace), mutate, { validate: validateConfigLayer, what: `${CONFIG_DIR}/${CONFIG_FILE}`, snapshots: await projectSnapshotsDir({ workspace, home }) });
+    await approveEdit({ workspace, before, home });
+    return file;
+  });
 }
 
 /** Where earlier versions of the project's config.yaml are kept: with the task state, never in a commit. */
@@ -526,7 +527,7 @@ function createProjectConfig({ workspace, layer, header }: CreateProjectConfigAr
     if (header) doc.commentBefore = header;
     await writeMaking(file, doc.toString(YAML_OUT));
     // You made it: whatever it says is approved.
-    await approveEdit({ workspace, before: new Map(), home: undefined });
+    await approveProjectConfig({ workspace });
     return file;
   });
 }
@@ -545,7 +546,7 @@ function ensureInstructionsFile({ workspace, agentName, resolved }: EnsureInstru
   return serialized(async () => {
     const rel = `./${PROMPTS_DIR}/${agentName}.md`;
     const file = path.join(workspace, CONFIG_DIR, PROMPTS_DIR, `${agentName}.md`);
-    const current = await readProjectLayer(workspace);
+    const current = await validProjectLayer(workspace);
     const own = current.agents && current.agents[agentName] && current.agents[agentName].instructions;
     const seed = `${(resolved && resolved.instructions) || ''}\n`;
     if (own && typeof own === 'object' && own.file) {
@@ -773,7 +774,7 @@ interface RemoveEntryArgs {
  * groups. One only your user config has is not this project's to delete.
  */
 async function removeEntry({ workspace, section, id }: RemoveEntryArgs): Promise<string> {
-  const layer = await readProjectLayer(workspace);
+  const layer = await validProjectLayer(workspace);
   if (!(layer[section] || {})[id]) throw new Error(`The ${ENTRY_NAMES[section]} "${id}" is not in this project's config.yaml; it comes from ~/${CONFIG_DIR}/${CONFIG_FILE}`);
   return editProjectConfig(workspace, (doc) => {
     doc.deleteIn([section, id]);
@@ -829,4 +830,4 @@ async function addAgent({ workspace, home, name, base, description, output, mode
 }
 
 export type { EntrySection };
-export { readProjectLayer, editProjectConfig, projectSnapshotsDir, userSnapshotsDir, editYamlFile, configSnapshots, configSnapshotDiff, restoreConfigSnapshot, writeIn, updateAgentConfig, setAgentLayer, resetAgentConfig, setScenario, setCustomScenario, removeScenario, restoreScenario, setPipeline, setProjectValue, setRepo, createProjectConfig, ensureInstructionsFile, withStepTexts, ensureStepInstructionsFile, configRelative, withConfigRollback, RESERVED_SCENARIOS, saveCustomScenario, saveGroup, saveInstruction, removeEntry, addAgent };
+export { readProjectLayer, validProjectLayer, editProjectConfig, projectSnapshotsDir, userSnapshotsDir, editYamlFile, configSnapshots, configSnapshotDiff, restoreConfigSnapshot, writeIn, updateAgentConfig, setAgentLayer, resetAgentConfig, setScenario, setCustomScenario, removeScenario, restoreScenario, setPipeline, setProjectValue, setRepo, createProjectConfig, ensureInstructionsFile, withStepTexts, ensureStepInstructionsFile, configRelative, withConfigRollback, RESERVED_SCENARIOS, saveCustomScenario, saveGroup, saveInstruction, removeEntry, addAgent };

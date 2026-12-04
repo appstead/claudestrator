@@ -8,7 +8,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as YAML from 'yaml';
-import { CONFIG_DIR, PROMPTS_DIR, loadConfig, projectConfigFile, projectInstructionsProblem, readProjectLayer, removeScenario, setAgentLayer, setCustomScenario, setPipeline, setScenario, withConfigRollback, withStepTexts } from './config';
+import { CONFIG_DIR, PROMPTS_DIR, loadConfig, projectInstructionsProblem, removeScenario, setAgentLayer, setCustomScenario, setPipeline, setScenario, validProjectLayer, withConfigRollback, withStepTexts } from './config';
 import { agentOf, flattenSteps } from './steps';
 import { validateConfigLayer } from './protocol';
 import { writeBelow } from './files';
@@ -89,16 +89,8 @@ function fileKey(rel: string): string | null {
 
 /** Reads the project's agents, pipeline and scenarios, with the instruction files of its agents, into the text of a backup. */
 async function createBackup({ workspace, home, now }: { workspace: string; home?: string | undefined; now: Date }): Promise<BackupFile> {
-  // readProjectLayer reads a broken file as empty; a backup must say the file is broken, not that it holds nothing.
-  const text = await fs.promises.readFile(projectConfigFile(workspace), 'utf8').catch(() => null);
-  if (text !== null) {
-    try {
-      YAML.parse(text);
-    } catch (e) {
-      throw new Error(`config.yaml does not parse, so it cannot be backed up: ${(e as Error).message}`);
-    }
-  }
-  const layer = await readProjectLayer(workspace);
+  // A broken file is said to be broken, not backed up as one that holds nothing.
+  const layer = await validProjectLayer(workspace);
   const dir = configDirOf(workspace);
   const agents: Record<string, AgentLayer> = {};
   const files: Record<string, string> = {};
@@ -241,7 +233,7 @@ async function currentAgents({ workspace, home }: { workspace: string; home?: st
 
 /** What a restore would change, for the question asked before it runs. */
 async function previewRestore({ workspace, backup, home }: { workspace: string; backup: Backup; home?: string | undefined }): Promise<RestorePlan> {
-  return planRestore({ backup, known: await currentAgents({ workspace, home }), existing: await readProjectLayer(workspace) });
+  return planRestore({ backup, known: await currentAgents({ workspace, home }), existing: await validProjectLayer(workspace) });
 }
 
 /**

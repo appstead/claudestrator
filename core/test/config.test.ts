@@ -307,7 +307,7 @@ test('scenarios: a deleted report scenario comes back as your own config has it'
   // Removed in your config too: the project brings back the built-in agents.
   fs.writeFileSync(config.userConfigFile(home), 'scenarios:\n  audit: false\n');
   await config.restoreScenario(ws, 'audit', { home });
-  assert.deepEqual((await config.readProjectLayer(ws)).scenarios, { audit: ['auditor'] });
+  assert.deepEqual((await config.validProjectLayer(ws)).scenarios, { audit: ['auditor'] });
   assert.deepEqual(passed(await config.loadConfig({ workspace: ws, home })).config.scenarios.audit, ['auditor']);
 });
 

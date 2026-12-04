@@ -995,3 +995,20 @@ test("panel: Settings say where the project's tasks are, and what Move would tak
   assert.deepEqual(await summary({ workspace: ws, layout: { root: '/h/.claudestrator/projects/ws-1', legacy: false } }), { root: '/h/.claudestrator/projects/ws-1', inOrch: false, legacy: null });
   assert.equal(await summary(null), null, 'no folder, nothing to say');
 });
+
+test('panel: the Config page of a config with errors says them, and has no layer to show', async (t) => {
+  const cfg = require('../../core/src/config') as typeof import('../../core/src/config');
+  for (const text of ['repos:\n  api:\n', 'agents: {x: null}\n']) {
+    const ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-panel-broken-')));
+    t.after(() => fs.rmSync(ws, { recursive: true, force: true }));
+    fs.mkdirSync(path.join(ws, '.claudestrator'));
+    fs.writeFileSync(path.join(ws, '.claudestrator', 'config.yaml'), text);
+    const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, {
+      orch: { root: ws, config: () => cfg.loadConfig({ workspace: ws }), hasProjectConfig: async () => true, defaults: null },
+    });
+    const page = await p.rpc.$config();
+    assert.equal(page.ok, false, text);
+    assert.deepEqual(page.layer, {}, text);
+    assert.match(page.ok ? '' : page.errors.join('\n'), /(repos\.api|agents\.x): expected an object, got null/, text);
+  }
+});

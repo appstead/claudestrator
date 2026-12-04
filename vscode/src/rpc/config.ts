@@ -38,7 +38,9 @@ function configRpc(ctx: RpcContext) {
 
     async $config(): Promise<ConfigData> {
       const r = await ctx.orch.config();
-      const layer: ConfigLayer = ctx.root ? cfg.layerWithoutServiceEnv(await cfg.readProjectLayer(ctx.root)) : {};
+      // Only a layer that validates: one with errors (a repo of null) is said through r.errors, not read as a layer.
+    const project = ctx.root ? (await cfg.readProjectLayer(ctx.root)).layer : null;
+    const layer: ConfigLayer = project ? cfg.layerWithoutServiceEnv(project) : {};
       const base = { root: ctx.root, hasConfig: await ctx.orch.hasProjectConfig(), files: { project: ctx.root && cfg.projectConfigFile(ctx.root), user: cfg.userConfigFile() }, layer, colors: AGENT_COLORS, outputs: OUTPUTS, efforts: EFFORTS, builtins: cfg.builtinAgentNames(), languages: LANGUAGES, libraries: ctx.root ? await libraries.listLibraries({ workspace: ctx.root }) : [] };
       if (!r.ok) return { ...base, ok: false, errors: r.errors.map((e) => e.message), warnings: (r.warnings || []).map((w) => w.message) };
       const pipeline = buildPipeline(r.config);
