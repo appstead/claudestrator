@@ -4,7 +4,7 @@ import { exitCleanly, onBeforeExit, onMessage, request, send } from './transport
 import * as shim from '../../../core/src/vscode-shim';
 import type { Incoming } from './protocol';
 import { Orchestrator } from '../../../vscode/src/orchestrator';
-import { DashboardPanel } from '../../../vscode/src/panel';
+import { DashboardPanel } from '../../../vscode/src/webview-panel';
 import * as view from '../../../core/src/view';
 import { engineMessage } from './events';
 import { stopAgents } from './stop';

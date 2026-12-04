@@ -43,7 +43,7 @@ const load = loader._load;
 loader._load = function (this: unknown, request: string, ...rest: unknown[]) {
   return request === 'vscode' ? vscodeStub : load.call(this, request, ...rest);
 };
-const { DashboardPanel } = require('../src/panel') as typeof import('../src/panel');
+const { DashboardPanel } = require('../src/webview-panel') as typeof import('../src/webview-panel');
 const { TerminalSessions } = require('../src/terminals') as typeof import('../src/terminals');
 const { HookServer, TERMINAL_TOKEN_ENV } = require('../../core/src/hookserver') as typeof import('../../core/src/hookserver');
 
