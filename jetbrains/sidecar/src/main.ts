@@ -22,22 +22,33 @@ const toVscodeContext = (c: shim.ExtensionContext): ConstructorParameters<typeof
 let pushes = 0;
 /** What the plugin was last told, as text: an unchanged task list and limits are not sent again. */
 let lastSignature = '';
+/** The task list last read, sent again with fresh limits while the plugin's list is hidden. */
+let lastCards: Awaited<ReturnType<typeof view.summary>>[] | null = null;
+/** Whether the plugin's task list shows (it says so when that changes; until then, as if it did). */
+let listShown = true;
+
+interface PushArgs {
+  /** Send even an unchanged list: the plugin shows ages like "5m ago" that drift. */
+  force?: boolean;
+  /** Send the list last read, with the limits read anew: the list is hidden, and reading every task is not worth it. */
+  keepCards?: boolean;
+}
 
 /**
- * Sends the task list and the account's usage limits when either changed since the last send (`force` sends them
- * anyway: the plugin shows ages like "5m ago" that drift). One read while a later push started is dropped for that one.
- * The health checks are not sent: the plugin does not show them.
+ * Sends the task list and the account's usage limits when either changed since the last send. One read while a later
+ * push started is dropped for that one. The health checks are not sent: the plugin does not show them.
  */
-async function pushState({ force = false }: { force?: boolean } = {}): Promise<void> {
+async function pushState({ force = false, keepCards = false }: PushArgs = {}): Promise<void> {
   if (!orch) return;
   const n = ++pushes;
   const o = orch;
   let cards: Awaited<ReturnType<typeof view.summary>>[];
   try {
-    cards = await o.cards();
+    cards = keepCards && lastCards ? lastCards : await o.cards();
   } catch {
     return; // a task deleted while it was read; the next push lists the rest
   }
+  lastCards = cards;
   const limits = await o.accounts.limits();
   if (n !== pushes) return;
   const signature = JSON.stringify([o.root, cards, limits]);
@@ -113,8 +124,9 @@ async function start(msg: Extract<Incoming, { type: 'init' }>): Promise<void> {
   // A `claudestrator` launcher installed from here before runs this build from now on.
   const launcher = orch.background.cliLauncher();
   if (launcher) void refreshLauncher(launcher).catch((e: Error) => console.error('[sidecar] the claudestrator launcher was not updated:', e.message));
-  // The ages in the task list ("5m ago") drift; refresh them now and then.
-  setInterval(() => void pushState({ force: true }), 60_000).unref();
+  // The ages in the task list ("5m ago") drift; refresh them now and then while the list shows, and when it shows
+  // again. Hidden, only the limits in the status bar are brought up to date.
+  setInterval(() => void pushState({ force: true, keepCards: !listShown }), 60_000).unref();
   await pushState();
   send({ type: 'ready' });
 }
@@ -134,6 +146,10 @@ async function handle(msg: Incoming): Promise<void> {
       return;
     case 'dashboardClosed':
       return shim.closeDashboard();
+    case 'taskList':
+      listShown = msg.shown;
+      if (msg.shown) void pushState({ force: true });
+      return;
     case 'terminalClosed':
       return shim.terminalClosed(msg.id, msg.code);
     case 'call': {

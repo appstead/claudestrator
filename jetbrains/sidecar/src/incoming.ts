@@ -32,6 +32,9 @@ export function parseIncoming(line: string): Incoming | null {
       };
     case 'dashboardClosed':
       return { type: 'dashboardClosed' };
+    case 'taskList':
+      if (typeof raw.shown !== 'boolean') return null;
+      return { type: 'taskList', shown: raw.shown };
     case 'call':
       if (typeof raw.id !== 'number' || typeof raw.method !== 'string') return null;
       return { type: 'call', id: raw.id, method: raw.method, ...(isObject(raw.params) ? { params: raw.params } : {}) };

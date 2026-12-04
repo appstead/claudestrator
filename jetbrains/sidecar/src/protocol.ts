@@ -11,6 +11,8 @@ export type Incoming =
   | { type: 'page'; msg: unknown }
   | { type: 'dashboard'; route?: unknown; reveal?: boolean }
   | { type: 'dashboardClosed' }
+  /** Whether the task list shows in the IDE: hidden, the minute's refresh reads only the limits. */
+  | { type: 'taskList'; shown: boolean }
   | { type: 'call'; id: number; method: string; params?: Record<string, unknown> }
   | { type: 'res'; id: number; ok: boolean; data?: unknown; error?: string }
   | { type: 'terminalClosed'; id: number; code?: number }

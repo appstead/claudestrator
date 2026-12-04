@@ -98,6 +98,8 @@ class EngineService(private val project: Project) : Disposable {
 
     /** When the list was last told about a state; the engine re-sends an unchanged one every minute so ages move on. */
     @Volatile private var lastNotified = 0L
+    /** Whether the Tasks tool window shows; a restarted engine is told in [ready]. */
+    @Volatile private var listShown = false
 
     // ---------- lifecycle ----------
 
@@ -341,6 +343,7 @@ class EngineService(private val project: Project) : Disposable {
             dashboardRequest.also { dashboardRequest = null }
         }
         notifyState()
+        send(jsonOf("type" to "taskList", "shown" to listShown))
         when {
             asked != null -> send(jsonOf("type" to "dashboard", "route" to asked))
             DashboardEditorProvider.hasOpenTab(project) -> send(jsonOf("type" to "dashboard", "reveal" to false))
@@ -416,6 +419,13 @@ class EngineService(private val project: Project) : Disposable {
     private fun failed(id: Int, error: String) = jsonOf("type" to "res", "id" to id, "ok" to false, "error" to error).toString()
 
     fun dashboardClosed() = send(jsonOf("type" to "dashboardClosed"))
+
+    /** Whether the Tasks tool window shows: hidden, the engine stops re-reading the task list every minute. */
+    fun taskListShown(shown: Boolean) {
+        if (listShown == shown) return
+        listShown = shown
+        send(jsonOf("type" to "taskList", "shown" to shown))
+    }
 
     fun settingsChanged(changed: List<String>) = send(jsonOf("type" to "settings", "settings" to settingsJson(), "changed" to changed))
 
