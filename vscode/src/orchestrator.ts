@@ -2,14 +2,12 @@
 // for the tree, the status bar and the dashboard.
 import * as vscode from 'vscode';
 import * as path from 'path';
-import { Engine } from '../../core/src/engine';
+import type { Engine } from '../../core/src/engine';
 import { exists } from '../../core/src/files';
-import { ClaudeRunner, sameWindows } from '../../core/src/runner';
+import { sameWindows } from '../../core/src/runner';
 import { HookServer } from '../../core/src/hookserver';
-import { SeenTasks } from '../../core/src/seen';
 import { TerminalSessions } from './terminals';
 import type { Machines } from '../../core/src/machines';
-import * as mcp from '../../core/src/mcp';
 import { Credentials } from './credentials';
 import { McpService } from './mcp-service';
 import { HealthChecks } from './health';
@@ -17,10 +15,10 @@ import { Accounts } from './accounts';
 import { ClaudeTerminals } from './claude-terminals';
 import { TelegramHost } from './telegram-host';
 import { BackgroundLink } from './background-link';
+import { createEngine, watchWorkspace } from './workspace-engine';
 import { settings } from './settings';
-import * as os from 'os';
 import { expand } from '../../core/src/env';
-import { projectConfigFile, userConfigFile, loadConfig, type ResolveResult } from '../../core/src/config';
+import { projectConfigFile, loadConfig, type ResolveResult } from '../../core/src/config';
 import * as view from '../../core/src/view';
 import type { TaskEntry } from '../../core/src/view';
 import type { Diagnostic } from '../../core/src/types';
@@ -34,11 +32,6 @@ const CARDS_MS = 1000;
 const TERMINAL_PORT = 'claudestrator.terminalHookPort';
 
 type ConfigResult = Extract<ResolveResult, { ok: true }> | { ok: false; errors: { message: string }[]; warnings: Diagnostic[] };
-
-/** An event of the engine, re-emitted with its name. */
-// What a current Claude Code accepts; used until the real `claude --help` has been read.
-const DEFAULT_FLAGS = ['--include-partial-messages', '--tools', '--setting-sources', '--max-budget-usd', '--max-turns', '--json-schema', '--name', '--effort', '--mcp-config', '--strict-mcp-config'];
-
 
 async function workspaceRoot(): Promise<string | null> {
   const folders = (vscode.workspace.workspaceFolders || []).map((f) => f.uri.fsPath);
@@ -73,7 +66,6 @@ class Orchestrator {
   readonly accounts: Accounts;
   readonly claudeTerminals: ClaudeTerminals;
   readonly credentials: Credentials;
-  /** Bitbucket Cloud's API token, from VS Code's secret storage. */
   /** The Telegram bot this window runs for its token, and the phone's dashboard. */
   readonly telegram: TelegramHost;
   watchers: vscode.Disposable[];
@@ -88,9 +80,9 @@ class Orchestrator {
   readonly background: BackgroundLink;
   /** Your other machines, where the host reaches them over ssh (the desktop app); null elsewhere. */
   machines: Machines | null = null;
-  /** The MCP server a terminal session started from here reaches Claudestrator through; started with the first one. */
+  /** The listener of the editor's settings (watchSettings). */
   configSub: vscode.Disposable | undefined;
-  /** The health probe running now, and the defaults asked of the CLI now (by their key): one of each at a time. */
+  /** The refresh waiting to fire (fire): a burst of changes makes one. */
   fireTimer: NodeJS.Timeout | null | undefined;
   /** What waits on a terminal: ended with the orchestrator, not left polling past it. */
   #owned = new Set<vscode.Disposable>();
@@ -243,10 +235,10 @@ class Orchestrator {
     });
   }
 
-  /** (Re)creates the engine for the current workspace root. Running tasks of the old one keep going. */
   /** Rebuilds run one after another, each with the workspace as it is when its turn comes. */
   rebuilding: Promise<void> = Promise.resolve();
 
+  /** (Re)creates the engine for the current workspace root. Running tasks of the old one keep going. */
   rebuild(): Promise<void> {
     const run = this.rebuilding.then(() => this.rebuildNow());
     this.rebuilding = run.catch(() => undefined);
@@ -268,35 +260,17 @@ class Orchestrator {
       this.fire();
       return;
     }
-    const runner = new ClaudeRunner({
-      command: () => this.health.claudeCommand(),
-      version: () => this.health.current?.claude.version,
-      flags: () => new Set(this.health.current?.claude.flags || DEFAULT_FLAGS),
-      settingSources: () => settings().get<string[]>('settingSources') || null,
-      mcpConfig: () => mcp.writeUserMcpConfig(this.mcp.agentFile(), this.accounts.agentEnv().CLAUDE_CONFIG_DIR),
-      mcpServers: () => this.mcp.serverNames(),
-      env: (): NodeJS.ProcessEnv => {
-        const dir = this.accounts.choice().dir;
-        return dir ? { CLAUDE_CONFIG_DIR: dir } : {};
-      },
-    });
-    // Which finished tasks you have opened: this machine's, per workspace folder, as the account limits are.
-    const seenKey = `claudestrator.seen:${root}`;
-    const seen = new SeenTasks({ get: () => this.context.globalState.get(seenKey), set: (v) => this.context.globalState.update(seenKey, v) });
-    seen.onChange(() => this.fire());
-    this.engine = new Engine({
-      workspace: root,
+    this.engine = createEngine({
+      root,
       layout,
-      runner,
       hooks: this.hooks,
-      seen,
-      // The account its sessions start under, as the runner's env names it.
-      account: () => this.accounts.choice().dir || '',
-      atlassian: () => this.credentials.atlassian(),
-      bitbucket: () => this.credentials.bitbucket(),
-      mcpIntake: (tracker) => this.mcp.intakeServer(tracker),
-      askPermissions: () => settings().get('askPermissions') === true,
+      globalState: this.context.globalState,
+      health: this.health,
+      accounts: this.accounts,
+      mcp: this.mcp,
+      credentials: this.credentials,
       secretFiles: () => this.secretFiles(),
+      onSeen: () => this.fire(),
     });
     const engine = this.engine;
     for (const name of ['changed', 'output', 'live', 'log', 'checkpoint', 'finished', 'permission', 'permissionDone', 'limits']) {
@@ -373,77 +347,22 @@ class Orchestrator {
     this.background.awake(taskId, awake ? awake.minutes : 0);
   }
 
+  /** Watches what other processes change: the tasks' logs and folders, the project's config and your own. */
   watch(root: string, layout: StateLayout): void {
-    const base = vscode.Uri.file(root);
-    let timer: NodeJS.Timeout | undefined;
-    let stopped = false;
-    const changed = (): void => {
-      if (stopped) return;
-      clearTimeout(timer);
-      timer = setTimeout(() => this.fire(), 300);
-    };
-    // The engine announces its own appends right away; the watcher is for the others (another window, the CLI).
-    const elsewhere = (uri: vscode.Uri): void => {
-      const engine = this.engine;
-      if (!engine) return changed();
-      const taskId = path.basename(path.dirname(uri.fsPath));
-      void engine.svc.isOwnWrite(taskId).then((own) => {
-        if (own) return;
-        changed();
-        void engine.changedElsewhere(taskId).catch(() => undefined);
-      }, changed);
-    };
-    // From the tasks folder, not the project's: outside the workspace VS Code watches a pattern with folders in it
-    // recursively, and the project's folder holds the worktrees, whole checkouts with their builds.
-    const tasks = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(layout.tasks), '*/events.ndjson'));
-    tasks.onDidChange(elsewhere);
-    tasks.onDidCreate(elsewhere);
-    tasks.onDidDelete(changed);
-    // A task's folder going is reported as that folder, never the log inside it (VS Code and the shim alike): another
-    // window's Delete, or its Move out of .orch, which this one follows.
-    const folders = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(layout.tasks), '*'), true, true, false);
-    folders.onDidDelete(() => {
-      changed();
-      if (layout.legacy && !stopped) this.runAside(this.rebuild(), 'Finding where the tasks are');
-    });
-    this.watchers.push(tasks, folders);
-    let ctimer: NodeJS.Timeout | undefined;
-    const configChanged = (): void => {
-      if (stopped) return;
-      clearTimeout(ctimer);
-      ctimer = setTimeout(() => {
-        this._onDidChangeConfig.fire();
-        this.runAside(this.health.refreshDefaults(), 'Reading the models and defaults');
-        if (this.engine) this.runAside(this.askConfigApproval(this.engine), 'Checking the project config');
-      }, 200);
-    };
-    const cfg = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(base, '.claudestrator/**'));
-    cfg.onDidChange(configChanged);
-    cfg.onDidCreate(configChanged);
-    cfg.onDidDelete(configChanged);
-    // Your own config says where the work directory is (workDir): the engine goes where it says, as every other
-    // window, the background engine and the config's snapshots do, not where it was when the window opened.
-    let utimer: NodeJS.Timeout | undefined;
-    const userChanged = (): void => {
-      if (stopped) return;
-      clearTimeout(utimer);
-      utimer = setTimeout(() => this.runAside(this.rebuild(), 'Finding where the tasks are'), 200);
-    };
-    const mine = userConfigFile(os.homedir());
-    const user = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(path.dirname(mine)), path.basename(mine)));
-    user.onDidChange(userChanged);
-    user.onDidCreate(userChanged);
-    user.onDidDelete(userChanged);
-    // The debounce timers end with the watchers: a refresh for a root that was left, or for a disposed orchestrator, never fires.
-    const timers: vscode.Disposable = {
-      dispose: () => {
-        stopped = true;
-        clearTimeout(timer);
-        clearTimeout(ctimer);
-        clearTimeout(utimer);
-      },
-    };
-    this.watchers.push(cfg, user, timers);
+    this.watchers.push(
+      watchWorkspace({
+        root,
+        layout,
+        engine: () => this.engine,
+        changed: () => this.fire(),
+        configChanged: () => {
+          this._onDidChangeConfig.fire();
+          this.runAside(this.health.refreshDefaults(), 'Reading the models and defaults');
+          if (this.engine) this.runAside(this.askConfigApproval(this.engine), 'Checking the project config');
+        },
+        moved: () => this.runAside(this.rebuild(), 'Finding where the tasks are'),
+      })
+    );
   }
 
   disposeWatchers(): void {
