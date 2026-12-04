@@ -289,3 +289,27 @@ test('review: on GitHub a review whose line comments went one by one and whose s
   assert.deepEqual(sent, ['reviews:0'], 'the retry posts the summary only, no line comment');
   assert.equal(posted.inline, 2);
 });
+
+test('review: a removed SQL comment and an added line that starts with ++ are lines of the hunk, not file headers', () => {
+  const diff = [
+    'diff --git a/db/schema.sql b/db/schema.sql',
+    '--- a/db/schema.sql',
+    '+++ b/db/schema.sql',
+    '@@ -1,4 +1,4 @@',
+    ' CREATE TABLE bets (',
+    '--- the old comment',
+    '+++x counter',
+    '   id INT',
+    ' );',
+    'diff --git a/README.md b/README.md',
+    '--- a/README.md',
+    '+++ b/README.md',
+    '@@ -3 +3 @@',
+    '-old',
+    '+new',
+  ].join('\n');
+  const files = changedLines(diff);
+  assert.deepEqual([...files.keys()], ['db/schema.sql', 'README.md'], 'no file named after a line of the hunk');
+  assert.deepEqual([...files.get('db/schema.sql')!.lines], [[1, 1], [2, null], [3, 3], [4, 4]]);
+  assert.deepEqual([...files.get('README.md')!.lines], [[3, null]]);
+});

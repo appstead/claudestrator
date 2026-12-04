@@ -46,7 +46,28 @@ function changedLines(diff: string): Map<string, DiffFile> {
   let oldPath = '';
   let at = 0;
   let was = 0;
+  // What is left of the hunk, by its header's counts: a line in it is the file's, even one that reads `--- …` (a
+  // removed SQL comment) or `+++ …`.
+  let oldLeft = 0;
+  let newLeft = 0;
   for (const raw of diff.split('\n')) {
+    // A line of no hunk (the next file's `diff --git`) ends it, whatever its header counted.
+    if (!/^[ +\-\\]/.test(raw)) oldLeft = newLeft = 0;
+    if (file && (oldLeft > 0 || newLeft > 0)) {
+      if (raw.startsWith('\\')) continue;
+      if (raw.startsWith('+')) {
+        file.lines.set(at++, null);
+        newLeft--;
+      } else if (raw.startsWith('-')) {
+        was++;
+        oldLeft--;
+      } else {
+        file.lines.set(at++, was++);
+        oldLeft--;
+        newLeft--;
+      }
+      continue;
+    }
     if (raw.startsWith('--- ')) {
       oldPath = raw.slice(4).trim() === '/dev/null' ? '' : unquote(raw.slice(4).trim());
       continue;
@@ -61,16 +82,13 @@ function changedLines(diff: string): Map<string, DiffFile> {
       }
       continue;
     }
-    const hunk = raw.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+    const hunk = raw.match(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/);
     if (hunk) {
       was = Number(hunk[1]);
-      at = Number(hunk[2]);
-      continue;
+      oldLeft = hunk[2] === undefined ? 1 : Number(hunk[2]);
+      at = Number(hunk[3]);
+      newLeft = hunk[4] === undefined ? 1 : Number(hunk[4]);
     }
-    if (!file || raw.startsWith('diff ') || raw.startsWith('\\')) continue;
-    if (raw.startsWith('+')) file.lines.set(at++, null);
-    else if (raw.startsWith(' ')) file.lines.set(at++, was++);
-    else if (raw.startsWith('-')) was++;
   }
   return out;
 }
