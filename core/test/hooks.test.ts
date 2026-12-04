@@ -209,3 +209,17 @@ test('hooks: the guard starts with the first agent, also after it was not listen
     h.hooks.dispose();
   }
 });
+
+test('hooks: a tool call larger than the server reads is denied, even with the token of a session that allows all', async () => {
+  const server = new HookServer({ maxBody: 1024 });
+  await server.listen();
+  try {
+    const all = server.register(() => ({ allow: true }));
+    const call = (content: string): string => JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Write', tool_input: { file_path: '/ws/a.ts', content }, cwd: '/ws' });
+    assert.equal((await post({ url: server.url!, body: call('x'), token: all.token })).decision, 'allow');
+    const big = await post({ url: server.url!, body: call('x'.repeat(2048)), token: all.token });
+    assert.deepEqual([big.decision, big.reason], ['deny', 'Claudestrator: the tool call is too large to check']);
+  } finally {
+    server.dispose();
+  }
+});

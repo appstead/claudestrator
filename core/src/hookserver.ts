@@ -77,6 +77,12 @@ class HookServer {
   server: http.Server | null = null;
   /** Where Claude Code posts tool calls, once listening. */
   url: string | null = null;
+  readonly #maxBody: number;
+
+  /** `maxBody`: the largest tool call read, in bytes. */
+  constructor({ maxBody = MAX_BODY }: { maxBody?: number } = {}) {
+    this.#maxBody = maxBody;
+  }
 
   /**
    * Listens on loopback: on `port` when it is free (the one a reloaded window's terminals still post to), else on one
@@ -197,7 +203,7 @@ class HookServer {
     try {
       for await (const chunk of req) {
         size += Buffer.byteLength(chunk as string);
-        if (size > MAX_BODY) return reply({ allow: false, reason: 'Claudestrator: the tool call is too large to check' });
+        if (size > this.#maxBody) return reply({ allow: false, reason: 'Claudestrator: the tool call is too large to check' });
         body += chunk;
       }
       const call = parseHookRequest(body);
