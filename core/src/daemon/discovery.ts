@@ -186,11 +186,22 @@ export async function readInfo(paths: Pick<DaemonPaths, 'info'>): Promise<Daemon
   return (await connects(info.socket)) ? info : null;
 }
 
+/** How long a lock counts as held by a live process that is not up yet: an engine starting has no record for a moment. */
+const LOCK_STARTING_MS = 60_000;
+
+/** The pid a lock names, or null: none, or not a pid. */
+export async function lockHolder(paths: Pick<DaemonPaths, 'lock'>): Promise<number | null> {
+  const holder = Number(await fs.promises.readFile(paths.lock, 'utf8').catch(() => ''));
+  return Number.isInteger(holder) && holder > 0 ? holder : null;
+}
+
 /**
- * Takes the folder's lock for this process: false while another live process holds it. One whose process is gone is
- * taken over.
+ * Takes the lock for this process: false while another live process holds it. One whose process is gone is taken
+ * over. With `info` (an engine's lock), a holder is the engine only while its record names it and its socket answers,
+ * or for a minute after it took the lock (it is starting): a pid the system gave to another program since is no
+ * engine, and its lock is taken over.
  */
-export async function takeLock(paths: Pick<DaemonPaths, 'lock'>, pid = process.pid): Promise<boolean> {
+export async function takeLock(paths: Pick<DaemonPaths, 'lock'> & { info?: string }, pid = process.pid): Promise<boolean> {
   for (let tries = 0; tries < 2; tries++) {
     try {
       await fs.promises.writeFile(paths.lock, String(pid), { flag: 'wx', mode: 0o600 });
@@ -198,11 +209,19 @@ export async function takeLock(paths: Pick<DaemonPaths, 'lock'>, pid = process.p
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
     }
-    const holder = Number(await fs.promises.readFile(paths.lock, 'utf8').catch(() => ''));
-    if (Number.isInteger(holder) && holder > 0 && holder !== pid && alive(holder)) return false;
+    const holder = await lockHolder(paths);
+    if (holder !== null && holder !== pid && alive(holder) && (!paths.info || (await engineHolds({ lock: paths.lock, info: paths.info, holder })))) return false;
     await fs.promises.rm(paths.lock, { force: true });
   }
   return false;
+}
+
+/** Whether the live process `holder` is the engine of the lock: starting, or up as its record says. */
+async function engineHolds({ lock, info, holder }: { lock: string; info: string; holder: number }): Promise<boolean> {
+  const taken = await fs.promises.stat(lock).then((st) => st.mtimeMs, () => 0);
+  if (Date.now() - taken < LOCK_STARTING_MS) return true;
+  const up = await readInfo({ info });
+  return up !== null && up.pid === holder;
 }
 
 /** What an engine that exits leaves: nothing that says it is up. The log stays. */

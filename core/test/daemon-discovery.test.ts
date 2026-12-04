@@ -8,7 +8,7 @@ import * as net from 'net';
 import * as os from 'os';
 import * as path from 'path';
 
-import { daemonPaths, ensurePrivateDir, newToken, otherEngines, prepareDirs, readInfo, readToken, removeInfo, sameToken, takeLock, workspaceKey, writeInfo } from '../src/daemon/discovery';
+import { daemonPaths, ensurePrivateDir, newToken, otherEngines, prepareDirs, readInfo, readToken, removeInfo, sameToken, takeLock, lockHolder, workspaceKey, writeInfo } from '../src/daemon/discovery';
 import { socketHome } from './fixtures/socket-home';
 
 const tmp = (prefix: string): string => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
@@ -76,6 +76,19 @@ test("daemon discovery: a record is believed while its process lives and its soc
   assert.equal(await takeLock(p, other), false, 'the second does not');
   fs.writeFileSync(p.lock, String(dead));
   assert.equal(await takeLock(p), true, 'one left by a process that is gone is taken over');
+
+  // A lock left long ago, whose pid the system has given to another program since (here, this test's parent).
+  const stranger = process.ppid;
+  fs.writeFileSync(p.lock, String(stranger));
+  assert.equal(await takeLock(p, other), false, 'a moment ago: an engine starting, with no record yet');
+  const long = (Date.now() - 5 * 60_000) / 1000;
+  fs.utimesSync(p.lock, long, long);
+  assert.equal(await takeLock(p, other), true, 'long ago, with no engine up: the process is another program, the lock is taken over');
+  assert.equal(await lockHolder(p), other);
+  fs.writeFileSync(p.lock, String(stranger));
+  fs.utimesSync(p.lock, long, long);
+  assert.equal(await takeLock({ lock: p.lock }, other), false, 'a lock that is not an engine\'s is held while its process lives');
+  fs.rmSync(p.lock);
 
   await newToken(p);
   await removeInfo(p);
