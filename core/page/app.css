@@ -156,6 +156,7 @@ body.vscode-high-contrast {
   --cs-status-err-border: var(--cs-status-err-text);
   --cs-status-severe-border: var(--cs-status-severe-text);
   --cs-accent-border: var(--vscode-button-border, var(--vscode-contrastBorder));
+  --cs-border-hover-hc: var(--vscode-contrastActiveBorder, var(--cs-border-focus));
   /* the theme's button colours, made to be told apart in it, not the brand's */
   --cs-accent-default: var(--vscode-button-background);
   --cs-accent-hover: var(--vscode-button-hoverBackground);
@@ -222,7 +223,7 @@ body.cs-phone {
 }
 /* Hover has no background in high contrast themes: it shows as a dashed outline. */
 body.vscode-high-contrast :is(.btn, .icon-btn, .nav-item, .task-card, .tab, .menu button, .agent-chip, .st):hover {
-  outline: 1px dashed var(--vscode-contrastActiveBorder, var(--cs-border-focus));
+  outline: 1px dashed var(--cs-border-hover-hc);
   outline-offset: -1px;
 }
 /* Keyboard focus: one ring, in the theme's focus colour, in every host. */
