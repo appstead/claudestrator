@@ -4,11 +4,11 @@ import test from 'node:test';
 import * as assert from 'node:assert/strict';
 import * as fs from 'fs';
 import * as net from 'net';
-import * as os from 'os';
 import * as path from 'path';
 
 import { Machines, ensureCommand, parseMachines, type Clock, type Forward, type MachineView, type Ssh } from '../src/machines';
 import { frame, lineReader, parseToDaemon } from '../src/daemon/protocol';
+import { socketHome } from './fixtures/socket-home';
 
 test('machines: machines.yaml is narrowed, with what is wrong by machine; ssh never gets an option for a host', () => {
   const { machines, errors } = parseMachines(`machines:
@@ -124,8 +124,7 @@ const until = async <T>(fn: () => T | null | undefined | false, what: string): P
 };
 
 test('machines: each connects on its own; one down tries again later and later, the other lists its tasks, their questions, and takes answers', { skip: process.platform === 'win32' && 'unix sockets' }, async () => {
-  // Sockets want a short path (104 bytes on macOS), whatever TMPDIR the run has (a release's is long).
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(process.platform === 'win32' ? os.tmpdir() : '/tmp', 'cs-m-')));
+  const dir = socketHome('cs-m-');
   const box = await engine(dir, 'tok-box');
   const reach = (token: string) => () => ({ code: 0, stdout: `${JSON.stringify({ socket: box.socket, token, protocol: 1, pid: 7, version: '1.0.0' })}\n`, stderr: '' });
   const ssh = fakeSsh({ build: reach('tok-box'), stale: reach('tok-old'), old: () => ({ code: 0, stdout: JSON.stringify({ socket: box.socket, token: 'tok-box', protocol: 99 }), stderr: '' }) });
