@@ -35,3 +35,18 @@ test('guard: git options are refused by any prefix git accepts, not only by thei
   }
 });
 
+
+test("guard: git's own program folder, a pager that runs a shell, and glab's token commands are refused", async () => {
+  for (const [command, why] of [
+    ['git --exec-path=/tmp/x fetch', /Claudestrator owns git/],
+    ['git --exec-path /tmp/x fetch', /Claudestrator owns git/],
+    ['GIT_PAGER="sh -c x" git log', /git's environment \(GIT_PAGER\)/],
+    ['PAGER="sh -c x" git log', /git's environment \(PAGER\)/],
+    ['glab token list', /glab token: it can print your GitLab token/],
+    ['glab config view', /glab config: it can print your GitLab token/],
+    ['glab config get token', /glab config: it can print your GitLab token/],
+  ] as const) {
+    assert.match(await verdictOf(command), why, command);
+  }
+  for (const command of ['GIT_PAGER=cat git log', 'PAGER=less git log', 'glab mr view 7']) assert.equal(await verdictOf(command), 'allowed', command);
+});
