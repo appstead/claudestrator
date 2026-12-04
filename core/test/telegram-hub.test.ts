@@ -3,6 +3,7 @@
 import test, { type TestContext } from 'node:test';
 import * as assert from 'node:assert/strict';
 import { promises as fs } from 'node:fs';
+import * as net from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
@@ -131,6 +132,23 @@ test('hub: without the token no one joins', async (t) => {
   await fs.rm(p.token);
   assert.equal(await joinHub({ paths: p, provider: folder(BLOG).provider, log: () => undefined }), null, 'no token file: no hub to join');
   assert.equal(joined.length, 0);
+});
+
+test('hub: a hello with a token of other bytes than the hub’s is turned away, and the hub goes on', async (t) => {
+  const { paths: p } = await paths();
+  const joined: WorkspaceProvider[] = [];
+  const hub = new HubServer({ paths: p, log: () => undefined, onPeer: (x) => void joined.push(x), onEvent: () => undefined });
+  t.after(() => hub.close());
+  await hub.listen();
+  const token = (await fs.readFile(p.token, 'utf8')).trim();
+  const s = net.connect(p.socket);
+  t.after(() => s.destroy());
+  const closed = new Promise<void>((r) => s.on('close', () => r()));
+  s.on('error', () => undefined);
+  s.on('connect', () => s.write(`${JSON.stringify({ t: 'hello', token: '١'.repeat(token.length), protocol: 1, workspace: BLOG, page: false })}\n`));
+  await closed;
+  assert.equal(joined.length, 0);
+  assert.ok(await joinHub({ paths: p, provider: folder(BLOG).provider, log: () => undefined }), 'one with the token still joins');
 });
 
 // ---------- the bot, for several folders ----------
