@@ -7,7 +7,7 @@ import type { GuardContext } from '../src/guard';
 
 const policy = { protectedBranches: ['main'], draftPrsOnly: true, forbidAiAttribution: true, allowNoVerify: false, sandbox: true, localPorts: false, network: [], writable: [], checkEnv: [], protectedChanges: 'ask' as const };
 /** An agent working in /ws/api, the root of its repository. */
-const ctx = (extra: Partial<GuardContext> = {}): GuardContext => ({ policy, cwd: '/ws/api', workspace: '/ws', home: '/home/u', agent: true, task: { taskId: 'T', canPush: false }, writeRoots: ['/ws/api'], branchOf: async () => 'feat/x', isRepoRoot: async (d) => d === '/ws/api', readFile: async () => null, ...extra });
+const ctx = (extra: Partial<GuardContext> = {}): GuardContext => ({ policy, cwd: '/ws/api', workspace: '/ws', home: '/home/u', writeRoots: ['/ws/api'], isRepoRoot: async (d) => d === '/ws/api', readFile: async () => null, ...extra });
 
 async function verdictOf(command: string): Promise<string> {
   const verdict = await guardBash(command, ctx());

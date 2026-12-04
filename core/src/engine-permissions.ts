@@ -76,7 +76,7 @@ export class Permissions {
     };
     // A stopped task's agent is being interrupted: what it still asks for does not run.
     if ((await ctx.svc.exists(taskId)) && (await ctx.svc.state(taskId)).status === 'stopped') return blocked('the task was stopped');
-    const verdict = await checkToolCall({ workspace: ctx.workspace, layout: ctx.layout, home: ctx.home, taskId, step, config, call, writeRoots, runsOutside, webHosts, propose });
+    const verdict = await checkToolCall({ workspace: ctx.workspace, layout: ctx.layout, home: ctx.home, step, config, call, writeRoots, runsOutside, webHosts, propose });
     if (!verdict.allow) return blocked(verdict.reason);
     if (!verdict.ask || !ctx.askPermissions()) return { allow: true };
     const answer = await this.ask(taskId, step, call);

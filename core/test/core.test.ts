@@ -591,7 +591,7 @@ test('reports: plan and verdict blocks are validated, nulls tolerated', async ()
 
 test('guard: a command is recognised behind paths, shell keywords, wrappers, eval, sh -lc and find -exec', async () => {
   const policy = { protectedBranches: ['main'], draftPrsOnly: true, forbidAiAttribution: false, allowNoVerify: false, sandbox: true, localPorts: false, network: [], writable: [], checkEnv: [], protectedChanges: 'ask' as const };
-  const ctx: GuardContext = { policy, cwd: '/ws/api', workspace: '/ws', home: '/home/u', agent: true, task: { taskId: 'T', canPush: false }, branchOf: async () => 'feat/x', isRepoRoot: async (d) => d === '/ws/api', readFile: async () => null };
+  const ctx: GuardContext = { policy, cwd: '/ws/api', workspace: '/ws', home: '/home/u', isRepoRoot: async (d) => d === '/ws/api', readFile: async () => null };
   const refused = [
     '/usr/bin/git push --force origin main',
     'if true; then git push --force; fi',
@@ -678,7 +678,7 @@ interface CheckArgs {
 
 test('guard: an agent writes files only where its stage works or in a temp folder, never into .git', async () => {
   const policy = { protectedBranches: ['main'], draftPrsOnly: true, forbidAiAttribution: false, allowNoVerify: false, sandbox: true, localPorts: false, network: [], writable: [], checkEnv: [], protectedChanges: 'ask' as const };
-  const base: GuardContext = { policy, cwd: '/ws/api', workspace: '/ws', home: '/home/u', agent: true, task: { taskId: 'T', canPush: false }, branchOf: async () => 'feat/x', isRepoRoot: async (d) => d === '/ws/api' || d === '/ws/web', readFile: async () => null };
+  const base: GuardContext = { policy, cwd: '/ws/api', workspace: '/ws', home: '/home/u', isRepoRoot: async (d) => d === '/ws/api' || d === '/ws/web', readFile: async () => null };
   const developer = { ...base, writeRoots: ['/ws/api'] };
   const reviewer = { ...base, writeRoots: [] };
   const check = async ({ ctx, list, allowed }: CheckArgs): Promise<void> => {
@@ -721,7 +721,7 @@ test('guard: an agent writes files only where its stage works or in a temp folde
 
 test('guard: an agent makes no link to git metadata or to Claudestrator\'s config, and .git is .git in any case', async () => {
   const policy = { protectedBranches: ['main'], draftPrsOnly: true, forbidAiAttribution: false, allowNoVerify: false, sandbox: true, localPorts: false, network: [], writable: [], checkEnv: [], protectedChanges: 'ask' as const };
-  const ctx: GuardContext = { policy, cwd: '/ws/api', workspace: '/ws', home: '/home/u', agent: true, task: { taskId: 'T', canPush: false }, writeRoots: ['/ws/api'], protect: ['/ws/.claudestrator'], branchOf: async () => 'feat/x', isRepoRoot: async (d) => d === '/ws/api', readFile: async () => null };
+  const ctx: GuardContext = { policy, cwd: '/ws/api', workspace: '/ws', home: '/home/u', writeRoots: ['/ws/api'], protect: ['/ws/.claudestrator'], isRepoRoot: async (d) => d === '/ws/api', readFile: async () => null };
   // A write through the link would land in the file it leads to: Write and Edit run outside the sandbox.
   for (const command of [
     'ln -s .git/config cfg',
@@ -755,7 +755,7 @@ test('hook: a tool call that is not in the expected shape is refused, never pass
 
 test('guard: agents never touch git history, destructive commands are refused', async () => {
   const policy = { protectedBranches: ['main'], draftPrsOnly: true, forbidAiAttribution: true, allowNoVerify: false, sandbox: true, localPorts: false, network: [], writable: [], checkEnv: [], protectedChanges: 'ask' as const };
-  const ctx = (extra: Partial<GuardContext> = {}): GuardContext => ({ policy, cwd: '/ws/api', workspace: '/ws', home: '/home/u', agent: true, task: { taskId: 'T', canPush: false }, branchOf: async () => 'feat/x', isRepoRoot: async (d) => d === '/ws/api', readFile: async () => null, ...extra });
+  const ctx = (extra: Partial<GuardContext> = {}): GuardContext => ({ policy, cwd: '/ws/api', workspace: '/ws', home: '/home/u', isRepoRoot: async (d) => d === '/ws/api', readFile: async () => null, ...extra });
   const refusal = async (command: string, c: GuardContext) => denied(await guard(command, c)).reason;
   assert.equal((await guard('npm test && git status', ctx())).allow, true);
   assert.match(await refusal('git commit -m "x"', ctx()), /agents do not run git commit/);
@@ -765,11 +765,6 @@ test('guard: agents never touch git history, destructive commands are refused', 
   assert.match(await refusal('rm -rf ~', ctx()), /not allowed/);
   assert.equal((await guard('rm -rf node_modules', ctx())).allow, true);
   assert.match(await refusal('gh pr create --title x', ctx()), /only read with gh/);
-  const orchestrator = ctx({ agent: false, task: { taskId: 'T', canPush: true } });
-  assert.match(await refusal('git push --force', orchestrator), /force-push/);
-  assert.match(await refusal('gh pr create --title x --body y', orchestrator), /drafts only/);
-  assert.match(await refusal('git commit -m "x" -m "Co-Authored-By: Claude <noreply@anthropic.com>"', ctx({ agent: false, branchOf: async () => 'feat/x' })), /AI attribution/);
-  assert.match(await refusal('git commit --no-verify -m x', ctx({ agent: false })), /hooks/);
   // Redirections are not arguments: what an agent appends to a read-only command does not turn it into a write.
   for (const read of ['git branch -a 2>/dev/null', 'git branch 2>&1 | head', 'git branch --list > /tmp/branches.txt', 'git log --oneline 2> /dev/null']) {
     assert.equal((await guard(read, ctx())).allow, true, read);
@@ -807,7 +802,6 @@ test('guard: agents never touch git history, destructive commands are refused', 
   }
   assert.equal((await guard('npm run publish-docs && npm pack', ctx())).allow, true, 'a script named after publishing is not npm publish');
   assert.match(await refusal('security find-generic-password -s gh:github.com -w', ctx()), /keychain/);
-  assert.equal((await guard('npm publish', orchestrator)).allow, true, 'only agents are held to it');
 });
 
 test('intake: invocations, sources and acceptance criteria', async () => {
@@ -1081,7 +1075,7 @@ test('repos outside the workspace: picked folders, paths and the guard', async (
   assert.equal((await reposFromFolders({ root: ws, folders: [outer], taken: { names: [], dirs: [path.join(outer, 'billing'), path.join(outer, 'group', 'auth')] } })).repos.length, 0, 'already configured repos are skipped');
 
   const policy = { protectedBranches: ['main'], draftPrsOnly: true, forbidAiAttribution: false, allowNoVerify: false, sandbox: true, localPorts: false, network: [], writable: [], checkEnv: [], protectedChanges: 'ask' as const };
-  const ctx = { policy, cwd: path.join(outer, 'billing'), workspace: ws, repoDirs: [path.join(outer, 'billing')], agent: true, branchOf: async () => 'feat/x', isRepoRoot: async (d: string) => d === path.join(outer, 'billing'), readFile: async () => null };
+  const ctx = { policy, cwd: path.join(outer, 'billing'), workspace: ws, repoDirs: [path.join(outer, 'billing')], isRepoRoot: async (d: string) => d === path.join(outer, 'billing'), readFile: async () => null };
   assert.equal((await guard('rm -rf dist', ctx)).allow, true, 'cleaning inside an outside repo is fine');
   assert.match(denied(await guard(`rm -rf ${path.join(outer, 'billing')}`, ctx)).reason, /contains the workspace, a repository/);
   assert.match(denied(await guard('rm -rf .git', ctx)).reason, /git metadata/);

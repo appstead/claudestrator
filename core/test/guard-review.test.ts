@@ -7,7 +7,7 @@ import type { GuardContext } from '../src/guard';
 
 const policy = { protectedBranches: ['main'], draftPrsOnly: true, forbidAiAttribution: true, allowNoVerify: false, sandbox: true, localPorts: false, network: [], writable: [], checkEnv: [], protectedChanges: 'ask' as const };
 /** An agent working in /ws/api, the only folder it writes; what `readFile` returns is the script a command names. */
-const ctx = (extra: Partial<GuardContext> = {}): GuardContext => ({ policy, cwd: '/ws/api', workspace: '/ws', home: '/home/u', agent: true, task: { taskId: 'T', canPush: false }, writeRoots: ['/ws/api'], branchOf: async () => 'feat/x', isRepoRoot: async (d) => d === '/ws/api' || d === '/ws/web', readFile: async () => null, ...extra });
+const ctx = (extra: Partial<GuardContext> = {}): GuardContext => ({ policy, cwd: '/ws/api', workspace: '/ws', home: '/home/u', writeRoots: ['/ws/api'], isRepoRoot: async (d) => d === '/ws/api' || d === '/ws/web', readFile: async () => null, ...extra });
 const allowed = async (command: string, c = ctx()): Promise<boolean> => (await guardBash(command, c)).allow;
 const REMOVES_HOME = 'BEGIN{system("rm -rf ~")}';
 

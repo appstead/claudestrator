@@ -6,7 +6,6 @@ import * as path from 'path';
 import { protectedPaths } from './config';
 import type { StateLayout } from './state';
 import { exists, ownTempRoot } from './files';
-import { branchAt } from './git';
 import { guardBash, inGitMetadata, inside, outsideLabel } from './guard';
 import { mcpServerAllowed, mcpToolAllowed } from './mcp';
 import type { ToolCall } from './hookserver';
@@ -180,7 +179,6 @@ interface ToolCallCheck {
   workspace: string;
   layout: StateLayout;
   home?: string | undefined;
-  taskId: string;
   step: Step;
   config: Config;
   call: ToolCall;
@@ -199,7 +197,7 @@ type ToolVerdict = { allow: true; ask: boolean } | { allow: false; reason: strin
 const refuse = (reason: string): ToolVerdict => ({ allow: false, reason });
 
 /** Checks one tool call of an agent's session against the policy of its step. */
-async function checkToolCall({ workspace, layout, home, taskId, step, config, call, writeRoots = [], runsOutside = [], webHosts = [], propose }: ToolCallCheck): Promise<ToolVerdict> {
+async function checkToolCall({ workspace, layout, home, step, config, call, writeRoots = [], runsOutside = [], webHosts = [], propose }: ToolCallCheck): Promise<ToolVerdict> {
   const { tool, input } = call;
   // StructuredOutput is how an agent hands over its report's data (--json-schema): nothing it reaches.
   if (READ_TOOLS.has(tool) || tool === STRUCTURED_OUTPUT) return { allow: true, ask: false };
@@ -216,12 +214,9 @@ async function checkToolCall({ workspace, layout, home, taskId, step, config, ca
       workspace,
       repoDirs: Object.values(config.repos).map((r) => path.resolve(workspace, r.path)),
       ...(home && { home }),
-      task: { taskId, canPush: false },
-      agent: true,
       writeRoots,
       protect,
       runsOutside,
-      branchOf: branchAt,
       isRepoRoot: (dir) => exists(path.join(dir, '.git')),
       readFile: (f) => fs.promises.readFile(f, 'utf8').catch(() => null),
     });
