@@ -78,6 +78,7 @@ loader._load = function (this: unknown, request: string, ...rest: unknown[]) {
   return request === 'vscode' ? vscodeStub : load.call(this, request, ...rest);
 };
 const { Orchestrator } = require('../src/orchestrator') as typeof import('../src/orchestrator');
+const { McpService } = require('../src/mcp-service') as typeof import('../src/mcp-service');
 const { TerminalSessions } = require('../src/terminals') as typeof import('../src/terminals');
 const { HookServer, TERMINAL_TOKEN_ENV } = require('../../core/src/hookserver') as typeof import('../../core/src/hookserver');
 loader._load = load;
@@ -214,23 +215,26 @@ test('orchestrator: rebuilds of the engine run one after another, and a failed o
   assert.deepEqual(results.map((r) => r.status), ['fulfilled', 'rejected', 'fulfilled']);
 });
 
+/** The MCP servers of a workspace and an account folder, as the window reads them. */
+function mcpService({ root, account, dir }: { root: string; account: string; dir?: () => string }) {
+  const none = (): never => {
+    throw new Error('not used here');
+  };
+  return new McpService({ dir: dir ?? none, root: () => root, account: () => account, command: none, env: () => ({ CLAUDE_CONFIG_DIR: account }), changed: () => {}, emit: () => {}, untilEnded: () => {} });
+}
+
 test('orchestrator: an MCP check shows the configured servers once it starts, and two refreshes start one check', async () => {
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-orch-mcp-'));
   const account = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-orch-acct-'));
   fs.writeFileSync(path.join(account, '.claude.json'), JSON.stringify({ mcpServers: { Grafana: { type: 'http', url: 'http://g' } } }));
   fs.writeFileSync(path.join(ws, '.mcp.json'), JSON.stringify({ mcpServers: { sentry: { type: 'sse', url: 'https://s' } } }));
   let checks = 0;
-  const orch = Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, {
-    root: ws,
-    mcp: { servers: [], checking: false, checkedAt: null, error: null },
-    agentEnv: () => ({ CLAUDE_CONFIG_DIR: account }),
-    fire: () => {},
-  });
+  const service = mcpService({ root: ws, account });
   // The check itself runs `claude mcp list`; here it only counts.
-  (orch as unknown as { checkMcp: () => Promise<void> }).checkMcp = async () => void checks++;
-  await Promise.all([orch.refreshMcp(), orch.refreshMcp()]);
-  assert.deepEqual(orch.mcp.servers.map((s) => s.name), ['Grafana', 'sentry']);
-  assert.equal(orch.mcp.checking, true);
+  (service as unknown as { check: () => Promise<void> }).check = async () => void checks++;
+  await Promise.all([service.refresh(), service.refresh()]);
+  assert.deepEqual(service.state.servers.map((s) => s.name), ['Grafana', 'sentry']);
+  assert.equal(service.state.checking, true);
   assert.equal(checks, 1);
 });
 
@@ -442,12 +446,9 @@ test('orchestrator: the MCP servers an agent could be denied are the ones the la
   const account = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-orch-names-acct-'));
   fs.writeFileSync(path.join(account, '.claude.json'), JSON.stringify({ mcpServers: { Grafana: { type: 'http', url: 'http://g' } } }));
   fs.writeFileSync(path.join(ws, '.mcp.json'), JSON.stringify({ mcpServers: { sentry: { type: 'sse', url: 'https://s' } } }));
-  const orch = Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, {
-    root: ws,
-    mcp: { servers: [{ name: 'claude.ai Slack', scope: 'claude.ai', state: 'connected' }, { name: 'Grafana', scope: 'user', state: 'connected' }], checking: false, checkedAt: 'now', error: null },
-    agentEnv: () => ({ CLAUDE_CONFIG_DIR: account }),
-  });
-  assert.deepEqual(await orch.mcpServerNames(), ['claude.ai Slack', 'Grafana', 'sentry'], 'each once');
+  const service = mcpService({ root: ws, account });
+  service.state = { servers: [{ name: 'claude.ai Slack', scope: 'claude.ai', state: 'connected' }, { name: 'Grafana', scope: 'user', state: 'connected' }], checking: false, checkedAt: 'now', error: null };
+  assert.deepEqual(await service.serverNames(), ['claude.ai Slack', 'Grafana', 'sentry'], 'each once');
 });
 
 test('orchestrator: Claude Code with Claudestrator opens in the workspace, told of it, with its agents, the bridge and the repos outside it', async () => {
@@ -474,13 +475,15 @@ test('orchestrator: Claude Code with Claudestrator opens in the workspace, told 
     terminals: new TerminalSessions(hooks, { get: () => undefined, set: async () => {} }),
     engine: { layout: workspaceLayout(ws), svc: { list: async () => [] } },
     context,
-    mcp: { servers: [{ name: 'Grafana', scope: 'user', state: 'connected' }], checking: false, checkedAt: 'now', error: null },
     ensureReady: async () => {},
     config: async () => loadConfig({ workspace: ws, home }),
     agentEnv: () => ({ CLAUDE_CONFIG_DIR: home }),
     claudeCommand: () => '/opt/bin/claude',
     accountChoice: () => ({ dir: '/home/me/.claude-work' }),
   });
+  const mcp = mcpService({ root: ws, account: home, dir: () => orch.mcpDir() });
+  mcp.state = { servers: [{ name: 'Grafana', scope: 'user', state: 'connected' }], checking: false, checkedAt: 'now', error: null };
+  Object.assign(orch, { mcp });
   try {
     await orch.openClaudeTerminal();
     const [t] = terminals;
@@ -504,7 +507,7 @@ test('orchestrator: Claude Code with Claudestrator opens in the workspace, told 
     assert.equal(file, orch.terminalMcpFile(orch.bridge!.port()!));
     assert.equal(fs.statSync(file).mode & 0o777, 0o600, 'the token is only yours to read');
     assert.ok(orch.secretFiles().some((dir) => file.startsWith(dir + path.sep)), 'and no agent reads it');
-    assert.ok(orch.agentMcpFile().startsWith(orch.mcpDir() + path.sep), "nor the agents' own");
+    assert.ok(orch.mcp.agentFile().startsWith(orch.mcpDir() + path.sep), "nor the agents' own");
     const server = (JSON.parse(fs.readFileSync(file, 'utf8')) as { mcpServers: { claudestrator: { url: string; headers: { Authorization: string } } } }).mcpServers.claudestrator;
     assert.equal(server.url, orch.bridge!.url);
     const tools = await fetch(server.url, { method: 'POST', headers: { Authorization: server.headers.Authorization, 'Content-Type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) });

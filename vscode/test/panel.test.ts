@@ -607,12 +607,12 @@ function integrationsPanel(orch: Record<string, unknown>) {
     health: null,
     accounts: async () => [],
     account: async () => null,
-    mcpIntakeServer: async () => null,
     telegramSettings: async () => ({ hasToken: false, bot: null, paired: null, code: null, state: null, app: null, tunnel: 'cloudflared', server: { host: '', url: '', port: 8787 } }),
     ensureReady: async () => {},
   };
   const credentials = { hasAtlassianToken: false, hasBitbucketToken: false, atlassianAuth: () => null, bitbucketAuth: () => null, ...(orch.credentials as object | undefined) };
-  return Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { ...base, root: '/ws', ...orch, credentials } });
+  const mcp = { state: { servers: [], checking: false, checkedAt: null, error: null }, intakeServer: async () => null, ...(orch.mcp as object | undefined) };
+  return Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { ...base, root: '/ws', ...orch, credentials, mcp } });
 }
 
 test('panel: only an account the host found is chosen (a folder with settings.json runs hooks); none picks the default', async () => {
@@ -659,7 +659,7 @@ test('panel: the MCP servers you hide are kept on this machine and left out of t
     { name: 'jenkins', scope: 'user', state: 'failed' },
   ];
   const checkedAt = new Date().toISOString();
-  const p = integrationsPanel({ mcp: { servers, checking: false, checkedAt, error: null }, mcpState: () => ({ servers, checking: false, checkedAt, error: null }), health: { claude: {}, git: {}, gh: {}, glab: {} } });
+  const p = integrationsPanel({ mcp: { state: { servers, checking: false, checkedAt, error: null }, view: () => ({ servers, checking: false, checkedAt, error: null }) }, health: { claude: {}, git: {}, gh: {}, glab: {} } });
   Object.assign(p, { context: { globalState: { get: (k: string) => stored.get(k), update: async (k: string, v: unknown) => void stored.set(k, v) } } });
 
   await p.$setMcpHidden({ name: 'jenkins', hidden: true });
@@ -717,7 +717,7 @@ test("panel: the overview counts only the MCP servers you did not hide, and says
     { name: 'jenkins', scope: 'user', state: 'failed' },
   ];
   const awakeTool = { name: 'caffeinate', path: '/usr/bin/caffeinate', install: null, about: 'caffeinate, built into macOS' };
-  const p = integrationsPanel({ root: '', engine: null, cards: async () => [], mcp: { servers, checking: false, checkedAt: null, error: null }, awakeTool, hasProjectConfig: async () => false, limits: async () => null, defaults: null, pendingPermissions: () => [] });
+  const p = integrationsPanel({ root: '', engine: null, cards: async () => [], mcp: { state: { servers, checking: false, checkedAt: null, error: null } }, awakeTool, hasProjectConfig: async () => false, limits: async () => null, defaults: null, pendingPermissions: () => [] });
   Object.assign(p, { context: { globalState: { get: (k: string) => stored.get(k), update: async (k: string, v: unknown) => void stored.set(k, v) } } });
   const o = await p.$overview();
   assert.deepEqual(o.mcp, { total: 2, connected: 1, problems: 1, installed: 0, checking: false }, 'the rail warns of jenkins only');
@@ -767,7 +767,7 @@ test('panel: Bitbucket is saved trimmed, and tested only once it can be', async 
 test("panel: the tools' health has GitLab's CLI and the Linear MCP server, next to GitHub's and Atlassian's", async () => {
   const cli = (ok: boolean, extra: Record<string, unknown> = {}) => ({ ok, path: ok ? '/usr/bin/x' : null, version: ok ? '1.0' : undefined, account: ok ? 'ann' : undefined, error: ok ? undefined : 'not installed (needed only for GitLab)', ...extra });
   const health = { checkedAt: 'now', claude: { ok: true }, git: { ok: true, version: '2' }, gh: cli(true), glab: cli(false) };
-  const p = integrationsPanel({ health, mcpIntakeServer: async (t: string) => (t === 'linear' ? { server: 'linear' } : { server: 'Atlassian', site: 'acme.atlassian.net' }) });
+  const p = integrationsPanel({ health, mcp: { intakeServer: async (t: string) => (t === 'linear' ? { server: 'linear' } : { server: 'Atlassian', site: 'acme.atlassian.net' }) } });
   const h = (await p.healthSummary()) as HealthReport;
   assert.deepEqual(h.glab, { ok: false, version: undefined, account: undefined, error: 'not installed (needed only for GitLab)', installed: false });
   assert.deepEqual(h.gh, { ok: true, version: '1.0', account: 'ann', error: undefined, installed: true });

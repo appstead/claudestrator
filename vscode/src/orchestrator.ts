@@ -1,7 +1,6 @@
 // The extension's service: one engine per workspace root, the environment it runs in, and change events
 // for the tree, the status bar and the dashboard.
 import * as vscode from 'vscode';
-import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { Engine } from '../../core/src/engine';
@@ -22,6 +21,7 @@ import { resolveDefaults } from '../../core/src/defaults';
 import * as mcp from '../../core/src/mcp';
 import { exec } from '../../core/src/git';
 import { Credentials, CREDENTIAL_KEYS } from './credentials';
+import { McpService } from './mcp-service';
 import { settings } from './settings';
 import { TelegramRemote } from '../../core/src/remote/remote';
 import { tunnelKind } from '../../core/src/remote/tunnel';
@@ -71,19 +71,6 @@ interface Health {
   gh: Partial<Probe['gh']>;
   glab: Partial<Probe['glab']>;
   checkedAt?: string;
-}
-
-interface McpState {
-  servers: mcp.McpServer[];
-  checking: boolean;
-  checkedAt: string | null;
-  error: string | null;
-}
-
-interface McpLogin {
-  since: number;
-  terminal: vscode.Terminal;
-  lines: string[];
 }
 
 interface AuthInfo {
@@ -151,7 +138,7 @@ class Orchestrator {
   onDidChangeConfig: vscode.Event<void>;
   _onEngine: vscode.EventEmitter<EngineEvent>;
   onEngine: vscode.Event<EngineEvent>;
-  mcp: McpState;
+  readonly mcp: McpService;
   /** The background engine this window hands its tasks to (`claudestrator.background`), and the questions its agents wait on. */
   background: DaemonClient | null = null;
   remotePermissions = new Map<string, PermissionRequest>();
@@ -159,7 +146,6 @@ class Orchestrator {
   machines: Machines | null = null;
   /** The MCP server a terminal session started from here reaches Claudestrator through; started with the first one. */
   bridge: BridgeServer | null = null;
-  mcpLogins: Map<string, McpLogin>;
   auth: Map<string, AuthInfo>;
   claudeLoginTerminal: vscode.Terminal | null;
   lastAccount: string | null | undefined;
@@ -207,8 +193,16 @@ class Orchestrator {
     this.onEngine = this._onEngine.event;
     // What needs you goes to your phone too, from whichever process polls the bot.
     this.onEngine((e) => this.telegram?.onEvent(e));
-    this.mcp = { servers: [], checking: false, checkedAt: null, error: null };
-    this.mcpLogins = new Map();
+    this.mcp = new McpService({
+      dir: () => this.mcpDir(),
+      root: () => this.root,
+      account: () => this.accountChoice().dir,
+      command: () => this.claudeCommand(),
+      env: () => this.agentEnv(),
+      changed: () => this.fire(),
+      emit: (e) => this._onEngine.fire(e),
+      untilEnded: (terminal, ended) => this.untilEnded(terminal, ended),
+    });
     /** Claude Code sign-in per account folder: `{ loggedIn, email, plan }`, from `claude auth status`. */
     this.auth = new Map();
     this.claudeLoginTerminal = null;
@@ -395,7 +389,7 @@ class Orchestrator {
       setChildEnv(this.health.env!);
       this.runAside(this.refreshDefaults(true), 'Reading the models and defaults');
       this.runAside(this.refreshAuth(), 'Reading the Claude accounts');
-      if (!this.mcp.checkedAt) void this.refreshMcp();
+      if (!this.mcp.state.checkedAt) void this.mcp.refresh();
       await this.checkAwake();
     } catch (e) {
       this.health = { error: (e as Error).message, claude: { ok: false, error: (e as Error).message }, git: {}, gh: {}, glab: {} };
@@ -498,8 +492,8 @@ class Orchestrator {
       version: () => (this.health && this.health.claude ? this.health.claude.version : undefined),
       flags: () => new Set((this.health && this.health.claude && this.health.claude.flags) || DEFAULT_FLAGS),
       settingSources: () => settings().get<string[]>('settingSources') || null,
-      mcpConfig: () => mcp.writeUserMcpConfig(this.agentMcpFile(), this.agentEnv().CLAUDE_CONFIG_DIR),
-      mcpServers: () => this.mcpServerNames(),
+      mcpConfig: () => mcp.writeUserMcpConfig(this.mcp.agentFile(), this.agentEnv().CLAUDE_CONFIG_DIR),
+      mcpServers: () => this.mcp.serverNames(),
       env: (): NodeJS.ProcessEnv => {
         const dir = this.accountChoice().dir;
         return dir ? { CLAUDE_CONFIG_DIR: dir } : {};
@@ -519,7 +513,7 @@ class Orchestrator {
       account: () => this.accountChoice().dir || '',
       atlassian: () => this.credentials.atlassian(),
       bitbucket: () => this.credentials.bitbucket(),
-      mcpIntake: (tracker) => this.mcpIntakeServer(tracker),
+      mcpIntake: (tracker) => this.mcp.intakeServer(tracker),
       askPermissions: () => settings().get('askPermissions') === true,
       secretFiles: () => this.secretFiles(),
     });
@@ -1074,10 +1068,10 @@ class Orchestrator {
 
   /** A new account means other MCP servers, limits and defaults. */
   onAccountChanged(): void {
-    this.mcp = { servers: [], checking: false, checkedAt: null, error: null };
+    this.mcp.forget();
     this.runAside(this.refreshAuth(), 'Reading the Claude accounts');
     this.runAside(this.refreshDefaults(true), 'Reading the models and defaults');
-    void this.refreshMcp();
+    void this.mcp.refresh();
     this.fire();
   }
 
@@ -1085,15 +1079,6 @@ class Orchestrator {
   /** The MCP configs this window writes, with the other windows': one folder, which no agent reads. */
   mcpDir(): string {
     return path.join(this.context.globalStorageUri.fsPath, 'mcp');
-  }
-
-  /**
-   * The account's MCP servers for the agents (`--mcp-config`), with their tokens: the agents themselves never read it.
-   * One per workspace and account: another window, with another account, writes its own.
-   */
-  agentMcpFile(): string {
-    const key = crypto.createHash('sha256').update(`${this.root ?? ''}\0${this.accountChoice().dir ?? ''}`).digest('hex').slice(0, 16);
-    return path.join(this.mcpDir(), `agent-${key}.json`);
   }
 
   /** Files no agent reads: the account's MCP servers carry tokens, and an agent with the bridge's could start tasks of its own. */
@@ -1148,7 +1133,7 @@ class Orchestrator {
     await this.context.secrets.store(BRIDGE_SECRET_KEY, reach.token);
     const configFile = projectConfigFile(root);
     const prompt = terminalPrompt({ workspace: root, tasksDir: this.engine.layout.tasks, config: r.config, configFile: (await exists(configFile)) ? configFile : null, tasks: await ops.tasks().catch(() => []) });
-    const agents = terminalAgents(r.config, await this.mcpServerNames());
+    const agents = terminalAgents(r.config, await this.mcp.serverNames());
     const inside = (dir: string): boolean => !path.relative(root, dir).startsWith('..') && !path.isAbsolute(path.relative(root, dir));
     const addDirs = Object.values(r.config.repos).map((x) => path.resolve(root, x.path)).filter((dir) => !inside(dir));
     await this.terminals.open({
@@ -1182,107 +1167,6 @@ class Orchestrator {
   }
 
   // ---------- MCP ----------
-
-  /**
-   * Starts a health check unless one runs. Resolves once the configured list is in (it shows at once); the states
-   * arrive after a few seconds. Never rejects: a failed check is its `error`.
-   */
-  async refreshMcp(): Promise<void> {
-    if (!this.root || this.mcp.checking) return;
-    const workspace = this.root;
-    // Exactly the CLAUDE_CONFIG_DIR the CLI gets (none means ~/.claude.json), so the list matches `claude mcp list`.
-    const configDir = this.agentEnv().CLAUDE_CONFIG_DIR;
-    this.mcp = { ...this.mcp, checking: true };
-    const servers = this.mcp.servers.length ? this.mcp.servers : await mcp.configuredMcpServers(workspace, configDir).catch(() => []);
-    this.mcp = { ...this.mcp, servers };
-    this.fire();
-    void this.checkMcp({ workspace, configDir, servers });
-  }
-
-  private async checkMcp({ workspace, configDir, servers }: { workspace: string; configDir: string | undefined; servers: mcp.McpServer[] }): Promise<void> {
-    try {
-      const r = await mcp.checkMcpServers({ command: this.claudeCommand(), workspace, configDir, env: this.agentEnv() });
-      this.mcp = { ...r, checking: false, error: r.error || null };
-    } catch (e) {
-      this.mcp = { servers, checking: false, checkedAt: new Date().toISOString(), error: (e as Error).message };
-    }
-    this.fire();
-  }
-
-  /** Every MCP server Claude Code may load for the account: the ones the last check listed, and the ones its config files name. */
-  async mcpServerNames(): Promise<string[]> {
-    const configured = this.root ? await mcp.configuredMcpServers(this.root, this.agentEnv().CLAUDE_CONFIG_DIR).catch(() => []) : [];
-    return [...new Set([...this.mcp.servers, ...configured].map((x) => x.name))];
-  }
-
-  /**
-   * A connected (or, before the first check, configured) MCP server the intake can read a tracker's ticket with:
-   * Atlassian's for Jira and Confluence, Linear's for Linear.
-   */
-  async mcpIntakeServer(tracker: 'atlassian' | 'linear' = 'atlassian') {
-    const names = tracker === 'linear' ? /linear/i : /atlassian|jira|confluence/i;
-    const fits = (x: mcp.McpServer): boolean => names.test(`${x.name} ${x.target || ''}`) && !x.missing && !x.disabled;
-    const list = this.mcp.servers.length ? this.mcp.servers : this.root ? await mcp.configuredMcpServers(this.root, this.agentEnv().CLAUDE_CONFIG_DIR) : [];
-    const hit = list.find((x) => fits(x) && x.state === 'connected') || (!this.mcp.checkedAt && list.find(fits));
-    if (!hit) return null;
-    return { server: hit.name, site: tracker === 'atlassian' ? settings().get<string>('atlassian.site') || undefined : undefined };
-  }
-
-  mcpState() {
-    return {
-      ...this.mcp,
-      servers: this.mcp.servers.map((s) => ({ ...s, canLogin: mcp.canLogin(s), login: this.mcpLogins.has(s.name) ? { since: this.mcpLogins.get(s.name)!.since } : null })),
-    };
-  }
-
-  /**
-   * `claude mcp login <name>` in an integrated terminal: it needs a real terminal (it may ask you to paste the
-   * redirect URL), and you see what it does. When it exits or you close it, the list is checked again.
-   */
-  mcpLogin(name: string): void {
-    if (!mcp.isMcpName(name)) throw new Error('not an MCP server name');
-    const open = this.mcpLogins.get(name);
-    if (open) {
-      open.terminal.show();
-      return;
-    }
-    const dir = this.accountChoice().dir;
-    const terminal = vscode.window.createTerminal({
-      name: `MCP sign-in · ${name}`,
-      shellPath: this.claudeCommand(),
-      shellArgs: ['mcp', 'login', name],
-      cwd: this.root as string,
-      env: { PATH: getChildEnv().PATH, CLAUDE_CONFIG_DIR: dir || null },
-      iconPath: new vscode.ThemeIcon('key'),
-    });
-    terminal.show();
-    const entry: McpLogin = { since: Date.now(), terminal, lines: [] };
-    this.mcpLogins.set(name, entry);
-    this.fire();
-    this.untilEnded(terminal, (code) => {
-      if (this.mcpLogins.get(name) !== entry) return;
-      this.mcpLogins.delete(name);
-      const message = code === 0 ? `${name}: signed in` : code === undefined ? `${name}: sign-in terminal closed; checking the server again` : `${name}: sign-in did not finish (exit ${code}); see the terminal`;
-      this._onEngine.fire({ name: 'mcpLogin', data: { server: name, ok: code === 0, kind: code === 0 ? 'ok' : code === undefined ? 'info' : 'error', message } });
-      void this.refreshMcp();
-    });
-  }
-
-  mcpShowLogin(name: string): void {
-    const entry = this.mcpLogins.get(name);
-    if (entry) entry.terminal.show();
-  }
-
-  mcpCancelLogin(name: string): void {
-    const entry = this.mcpLogins.get(name);
-    if (entry) entry.terminal.dispose();
-  }
-
-  async mcpDetails(name: string): Promise<string> {
-    if (!mcp.isMcpName(name)) throw new Error('not an MCP server name');
-    const r = await exec(this.claudeCommand(), ['mcp', 'get', name], { cwd: this.root as string, timeoutMs: 60000, env: this.agentEnv() });
-    return mcp.redactMcpDetails((r.stdout || r.stderr).trim());
-  }
 
   /** The resolved config, or `{ ok: false, errors }`; never throws. */
   async config(): Promise<ConfigResult> {

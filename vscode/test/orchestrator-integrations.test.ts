@@ -22,6 +22,7 @@ loader._load = function (this: unknown, request: string, ...rest: unknown[]) {
 };
 const { Orchestrator } = require('../src/orchestrator') as typeof import('../src/orchestrator');
 const { Credentials } = require('../src/credentials') as typeof import('../src/credentials');
+const { McpService } = require('../src/mcp-service') as typeof import('../src/mcp-service');
 loader._load = load;
 
 interface ServerArgs {
@@ -32,27 +33,36 @@ interface ServerArgs {
 
 const server = ({ name, state = 'connected', extra = {} }: ServerArgs): McpServer => ({ name, scope: 'user', state, ...extra });
 
-function orchestrator(servers: McpServer[], checked = true) {
+/** The MCP servers as a check found them (or none checked yet), in a window with no workspace. */
+function mcpService(servers: McpServer[], checked = true) {
+  const none = (): never => {
+    throw new Error('not used here');
+  };
+  const service = new McpService({ dir: none, root: () => null, account: () => null, command: none, env: () => ({}), changed: () => {}, emit: () => {}, untilEnded: () => {} });
+  service.state = { servers, checking: false, checkedAt: checked ? new Date().toISOString() : null, error: null };
+  return service;
+}
+
+function orchestrator() {
   const secrets = new Map<string, string>();
   const orch = Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, {
-    mcp: { servers, checking: false, checkedAt: checked ? new Date().toISOString() : null, error: null },
     context: { secrets: { store: async (k: string, v: string) => void secrets.set(k, v), delete: async (k: string) => void secrets.delete(k), get: async (k: string) => secrets.get(k) } },
   });
   return { orch, secrets };
 }
 
-test('orchestrator: Linear tickets are read with the Linear MCP server, Jira ones with the Atlassian one', async () => {
+test('mcp: Linear tickets are read with the Linear MCP server, Jira ones with the Atlassian one', async () => {
   values.clear();
   values.set('atlassian.site', 'acme.atlassian.net');
-  const { orch } = orchestrator([server({ name: 'Atlassian' }), server({ name: 'linear-work' }), server({ name: 'linear-old', state: 'needs_auth' })]);
-  assert.deepEqual(await orch.mcpIntakeServer('linear'), { server: 'linear-work', site: undefined });
-  assert.deepEqual(await orch.mcpIntakeServer('atlassian'), { server: 'Atlassian', site: 'acme.atlassian.net' });
-  assert.deepEqual(await orch.mcpIntakeServer(), { server: 'Atlassian', site: 'acme.atlassian.net' }, 'Atlassian unless asked otherwise');
+  const orch = mcpService([server({ name: 'Atlassian' }), server({ name: 'linear-work' }), server({ name: 'linear-old', state: 'needs_auth' })]);
+  assert.deepEqual(await orch.intakeServer('linear'), { server: 'linear-work', site: undefined });
+  assert.deepEqual(await orch.intakeServer('atlassian'), { server: 'Atlassian', site: 'acme.atlassian.net' });
+  assert.deepEqual(await orch.intakeServer(), { server: 'Atlassian', site: 'acme.atlassian.net' }, 'Atlassian unless asked otherwise');
 
-  const none = orchestrator([server({ name: 'Atlassian' }), server({ name: 'linear', state: 'failed' }), server({ name: 'linear-off', state: 'connected', extra: { disabled: true } })]).orch;
-  assert.equal(await none.mcpIntakeServer('linear'), null, 'one that failed or is off is not used');
-  const unchecked = orchestrator([server({ name: 'Linear', state: 'installed' })], false).orch;
-  assert.deepEqual(await unchecked.mcpIntakeServer('linear'), { server: 'Linear', site: undefined }, 'before the first check, a configured one');
+  const none = mcpService([server({ name: 'Atlassian' }), server({ name: 'linear', state: 'failed' }), server({ name: 'linear-off', state: 'connected', extra: { disabled: true } })]);
+  assert.equal(await none.intakeServer('linear'), null, 'one that failed or is off is not used');
+  const unchecked = mcpService([server({ name: 'Linear', state: 'installed' })], false);
+  assert.deepEqual(await unchecked.intakeServer('linear'), { server: 'Linear', site: undefined }, 'before the first check, a configured one');
 });
 
 test("credentials: Bitbucket's token is kept in secret storage, with its email or the Jira one", async () => {
@@ -98,7 +108,7 @@ test('orchestrator: a Telegram token is checked before it is kept; pairing makes
   const saved = process.env.HOME;
   process.env.HOME = home;
   try {
-    const { orch, secrets } = orchestrator([]);
+    const { orch, secrets } = orchestrator();
     await assert.rejects(orch.saveTelegram('not a token'), /not a bot token/);
     assert.equal(secrets.size, 0, 'nothing kept');
     await assert.rejects(orch.telegramPair(), /Save the bot token first/);

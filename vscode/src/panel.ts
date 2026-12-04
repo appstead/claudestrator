@@ -309,8 +309,8 @@ class PageSession implements RpcHandlers {
       glab: { ok: h.glab.ok, version: h.glab.version, account: h.glab.account, error: h.glab.error, installed: Boolean(h.glab.path) },
       account,
       atlassian: Boolean(this.orch.credentials.atlassianAuth()),
-      atlassianMcp: ((await this.orch.mcpIntakeServer('atlassian')) || ({} as { server?: string })).server || null,
-      linearMcp: ((await this.orch.mcpIntakeServer('linear')) || ({} as { server?: string })).server || null,
+      atlassianMcp: ((await this.orch.mcp.intakeServer('atlassian')) || ({} as { server?: string })).server || null,
+      linearMcp: ((await this.orch.mcp.intakeServer('linear')) || ({} as { server?: string })).server || null,
       bitbucket: Boolean(this.orch.credentials.bitbucketAuth()),
     };
   }
@@ -331,7 +331,7 @@ class PageSession implements RpcHandlers {
       account: await this.orch.account(),
       accounts: await this.orch.accounts(),
       accountAliases: this.accountAliases(),
-      mcp: summarizeMcp({ servers: this.orch.mcp.servers, hidden: this.mcpHidden(), checking: this.orch.mcp.checking }),
+      mcp: summarizeMcp({ servers: this.orch.mcp.state.servers, hidden: this.mcpHidden(), checking: this.orch.mcp.state.checking }),
       awake: this.orch.awakeTool,
       defaults: this.orch.defaults ? { models: this.orch.defaults.models, byModel: this.orch.defaults.byModel } : null,
       permissions: this.orch.pendingPermissions(),
@@ -788,10 +788,11 @@ class PageSession implements RpcHandlers {
   }
 
   async $mcp({ refresh }: { refresh?: boolean }) {
-    const stale = !this.orch.mcp.checkedAt || Date.now() - new Date(this.orch.mcp.checkedAt).getTime() > 2 * 60000;
-    if (refresh || stale) await this.orch.refreshMcp();
+    const { checkedAt } = this.orch.mcp.state;
+    const stale = !checkedAt || Date.now() - new Date(checkedAt).getTime() > 2 * 60000;
+    if (refresh || stale) await this.orch.mcp.refresh();
     const health = await this.healthSummary();
-    return { ...this.orch.mcpState(), hidden: this.mcpHidden(), account: health.checking ? undefined : health.account };
+    return { ...this.orch.mcp.view(), hidden: this.mcpHidden(), account: health.checking ? undefined : health.account };
   }
 
   mcpHidden(): string[] {
@@ -805,19 +806,19 @@ class PageSession implements RpcHandlers {
   }
 
   async $mcpLogin({ name }: { name: string }) {
-    this.orch.mcpLogin(name);
+    this.orch.mcp.login(name);
   }
 
   async $mcpShowLogin({ name }: { name: string }) {
-    this.orch.mcpShowLogin(name);
+    this.orch.mcp.showLogin(name);
   }
 
   async $mcpCancelLogin({ name }: { name: string }) {
-    this.orch.mcpCancelLogin(name);
+    this.orch.mcp.cancelLogin(name);
   }
 
   async $mcpDetails({ name }: { name: string }) {
-    return this.orch.mcpDetails(name);
+    return this.orch.mcp.details(name);
   }
 
   // ---------- agents & pipeline ----------
@@ -1279,7 +1280,7 @@ class PageSession implements RpcHandlers {
       state: await this.stateSummary(),
       accounts: await this.orch.accounts(),
       account: await this.orch.account(),
-      atlassian: { site: s.get('atlassian.site') || '', email: s.get('atlassian.email') || '', hasToken: credentials.hasAtlassianToken, fromEnv: !credentials.hasAtlassianToken && Boolean(process.env.ATLASSIAN_API_TOKEN), connected: Boolean(auth), mcp: await this.orch.mcpIntakeServer() },
+      atlassian: { site: s.get('atlassian.site') || '', email: s.get('atlassian.email') || '', hasToken: credentials.hasAtlassianToken, fromEnv: !credentials.hasAtlassianToken && Boolean(process.env.ATLASSIAN_API_TOKEN), connected: Boolean(auth), mcp: await this.orch.mcp.intakeServer() },
       bitbucket: { email: s.get('bitbucket.email') || '', hasToken: credentials.hasBitbucketToken, fromEnv: !credentials.hasBitbucketToken && Boolean(process.env.BITBUCKET_API_TOKEN), connected: Boolean(credentials.bitbucketAuth()) },
       telegram: await this.orch.telegramSettings(),
       health: await this.healthSummary(),
