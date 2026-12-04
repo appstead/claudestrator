@@ -109,7 +109,7 @@ async function start(msg: Extract<ToEngine, { type: 'init' }>): Promise<Started>
     void socket
       .sync()
       .then(async () => {
-        const launcher = orch.cliLauncher();
+        const launcher = orch.background.cliLauncher();
         if (launcher) await refreshLauncher(launcher);
       })
       .catch((e: Error) => log({ level: 'warn', message: `the command line was not updated: ${e.message}` }));
@@ -154,7 +154,7 @@ async function command(s: Started, c: Command): Promise<void> {
       if (s.orch.root) await openConfig(s.orch.root, 'project');
       return;
     case 'installCli': {
-      const launcher = s.orch.cliLauncher();
+      const launcher = s.orch.background.cliLauncher();
       if (!launcher) return;
       const { file, onPath } = await installLauncher(launcher);
       post({ type: 'toast', kind: 'ok', text: `Installed ${file}. ${onPath ? 'Try `claudestrator tasks` in a terminal.' : `Add ${path.dirname(file)} to your PATH in your shell's profile, then try \`claudestrator tasks\`.`}` });

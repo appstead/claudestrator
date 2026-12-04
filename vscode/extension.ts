@@ -128,7 +128,7 @@ function activate(context: vscode.ExtensionContext) {
   };
 
   // A `claudestrator` launcher installed before runs this build from now on.
-  const launcher = orch.cliLauncher();
+  const launcher = orch.background.cliLauncher();
   if (launcher) void refreshLauncher(launcher).catch((e: Error) => write({ level: 'warn', message: `The claudestrator launcher was not updated: ${e.message}` }));
   orch.init().then(refresh, (e: Error) => {
     write({ level: 'error', message: `Claudestrator could not start: ${e.stack || e.message}` });
@@ -260,7 +260,7 @@ function activate(context: vscode.ExtensionContext) {
     }),
     reg('claudestrator.showLog', () => log.show()),
     reg('claudestrator.installCli', async () => {
-      const launcher = orch.cliLauncher();
+      const launcher = orch.background.cliLauncher();
       if (!launcher) return;
       try {
         const { file, onPath } = await installLauncher(launcher);
@@ -272,7 +272,7 @@ function activate(context: vscode.ExtensionContext) {
     }),
     reg('claudestrator.stopBackgroundEngine', async () => {
       const go = await vscode.window.showWarningMessage('Stop the background engine?', { modal: true, detail: 'The tasks it runs stop now; each resumes from the same step when you resume it.' }, 'Stop');
-      if (go) void vscode.window.showInformationMessage(await orch.stopBackground());
+      if (go) void vscode.window.showInformationMessage(await orch.background.stop());
     }),
     reg('claudestrator.refresh', async () => {
       await orch.rebuild();

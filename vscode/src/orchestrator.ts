@@ -1,7 +1,6 @@
 // The extension's service: one engine per workspace root, the environment it runs in, and change events
 // for the tree, the status bar and the dashboard.
 import * as vscode from 'vscode';
-import * as fs from 'fs';
 import * as path from 'path';
 import { Engine } from '../../core/src/engine';
 import { exists } from '../../core/src/files';
@@ -9,18 +8,15 @@ import { ClaudeRunner, sameWindows } from '../../core/src/runner';
 import { HookServer } from '../../core/src/hookserver';
 import { SeenTasks } from '../../core/src/seen';
 import { TerminalSessions } from './terminals';
-import { DaemonClient } from './daemon-client';
 import type { Machines } from '../../core/src/machines';
-import { daemonPaths, readInfo } from '../../core/src/daemon/discovery';
-import type { EngineHost } from '../../core/src/daemon/discovery';
-import type { LauncherArgs } from './cli-install';
 import * as mcp from '../../core/src/mcp';
-import { Credentials, CREDENTIAL_KEYS } from './credentials';
+import { Credentials } from './credentials';
 import { McpService } from './mcp-service';
 import { HealthChecks } from './health';
 import { Accounts } from './accounts';
 import { ClaudeTerminals } from './claude-terminals';
-import { TelegramHost, TELEGRAM_SECRET_KEY } from './telegram-host';
+import { TelegramHost } from './telegram-host';
+import { BackgroundLink } from './background-link';
 import { settings } from './settings';
 import * as os from 'os';
 import { expand } from '../../core/src/env';
@@ -29,26 +25,13 @@ import * as view from '../../core/src/view';
 import type { TaskEntry } from '../../core/src/view';
 import type { Diagnostic } from '../../core/src/types';
 import type { Account, EngineEvent, StoredLimits, PermissionRequest } from '../../core/src/wire';
-import type { FromDaemon, HostSettings, Secrets } from '../../core/src/daemon/protocol';
 import { resolveLayout, type StateLayout } from '../../core/src/state';
 
 /** How long one reading of the tasks serves the task list, the dashboard and the quick pick that refresh together. */
 const CARDS_MS = 1000;
-/** How long the background engine gets to confirm it has an answer to an agent's question. */
-const PERMISSION_REPLY_MS = 10_000;
 
 /** The port this window's terminals post their hooks to (workspaceState): listened on again after a reload. */
 const TERMINAL_PORT = 'claudestrator.terminalHookPort';
-
-/** Settings the engine reads besides its own: the account the agents use (ctx-man and the Claude Code extension). */
-const ENGINE_SETTINGS = (platform: NodeJS.Platform): string[] => [`terminal.integrated.env.${platform === 'darwin' ? 'osx' : platform === 'win32' ? 'windows' : 'linux'}`, 'claudeCode.environmentVariables'];
-
-/** The extension's own settings, as its package.json declares them. */
-function ownSettingKeys(packageJSON: unknown): string[] {
-  const contributes = typeof packageJSON === 'object' && packageJSON !== null ? (packageJSON as { contributes?: { configuration?: { properties?: unknown } } }).contributes : undefined;
-  const properties = contributes && contributes.configuration ? contributes.configuration.properties : undefined;
-  return typeof properties === 'object' && properties !== null ? Object.keys(properties) : [];
-}
 
 type ConfigResult = Extract<ResolveResult, { ok: true }> | { ok: false; errors: { message: string }[]; warnings: Diagnostic[] };
 
@@ -102,8 +85,7 @@ class Orchestrator {
   onEngine: vscode.Event<EngineEvent>;
   readonly mcp: McpService;
   /** The background engine this window hands its tasks to (`claudestrator.background`), and the questions its agents wait on. */
-  background: DaemonClient | null = null;
-  remotePermissions = new Map<string, PermissionRequest>();
+  readonly background: BackgroundLink;
   /** Your other machines, where the host reaches them over ssh (the desktop app); null elsewhere. */
   machines: Machines | null = null;
   /** The MCP server a terminal session started from here reaches Claudestrator through; started with the first one. */
@@ -148,7 +130,8 @@ class Orchestrator {
     });
     this.engine = null;
     this.root = null;
-    this.credentials = new Credentials({ secrets: context.secrets, changed: () => this.background?.pushSettings() });
+    this.background = new BackgroundLink({ context, root: () => this.root, changed: () => this.fire(), emit: (e) => this._onEngine.fire(e) });
+    this.credentials = new Credentials({ secrets: context.secrets, changed: () => this.background.pushSettings() });
     this.telegram = new TelegramHost({
       secrets: context.secrets,
       root: () => this.root,
@@ -162,7 +145,7 @@ class Orchestrator {
         return { page: phone.phoneOpener(this), files: phone.phoneFiles(this) };
       },
       log: (level, message) => this._onEngine.fire({ name: 'log', data: { level, message } }),
-      changed: () => this.background?.pushSettings(),
+      changed: () => this.background.pushSettings(),
     });
     this.watchers = [];
     this._onDidChange = new vscode.EventEmitter();
@@ -209,10 +192,9 @@ class Orchestrator {
       if (e.affectsConfiguration('claudestrator.workspaceFolder')) void this.rebuild();
       if (e.affectsConfiguration('claudestrator.claudePath')) this.runAside(this.health.refresh(), 'Finding Claude Code');
       else if (e.affectsConfiguration('claudestrator.settingSources')) this.runAside(this.health.refreshDefaults(true), 'Reading the models and defaults');
-      if (e.affectsConfiguration('claudestrator.background')) this.attachBackground();
+      if (e.affectsConfiguration('claudestrator.background')) this.background.attach(this.engine);
       // The tunnel's settings are the phone's; the rest the background engine runs with.
-      const tunnel = this.telegram.settingChanged(e);
-      if (!tunnel && this.background && ['claudestrator', ...ENGINE_SETTINGS(process.platform)].some((k) => e.affectsConfiguration(k))) this.background.pushSettings();
+      if (!this.telegram.settingChanged(e)) this.background.settingChanged(e);
       if (!['claudestrator.claudeConfigDir', 'terminal.integrated.env', 'claudeCode.environmentVariables'].some((k) => e.affectsConfiguration(k))) return;
       this.accounts.follow();
     });
@@ -342,7 +324,7 @@ class Orchestrator {
       if (engine === this.engine) this.runAside(this.rebuild(), 'Finding where the tasks are');
     });
     this.watch(root, engine.layout);
-    this.attachBackground();
+    this.background.attach(engine);
     this.fire();
     this.runAside(this.askConfigApproval(engine), 'Checking the project config');
   }
@@ -372,164 +354,23 @@ class Orchestrator {
     this.fire();
   }
 
-  /**
-   * With `claudestrator.background` on, the current engine hands the tasks it starts, resumes or answers to the background
-   * engine of its folder (one it cannot reach: they run here); off, they run in this window.
-   */
-  attachBackground(): void {
-    if (this.background) this.background.dispose();
-    this.background = null;
-    this.clearRemotePermissions();
-    const engine = this.engine;
-    const root = this.root;
-    if (!engine || !root) return;
-    engine.backgroundPid = null;
-    // The desktop app is its own background: it starts no other engine.
-    const host = settings().get('background') === true ? this.engineHost() : null;
-    if (!host || host === 'desktop') {
-      engine.launcher = { launch: (taskId) => engine.runHere(taskId) };
-      return;
-    }
-    const client = new DaemonClient({
-      root,
-      home: os.homedir(),
-      version: this.context.extension.packageJSON.version,
-      main: this.daemonMain(),
-      extensionDir: this.context.extensionPath,
-      host,
-      snapshot: () => this.hostSnapshot(),
-      onPush: (msg) => this.onBackground(engine, msg),
-      onPid: (pid) => {
-        engine.backgroundPid = pid;
-        if (pid === null) this.clearRemotePermissions();
-        // Questions its agents asked before this window connected.
-        else
-          void client.call({ method: 'permissions', params: {} }).then(
-            (list) => {
-              for (const p of list) this.remotePermissions.set(p.requestId, p);
-              this.fire();
-            },
-            () => undefined
-          );
-        this.fire();
-      },
-      log: (level, message) => this._onEngine.fire({ name: 'log', data: { level, message: `[background] ${message}` } }),
-      fallback: (taskId) => engine.runHere(taskId),
-    });
-    engine.launcher = client;
-    this.background = client;
-    client.watch();
-  }
-
-  /** Stops this build's background engine of the folder (SIGTERM: its tasks stop, and resume from the same step); what happened, in a line. */
-  async stopBackground(): Promise<string> {
-    const host = this.engineHost();
-    if (!this.root || !host) return 'Open a folder first.';
-    const real = await fs.promises.realpath(this.root);
-    const info = await readInfo(daemonPaths({ home: os.homedir(), workspace: real, host, version: this.context.extension.packageJSON.version }));
-    if (!info) return 'No background engine runs for this folder.';
-    process.kill(info.pid, 'SIGTERM');
-    return `The background engine (process ${info.pid}) stops. Its tasks resume from the same step when you resume them${settings().get('background') === true ? '; the next task you start starts it again' : ''}.`;
-  }
-
-  /** Whose engine this is: VS Code's, a JetBrains IDE's (the extension's code in its sidecar), or the desktop app's. */
-  engineHost(): EngineHost | null {
-    const name: unknown = this.context.extension.packageJSON.name;
-    return name === 'claudestrator' ? 'vscode' : name === 'claudestrator-jetbrains' ? 'jetbrains' : name === 'claudestrator-desktop' ? 'desktop' : null;
-  }
-
-  /** The `claudestrator` launcher of this build: this host's Node and its command line; none where there is no background engine. */
-  cliLauncher(): LauncherArgs | null {
-    const host = this.engineHost();
-    if (!host) return null;
-    return {
-      home: os.homedir(),
-      platform: process.platform,
-      localAppData: process.env.LOCALAPPDATA,
-      node: process.execPath,
-      script: path.join(this.context.extensionPath, 'dist', 'vscode', 'daemon', 'cli.js'),
-      host,
-      version: this.context.extension.packageJSON.version,
-      // The desktop app has one Claudestrator directory: the command line's when it finds none from where it runs.
-      workspace: host === 'desktop' ? this.root : null,
-    };
-  }
-
-  /** The background engine's entry, in this build. */
-  daemonMain(): string {
-    return path.join(this.context.extensionPath, 'dist', 'vscode', 'daemon', 'main.js');
-  }
-
-  /** What the background engine gets of this window: the settings it reads and the secrets, as they are now. */
-  async hostSnapshot(): Promise<{ settings: HostSettings; secrets: Secrets }> {
-    const all = vscode.workspace.getConfiguration();
-    const settings: HostSettings = {};
-    for (const key of [...ownSettingKeys(this.context.extension.packageJSON), ...ENGINE_SETTINGS(process.platform)]) {
-      const value = all.get(key);
-      if (value !== undefined) settings[key] = value;
-    }
-    const secrets: Secrets = {};
-    for (const key of [...CREDENTIAL_KEYS, TELEGRAM_SECRET_KEY]) {
-      const value = await this.context.secrets.get(key);
-      if (value) secrets[key] = value;
-    }
-    return { settings, secrets };
-  }
-
-  /** What the background engine says: its agents' questions, its tasks that need you or are done, its log. */
-  onBackground(engine: Engine, msg: FromDaemon): void {
-    switch (msg.type) {
-      case 'permission':
-        this.remotePermissions.set(msg.request.requestId, msg.request);
-        this._onEngine.fire({ name: 'permission', data: msg.request });
-        return this.fire();
-      case 'permissionDone':
-        if (this.remotePermissions.delete(msg.requestId)) this._onEngine.fire({ name: 'permissionDone', data: msg.requestId });
-        return this.fire();
-      case 'checkpoint':
-      case 'finished':
-        void engine.svc.state(msg.taskId).then(
-          (state) => {
-            if (msg.type === 'finished') this._onEngine.fire({ name: 'finished', data: { taskId: msg.taskId, state } });
-            else if (state.checkpoint) this._onEngine.fire({ name: 'checkpoint', data: { taskId: msg.taskId, checkpoint: state.checkpoint, title: state.spec ? state.spec.title : msg.taskId } });
-          },
-          () => undefined
-        );
-        return;
-      case 'log':
-        return this._onEngine.fire({ name: 'log', data: { level: msg.level, message: `[background] ${msg.message}`, ...(msg.taskId && { taskId: msg.taskId }) } });
-      case 'welcome':
-      case 'res':
-        return;
-      default: {
-        const unknown: never = msg;
-        void unknown;
-      }
-    }
-  }
-
   /** Lets work run on its own: one that fails says so in the log rather than as a rejection nobody hears. */
   runAside(work: Promise<unknown>, what: string): void {
     work.catch((e: Error) => this._onEngine.fire({ name: 'log', data: { level: 'warn', message: `${what} failed: ${e.message}` } }));
   }
 
-  clearRemotePermissions(): void {
-    for (const id of this.remotePermissions.keys()) this._onEngine.fire({ name: 'permissionDone', data: id });
-    this.remotePermissions.clear();
-  }
-
   /** A message for a task's agent: here, or in the background engine that runs it. */
   async sendMessage(taskId: string, text: string): Promise<void> {
     const here = this.engines().find((e) => e.running.has(taskId));
-    if (here || !this.background) return (here ?? this.engine!).sendMessage(taskId, text);
-    await this.background.call({ method: 'message', params: { taskId, text } });
+    if (here || !this.background.client) return (here ?? this.engine!).sendMessage(taskId, text);
+    await this.background.send(taskId, text);
   }
 
   /** Keeps the computer awake while the task runs (null: none), here and in the background engine. */
   setAwake(taskId: string, awake: { minutes: number | null } | null): void {
     if (awake) this.health.keepAwake.want(taskId, awake.minutes);
     else this.health.keepAwake.drop(taskId);
-    if (this.background) this.background.call({ method: 'awake', params: { taskId, minutes: awake ? awake.minutes : 0 } }).catch((e: Error) => this._onEngine.fire({ name: 'log', data: { level: 'warn', message: `[background] the computer may sleep while ${taskId} runs: ${e.message}`, taskId } }));
+    this.background.awake(taskId, awake ? awake.minutes : 0);
   }
 
   watch(root: string, layout: StateLayout): void {
@@ -685,25 +526,11 @@ class Orchestrator {
    */
   async permissionReply({ requestId, allow, message }: PermissionReplyArgs): Promise<boolean> {
     if (this.engines().some((e) => e.permissionReply({ requestId, allow, message }))) return true;
-    if (!this.background || !this.remotePermissions.has(requestId)) return false;
-    let applied: boolean;
-    try {
-      applied = await this.background.call({ method: 'permissionReply', params: { requestId, allow, ...(message !== undefined && { message }) }, opts: { timeoutMs: PERMISSION_REPLY_MS } });
-    } catch (e) {
-      const why = (e as Error).message;
-      this._onEngine.fire({ name: 'log', data: { level: 'warn', message: `[background] your answer did not reach the engine: ${why}` } });
-      throw new Error(`Your answer did not reach the background engine: ${why}`);
-    }
-    // The engine has answered, yes or no: it no longer waits, and its other windows are told so.
-    if (this.remotePermissions.delete(requestId)) {
-      this._onEngine.fire({ name: 'permissionDone', data: requestId });
-      this.fire();
-    }
-    return applied;
+    return this.background.reply({ requestId, allow, message });
   }
 
   pendingPermissions(): PermissionRequest[] {
-    return [...this.engines().flatMap((e) => e.pendingPermissions()), ...this.remotePermissions.values()];
+    return [...this.engines().flatMap((e) => e.pendingPermissions()), ...this.background.questions()];
   }
 
   /**
@@ -733,7 +560,7 @@ class Orchestrator {
 
   dispose(): void {
     this.telegram.dispose();
-    if (this.background) this.background.dispose();
+    this.background.dispose();
     this.health.dispose();
     this.claudeTerminals.dispose();
     if (this.configSub) this.configSub.dispose();

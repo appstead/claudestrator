@@ -81,6 +81,7 @@ const { Orchestrator } = require('../src/orchestrator') as typeof import('../src
 const { McpService } = require('../src/mcp-service') as typeof import('../src/mcp-service');
 const { Accounts } = require('../src/accounts') as typeof import('../src/accounts');
 const { ClaudeTerminals } = require('../src/claude-terminals') as typeof import('../src/claude-terminals');
+const { BackgroundLink } = require('../src/background-link') as typeof import('../src/background-link');
 const { TerminalSessions } = require('../src/terminals') as typeof import('../src/terminals');
 const { HookServer, TERMINAL_TOKEN_ENV } = require('../../core/src/hookserver') as typeof import('../../core/src/hookserver');
 loader._load = load;
@@ -98,11 +99,26 @@ function engine(running: string[], waiting: PermissionRequest[]) {
   return { e: e as unknown as Engine, answered, stopped };
 }
 
+interface LinkArgs {
+  client?: unknown;
+  fired?: { name: string; data: unknown }[];
+  name?: string;
+  root?: string | null;
+}
+
+/** The link to a background engine, over a connection that is only `client` (none: not connected), of a build named `name`. */
+function backgroundLink({ client = null, fired = [], name = 'claudestrator', root = null }: LinkArgs) {
+  const context = { extensionPath: '/app/engine', extension: { packageJSON: { name, version: '0.8.0' } }, secrets: { get: async () => undefined } } as unknown as import('vscode').ExtensionContext;
+  const link = new BackgroundLink({ context, root: () => root, changed: () => {}, emit: (e) => void fired.push(e) });
+  link.client = client as InstanceType<typeof BackgroundLink>['client'];
+  return link;
+}
+
 test('orchestrator: a question of a replaced engine\'s agent is listed and answered, and its task is stopped there', async () => {
   const ask = (requestId: string, taskId: string) => ({ requestId, taskId, agent: 'developer', tool: 'Bash', input: {}, at: 0 }) as PermissionRequest;
   const current = engine(['NEW-1'], [ask('r-new', 'NEW-1')]);
   const old = engine(['OLD-1'], [ask('r-old', 'OLD-1')]);
-  const orch = Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, { engine: current.e, retired: [old.e], background: null, remotePermissions: new Map() });
+  const orch = Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, { engine: current.e, retired: [old.e], background: backgroundLink({}) });
 
   assert.deepEqual(orch.pendingPermissions().map((p) => p.requestId), ['r-new', 'r-old']);
   assert.equal(await orch.permissionReply({ requestId: 'r-old', allow: true }), true);
@@ -126,17 +142,16 @@ test("orchestrator: the background engine's agents' questions are listed with th
     },
   };
   const awake: unknown[][] = [];
+  const link = backgroundLink({ client: background, fired });
   const orch = Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, {
     engine: here.e,
     retired: [],
-    background,
+    background: link,
     health: { keepAwake: { want: (...a: unknown[]) => void awake.push(['want', ...a]), drop: (...a: unknown[]) => void awake.push(['drop', ...a]) } },
-    remotePermissions: new Map(),
-    _onEngine: { fire: (e: { name: string; data: unknown }) => fired.push(e) },
     fire: () => {},
   });
 
-  orch.onBackground(here.e, { type: 'permission', request: ask('r-bg', 'T-2') });
+  link.onPush(here.e, { type: 'permission', request: ask('r-bg', 'T-2') });
   assert.deepEqual(orch.pendingPermissions().map((p) => p.requestId), ['r-here', 'r-bg']);
   assert.deepEqual(fired.map((e) => e.name), ['permission'], 'shown as one of its own');
   assert.equal(await orch.permissionReply({ requestId: 'r-here', allow: true }), true);
@@ -145,10 +160,10 @@ test("orchestrator: the background engine's agents' questions are listed with th
   assert.deepEqual(calls, [['permissionReply', { requestId: 'r-bg', allow: false, message: 'not that file' }]]);
   assert.deepEqual(orch.pendingPermissions().map((p) => p.requestId), ['r-here']);
 
-  orch.onBackground(here.e, { type: 'permission', request: ask('r-bg2', 'T-2') });
-  orch.onBackground(here.e, { type: 'log', level: 'error', message: 'Run failed: boom', taskId: 'T-2' });
+  link.onPush(here.e, { type: 'permission', request: ask('r-bg2', 'T-2') });
+  link.onPush(here.e, { type: 'log', level: 'error', message: 'Run failed: boom', taskId: 'T-2' });
   assert.deepEqual(fired[fired.length - 1], { name: 'log', data: { level: 'error', message: '[background] Run failed: boom', taskId: 'T-2' } });
-  orch.clearRemotePermissions();
+  link.forgetQuestions();
   assert.deepEqual(orch.pendingPermissions().map((p) => p.requestId), ['r-here'], 'the engine went away');
   assert.ok(fired.some((e) => e.name === 'permissionDone' && e.data === 'r-bg2'));
 
@@ -173,14 +188,9 @@ test('orchestrator: an answer to the background engine is true only once it conf
       return reply;
     },
   };
-  const orch = Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, {
-    engine: null,
-    retired: [],
-    background,
-    remotePermissions: new Map([['r1', ask('r1')], ['r2', ask('r2')]]),
-    _onEngine: { fire: (e: { name: string; data: unknown }) => fired.push(e) },
-    fire: () => {},
-  });
+  const link = backgroundLink({ client: background, fired });
+  for (const id of ['r1', 'r2']) link.onPush(null as unknown as Engine, { type: 'permission', request: ask(id) });
+  const orch = Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, { engine: null, retired: [], background: link, fire: () => {} });
 
   reply = new Error('the background engine did not answer permissionReply');
   await assert.rejects(orch.permissionReply({ requestId: 'r1', allow: true }), /did not reach the background engine: the background engine did not answer/);
@@ -680,6 +690,7 @@ test('orchestrator: a changed setting is heard in every host: the folder, the Cl
     rebuild: async () => void calls.push('engine'),
     health: { refresh: async () => void calls.push('health'), refreshDefaults: async () => void calls.push('defaults') },
     telegram: { settingChanged: () => false },
+    background: { settingChanged: () => {} },
     runAside: (p: Promise<unknown>) => void p,
   });
   orch.watchSettings();
@@ -725,9 +736,8 @@ test("orchestrator: the terminals' port is kept in the window's workspace state"
 });
 
 test("orchestrator: whose engine this is, by the extension's name; the desktop app's launcher names its directory", () => {
-  const of = (name: string, root: string | null = '/Users/me/Claudestrator') =>
-    Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, { root, context: { extensionPath: '/app/engine', extension: { packageJSON: { name, version: '0.8.0' } } } });
-  assert.deepEqual(['claudestrator', 'claudestrator-jetbrains', 'claudestrator-desktop', 'other'].map((n) => of(n).engineHost()), ['vscode', 'jetbrains', 'desktop', null]);
+  const of = (name: string, root: string | null = '/Users/me/Claudestrator') => backgroundLink({ name, root });
+  assert.deepEqual(['claudestrator', 'claudestrator-jetbrains', 'claudestrator-desktop', 'other'].map((n) => of(n).host()), ['vscode', 'jetbrains', 'desktop', null]);
   const desktop = of('claudestrator-desktop').cliLauncher()!;
   assert.deepEqual([desktop.host, desktop.workspace, desktop.script], ['desktop', '/Users/me/Claudestrator', path.join('/app/engine', 'dist', 'vscode', 'daemon', 'cli.js')]);
   assert.equal(of('claudestrator').cliLauncher()!.workspace, null, 'VS Code: the folder it is run in');

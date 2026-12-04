@@ -90,7 +90,7 @@ const calls: Record<string, (params: CallParams) => Promise<unknown>> = {
   },
   /** Writes the `claudestrator` launcher: this plugin's command line, with the Node the engine runs on. */
   async installCli() {
-    const launcher = orch!.cliLauncher();
+    const launcher = orch!.background.cliLauncher();
     if (!launcher) throw new Error('this build has no command line');
     return installLauncher(launcher);
   },
@@ -111,7 +111,7 @@ async function start(msg: Extract<Incoming, { type: 'init' }>): Promise<void> {
   });
   await orch.init();
   // A `claudestrator` launcher installed from here before runs this build from now on.
-  const launcher = orch.cliLauncher();
+  const launcher = orch.background.cliLauncher();
   if (launcher) void refreshLauncher(launcher).catch((e: Error) => console.error('[sidecar] the claudestrator launcher was not updated:', e.message));
   // The ages in the task list ("5m ago") drift; refresh them now and then.
   setInterval(() => void pushState({ force: true }), 60_000).unref();
