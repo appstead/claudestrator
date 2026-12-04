@@ -50,6 +50,8 @@ export function openConnection({ socket, token, client, host, onPush }: OpenArgs
     const pending = new Map<number, Pending>();
     const closers: (() => void)[] = [];
     let nextId = 1;
+    /** The socket closed: what is asked now fails at once. */
+    let closed = false;
     let welcomed = false;
     const timer = setTimeout(() => {
       s.destroy();
@@ -60,6 +62,7 @@ export function openConnection({ socket, token, client, host, onPush }: OpenArgs
       if (!welcomed) reject(fail('unreachable', `the background engine cannot be reached: ${e.message}`));
     });
     s.on('close', () => {
+      closed = true;
       clearTimeout(timer);
       if (!welcomed) return reject(fail('refused', 'the background engine closed the connection (its token changed?)'));
       for (const p of pending.values()) {
@@ -74,6 +77,8 @@ export function openConnection({ socket, token, client, host, onPush }: OpenArgs
       version,
       protocol,
       call(method, params, { timeoutMs = ANSWER_MS } = {}) {
+        // Nothing answers on a connection that is gone: one with no timeout would wait forever.
+        if (closed) return Promise.reject(fail('closed', 'the background engine went away'));
         const id = nextId++;
         return new Promise((res, rej) => {
           const t =
@@ -87,7 +92,7 @@ export function openConnection({ socket, token, client, host, onPush }: OpenArgs
           s.write(frame({ type: 'req', id, method, params } as never));
         });
       },
-      onClose: (fn) => void closers.push(fn),
+      onClose: (fn) => void (closed ? fn() : closers.push(fn)),
       close: () => void s.destroy(),
     });
     s.on(
