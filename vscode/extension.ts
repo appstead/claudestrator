@@ -5,17 +5,16 @@ import { SectionColors, TaskTree, escapeMd } from './src/tree';
 import { DashboardPanel, deleteTask, openConfig } from './src/panel';
 import * as view from '../core/src/view';
 import { commandTaskId } from '../core/src/requests';
-import { CHECKPOINT_TITLE } from '../core/src/describe';
+import { noticeFor, noticeLevel, wanted, type NoticeAction } from '../core/src/notices';
 import { installLauncher, refreshLauncher } from './src/cli-install';
 import type { Route } from './src/panel';
 import type { StoredLimits } from './src/orchestrator';
 
 let orch: Orchestrator;
 
-const notify = (kind: string): boolean => {
-  const level = settings().get<string>('notifications');
-  return level === 'all' || (level === 'needsYou' && kind === 'needsYou');
-};
+
+/** Whether the notifications setting lets a notice of this kind through. */
+const notify = (kind: 'needsYou' | 'all'): boolean => wanted(noticeLevel(settings().get('notifications')), kind);
 
 function open(context: vscode.ExtensionContext, route?: Route): DashboardPanel {
   return DashboardPanel.show({ context, orch, route });
@@ -138,39 +137,24 @@ function activate(context: vscode.ExtensionContext) {
   // What an agent does now: the tree's line for its task, without reading every task again.
   context.subscriptions.push(orch.onEngine((e) => e.name === 'live' && tree.setLive(e.data.taskId, e.data.live)));
 
-  // Notifications: a checkpoint, a finished task, a failure, a permission prompt. Their text comes from tasks, agents
-  // and tools, so it goes through plainNotice: none of it becomes a link.
+  // Notifications: a checkpoint, a finished task, a failure, a permission prompt. What each says, and offers, is the
+  // core's (notices.ts), as in every host.
   orch.onEngine(async (e) => {
-    const visible = DashboardPanel.current && DashboardPanel.current.panel.visible;
-    if (e.name === 'checkpoint' && notify('needsYou') && !visible) {
-      const { taskId, checkpoint, title } = e.data;
-      const choice = await vscode.window.showInformationMessage(view.plainNotice(`${taskId} needs you: ${CHECKPOINT_TITLE[checkpoint.id]}`), { detail: title }, 'Open');
-      if (choice) open(context, { name: 'task', taskId });
-    } else if (e.name === 'finished' && notify('all')) {
-      const { taskId, state } = e.data;
-      // Only web addresses open, as on the dashboard: a PR's value is what `gh` printed.
-      const prs = Object.values(state.prs || {}).filter(view.isWebLink);
-      const msg = state.outcome === 'published' ? `${taskId}: draft PRs are open.` : `${taskId} is done.`;
-      const choice = await vscode.window.showInformationMessage(view.plainNotice(msg), ...(prs.length ? ['Open PRs'] : []), 'Open');
-      if (choice === 'Open PRs') prs.forEach((u) => vscode.env.openExternal(vscode.Uri.parse(u)));
-      else if (choice) open(context, { name: 'task', taskId });
-    } else if (e.name === 'log' && e.data.level === 'error' && notify('all') && !visible) {
-      const { taskId, message } = e.data;
-      const choice = await vscode.window.showErrorMessage(view.plainNotice(`${taskId ? `${taskId}: ` : ''}${message}`), ...(taskId ? ['Open'] : []));
-      if (choice && taskId) open(context, { name: 'task', taskId });
-    } else if (e.name === 'permission' && notify('needsYou') && !visible) {
-      // A question for you, like a checkpoint: the dashboard, when it shows, asks it itself.
+    const n = noticeFor(e, noticeLevel(settings().get('notifications')));
+    if (!n || (n.whenAway && DashboardPanel.current && DashboardPanel.current.panel.visible)) return;
+    const labels: Record<NoticeAction, string> = { open: 'Open', openPrs: 'Open PRs', allow: 'Allow', deny: 'Deny' };
+    const show = { info: vscode.window.showInformationMessage, warning: vscode.window.showWarningMessage, error: vscode.window.showErrorMessage }[n.severity];
+    const choice = await show(n.text, n.detail === null ? {} : { detail: n.detail }, ...n.actions.map((a) => labels[a]));
+    const action = n.actions.find((a) => labels[a] === choice);
+    if (action === 'openPrs') n.prs.forEach((u) => vscode.env.openExternal(vscode.Uri.parse(u)));
+    else if (action === 'open' && n.taskId) open(context, { name: 'task', taskId: n.taskId });
+    else if ((action === 'allow' || action === 'deny') && e.name === 'permission') {
       const p = e.data;
-      // A command the notification cannot show whole is allowed on the dashboard, where you read all of it.
-      const { text, whole } = view.permissionNotice(p);
-      const choice = await vscode.window.showWarningMessage(text, { detail: `Task ${p.taskId}` }, ...(whole ? ['Allow'] : []), 'Deny', 'Open');
-      if (choice === 'Allow' || choice === 'Deny') {
-        const answered = await orch.permissionReply({ requestId: p.requestId, allow: choice === 'Allow' }).catch((err: Error) => {
-          void vscode.window.showErrorMessage(view.plainNotice(err.message));
-          return true;
-        });
-        if (!answered) void vscode.window.showInformationMessage(view.plainNotice(`${p.agent}'s question was answered already: on the dashboard, or denied when nobody answered in time.`));
-      } else if (choice === 'Open') open(context, { name: 'task', taskId: p.taskId });
+      const answered = await orch.permissionReply({ requestId: p.requestId, allow: action === 'allow' }).catch((err: Error) => {
+        void vscode.window.showErrorMessage(view.plainNotice(err.message));
+        return true;
+      });
+      if (!answered) void vscode.window.showInformationMessage(view.plainNotice(`${p.agent}'s question was answered already: on the dashboard, or denied when nobody answered in time.`));
     }
   }, null, context.subscriptions);
 
