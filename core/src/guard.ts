@@ -1603,7 +1603,7 @@ async function checkCommand({ cmd, args, herestring, dir, ctx }: CheckCommandArg
   // They run commands later, outside any check.
   if (['at', 'batch', 'crontab'].includes(cmd) && !args.includes('-l')) return deny(`agents do not schedule commands (${cmd}): they would run later, unchecked`);
   if (cmd === 'find') return checkFind({ args, dir, ctx });
-  if (cmd === 'git') return checkGit({ all: args, cwd: dir, ctx, writes: (targets, name, where) => checkWrites({ targets, cmd: name, dir: where, ctx }) });
+  if (cmd === 'git') return checkGit({ all: args, cwd: dir, ctx, writes: ({ targets, cmd: name, dir: where }) => checkWrites({ targets, cmd: name, dir: where, ctx }) });
   if (cmd === 'gh') return checkGh(args);
   if (cmd === 'glab') return checkGlab(args);
   if (cmd === 'rm') return checkRm({ args, dir, ctx });

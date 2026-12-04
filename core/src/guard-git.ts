@@ -6,7 +6,7 @@ import type { GuardContext } from './guard';
 import { flagSet, optionValues, plainWords, resolveIn } from './shell';
 
 /** Where a command may write, as the guard decides it: the one check of its own that git's policy needs (`git apply --directory`). */
-type WritesCheck = (targets: string[], cmd: string, dir: Dir) => Verdict;
+type WritesCheck = (args: { targets: string[]; cmd: string; dir: Dir }) => Verdict;
 
 /**
  * Git's environment changes what a command does: GIT_EXTERNAL_DIFF or GIT_PAGER run a program, GIT_CONFIG_* is `-c`,
@@ -142,7 +142,7 @@ async function checkGit({ all, cwd, ctx, writes: checkWrites }: { all: string[];
   // `git apply` writes where the patch says, under --directory, and with --unsafe-paths outside the repository too.
   if (sub === 'apply' && flags.has('--unsafe-paths')) return deny('git apply --unsafe-paths writes outside the repository; apply the patch inside it');
   if (sub === 'apply') {
-    const writes = checkWrites(optionValues(args, ['--directory']).map((d) => path.join(d, 'x')), 'git apply', dir);
+    const writes = checkWrites({ targets: optionValues(args, ['--directory']).map((d) => path.join(d, 'x')), cmd: 'git apply', dir });
     if (!writes.allow) return writes;
   }
   // A refspec with a destination (`main:main`, `+sha:refs/heads/main`) writes that local ref; from stdin, any.

@@ -180,7 +180,14 @@ function summarizeInput(tool: string, input: Record<string, unknown>): unknown {
 }
 
 /** Keeps a file tool's change to the repo's settings (`outside`) for the user; false when it cannot be read as one. */
-type Propose = (outside: string, abs: string, tool: string, input: Record<string, unknown>) => Promise<boolean>;
+/** A change of a file that runs outside the sandbox (`outside`: the root it is in), offered to the person instead: whether it was. */
+interface ProposeArgs {
+  outside: string;
+  abs: string;
+  tool: string;
+  input: Record<string, unknown>;
+}
+type Propose = (args: ProposeArgs) => Promise<boolean>;
 
 /** What a tool call is checked against: the step's agent and where it may write, as the step started. */
 interface ToolCallCheck {
@@ -286,7 +293,7 @@ async function checkWrite({ tool, input, cwd, writeRoots, runsOutside, protect, 
   const outside = (await filterAsync(runsOutside, (h) => realInside(h, abs)))[0];
   if (outside) {
     // A change to the repo's settings made with a file tool is kept, and put to the user when the step ends.
-    if (propose && (await propose(outside, abs, tool, input))) return `${tool} of ${target}: ${outsideLabel(outside)} run outside the sandbox, so no agent writes them. Claudestrator keeps this change and puts it to the user when your step ends: go on with the rest of your work, do not make it another way, and name the file in your report`;
+    if (propose && (await propose({ outside, abs, tool, input }))) return `${tool} of ${target}: ${outsideLabel(outside)} run outside the sandbox, so no agent writes them. Claudestrator keeps this change and puts it to the user when your step ends: go on with the rest of your work, do not make it another way, and name the file in your report`;
     return `${tool} of ${target}: ${outsideLabel(outside)} run outside the sandbox (with your next git command, or in the next agent's session), so no agent changes them`;
   }
   // A hard link is the same file under another name, which no path above shows: .git/config, or another project's file.
