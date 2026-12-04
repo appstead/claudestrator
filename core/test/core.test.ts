@@ -557,14 +557,14 @@ repos:
     config.setScenario({ workspace: ws, scenario: 'audit', agents: ['auditor'] }),
     config.setRepo({ workspace: ws, name: 'web', layer: { path: './web' } }),
   ]);
-  const overlapped = await config.readProjectLayer(ws);
+  const overlapped = await config.validProjectLayer(ws);
   assert.deepEqual([overlapped.agents!.planner!.model, overlapped.agents!.developer!.model, overlapped.limits, overlapped.scenarios!.audit, overlapped.repos!.web], ['sonnet', 'opus', { budgetUsd: 7 }, ['auditor'], { path: './web' }]);
   await config.setProjectValue({ workspace: ws, keyPath: ['limits'], value: undefined });
 
   const file = await config.ensureInstructionsFile({ workspace: ws, agentName: 'developer', resolved: again.config.agents.developer });
   assert.equal(file, path.join(ws, '.claudestrator', 'prompts', 'developer.md'));
   assert.match(fs.readFileSync(file, 'utf8'), /You implement one repository/);
-  assert.deepEqual((await config.readProjectLayer(ws)).agents!.developer!.instructions, { mode: 'replace', file: './prompts/developer.md' });
+  assert.deepEqual((await config.validProjectLayer(ws)).agents!.developer!.instructions, { mode: 'replace', file: './prompts/developer.md' });
 
   fs.writeFileSync(config.projectConfigFile(ws), 'agents:\n  planner: { modle: opus }\n');
   const bad = failed(await loadCfg({ workspace: ws, home }));
@@ -1575,7 +1575,7 @@ test('libraries: added for you or for the project, removed only when nothing nee
   assert.equal(fs.readFileSync(path.join(shared, 'prompts', 'perf-auditor.md'), 'utf8'), 'Measure before you judge.\n');
   assert.match(fs.readFileSync(path.join(shared, 'library.yaml'), 'utf8'), /^agents:\n {2}perf-auditor:\n {4}/m, 'written as a person would, not on one line');
   assert.equal(fs.existsSync(path.join(ws, config.CONFIG_DIR, config.PROMPTS_DIR, 'perf-auditor.md')), false, 'the project copy is gone');
-  const projectNow = await config.readProjectLayer(ws);
+  const projectNow = await config.validProjectLayer(ws);
   assert.ok(!(projectNow.agents && projectNow.agents['perf-auditor']) && !(projectNow.scenarios && projectNow.scenarios['perf-audit']));
   const after = passed(await loadCfg({ workspace: ws, home })).config;
   assert.equal(after.custom['perf-audit']!.source, 'library:shared-agents');
@@ -1645,7 +1645,7 @@ test('backup: agents, pipeline and scenarios are saved as YAML with the instruct
   const broken = tmp('cs-backup-');
   fs.mkdirSync(path.join(broken, config.CONFIG_DIR));
   fs.writeFileSync(config.projectConfigFile(broken), 'agents: [unclosed\n');
-  await assert.rejects(() => backups.createBackup({ workspace: broken, now: new Date() }), /does not parse/);
+  await assert.rejects(() => backups.createBackup({ workspace: broken, now: new Date() }), /config\.yaml has errors; fix them first: /);
 });
 
 test('backup: restore into another project writes the agents with their instruction files, the pipeline and the scenarios', async () => {
@@ -1667,7 +1667,7 @@ test('backup: restore into another project writes the agents with their instruct
   assert.equal(after.config.agents['security-reviewer']!.description, 'Reviews for security');
   assert.match(after.config.agents['security-reviewer']!.instructions, /Look for injection first\./);
   assert.equal(after.config.agents.developer!.model, 'opus');
-  assert.deepEqual((await config.readProjectLayer(to)).pipeline, ['planner', 'developer', 'tester', 'security-reviewer']);
+  assert.deepEqual((await config.validProjectLayer(to)).pipeline, ['planner', 'developer', 'tester', 'security-reviewer']);
   assert.deepEqual(Object.values(after.config.custom).filter((sc) => sc.source !== 'built-in').map((sc) => sc.id).sort(), ['hotfix', 'mine'], 'a scenario that is not in the backup is not touched');
   assert.deepEqual(after.config.removedScenarios, ['audit']);
 
@@ -1709,7 +1709,7 @@ test('backup: what the project cannot run is left out and said so, a file outsid
   await backups.restoreBackup({ workspace: ws, backup, home });
   const after = passed(await loadCfg({ workspace: ws, home }));
   assert.ok(after.config.agents.a && !after.config.agents.b);
-  assert.equal((await config.readProjectLayer(ws)).pipeline, undefined, 'a pipeline naming an unknown agent is not written');
+  assert.equal((await config.validProjectLayer(ws)).pipeline, undefined, 'a pipeline naming an unknown agent is not written');
   assert.equal(fs.existsSync(path.join(ws, 'escape.md')), false);
   // A backup of which nothing can be restored writes nothing and says why.
   const none = await backups.restoreBackup({ workspace: ws, backup: { ...noBackup, agents: { x: { extends: 'nope' } } }, home });
@@ -1742,7 +1742,7 @@ test('backup: file paths mean the same on Windows and on macOS/Linux', async () 
   assert.deepEqual((await backups.previewRestore({ workspace: ws, backup: parsed.backup, home })).agents.add, ['a']);
   await backups.restoreBackup({ workspace: ws, backup: parsed.backup, home });
   assert.equal(fs.readFileSync(path.join(ws, config.CONFIG_DIR, 'prompts', 'a.md'), 'utf8'), 'A');
-  assert.deepEqual((await config.readProjectLayer(ws)).agents!.a!.instructions, { mode: 'append', file: './prompts/a.md' }, 'the config names the file with `/`');
+  assert.deepEqual((await config.validProjectLayer(ws)).agents!.a!.instructions, { mode: 'append', file: './prompts/a.md' }, 'the config names the file with `/`');
   assert.match(passed(await loadCfg({ workspace: ws, home })).config.agents.a!.instructions, /A/);
 });
 
