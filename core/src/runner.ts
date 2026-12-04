@@ -459,14 +459,14 @@ class ClaudeSession {
     }, afterMs).unref();
   }
 
-  /** Signals the CLI and everything in its process group; on Windows, its process tree (taskkill /t) for a kill. */
+  /** Signals the CLI and everything it started: its process group, or on Windows its process tree. */
   signal(sig: NodeJS.Signals): void {
     const pid = this.proc.pid;
     if (pid === undefined) return;
+    const how = stopping({ platform: process.platform, pid, sig });
     try {
-      if (process.platform !== 'win32') process.kill(-pid, sig);
-      else if (sig === 'SIGKILL') spawn('taskkill', ['/pid', String(pid), '/t', '/f'], { stdio: 'ignore', windowsHide: true });
-      else this.proc.kill(sig);
+      if (how.kind === 'group') process.kill(-pid, sig);
+      else spawn('taskkill', how.args, { stdio: 'ignore', windowsHide: true }).on('error', () => undefined);
     } catch {
       // already gone
     }
@@ -626,4 +626,14 @@ class ClaudeSession {
 }
 
 export type { CliMessage, Limit, Limits, RunnerOptions, SessionRequest, TurnResult };
-export { ClaudeRunner, ClaudeSession, MAX_LINE_CHARS, buildArgs, capInput, parseFlags, limitsOf, sameWindows, versionProblem, withoutTrailingJson, MIN_CLAUDE_VERSION };
+
+/**
+ * How a stop signal reaches an agent's processes. On POSIX, its process group, with the signal itself. Windows has no
+ * groups, and a signal to the CLI alone left what it started (a dev server, MCP servers) running: any stop ends the
+ * whole tree there, with taskkill /t /f.
+ */
+function stopping({ platform, pid, sig }: { platform: NodeJS.Platform; pid: number; sig: NodeJS.Signals }): { kind: 'group'; sig: NodeJS.Signals } | { kind: 'taskkill'; args: string[] } {
+  return platform === 'win32' ? { kind: 'taskkill', args: ['/pid', String(pid), '/t', '/f'] } : { kind: 'group', sig };
+}
+
+export { ClaudeRunner, ClaudeSession, MAX_LINE_CHARS, buildArgs, capInput, parseFlags, limitsOf, sameWindows, stopping, versionProblem, withoutTrailingJson, MIN_CLAUDE_VERSION };

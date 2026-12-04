@@ -4,7 +4,7 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'fs';
 import * as path from 'path';
 
-import { ClaudeRunner, ClaudeSession, capInput, versionProblem } from '../src/runner';
+import { ClaudeRunner, ClaudeSession, capInput, stopping, versionProblem } from '../src/runner';
 import type { RunnerOptions } from '../src/runner';
 import type { TranscriptItem } from '../src/store';
 
@@ -197,5 +197,13 @@ test('runner: a line of output past the cap is dropped to its newline, and the l
     assert.ok(warned.some((m) => /passed 32 MB and was dropped/.test(m)), warned.join('|'));
   } finally {
     s.close();
+  }
+});
+
+test("runner: a stop ends the agent's process group on POSIX, and its whole process tree on Windows, whatever the signal", () => {
+  assert.deepEqual(stopping({ platform: 'darwin', pid: 4242, sig: 'SIGTERM' }), { kind: 'group', sig: 'SIGTERM' });
+  assert.deepEqual(stopping({ platform: 'linux', pid: 4242, sig: 'SIGKILL' }), { kind: 'group', sig: 'SIGKILL' });
+  for (const sig of ['SIGTERM', 'SIGINT', 'SIGKILL'] as const) {
+    assert.deepEqual(stopping({ platform: 'win32', pid: 4242, sig }), { kind: 'taskkill', args: ['/pid', '4242', '/t', '/f'] }, sig);
   }
 });
