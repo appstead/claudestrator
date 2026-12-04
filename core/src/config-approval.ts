@@ -71,7 +71,7 @@ function looseningsOf(layers: Layer[]): Loosening[] {
   if (!project) return [];
   const brought = layers.filter((l) => l.listedBy === 'project');
   const under = mergeLayers(layers.filter((l) => l !== project && !brought.includes(l)));
-  const was = { sandbox: true, localPorts: false, allowNoVerify: false, draftPrsOnly: true, forbidAiAttribution: false, protectedBranches: ['main', 'master'], protectedChanges: 'ask', ...under.policy };
+  const was = { sandbox: true, localPorts: false, draftPrsOnly: true, forbidAiAttribution: false, protectedChanges: 'ask', ...under.policy };
   const p = project.config.policy ?? {};
   const out: Loosening[] = [];
   const safety = ({ token, message, strip }: SafetyArgs): void => {
@@ -81,13 +81,10 @@ function looseningsOf(layers: Layer[]): Loosening[] {
   if (p.sandbox === false && was.sandbox) safety({ token: 'policy.sandbox=false', message: "turns the sandbox off: agents' commands, checks and git hooks run without it, and the guard alone does not stop a command that hides what it does (node -e, python -c, an npm script)", strip: (c) => delete c.sandbox });
   if (p.network && p.network.includes('*')) safety({ token: 'policy.network=*', message: 'lets sandboxed commands reach any host (network: "*")', strip: (c) => (c.network = without(c.network, ['*'])) });
   if (p.localPorts === true && !was.localPorts) safety({ token: 'policy.localPorts=true', message: 'lets sandboxed commands open local ports and reach every service listening on this machine (localPorts)', strip: (c) => delete c.localPorts });
-  if (p.allowNoVerify === true && !was.allowNoVerify) safety({ token: 'policy.allowNoVerify=true', message: 'lets git hooks be skipped (allowNoVerify)', strip: (c) => delete c.allowNoVerify });
   if (p.protectedChanges === 'rules' && was.protectedChanges !== 'rules') safety({ token: 'policy.protectedChanges=rules', message: 'applies the rules agents write in .claude/rules/ without asking (protectedChanges: rules)', strip: (c) => delete c.protectedChanges });
   else if (p.protectedChanges === 'ask' && was.protectedChanges === 'off') safety({ token: 'policy.protectedChanges=ask', message: "lets you apply the changes agents make to the repos' Claude Code and VS Code settings (protectedChanges: ask)", strip: (c) => delete c.protectedChanges });
   if (p.draftPrsOnly === false && was.draftPrsOnly) safety({ token: 'policy.draftPrsOnly=false', message: 'opens PRs ready for review instead of as drafts', strip: (c) => delete c.draftPrsOnly });
   if (p.forbidAiAttribution === false && was.forbidAiAttribution) safety({ token: 'policy.forbidAiAttribution=false', message: 'allows AI attribution in commits and PRs', strip: (c) => delete c.forbidAiAttribution });
-  const unprotected = p.protectedBranches ? was.protectedBranches.filter((b) => !p.protectedBranches!.includes(b)) : [];
-  if (unprotected.length) safety({ token: `policy.protectedBranches-=${unprotected.join(',')}`, message: `no longer protects ${unprotected.join(', ')}`, strip: (c) => (c.protectedBranches = [...new Set([...(c.protectedBranches ?? []), ...unprotected])]) });
   const added = (mine: string[] | undefined, theirs: string[] | undefined): string[] => (mine ?? []).filter((x) => x !== '*' && !(theirs ?? []).includes(x));
   const network = added(p.network, under.policy.network);
   if (network.length) safety({ token: `policy.network+=${network.join(',')}`, message: `lets sandboxed commands and MCP reads reach ${network.join(', ')}`, strip: (c) => (c.network = without(c.network, network)) });

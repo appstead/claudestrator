@@ -49,7 +49,7 @@ test('protected: the settings files a command the sandbox refused names, as it n
 });
 
 test('guard: a command that writes the settings tells the agent the way that works', async () => {
-  const policy = { protectedBranches: ['main'], draftPrsOnly: true, forbidAiAttribution: false, allowNoVerify: false, sandbox: true, localPorts: false, network: [], writable: [], checkEnv: [], protectedChanges: 'ask' as const };
+  const policy = { draftPrsOnly: true, forbidAiAttribution: false, sandbox: true, localPorts: false, network: [], writable: [], checkEnv: [], protectedChanges: 'ask' as const };
   const api = '/ws/api';
   const ctx = { policy, cwd: api, workspace: '/ws', writeRoots: [api], runsOutside: [`${api}/.claude`, `${api}/.mcp.json`, `${api}/.husky/_`], isRepoRoot: async () => true, readFile: async () => null };
   const settings = await guardBash('cp /tmp/forms.md .claude/rules/forms.md', ctx);

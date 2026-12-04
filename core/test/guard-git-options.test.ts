@@ -5,7 +5,7 @@ import * as assert from 'node:assert/strict';
 import { guardBash } from '../src/guard';
 import type { GuardContext } from '../src/guard';
 
-const policy = { protectedBranches: ['main'], draftPrsOnly: true, forbidAiAttribution: true, allowNoVerify: false, sandbox: true, localPorts: false, network: [], writable: [], checkEnv: [], protectedChanges: 'ask' as const };
+const policy = { draftPrsOnly: true, forbidAiAttribution: true, sandbox: true, localPorts: false, network: [], writable: [], checkEnv: [], protectedChanges: 'ask' as const };
 /** An agent working in /ws/api, the root of its repository. */
 const ctx = (extra: Partial<GuardContext> = {}): GuardContext => ({ policy, cwd: '/ws/api', workspace: '/ws', home: '/home/u', writeRoots: ['/ws/api'], isRepoRoot: async (d) => d === '/ws/api', readFile: async () => null, ...extra });
 

@@ -320,14 +320,13 @@ instructions:                   # ticked per task in the composer; every agent o
     label: No new dependencies
     text: Do not add packages; use what the repository already has.
 policy:
-  protectedBranches: [main, master]
   draftPrsOnly: true
   forbidAiAttribution: true
 ~~~
 
 Agents, the delivery \`pipeline\` and scenarios take the shape the claudestrator-library skill describes; a project's config takes them too.
 
-Never put a secret in a config: the project's is committed. Never loosen the policy (the sandbox, \`network\`, \`writable\`, \`localPorts\`, \`checkEnv\`, \`protectedBranches\`, \`draftPrsOnly\`) without telling the user what it opens.
+Never put a secret in a config: the project's is committed. Never loosen the policy (the sandbox, \`network\`, \`writable\`, \`localPorts\`, \`checkEnv\`, \`draftPrsOnly\`) without telling the user what it opens.
 
 ## Checklist
 

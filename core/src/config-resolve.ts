@@ -8,11 +8,14 @@ import { ENV_FILE, SECRET_PATHS } from './settings';
 import type { Agent, Config, CustomScenario, Diagnostic, Output, RepoConfig, ScenarioStep, ServiceConfig, TaskGroup } from './types';
 import { flattenSteps } from './steps';
 import { checksOf, conditionOutput, describeCondition, sameBranch } from './conditions';
-import type { ConfigLayer, CustomScenarioLayer, Draft, Flags, Inherited, InstructionOp, Layer, Merged, ReadFile, ResolveResult, ScenarioEntry } from './config-types';
+import type { ConfigLayer, RetiredPolicy, CustomScenarioLayer, Draft, Flags, Inherited, InstructionOp, Layer, Merged, ReadFile, ResolveResult, ScenarioEntry } from './config-types';
 import { CONFIG_DIR, CONFIG_FILE, projectConfigFile, readBounded, within } from './config-util';
 import { READ_ONLY, WRITE, builtinScenarioIds } from './config-builtin';
 import { LIBRARY_PREFIX, applyFlags, expandHome, isLibraryLayer, loadLayers, mergeLayers } from './config-layers';
 import { approvalLines, approvalsFile, loosened, withoutUnapproved } from './config-approval';
+
+/** The policy settings no longer read, by name (`RetiredPolicy`). */
+const RETIRED_POLICY: readonly (keyof RetiredPolicy)[] = ['protectedBranches', 'allowNoVerify'];
 
 /**
  * Resolves layers into a config. Pure: the instruction and context files it names come in `readFile`, read beforehand
@@ -117,6 +120,8 @@ function resolveConfig(layers: Layer[], opts: { flags?: Flags | undefined; readF
     repos[name] = { name, ...(repo.role && { role: repo.role }), path: repo.path ?? name, baseBranch: repo.baseBranch ?? baseBranch, gates: repo.gates ?? [], services, ...(repo.forge && { forge: repo.forge }) };
   }
   diags.push(...serviceWarnings({ repos: Object.values(repos), localPorts: merged.policy.localPorts ?? false, platform: process.platform }));
+  const retired = RETIRED_POLICY.filter((k) => merged.policy[k] !== undefined);
+  if (retired.length) diags.push({ level: 'warning', code: 'retired_policy', message: `${retired.map((k) => `policy.${k}`).join(' and ')} ${retired.length === 1 ? 'is' : 'are'} read no more: Claudestrator commits and pushes only a task's own branch, and agents commit and push nothing; remove ${retired.length === 1 ? 'it' : 'them'} from the config` });
 
   // A group ticks only instructions that exist; one it names that is gone is left out, not an error.
   const groups: Record<string, TaskGroup> = {};
@@ -153,10 +158,8 @@ function resolveConfig(layers: Layer[], opts: { flags?: Flags | undefined; readF
       repos,
       jira: { allowedProjects: merged.jira.allowedProjects ?? [] },
       policy: {
-        protectedBranches: merged.policy.protectedBranches ?? ['main', 'master'],
         draftPrsOnly: merged.policy.draftPrsOnly ?? true,
         forbidAiAttribution: merged.policy.forbidAiAttribution ?? false,
-        allowNoVerify: merged.policy.allowNoVerify ?? false,
         sandbox: merged.policy.sandbox ?? true,
         localPorts: merged.policy.localPorts ?? false,
         network: merged.policy.network ?? [],

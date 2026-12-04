@@ -169,7 +169,7 @@ test('forge: GitLab merge requests over glab api, drafts by their title', async 
 });
 
 test('guard: agents only read with glab, and nobody merges an MR', async () => {
-  const policy = { protectedBranches: ['main'], draftPrsOnly: true, forbidAiAttribution: true, allowNoVerify: false, sandbox: true, localPorts: false, network: [], writable: [], checkEnv: [], protectedChanges: 'ask' as const };
+  const policy = { draftPrsOnly: true, forbidAiAttribution: true, sandbox: true, localPorts: false, network: [], writable: [], checkEnv: [], protectedChanges: 'ask' as const };
   const ctx = (extra: Partial<GuardContext> = {}): GuardContext => ({ policy, cwd: '/ws/api', workspace: '/ws', home: '/home/u', writeRoots: ['/ws/api'], isRepoRoot: async (d) => d === '/ws/api', readFile: async () => null, ...extra });
   const allowed = async (command: string, c = ctx()): Promise<boolean> => (await guardBash(command, c)).allow;
   assert.ok(await allowed('glab mr view 3'));
