@@ -19,7 +19,7 @@ export interface StopsContext extends Emits {
   /** Each running task's run, which settles once it has recorded its last event. */
   readonly runEnds: Map<string, Promise<void>>;
   readonly serviceWaits: Map<string, PendingService[]>;
-  readonly pushContext: Map<string, { at: string; value: CheckpointContext }>;
+  readonly questionContext: Map<string, { id: string; at: string; value: CheckpointContext }>;
   readonly errors: Map<string, { code: string; message: string; blocked?: BlockedRepo[]; at: string }>;
   dispatch(taskId: string, body: EventBody): Promise<Extract<DispatchResult, { ok: true }>>;
   denyPermissions(taskId: string, message: string): void;
@@ -131,7 +131,7 @@ export class Stops {
   }
 
   async remove(taskId: string): Promise<void> {
-    this.ctx.pushContext.delete(taskId);
+    this.ctx.questionContext.delete(taskId);
     const elsewhere = await this.ctx.svc.runsElsewhere(taskId);
     if (elsewhere !== null) throw new EngineError('running_elsewhere', `${taskId} runs in another window (process ${elsewhere}); stop it there first`);
     if (this.ctx.running.has(taskId)) {

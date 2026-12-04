@@ -34,8 +34,8 @@ export interface CheckpointsContext {
   readonly svc: TaskService;
   /** The services a task's checks wait for your approval of, by task. */
   readonly serviceWaits: Map<string, PendingService[]>;
-  /** The confirm-push question's context per task, with the checkpoint it was made for (`at`). */
-  readonly pushContext: Map<string, { at: string; value: CheckpointContext }>;
+  /** A question's context per task (a push's, a review's), with the question it was made for (`id`, `at`). */
+  readonly questionContext: Map<string, { id: string; at: string; value: CheckpointContext }>;
   config(): Promise<Config>;
   dispatch(taskId: string, body: EventBody): Promise<Extract<DispatchResult, { ok: true }>>;
   applyProposed(s: TaskState): Promise<void>;
@@ -123,8 +123,8 @@ export class Checkpoints {
       case 'confirm-push': {
         // Several git calls per repo, asked again on every refresh of the task screen; nothing they read changes while
         // the same question is open.
-        const hit = this.ctx.pushContext.get(s.taskId);
-        if (hit && hit.at === cp.at) return hit.value;
+        const hit = this.#asked(s.taskId, cp);
+        if (hit) return hit;
         const config = await this.ctx.config();
         const parts: string[] = [];
         const repos: { name: string; branch: string | null; base: string; files: number; dir: string }[] = [];
@@ -146,10 +146,14 @@ export class Checkpoints {
           hooks.push(...scan.hooks.map((file) => ({ repo: r.name, file })));
         }
         const value: CheckpointContext = { format: 'log', text: parts.join('\n\n'), repos, ...(secrets.length && { secrets }), ...(hooks.length && { hooks }) };
-        this.ctx.pushContext.set(s.taskId, { at: cp.at, value });
+        this.ctx.questionContext.set(s.taskId, { id: cp.id, at: cp.at, value });
         return value;
       }
       case 'post-review': {
+        // The review's diff, read and parsed for its lines twice (the post and where each finding goes), on every
+        // refresh of the task screen; neither changes while the same question is open.
+        const hit = this.#asked(s.taskId, cp);
+        if (hit) return hit;
         const config = await this.ctx.config();
         const pr = s.spec!.pr!;
         const post = await this.ctx.reviewToPost(s, config);
@@ -165,10 +169,18 @@ export class Checkpoints {
           ...(i.finding.line !== undefined && { line: i.finding.line }),
           inline: i.inline,
         }));
-        return { format: 'markdown', text: postPreview(post, pr.url), review: { url: pr.url, repo: pr.repo, head: pr.head, items } };
+        const value: CheckpointContext = { format: 'markdown', text: postPreview(post, pr.url), review: { url: pr.url, repo: pr.repo, head: pr.head, items } };
+        this.ctx.questionContext.set(s.taskId, { id: cp.id, at: cp.at, value });
+        return value;
       }
       default:
         return { format: 'log', text: cp.reason || '' };
     }
+  }
+
+  /** The context made for this very question, if it was. */
+  #asked(taskId: string, cp: Checkpoint): CheckpointContext | null {
+    const hit = this.ctx.questionContext.get(taskId);
+    return hit && hit.id === cp.id && hit.at === cp.at ? hit.value : null;
   }
 }
