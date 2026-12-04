@@ -65,6 +65,8 @@ test('pairing: a code of this bot, in time, pairs once; a wrong one leaves it, a
   const wrong = claim({ state, ...who, code: '------', now });
   assert.equal(wrong.paired, false);
   assert.deepEqual(wrong.state, state, 'a wrong code leaves the pending one: a stranger’s junk does not cancel the owner’s pairing');
+  const wide = claim({ state, ...who, code: '١٢٣٤٥٦', now });
+  assert.deepEqual(wide, { state, paired: false }, 'six characters that are more bytes than six digits: wrong, not an error');
 
   const late = claim({ state, ...who, code: pending.code, now: pending.expiresAt });
   assert.equal(late.paired, false, 'too late');

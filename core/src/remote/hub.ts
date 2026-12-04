@@ -7,7 +7,7 @@ import * as crypto from 'node:crypto';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { promises as fs } from 'node:fs';
-import { ensurePrivateDir, socketPath } from '../daemon/discovery';
+import { ensurePrivateDir, sameToken, socketPath } from '../daemon/discovery';
 import { lineReader } from '../daemon/protocol';
 import type { EngineEvent, Route } from '../wire';
 import type { BotEngine, BotOps } from './bot';
@@ -265,7 +265,7 @@ class HubServer {
         const msg = parseFromPeer(line);
         if (!msg) return;
         if (!link) {
-          const ok = msg.t === 'hello' && msg.protocol === HUB_PROTOCOL && msg.token.length === token.length && crypto.timingSafeEqual(Buffer.from(msg.token), Buffer.from(token));
+          const ok = msg.t === 'hello' && msg.protocol === HUB_PROTOCOL && sameToken(msg.token, token);
           if (!ok || msg.t !== 'hello') return void s.destroy();
           clearTimeout(hello);
           link = new PeerLink({ socket: s, workspace: msg.workspace, page: msg.page });
