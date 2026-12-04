@@ -73,3 +73,41 @@ test('files: writeAtomic gives a file the mode asked for from the start, over th
   assert.equal(fs.statSync(file).mode & 0o777, 0o600, 'none asked: its own');
   assert.deepEqual(fs.readdirSync(dir), ['mcp.json'], 'no temporary file left');
 });
+
+test('files: writeAtomic that fails midway leaves the file as it was, no temporary file, and a private file private', { skip: !posix }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-atomic-fail-'));
+  const file = path.join(dir, 'settings.json');
+  fs.writeFileSync(file, '{"old":true}', { mode: 0o600 });
+  const realWrite = fs.promises.writeFile;
+  const realRename = fs.promises.rename;
+
+  // The disk fills halfway through the text.
+  const full = t.mock.method(fs.promises, 'writeFile', async (to: fs.PathLike, text: string, options?: fs.WriteFileOptions) => {
+    await realWrite(to, text.slice(0, text.length / 2), options);
+    throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+  });
+  await assert.rejects(writeAtomic(file, `{"new":"${'x'.repeat(4096)}"}`), /no space/);
+  assert.equal(fs.readFileSync(file, 'utf8'), '{"old":true}', 'the file as it was, not half the new text');
+  assert.deepEqual(fs.readdirSync(dir), ['settings.json'], 'no temporary file left');
+  full.mock.restore();
+
+  // The rename fails: the new text, whole, is in no file.
+  const stuck = t.mock.method(fs.promises, 'rename', async () => {
+    throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+  });
+  await assert.rejects(writeAtomic(file, '{"new":1}'), /busy/);
+  assert.equal(fs.readFileSync(file, 'utf8'), '{"old":true}');
+  assert.deepEqual(fs.readdirSync(dir), ['settings.json'], 'no temporary file left');
+  stuck.mock.restore();
+
+  // Written: private from the moment its text is on disk, not made so after it is in place.
+  const modes: number[] = [];
+  t.mock.method(fs.promises, 'rename', async (from: fs.PathLike, to: fs.PathLike) => {
+    modes.push(fs.statSync(from).mode & 0o777);
+    await realRename(from, to);
+  });
+  await writeAtomic(file, '{"new":2}');
+  assert.deepEqual(modes, [0o600], 'the temporary file had its mode before it took the name');
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  assert.equal(fs.readFileSync(file, 'utf8'), '{"new":2}');
+});
