@@ -53,7 +53,7 @@ const { HookServer, TERMINAL_TOKEN_ENV } = require('../../core/src/hookserver') 
  */
 function terminalsFor(accountChoice: () => { dir: string | null }) {
   const hooks = new HookServer();
-  const terminals = new TerminalSessions(hooks);
+  const terminals = new TerminalSessions(hooks, { get: () => undefined, set: async () => {} });
   return {
     terminals,
     terminalEnv: (dir: string | null | undefined = accountChoice().dir) => ({ PATH: process.env.PATH ?? null, CLAUDE_CONFIG_DIR: dir || null }),

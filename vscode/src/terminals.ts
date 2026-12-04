@@ -27,6 +27,15 @@ interface TermChange {
   was: TermState;
 }
 
+/**
+ * Where a window keeps the port its terminals post to (its workspace's state): a reload ends the server but not the
+ * terminals, which go on posting there.
+ */
+interface PortMemory {
+  get(): unknown;
+  set(port: number | undefined): PromiseLike<void>;
+}
+
 interface Entry {
   session: TermSession;
   terminal: vscode.Terminal;
@@ -39,7 +48,10 @@ class TerminalSessions implements vscode.Disposable {
   private readonly _onDidChange = new vscode.EventEmitter<TermChange>();
   readonly onDidChange = this._onDidChange.event;
 
-  constructor(private readonly hooks: HookServer) {
+  constructor(
+    private readonly hooks: HookServer,
+    private readonly memory: PortMemory,
+  ) {
     this.closed = vscode.window.onDidCloseTerminal((t) => {
       for (const [id, x] of this.byId) if (x.terminal === t) this.end(id);
     });
@@ -47,7 +59,7 @@ class TerminalSessions implements vscode.Disposable {
 
   /** Opens Claude Code in a terminal, with the hooks that report its state, and shows it. */
   async open({ kind, title, taskId, repo, command, args, cwd, env, icon }: OpenArgs): Promise<void> {
-    await this.hooks.listen();
+    await this.hooks.listen(this.rememberedPort());
     const id = crypto.randomUUID();
     const watch = this.hooks.watch((e) => this.apply(id, e));
     // Claude runs in the terminal itself, not a command line typed into a shell: the arguments are never shell text.
@@ -61,7 +73,27 @@ class TerminalSessions implements vscode.Disposable {
     }
     this.byId.set(id, { session: { id, kind, title, taskId, repo, state: 'starting', since: Date.now() }, terminal, token: watch.token });
     terminal.show();
+    this.remember(this.hooks.port());
     this.changed(id, 'starting');
+  }
+
+  /**
+   * After a reload: listens again on the port this window's terminals posted to. Those still open then find a server,
+   * which no longer knows them and answers nothing, instead of a refused connection after every tool call.
+   */
+  async resume(): Promise<void> {
+    const port = this.rememberedPort();
+    if (port !== undefined) await this.hooks.listen(port);
+  }
+
+  private rememberedPort(): number | undefined {
+    const port = this.memory.get();
+    return typeof port === 'number' && Number.isInteger(port) && port > 0 && port < 65536 ? port : undefined;
+  }
+
+  /** Losing it costs only the next reload's quiet: a write that fails is let go. */
+  private remember(port: number | undefined): void {
+    void Promise.resolve(this.memory.set(port)).catch(() => undefined);
   }
 
   /** The open sessions, oldest first; with a task, only those opened for it. */
@@ -114,6 +146,8 @@ class TerminalSessions implements vscode.Disposable {
     if (!x) return;
     this.byId.delete(id);
     this.hooks.unwatch(x.token);
+    // None left: a reload has no terminal to listen for.
+    if (this.byId.size === 0) this.remember(undefined);
     this._onDidChange.fire({ session: { ...x.session, state: 'ended', since: Date.now() }, was: x.session.state });
   }
 

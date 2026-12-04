@@ -315,7 +315,7 @@ function orchestratorFor(PATH: string) {
   vscodeStub.workspace.workspaceFolders = [{ uri: { fsPath: ws } }];
   const state = new Map<string, unknown>();
   const globalState = { get: (k: string) => state.get(k), update: async (k: string, v: unknown) => void state.set(k, v) };
-  const orch = new Orchestrator({ subscriptions: [], globalState } as unknown as import('vscode').ExtensionContext);
+  const orch = new Orchestrator({ subscriptions: [], globalState, workspaceState: globalState } as unknown as import('vscode').ExtensionContext);
   orch.health = { PATH, claude: { ok: false }, git: {}, gh: {}, glab: {} };
   return orch;
 }
@@ -451,7 +451,7 @@ test('orchestrator: Claude Code with Claudestrator opens in the workspace, told 
   const hooks = new HookServer();
   const orch = Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, {
     root: ws,
-    terminals: new TerminalSessions(hooks),
+    terminals: new TerminalSessions(hooks, { get: () => undefined, set: async () => {} }),
     engine: { layout: workspaceLayout(ws), svc: { list: async () => [] } },
     context: { globalStorageUri: { fsPath: storage } },
     mcp: { servers: [{ name: 'Grafana', scope: 'user', state: 'connected' }], checking: false, checkedAt: 'now', error: null },
@@ -499,6 +499,85 @@ test('orchestrator: Claude Code with Claudestrator opens in the workspace, told 
     if (orch.bridge) orch.bridge.dispose();
     orch.terminals.dispose();
     hooks.dispose();
+  }
+});
+
+test('orchestrator: after a reload the terminals Claudestrator opened find a server on the port they post to', async () => {
+  terminals.length = 0;
+  const stored = new Map<string, unknown>();
+  const memory = { get: () => stored.get('port'), set: async (port: number | undefined) => void stored.set('port', port) };
+  const open = (sessions: InstanceType<typeof TerminalSessions>) => sessions.open({ kind: 'claude', title: 'Claude', command: '/opt/bin/claude', args: (settings) => ['--settings', settings], cwd: os.tmpdir(), env: {}, icon: 'x' });
+  const before = new HookServer();
+  const sessions = new TerminalSessions(before, memory);
+  await open(sessions);
+  const settings = JSON.parse((terminals[0]!.options as { shellArgs: string[] }).shellArgs[1]!) as { hooks: { PostToolUse: { hooks: { url: string }[] }[] } };
+  const url = settings.hooks.PostToolUse[0]!.hooks[0]!.url;
+  assert.equal(stored.get('port'), before.port(), 'kept while its terminal is open');
+  // The window reloads: its server goes, its terminal stays.
+  sessions.dispose();
+  before.dispose();
+
+  const after = new HookServer();
+  const reloaded = new TerminalSessions(after, memory);
+  try {
+    await reloaded.resume();
+    const res = await fetch(url, { method: 'POST', headers: { Authorization: `Bearer ${'0'.repeat(48)}` }, body: '{}' });
+    assert.deepEqual([res.status, await res.text()], [200, '{}'], 'answered with nothing, not refused');
+    await open(reloaded);
+    await open(reloaded);
+    assert.equal(stored.get('port'), after.port());
+    for (const l of [...closeListeners]) l(terminals[1]!);
+    assert.equal(stored.get('port'), after.port(), 'one of two closed: the other still posts there');
+    for (const l of [...closeListeners]) l(terminals[2]!);
+    assert.equal(stored.get('port'), undefined, 'the last terminal closed: nothing to listen for');
+  } finally {
+    reloaded.dispose();
+    after.dispose();
+  }
+  for (const port of [undefined, 'x', 0, 1.5, 70000]) {
+    const fresh = new HookServer();
+    try {
+      await new TerminalSessions(fresh, { get: () => port, set: async () => {} }).resume();
+      assert.equal(fresh.url, null, `a window with no terminal (${String(port)}) opens no port`);
+    } finally {
+      fresh.dispose();
+    }
+  }
+});
+
+test('orchestrator: a terminal opened before anything listens takes the remembered port; a memory that cannot write costs nothing', async () => {
+  terminals.length = 0;
+  const probe = new HookServer();
+  await probe.listen();
+  const port = probe.port();
+  probe.dispose();
+  const hooks = new HookServer();
+  const sessions = new TerminalSessions(hooks, { get: () => port, set: () => Promise.reject(new Error('disk full')) });
+  try {
+    await sessions.open({ kind: 'claude', title: 'Claude', command: '/opt/bin/claude', args: (settings) => ['--settings', settings], cwd: os.tmpdir(), env: {}, icon: 'x' });
+    assert.equal(hooks.port(), port);
+    assert.deepEqual(sessions.list().map((s) => s.state), ['starting'], 'opened all the same');
+    for (const l of [...closeListeners]) l(terminals[0]!);
+    await new Promise((resolve) => setImmediate(resolve));
+  } finally {
+    sessions.dispose();
+    hooks.dispose();
+  }
+});
+
+test("orchestrator: the terminals' port is kept in the window's workspace state", async () => {
+  const probe = new HookServer();
+  await probe.listen();
+  const port = probe.port();
+  probe.dispose();
+  const state = new Map<string, unknown>([['claudestrator.terminalHookPort', port]]);
+  const workspaceState = { get: (k: string) => state.get(k), update: async (k: string, v: unknown) => void state.set(k, v) };
+  const orch = new Orchestrator({ subscriptions: [], globalState: { get: () => undefined, update: async () => {} }, workspaceState } as unknown as import('vscode').ExtensionContext);
+  try {
+    await orch.terminals.resume();
+    assert.equal(orch.hooks.port(), port);
+  } finally {
+    orch.dispose();
   }
 });
 

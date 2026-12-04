@@ -38,6 +38,7 @@ test('extension: Open in Tab on a task opens the dashboard on it, with a tab of 
     subscriptions: [] as { dispose(): unknown }[],
     secrets: { get: async () => undefined, store: async () => {}, delete: async () => {} },
     globalState: { get: () => undefined, update: async () => {} },
+    workspaceState: { get: () => undefined, update: async () => {} },
     extensionUri: { fsPath: '/ext' },
     extension: { packageJSON: { version: '0.0.0' } },
   } as unknown as import('vscode').ExtensionContext;

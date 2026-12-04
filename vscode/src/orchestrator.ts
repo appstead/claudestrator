@@ -53,6 +53,8 @@ type AccountChoice = Pick<Account, 'dir' | 'shownDir' | 'label' | 'source' | 'so
 const SECRET_KEY = 'claudestrator.atlassianToken';
 /** The accounts' folders you removed (signed out of): left off the lists, though they stay on disk (globalState). */
 const HIDDEN_ACCOUNTS = 'claudestrator.hiddenAccounts';
+/** The port this window's terminals post their hooks to (workspaceState): listened on again after a reload. */
+const TERMINAL_PORT = 'claudestrator.terminalHookPort';
 const BITBUCKET_SECRET_KEY = 'claudestrator.bitbucketToken';
 /** The Telegram bot's token, from @BotFather: whoever has it can sign in to the bot's Mini App, so it is a secret. */
 const TELEGRAM_SECRET_KEY = 'claudestrator.telegramToken';
@@ -187,7 +189,7 @@ class Orchestrator {
   constructor(context: vscode.ExtensionContext) {
     this.context = context;
     this.hooks = new HookServer();
-    this.terminals = new TerminalSessions(this.hooks);
+    this.terminals = new TerminalSessions(this.hooks, { get: () => context.workspaceState.get(TERMINAL_PORT), set: (port) => context.workspaceState.update(TERMINAL_PORT, port) });
     this.terminals.onDidChange(() => this.fire());
     this.health = null;
     this.engine = null;
@@ -229,7 +231,9 @@ class Orchestrator {
       this.lastAccount = dir;
       this.onAccountChanged();
     });
-    // The guard's server starts with the first agent (Engine.guardListening), not with VS Code.
+    // The guard's server starts with the first agent (Engine.guardListening), not with VS Code: unless the terminals
+    // this window opened before a reload still post to it.
+    void this.terminals.resume().catch(() => undefined);
     await this.reloadSecrets();
     // No processes at activation: the health checks (and the model, sign-in and MCP checks after them) start the
     // first time something needs them, see ensureReady.
