@@ -180,10 +180,13 @@ async function handle(s: Started, msg: Exclude<ToEngine, { type: 'init' | 'res' 
       return command(s, msg.command).catch((e: Error) => post({ type: 'toast', kind: 'error', text: e.message }));
     case 'shutdown':
       // Agents stopped cleanly resume from the same step next time. Terminals are the user's: they stay open.
-      await s.orch.stopAll('the app quit').catch((e: Error) => console.error('[engine] stopping failed', e.message));
+      // The phone's tunnel ends with it too.
+      await s.orch.shutdown('the app quit').catch((e: Error) => console.error('[engine] stopping failed', e.message));
       // The ssh links to other machines end with the app; their tasks go on there.
       s.orch.machines?.dispose();
       await s.socket.dispose();
+      // What else it holds (its hook and bridge servers, watchers, timers) goes with it.
+      s.orch.dispose();
       flush();
       return send({ type: 'stopped' });
     default: {
