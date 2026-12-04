@@ -40,6 +40,8 @@ const SECRET_FILES = [
   // config.yaml, its libraries and the context files it lists are read by agents.
   `~/${TELEGRAM_DIR}/**`,
   `~/${TELEGRAM_FILE}`,
+  // macOS's login keychain (gh's token among what it holds).
+  '~/Library/Keychains/**',
   // Read by builds too, so only Read is refused them: a build's own tool still reads its registry's settings.
   '~/.m2/settings.xml',
   '~/.gradle/gradle.properties',
@@ -93,6 +95,9 @@ const SECRET_PATHS = [
   '~/.bash_history',
   '~/.zsh_history',
   '~/.local/share/fish/fish_history',
+  // macOS's login keychain, where gh keeps its token: the sandbox lets a command reach the keychain's service, and an
+  // item that trusts /usr/bin/security (gh's) is handed to any command that runs it, unasked. Without its files, none.
+  '~/Library/Keychains',
 ];
 
 /**
