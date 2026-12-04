@@ -455,3 +455,24 @@ test('task page: a pull request reviewed more than once links to its latest revi
   const ids = [...regions['task-result']!.matchAll(/data-action="open-task" data-id="([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(ids, ['api-pr-12-3']);
 });
+
+/** A run that failed because these repos were not ready. */
+const notReady = (blocked: Record<string, unknown>[]) => ({
+  status: { key: 'failed', tone: 'error', label: 'Failed', resumable: true },
+  error: { code: 'repos_not_ready', message: 'some repos are not ready; nothing was changed', blocked },
+});
+
+test('task page: a repo that is not a git repository says where it was looked for, not to commit or stash', async () => {
+  const { regions } = await taskScreen(notReady([{ kind: 'not_repo', repo: 'creatio', dir: '/ws/creatio', problem: 'not a git repository' }]));
+  const html = regions['task-alerts']!;
+  assert.match(html, /\/ws\/creatio/);
+  assert.match(html, /data-action="open-config"/);
+  assert.doesNotMatch(html, /Commit or stash/);
+});
+
+test('task page: uncommitted changes ask to commit or stash them', async () => {
+  const { regions } = await taskScreen(notReady([{ kind: 'dirty', repo: 'api', dir: '/ws/api', problem: 'uncommitted changes', files: ['a.ts'] }]));
+  const html = regions['task-alerts']!;
+  assert.match(html, /Commit or stash/);
+  assert.doesNotMatch(html, /data-action="open-config"/);
+});

@@ -210,8 +210,15 @@ export interface McpSummary {
 
 // ---------- tasks in lists ----------
 
+/**
+ * Why a repo was not ready: no git repository where it was looked for, its task branch holds another task's work, a
+ * worktree's folder is taken, or the checkout branch mode would switch has uncommitted changes.
+ */
+export type BlockedKind = 'not_repo' | 'branch_taken' | 'folder_taken' | 'dirty';
+
 /** A repo that was not ready for a task, and why. */
 export interface BlockedRepo {
+  kind: BlockedKind;
   repo: string;
   dir: string;
   problem: string;

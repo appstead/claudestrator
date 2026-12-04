@@ -809,6 +809,30 @@ interface FixReviewTextArgs {
     return `<div class="banner muted why">${icon('info')}<div class="grow"><b>Why it is here</b><ul>${d.why.map((r) => `<li data-code="${esc(r.code)}">${esc(r.text)}</li>`).join('')}</ul></div><div class="banner-actions"><button class="btn sm ghost" data-action="why" aria-label="Close">${icon('x')}</button></div></div>`;
   }
 
+  /** A repo that was not ready, and what to do about it: the advice depends on why. */
+  function blockedHtml(b: BlockedRepo) {
+    const files = b.files ? `<div class="mono small muted">${b.files.map((f) => esc(f)).join('<br>')}</div>` : '';
+    let advice = '';
+    switch (b.kind) {
+      case 'not_repo':
+        advice = `Claudestrator looked for it in <code>${esc(b.dir)}</code>. If it lives elsewhere, set its <code>path</code> in config.yaml; if this folder is it, make it a git repository. Then retry.`;
+        break;
+      case 'dirty':
+        advice = 'Commit or stash that work (branch mode switches your checkout), then retry. New tasks can use worktrees instead (Settings → Git).';
+        break;
+      case 'branch_taken':
+      case 'folder_taken':
+        // The problem says what to do.
+        break;
+      default: {
+        // A new reason must get its advice above; the compiler says so here.
+        const unhandled: never = b.kind;
+        return unhandled;
+      }
+    }
+    return `<li><code>${esc(b.repo)}</code>: ${esc(b.problem)}${files}${advice ? `<div class="muted small">${advice}</div>` : ''}</li>`;
+  }
+
   function alertsHtml(d: TaskScreen) {
     const parts: string[] = [whyHtml(d), ...d.terminals.map(terminalHtml)];
     if (d.error && d.status.key === 'failed') {
@@ -817,7 +841,8 @@ interface FixReviewTextArgs {
       let body = `<b>${esc(message.split('\n')[0])}</b>`;
       let action = `<button class="btn sm" data-action="run">${icon('refresh')}Retry</button>`;
       if (e.code === 'repos_not_ready' && e.blocked) {
-        body = `<b>Some repos are not ready, so nothing was changed.</b><ul>${e.blocked.map((b) => `<li><code>${esc(b.repo)}</code>: ${esc(b.problem)}${b.files ? `<div class="mono small muted">${b.files.map((f) => esc(f)).join('<br>')}</div>` : ''}</li>`).join('')}</ul><div class="muted small">Commit or stash that work (branch mode switches your checkout), then retry. New tasks can use worktrees instead (Settings → Git).</div>`;
+        body = `<b>Some repos are not ready, so nothing was changed.</b><ul>${e.blocked.map(blockedHtml).join('')}</ul>`;
+        if (e.blocked.some((b) => b.kind === 'not_repo')) action = `<button class="btn sm" data-action="open-config">Open config.yaml</button>${action}`;
       } else if (e.code === 'claude_login') {
         action = `<button class="btn sm primary" data-action="claude-login">${icon('user')}Sign in to Claude</button><button class="btn sm" data-action="open-account-menu">Switch account</button>${action}`;
       } else if (e.code === 'atlassian_not_configured' || e.code === 'atlassian_auth') {
