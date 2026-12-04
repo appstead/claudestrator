@@ -9,7 +9,7 @@ import { defaultsFrom, openSettings, settingProblem } from '../src/engine/settin
 import { noticeFor, noticeLevel } from '../src/engine/notices';
 import { terminalScript } from '../src/engine/terminal';
 import { reportUncaught } from '../src/engine/uncaught';
-import { createShimHost, type SecretStore } from '../src/engine/host';
+import { createShimHost, shellRunning, type SecretStore } from '../src/engine/host';
 import type { EngineEvent } from '../../core/src/wire';
 import type { MainRequest } from '../src/shared/protocol';
 import type { TerminalSpec, Terminals } from '../src/engine/terminal';
@@ -185,6 +185,20 @@ describe('what the engine asks of an editor', () => {
     const t = host();
     await t.h.request<unknown>('terminalOpen', { id: 3, name: 'Claude', cwd: '/w', env: { PATH: '/bin', CLAUDE_CONFIG_DIR: null, BAD: 4 }, command: ['claude', '--resume', 'abc'] });
     expect(t.opened).toEqual([[3, { name: 'Claude', cwd: '/w', env: { PATH: '/bin', CLAUDE_CONFIG_DIR: null }, command: ['claude', '--resume', 'abc'] }]]);
+  });
+
+  test('a shell the engine types a command into opens running it, and stays a shell; one sent nothing opens as it is', async () => {
+    const t = host();
+    await t.h.request<unknown>('terminalOpen', { id: 4, name: 'Install systemd-inhibit', cwd: '/w', env: {} });
+    await t.h.request<unknown>('terminalShow', { id: 4 });
+    await t.h.request<unknown>('terminalSend', { id: 4, text: 'sudo apt-get install -y systemd' });
+    await Bun.sleep(5);
+    expect(t.opened).toEqual([[4, { name: 'Install systemd-inhibit', cwd: '/w', env: {}, command: shellRunning('sudo apt-get install -y systemd') }]]);
+    expect(shellRunning('ls')).toEqual(['/bin/sh', '-c', 'ls\nexec "${SHELL:-/bin/sh}" -l']);
+    await expect(t.h.request<unknown>('terminalSend', { id: 4, text: 'more' })).rejects.toThrow('nothing types into it here');
+    await t.h.request<unknown>('terminalOpen', { id: 5, name: 'Shell', cwd: '/w', env: {} });
+    await Bun.sleep(5);
+    expect(t.opened[1]).toEqual([5, { name: 'Shell', cwd: '/w', env: {}, command: null }]);
   });
 
   test('a request it does not know, or without what it needs, fails', async () => {

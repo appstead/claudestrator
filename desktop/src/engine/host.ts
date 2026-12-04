@@ -49,7 +49,14 @@ const need = (p: Params, k: string): string => {
 /** The extensions of a dialog's filters: `{ 'Claudestrator backup': ['yaml', 'json'] }` → `['yaml', 'json']`. */
 const extensionsOf = (filters: unknown): string[] => (typeof filters === 'object' && filters !== null ? Object.values(filters).flatMap(strings) : []);
 
+/** A login shell that runs `text` first, as if it had been typed into it, and stays. */
+export function shellRunning(text: string): string[] {
+  return ['/bin/sh', '-c', `${text}\nexec "\${SHELL:-/bin/sh}" -l`];
+}
+
 export function createShimHost(deps: HostDeps): ShimHost {
+  /** Shells asked for and not opened yet: the text the engine types into one comes right after. */
+  const shells = new Map<number, TerminalSpec>();
   const handlers: Record<string, (p: Params) => Promise<unknown>> = {
     async showMessage(p) {
       const level = p.level === 'error' || p.level === 'warning' ? p.level : 'info';
@@ -121,21 +128,40 @@ export function createShimHost(deps: HostDeps): ShimHost {
         env: Object.fromEntries(env.filter((e): e is [string, string | null] => e[1] === null || typeof e[1] === 'string')),
         command: Array.isArray(p.command) ? strings(p.command) : null,
       };
-      await deps.terminals.open(id, spec);
+      if (spec.command) {
+        await deps.terminals.open(id, spec);
+        return null;
+      }
+      // A shell the engine types a command into (it does so at once): the system's terminal is another app, which
+      // nothing types into, so the shell opens running it. One that is sent nothing opens on the next turn.
+      shells.set(id, spec);
+      setTimeout(() => void openShell(id, null).catch(() => undefined), 0);
       return null;
     },
     // The system's terminal is its own app: it is in front already, as it opened.
     async terminalShow() {
       return null;
     },
-    async terminalSend() {
-      throw new Error('Claudestrator does not type into terminals here');
+    async terminalSend(p) {
+      const id = p.id;
+      if (typeof id !== 'number') throw new Error('id is missing');
+      if (!shells.has(id)) throw new Error('this terminal is open already: nothing types into it here');
+      await openShell(id, str(p, 'text') ?? '');
+      return null;
     },
     async terminalClose(p) {
       if (typeof p.id === 'number') await deps.terminals.close(p.id);
       return null;
     },
   };
+
+  /** Opens a shell asked for, once: running `text`, then the shell, as one the text was typed into. */
+  async function openShell(id: number, text: string | null): Promise<void> {
+    const spec = shells.get(id);
+    if (!spec) return;
+    shells.delete(id);
+    await deps.terminals.open(id, text === null ? spec : { ...spec, command: shellRunning(text) });
+  }
 
   return {
     request: async <T>(method: string, params: unknown): Promise<T> => {
