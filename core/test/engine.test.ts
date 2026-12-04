@@ -11,6 +11,8 @@ import { buildArgs } from '../src/runner';
 import { writeUserMcpConfig } from '../src/mcp';
 import { AtlassianClient } from '../src/intake';
 import * as view from '../src/view';
+import { TaskService } from '../src/store';
+import { workspaceLayout } from '../src/state';
 import { git, workspace, harness, only, runTask, previewOf, text, waitFor } from './helpers/e2e';
 import type { Engine, PermissionRequest } from '../src/engine';
 import type { Agent, Readiness } from '../src/types';
@@ -1283,6 +1285,35 @@ test('engine: a task whose lease the background engine holds shows as running th
     assert.match(background.why[0]!.text, /^The background engine runs it/);
   } finally {
     other.kill();
+    h.hooks.dispose();
+  }
+});
+
+test("engine: a Stop another process writes ends this one's run of the task at once; another change of its log does not", async () => {
+  const ws = workspace(['api'], 'repos:\n  api: {}\n');
+  const h = await harness(ws, { FAKE_REPOS: 'api' });
+  setChildEnv({ ...getChildEnv(), FAKE_HANG: 'developer' });
+  try {
+    const { taskId } = await h.engine.start({ text: 'Do a thing --auto' });
+    h.engine.launch(taskId);
+    await waitFor(async () => h.engine.sessions.has(taskId) && h.engine.live(taskId) && h.engine.live(taskId)!.phase === 'agent' && h.engine.live(taskId)!.step!.agent === 'developer');
+    // Another window, or the CLI: its own reading of the task's log.
+    const elsewhere = new TaskService({ layout: workspaceLayout(ws) });
+    await elsewhere.record(taskId, { type: 'note', message: 'a note from the other window' });
+    await h.engine.changedElsewhere(taskId);
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(h.engine.isRunning(taskId), true, 'a note stops nothing');
+
+    await elsewhere.dispatch(taskId, { type: 'stopped', reason: 'stopped in the other window' });
+    const started = Date.now();
+    await h.engine.changedElsewhere(taskId);
+    await waitFor(async () => !h.engine.isRunning(taskId), 10000);
+    assert.ok(Date.now() - started < 10000, 'its agent was interrupted, not left to its next tool call');
+    const s = await h.engine.svc.state(taskId);
+    assert.equal(s.status, 'stopped');
+    assert.equal(s.running[0]!.agent, 'developer', 'the step to resume');
+  } finally {
+    setChildEnv({ ...getChildEnv(), FAKE_HANG: '' });
     h.hooks.dispose();
   }
 });
