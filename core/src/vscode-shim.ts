@@ -159,9 +159,19 @@ function staticPrefix(glob: string): string {
 const APPEAR_POLL_MS = 2000;
 
 /**
+ * Whether a glob reaches below the folder of its static prefix: `**`, or a pattern of more than one segment there
+ * (`*\/events.ndjson`). A single file (`config.yaml`) or a pattern of one segment (`*`) is matched in that folder alone.
+ */
+function reachesBelow(glob: string, prefix: string): boolean {
+  const rest = glob.split('/').slice(prefix ? prefix.split('/').length : 0);
+  return rest.length > 1 || rest.includes('**');
+}
+
+/**
  * Watches only the folder the pattern can match in, not the whole workspace: a recursive watch of the workspace would
- * walk node_modules, .git and the agents' worktrees (on Linux, one inotify watch per folder). Recursive watching works
- * on macOS, Windows and, from Node 20 (the minimum, see main.ts), Linux.
+ * walk node_modules, .git and the agents' worktrees (on Linux, one inotify watch per folder). And that folder alone
+ * when the pattern goes no deeper: a file's folder may hold a project's whole tree. Recursive watching works on macOS,
+ * Windows and, from Node 20 (the minimum, see main.ts), Linux.
  */
 function watchFiles(pattern: RelativePattern): FileSystemWatcher {
   const changed = new EventEmitter<Uri>();
@@ -171,12 +181,13 @@ function watchFiles(pattern: RelativePattern): FileSystemWatcher {
   const match = globToRegExp(glob);
   const prefix = staticPrefix(glob);
   const dir = path.join(pattern.base, prefix);
+  const recursive = reachesBelow(glob, prefix);
   let watcher: fs.FSWatcher | undefined;
   let poll: NodeJS.Timeout | undefined;
 
   const start = (): void => {
     try {
-      watcher = fs.watch(dir, { recursive: true, persistent: false }, (_event, name) => {
+      watcher = fs.watch(dir, { recursive, persistent: false }, (_event, name) => {
         // macOS names the watched folder itself, by its own name, when a change in it touches it: that is no file in it.
         if (!name || name.toString() === path.basename(dir)) return;
         const rel = [prefix, name.toString().replace(/\\/g, '/')].filter(Boolean).join('/');

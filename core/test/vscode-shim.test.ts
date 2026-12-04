@@ -3,6 +3,7 @@
 import test from 'node:test';
 import * as assert from 'node:assert/strict';
 import * as fs from 'fs';
+import { createRequire } from 'module';
 import * as os from 'os';
 import * as path from 'path';
 
@@ -202,5 +203,38 @@ test("the global state of several projects is one, kept by each without losing t
     assert.equal(open(projectA).workspaceState.get('port'), 4321);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a file watcher: a single file, or a pattern of one segment, is watched in its folder alone, not in the tree under it", async (t) => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-shim-one-')));
+  fs.mkdirSync(path.join(root, 'projects', 'x', 'worktrees', 'a'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'config.yaml'), 'a: 1\n');
+  const recursive = new Map<string, boolean>();
+  // The module itself: this file's `fs` only reads through to it, and the shim's too.
+  const real = createRequire(__filename)('fs') as typeof fs;
+  const watch = real.watch;
+  t.mock.method(real, 'watch', (dir: string, options: fs.WatchOptionsWithStringEncoding, listener: fs.WatchListener<string>) => {
+    recursive.set(path.relative(root, dir) || '.', options.recursive === true);
+    return watch(dir, options, listener);
+  });
+  const single = shim.workspace.createFileSystemWatcher(new shim.RelativePattern(shim.Uri.file(root), 'config.yaml'));
+  const seen: string[] = [];
+  single.onDidChange((u) => void seen.push(path.relative(root, u.fsPath)));
+  const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 400));
+  try {
+    assert.deepEqual([...recursive], [['.', false]], 'the folder of the file, alone');
+    for (const [glob, deep] of [['*', false], ['*/events.ndjson', true], ['projects/**', true]] as const) {
+      recursive.clear();
+      shim.workspace.createFileSystemWatcher(new shim.RelativePattern(shim.Uri.file(root), glob)).dispose();
+      assert.deepEqual([...recursive.values()], [deep], glob);
+    }
+    await settle();
+    fs.writeFileSync(path.join(root, 'projects', 'x', 'worktrees', 'a', 'f.txt'), 'x');
+    fs.writeFileSync(path.join(root, 'config.yaml'), 'a: 2\n');
+    await settle();
+    assert.deepEqual([...new Set(seen)], ['config.yaml'], 'a change of the file is heard; one in the tree under it is not');
+  } finally {
+    single.dispose();
   }
 });
