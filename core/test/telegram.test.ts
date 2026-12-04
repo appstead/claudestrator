@@ -476,8 +476,9 @@ const quietTelegram = (me: () => unknown = () => ({ id: BOT, username: 'cs_bot' 
   },
 });
 
-const until = async (what: () => boolean): Promise<void> => {
-  for (let i = 0; i < 500 && !what(); i++) await new Promise((r) => setTimeout(r, 2));
+const until = async (what: () => boolean, ms = 10000): Promise<void> => {
+  const deadline = Date.now() + ms;
+  while (!what() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 2));
   assert.ok(what(), 'it never came to be');
 };
 

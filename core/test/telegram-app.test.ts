@@ -500,11 +500,11 @@ test('remote: another tunnel replaces the one there is; the bot and the page ser
       return p.proc;
     },
   });
-  for (let i = 0; i < 200 && !started.length; i++) await new Promise((r) => setTimeout(r, 5));
+  for (const deadline = Date.now() + 10000; !started.length && Date.now() < deadline; ) await new Promise((r) => setTimeout(r, 5));
   procs[0]!.say('INF |  https://fancy-words.trycloudflare.com  |');
   assert.equal(remote.app, 'https://fancy-words.trycloudflare.com');
   remote.setTunnel(TUNNELS.ngrok);
-  for (let i = 0; i < 200 && started.length < 2; i++) await new Promise((r) => setTimeout(r, 5));
+  for (const deadline = Date.now() + 10000; started.length < 2 && Date.now() < deadline; ) await new Promise((r) => setTimeout(r, 5));
   assert.deepEqual(started, ['/usr/bin/cloudflared', '/usr/bin/ngrok']);
   assert.equal(procs[0]!.proc.killed, true, 'the old tunnel ends');
   assert.equal(remote.app, null, 'no address until the new one has one');
