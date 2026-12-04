@@ -163,3 +163,21 @@ test("a file watcher: a task's folder renamed away (Move) is a folder deleted, n
     logs.dispose();
   }
 });
+
+test("a listener's error stays in that listener: the others still hear the event, as in VS Code", async (t) => {
+  const errors: unknown[] = [];
+  t.mock.method(console, 'error', (...args: unknown[]) => void errors.push(args));
+  const emitter = new shim.EventEmitter<number>();
+  const heard: number[] = [];
+  emitter.event(() => {
+    throw new Error('first');
+  });
+  emitter.event(async () => {
+    throw new Error('second');
+  });
+  emitter.event((n) => void heard.push(n));
+  emitter.fire(7);
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(heard, [7]);
+  assert.equal(errors.length, 2, 'both logged');
+});

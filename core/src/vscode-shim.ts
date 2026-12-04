@@ -40,6 +40,8 @@ interface Disposable {
 }
 type Listener<T> = (value: T) => unknown;
 
+const listenerFailed = (e: unknown): void => console.error('[claudestrator] a listener failed:', e instanceof Error ? e.stack || e.message : e);
+
 class EventEmitter<T = void> {
   private readonly fns = new Set<Listener<T>>();
 
@@ -51,8 +53,19 @@ class EventEmitter<T = void> {
     return d;
   };
 
+  /**
+   * As in VS Code, a listener that throws is logged and the others still hear it; one that returns a promise that
+   * rejects too, where VS Code's would be an unhandled rejection that ends a Node process.
+   */
   fire(value: T): void {
-    for (const fn of [...this.fns]) fn(value);
+    for (const fn of [...this.fns]) {
+      try {
+        const r = fn(value);
+        if (r instanceof Promise) r.catch(listenerFailed);
+      } catch (e) {
+        listenerFailed(e);
+      }
+    }
   }
 
   dispose(): void {
