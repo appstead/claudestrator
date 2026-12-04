@@ -461,11 +461,18 @@ test('orchestrator: Claude Code with Claudestrator opens in the workspace, told 
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-orch-term-home-'));
   terminals.length = 0;
   const hooks = new HookServer();
+  const state = new Map<string, unknown>();
+  const secrets = new Map<string, string>();
+  const context = {
+    globalStorageUri: { fsPath: storage },
+    workspaceState: { get: (k: string) => state.get(k), update: async (k: string, v: unknown) => void state.set(k, v) },
+    secrets: { get: async (k: string) => secrets.get(k), store: async (k: string, v: string) => void secrets.set(k, v), delete: async (k: string) => void secrets.delete(k) },
+  };
   const orch = Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, {
     root: ws,
     terminals: new TerminalSessions(hooks, { get: () => undefined, set: async () => {} }),
     engine: { layout: workspaceLayout(ws), svc: { list: async () => [] } },
-    context: { globalStorageUri: { fsPath: storage } },
+    context,
     mcp: { servers: [{ name: 'Grafana', scope: 'user', state: 'connected' }], checking: false, checkedAt: 'now', error: null },
     ensureReady: async () => {},
     config: async () => loadConfig({ workspace: ws, home }),
@@ -493,9 +500,10 @@ test('orchestrator: Claude Code with Claudestrator opens in the workspace, told 
     assert.deepEqual(o.shellArgs.slice(o.shellArgs.indexOf('--add-dir') + 1), [path.join(root, 'ext')], 'only the repo outside the workspace');
 
     const file = arg('--mcp-config');
-    assert.equal(file, orch.terminalMcpFile());
+    assert.equal(file, orch.terminalMcpFile(orch.bridge!.port()!));
     assert.equal(fs.statSync(file).mode & 0o777, 0o600, 'the token is only yours to read');
-    assert.ok(orch.secretFiles().includes(file), 'and no agent reads it');
+    assert.ok(orch.secretFiles().some((dir) => file.startsWith(dir + path.sep)), 'and no agent reads it');
+    assert.ok(orch.agentMcpFile().startsWith(orch.mcpDir() + path.sep), "nor the agents' own");
     const server = (JSON.parse(fs.readFileSync(file, 'utf8')) as { mcpServers: { claudestrator: { url: string; headers: { Authorization: string } } } }).mcpServers.claudestrator;
     assert.equal(server.url, orch.bridge!.url);
     const tools = await fetch(server.url, { method: 'POST', headers: { Authorization: server.headers.Authorization, 'Content-Type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) });
@@ -503,6 +511,29 @@ test('orchestrator: Claude Code with Claudestrator opens in the workspace, told 
 
     await orch.openClaudeTerminal();
     assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).mcpServers.claudestrator.url, server.url, 'a second terminal reaches the same bridge');
+
+    // The window reloads: its bridge goes, its terminals stay, and the new window listens where they reach it.
+    orch.bridge!.dispose();
+    const reloaded = Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, { root: ws, terminals: new TerminalSessions(new HookServer(), { get: () => undefined, set: async () => {} }), engine: orch.engine, context, accountChoice: orch.accountChoice });
+    try {
+      // As the constructor wires it.
+      let forgot: Promise<void> | null = null;
+      reloaded.terminals.onDidEmpty((kind) => void (kind === 'claude' && (forgot = reloaded.forgetBridge())));
+      await reloaded.terminals.resume();
+      await reloaded.resumeBridge();
+      assert.equal(reloaded.bridge!.url, server.url);
+      const again = await fetch(server.url, { method: 'POST', headers: { Authorization: server.headers.Authorization }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) });
+      assert.equal(again.status, 200, "the terminal's token from before the reload");
+      for (const t of [...terminals]) close(t);
+      assert.ok(forgot, 'the last Claude terminal closed');
+      await forgot;
+      assert.equal(state.get('claudestrator.terminalBridgePort'), undefined, 'the last Claude terminal closed: nothing kept');
+      assert.equal(secrets.size, 0);
+      assert.ok(!fs.existsSync(file), 'nor its config');
+    } finally {
+      reloaded.bridge?.dispose();
+      reloaded.terminals.dispose();
+    }
 
     fs.writeFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'repos: [oops]\n');
     await assert.rejects(() => orch.openClaudeTerminal(), /The config has errors/);

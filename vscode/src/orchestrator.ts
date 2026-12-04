@@ -1,10 +1,11 @@
 // The extension's service: one engine per workspace root, the environment it runs in, and change events
 // for the tree, the status bar and the dashboard.
 import * as vscode from 'vscode';
+import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { Engine } from '../../core/src/engine';
-import { exists } from '../../core/src/files';
+import { exists, writeAtomic } from '../../core/src/files';
 import { ClaudeRunner, sameWindows } from '../../core/src/runner';
 import { HookServer } from '../../core/src/hookserver';
 import { SeenTasks } from '../../core/src/seen';
@@ -55,6 +56,9 @@ const SECRET_KEY = 'claudestrator.atlassianToken';
 const HIDDEN_ACCOUNTS = 'claudestrator.hiddenAccounts';
 /** The port this window's terminals post their hooks to (workspaceState): listened on again after a reload. */
 const TERMINAL_PORT = 'claudestrator.terminalHookPort';
+/** Where this window's Claude terminals reach the bridge, and with which token, while one is open: a reload keeps them. */
+const BRIDGE_PORT = 'claudestrator.terminalBridgePort';
+const BRIDGE_SECRET_KEY = 'claudestrator.terminalBridgeToken';
 const BITBUCKET_SECRET_KEY = 'claudestrator.bitbucketToken';
 /** The Telegram bot's token, from @BotFather: whoever has it can sign in to the bot's Mini App, so it is a secret. */
 const TELEGRAM_SECRET_KEY = 'claudestrator.telegramToken';
@@ -191,6 +195,7 @@ class Orchestrator {
     this.hooks = new HookServer();
     this.terminals = new TerminalSessions(this.hooks, { get: () => context.workspaceState.get(TERMINAL_PORT), set: (port) => context.workspaceState.update(TERMINAL_PORT, port) });
     this.terminals.onDidChange(() => this.fire());
+    this.terminals.onDidEmpty((kind) => void (kind === 'claude' && this.forgetBridge().catch(() => undefined)));
     this.health = null;
     this.engine = null;
     this.root = null;
@@ -235,6 +240,7 @@ class Orchestrator {
     // this window opened before a reload still post to it.
     // Before anything else listens: a port the system picks must not take the one they post to.
     await this.terminals.resume().catch(() => undefined);
+    await this.resumeBridge().catch(() => undefined);
     await this.reloadSecrets();
     // No processes at activation: the health checks (and the model, sign-in and MCP checks after them) start the
     // first time something needs them, see ensureReady.
@@ -1072,19 +1078,48 @@ class Orchestrator {
   }
 
   /** The environment Claude Code runs in for the agents: login-shell PATH and their account. */
-  /** The account's MCP servers for the agents (`--mcp-config`), with their tokens: the agents themselves never read it. */
+  /** The MCP configs this window writes, with the other windows': one folder, which no agent reads. */
+  mcpDir(): string {
+    return path.join(this.context.globalStorageUri.fsPath, 'mcp');
+  }
+
+  /**
+   * The account's MCP servers for the agents (`--mcp-config`), with their tokens: the agents themselves never read it.
+   * One per workspace and account: another window, with another account, writes its own.
+   */
   agentMcpFile(): string {
-    return path.join(this.context.globalStorageUri.fsPath, 'agent-mcp.json');
+    const key = crypto.createHash('sha256').update(`${this.root ?? ''}\0${this.accountChoice().dir ?? ''}`).digest('hex').slice(0, 16);
+    return path.join(this.mcpDir(), `agent-${key}.json`);
   }
 
   /** Files no agent reads: the account's MCP servers carry tokens, and an agent with the bridge's could start tasks of its own. */
   secretFiles(): string[] {
-    return [this.agentMcpFile(), this.terminalMcpFile()];
+    return [this.mcpDir()];
   }
 
-  /** The terminal session's MCP config: the bridge's address and token. */
-  terminalMcpFile(): string {
-    return path.join(this.context.globalStorageUri.fsPath, 'terminal-mcp.json');
+  /** A Claude terminal's MCP config: the bridge's address and token, by the bridge's port (one per window). */
+  terminalMcpFile(port: number): string {
+    return path.join(this.mcpDir(), `terminal-${port}.json`);
+  }
+
+  /** After a reload: the bridge where this window's Claude terminals still reach it, while one is open. */
+  async resumeBridge(): Promise<void> {
+    // What a version before the folder wrote, outside it: agents could read it.
+    for (const old of ['agent-mcp.json', 'terminal-mcp.json']) await fs.promises.rm(path.join(this.context.globalStorageUri.fsPath, old), { force: true });
+    if (!this.terminals.alive('claude')) return this.forgetBridge();
+    const port = this.context.workspaceState.get(BRIDGE_PORT);
+    const token = await this.context.secrets.get(BRIDGE_SECRET_KEY);
+    if (typeof port !== 'number' || !token) return;
+    this.bridge = this.bridge || new BridgeServer(engineOps(() => this.engine));
+    await this.bridge.listen({ port, token });
+  }
+
+  /** No Claude terminal is open: where they reached the bridge is no longer kept, nor their config. */
+  async forgetBridge(): Promise<void> {
+    const port = this.context.workspaceState.get(BRIDGE_PORT);
+    if (typeof port === 'number') await fs.promises.rm(this.terminalMcpFile(port), { force: true });
+    await this.context.workspaceState.update(BRIDGE_PORT, undefined);
+    await this.context.secrets.delete(BRIDGE_SECRET_KEY);
   }
 
   /**
@@ -1100,10 +1135,13 @@ class Orchestrator {
     if (!r.ok) throw new Error(`The config has errors: ${r.errors.map((e) => e.message).join('; ')}`);
     const ops = engineOps(() => this.engine);
     this.bridge = this.bridge || new BridgeServer(ops);
-    const file = this.terminalMcpFile();
-    await fs.promises.mkdir(path.dirname(file), { recursive: true });
-    await fs.promises.writeFile(file, JSON.stringify(bridgeMcpConfig(await this.bridge.listen())), { mode: 0o600 });
-    await fs.promises.chmod(file, 0o600);
+    const remembered = this.context.workspaceState.get(BRIDGE_PORT);
+    const reach = await this.bridge.listen({ port: typeof remembered === 'number' ? remembered : undefined, token: await this.context.secrets.get(BRIDGE_SECRET_KEY) });
+    const port = this.bridge.port()!;
+    const file = this.terminalMcpFile(port);
+    await writeAtomic(file, JSON.stringify(bridgeMcpConfig(reach)), { mode: 0o600 });
+    await this.context.workspaceState.update(BRIDGE_PORT, port);
+    await this.context.secrets.store(BRIDGE_SECRET_KEY, reach.token);
     const configFile = projectConfigFile(root);
     const prompt = terminalPrompt({ workspace: root, tasksDir: this.engine.layout.tasks, config: r.config, configFile: (await exists(configFile)) ? configFile : null, tasks: await ops.tasks().catch(() => []) });
     const agents = terminalAgents(r.config, await this.mcpServerNames());
