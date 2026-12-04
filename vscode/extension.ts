@@ -281,9 +281,16 @@ function activate(context: vscode.ExtensionContext) {
     vscode.workspace.onDidChangeWorkspaceFolders(() => void orch.rebuild())
   );
 
-  // Ages in the tree ("5m ago") drift; refresh them now and then.
-  const tick = setInterval(() => tree.cards.length && void refresh(), 60000);
-  context.subscriptions.push({ dispose: () => clearInterval(tick) });
+  // Ages in the tree ("5m ago") drift; refresh them now and then, while the list shows (reading every task's state
+  // for a list nobody sees is not worth it), and when it shows again. The limits' "Nm ago" is in the status bar.
+  const tick = setInterval(() => {
+    if (treeView.visible) void (tree.cards.length && refresh());
+    else void updateLimits(limitsItem, orch);
+  }, 60000);
+  context.subscriptions.push(
+    { dispose: () => clearInterval(tick) },
+    treeView.onDidChangeVisibility((e) => e.visible && void refresh())
+  );
 
   // For integration tests and other extensions.
   return { orchestrator: orch, tree, DashboardPanel };
