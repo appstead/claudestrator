@@ -451,7 +451,10 @@ function verifyDesktop(artifacts, version) {
  * sessions (`<config>/projects/<the workspace path, as it names it>`): no test leaves anything behind.
  */
 function withOwnTemp(fn) {
-  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-release-')));
+  // Under /tmp, not macOS's per-user temp folder: a socket's path (the background engine's in the tests, the sandbox's
+  // proxy) holds about 100 bytes, that folder takes 58 of them, and the tests nest a temp folder of their own in this one.
+  const base = process.platform === 'win32' ? os.tmpdir() : '/tmp';
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(base, 'cs-release-')));
   const env = { TMPDIR: tmp, TMP: tmp, TEMP: tmp };
   try {
     return fn(env);
