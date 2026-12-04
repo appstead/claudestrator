@@ -8,7 +8,7 @@ import { execFileSync } from 'child_process';
 
 import { setChildEnv, getChildEnv } from '../src/git';
 import { buildArgs } from '../src/runner';
-import { writeUserMcpConfig } from '../src/mcp';
+import { configuredMcpServers, writeUserMcpConfig } from '../src/mcp';
 import { AtlassianClient } from '../src/intake';
 import * as view from '../src/view';
 import { TaskService } from '../src/store';
@@ -1316,4 +1316,19 @@ test("engine: a Stop another process writes ends this one's run of the task at o
     setChildEnv({ ...getChildEnv(), FAKE_HANG: '' });
     h.hooks.dispose();
   }
+});
+
+test("mcp: an account's or a project's MCP config of another shape than Claude Code writes lists, and hands the agents, only real servers", async () => {
+  const cfg = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-acc-odd-'));
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-ws-odd-'));
+  const out = path.join(cfg, 'out', 'mcp.json');
+  fs.writeFileSync(path.join(cfg, '.claude.json'), JSON.stringify({ mcpServers: ['Grafana'], projects: { [ws]: { disabledMcpServers: 'all', mcpServers: { local: { type: 7, url: 'http://l' }, gone: null } } } }));
+  fs.writeFileSync(path.join(ws, '.mcp.json'), JSON.stringify({ mcpServers: { shared: { command: 'x' }, bad: 'x' } }));
+  assert.equal(await writeUserMcpConfig(out, cfg), null, 'a list is no servers: nothing to hand the agents');
+  assert.deepEqual((await configuredMcpServers(ws, cfg)).map((s) => [s.name, s.scope, s.transport, s.disabled === true]), [
+    ['local', 'local', 'http', false],
+    ['shared', 'project', 'stdio', false],
+  ]);
+  fs.writeFileSync(path.join(cfg, '.claude.json'), 'null');
+  assert.equal(await writeUserMcpConfig(out, cfg), null, 'nor is a file of null');
 });
