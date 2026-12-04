@@ -300,7 +300,7 @@ class PageSession implements RpcHandlers {
       void this.orch.health.ensureReady();
       return { checking: true };
     }
-    const account = await this.orch.account();
+    const account = await this.orch.accounts.current();
     return {
       checkedAt: h.checkedAt,
       claude: { ok: h.claude.ok, version: h.claude.version, path: h.claude.path, error: h.claude.error },
@@ -327,9 +327,9 @@ class PageSession implements RpcHandlers {
       health: await this.healthSummary(),
       tasks,
       sections: view.sectionIndex(tasks),
-      limits: await this.orch.limits(),
-      account: await this.orch.account(),
-      accounts: await this.orch.accounts(),
+      limits: await this.orch.accounts.limits(),
+      account: await this.orch.accounts.current(),
+      accounts: await this.orch.accounts.list(),
       accountAliases: this.accountAliases(),
       mcp: summarizeMcp({ servers: this.orch.mcp.state.servers, hidden: this.mcpHidden(), checking: this.orch.mcp.state.checking }),
       awake: this.orch.health.awakeTool,
@@ -404,7 +404,7 @@ class PageSession implements RpcHandlers {
 
   /** The skills folders a skill can go to: the account's the agents use (as you see it in the rail), and the project's. */
   skillDirs(): { userDir: string; projectDir: string | null } {
-    const accountDir = this.orch.accountChoice().dir ?? path.join(os.homedir(), '.claude');
+    const accountDir = this.orch.accounts.choice().dir ?? path.join(os.homedir(), '.claude');
     return { userDir: skills.skillsDirOf('user', { accountDir, workspace: null }), projectDir: this.root ? skills.skillsDirOf('project', { accountDir, workspace: this.root }) : null };
   }
 
@@ -599,7 +599,7 @@ class PageSession implements RpcHandlers {
     // It comes from the task log, and goes on a shell's command line.
     if (!SESSION_ID.test(step.sessionId)) throw new Error('This step\'s session id is not one Claude Code makes');
     // The account the step ran under keeps its session; the one chosen now may be another (ctx-man switched it).
-    const dir = step.configDir ?? this.orch.accountChoice().dir;
+    const dir = step.configDir ?? this.orch.accounts.choice().dir;
     // Claude itself runs in the terminal, as for the sign-in, not a command line typed into a shell: each shell quotes
     // differently (PowerShell reads `"C:\Program Files\…\claude.cmd" --resume` as a string and an error). An npm shim
     // runs its target, as the agents do.
@@ -613,7 +613,7 @@ class PageSession implements RpcHandlers {
       command: this.orch.health.claudeCommand(),
       args: (settings) => ['--resume', sessionId, '--settings', settings, ...(sources ? ['--setting-sources', sources.join(',')] : [])],
       cwd: step.cwd && (await exists(step.cwd)) ? step.cwd : this.root,
-      env: this.orch.terminalEnv(dir),
+      env: this.orch.accounts.terminalEnv(dir),
       icon: 'sparkle',
     });
   }
@@ -643,7 +643,7 @@ class PageSession implements RpcHandlers {
       command: this.orch.health.claudeCommand(),
       args: (settings) => [...fixArgs({ prompt, model, effort, addDirs, settings }), ...(sources ? ['--setting-sources', sources.join(',')] : [])],
       cwd: (await exists(cwd)) ? cwd : this.root,
-      env: this.orch.terminalEnv(),
+      env: this.orch.accounts.terminalEnv(),
       icon: 'sparkle',
     });
   }
@@ -670,7 +670,7 @@ class PageSession implements RpcHandlers {
       command: this.orch.health.claudeCommand(),
       args: (settings) => [...fixArgs({ prompt, model, effort, addDirs: [], settings }), ...(sources ? ['--setting-sources', sources.join(',')] : [])],
       cwd: dir,
-      env: this.orch.terminalEnv(),
+      env: this.orch.accounts.terminalEnv(),
       icon: 'sparkle',
     });
   }
@@ -702,7 +702,7 @@ class PageSession implements RpcHandlers {
       command: this.orch.health.claudeCommand(),
       args: (settings) => (resume ? [prompt, '--resume', resume.sessionId, '--settings', settings, ...tail] : [...fixArgs({ prompt, addDirs: repos, settings }), ...tail]),
       cwd: resume ? resume.cwd : this.root,
-      env: this.orch.terminalEnv(resume ? (resume.configDir ?? this.orch.accountChoice().dir) : undefined),
+      env: this.orch.accounts.terminalEnv(resume ? (resume.configDir ?? this.orch.accounts.choice().dir) : undefined),
       icon: 'sparkle',
     });
   }
@@ -734,7 +734,7 @@ class PageSession implements RpcHandlers {
   async $accounts() {
     const stored: unknown = this.context.globalState.get(ACCOUNT_ORDER);
     const order = Array.isArray(stored) ? stored.filter((k): k is string => typeof k === 'string') : [];
-    return { current: await this.orch.account(), accounts: await this.orch.accounts(), signingIn: this.orch.signingIn, order, aliases: this.accountAliases() };
+    return { current: await this.orch.accounts.current(), accounts: await this.orch.accounts.list(), signingIn: this.orch.accounts.signingIn, order, aliases: this.accountAliases() };
   }
 
   /** The short names given to the start screen's tiles, by their key. */
@@ -751,13 +751,13 @@ class PageSession implements RpcHandlers {
   }
 
   async $removeAccount({ dirs }: { dirs: string[] }) {
-    const accounts = (await this.orch.accounts()).filter((a) => dirs.includes(a.dir));
+    const accounts = (await this.orch.accounts.list()).filter((a) => dirs.includes(a.dir));
     if (!accounts.length) throw new Error('No such Claude Code account here');
     const name = accounts.find((a) => a.email)?.email ?? accounts[0]!.label;
     const folders = accounts.map((a) => a.dir.replace(os.homedir(), '~')).join(', ');
     const ok = await vscode.window.showWarningMessage(`Sign out of ${name} and remove it?`, { modal: true, detail: `Claude Code signs out in ${folders}: that covers your own claude in a terminal there too. The folders stay on disk, with their sessions and settings. To use the account again, add it with +.` }, 'Sign Out and Remove');
     if (ok !== 'Sign Out and Remove') return { removed: false };
-    await this.orch.removeAccount(accounts.map((a) => a.dir));
+    await this.orch.accounts.remove(accounts.map((a) => a.dir));
     return { removed: true };
   }
 
@@ -767,15 +767,15 @@ class PageSession implements RpcHandlers {
   }
 
   async $claudeLogin() {
-    this.orch.claudeLogin();
+    this.orch.accounts.login();
   }
 
   async $addAccount() {
-    await this.orch.addAccount();
+    await this.orch.accounts.add();
   }
 
   async $cancelClaudeLogin() {
-    this.orch.cancelClaudeLogin();
+    this.orch.accounts.cancelLogin();
   }
 
   /**
@@ -783,9 +783,9 @@ class PageSession implements RpcHandlers {
    * folder this host found itself (the list the page shows) is taken, from whoever asks; none picks the default one.
    */
   async $setAccount({ dir }: { dir?: string | null }) {
-    if (dir && !(await this.orch.accounts()).some((a) => a.dir === dir)) throw new Error('That is not one of the Claude Code accounts found on this machine');
-    await this.orch.setAccount(dir);
-    return this.orch.account();
+    if (dir && !(await this.orch.accounts.list()).some((a) => a.dir === dir)) throw new Error('That is not one of the Claude Code accounts found on this machine');
+    await this.orch.accounts.set(dir);
+    return this.orch.accounts.current();
   }
 
   async $mcp({ refresh }: { refresh?: boolean }) {
@@ -1131,7 +1131,7 @@ class PageSession implements RpcHandlers {
       command: this.orch.health.claudeCommand(),
       args: (settings) => [prompt, '--settings', settings],
       cwd: x.dir,
-      env: this.orch.terminalEnv(),
+      env: this.orch.accounts.terminalEnv(),
       icon: 'git-merge',
     });
   }
@@ -1279,8 +1279,8 @@ class PageSession implements RpcHandlers {
       workspaceFolder: s.get<string>('workspaceFolder'),
       root: this.root,
       state: await this.stateSummary(),
-      accounts: await this.orch.accounts(),
-      account: await this.orch.account(),
+      accounts: await this.orch.accounts.list(),
+      account: await this.orch.accounts.current(),
       atlassian: { site: s.get('atlassian.site') || '', email: s.get('atlassian.email') || '', hasToken: credentials.hasAtlassianToken, fromEnv: !credentials.hasAtlassianToken && Boolean(process.env.ATLASSIAN_API_TOKEN), connected: Boolean(auth), mcp: await this.orch.mcp.intakeServer() },
       bitbucket: { email: s.get('bitbucket.email') || '', hasToken: credentials.hasBitbucketToken, fromEnv: !credentials.hasBitbucketToken && Boolean(process.env.BITBUCKET_API_TOKEN), connected: Boolean(credentials.bitbucketAuth()) },
       telegram: await this.orch.telegramSettings(),

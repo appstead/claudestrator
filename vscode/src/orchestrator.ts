@@ -16,12 +16,11 @@ import type { EngineHost } from '../../core/src/daemon/discovery';
 import type { LauncherArgs } from './cli-install';
 import { BridgeServer, engineOps } from '../../core/src/bridge';
 import { bridgeMcpConfig, terminalAgents, terminalArgs, terminalPrompt } from '../../core/src/terminal';
-import { getChildEnv } from '../../core/src/git';
 import * as mcp from '../../core/src/mcp';
-import { exec } from '../../core/src/git';
 import { Credentials, CREDENTIAL_KEYS } from './credentials';
 import { McpService } from './mcp-service';
 import { HealthChecks } from './health';
+import { Accounts } from './accounts';
 import { settings } from './settings';
 import { TelegramRemote } from '../../core/src/remote/remote';
 import { tunnelKind } from '../../core/src/remote/tunnel';
@@ -30,13 +29,12 @@ import { TelegramError, botIdOf, httpTelegram, parseMe } from '../../core/src/re
 import { PairingFile, newCode, pairedWith } from '../../core/src/remote/pairing';
 import type { BotEngine } from '../../core/src/remote/bot';
 import * as os from 'os';
-import { expand, accountLabel, statuslineSnapshot, claudeAccounts, which } from '../../core/src/env';
+import { expand, which } from '../../core/src/env';
 import { projectConfigFile, userConfigFile, loadConfig, type ResolveResult } from '../../core/src/config';
-import type { StatuslineSnapshot } from '../../core/src/env';
 import * as view from '../../core/src/view';
 import type { TaskEntry } from '../../core/src/view';
 import type { Diagnostic } from '../../core/src/types';
-import type { Account, AccountEntry, EngineEvent, LimitWindow, StoredLimits, PermissionRequest, ServerTunnel, TelegramCode, TelegramSettings, TunnelChoice } from '../../core/src/wire';
+import type { Account, EngineEvent, StoredLimits, PermissionRequest, ServerTunnel, TelegramCode, TelegramSettings, TunnelChoice } from '../../core/src/wire';
 import type { FromDaemon, HostSettings, Secrets } from '../../core/src/daemon/protocol';
 import { resolveLayout, type StateLayout } from '../../core/src/state';
 
@@ -45,11 +43,6 @@ const CARDS_MS = 1000;
 /** How long the background engine gets to confirm it has an answer to an agent's question. */
 const PERMISSION_REPLY_MS = 10_000;
 
-/** Which account the agents use and why: from settings and the environment, without reading a file. */
-type AccountChoice = Pick<Account, 'dir' | 'shownDir' | 'label' | 'source' | 'sourceText'>;
-
-/** The accounts' folders you removed (signed out of): left off the lists, though they stay on disk (globalState). */
-const HIDDEN_ACCOUNTS = 'claudestrator.hiddenAccounts';
 /** The port this window's terminals post their hooks to (workspaceState): listened on again after a reload. */
 const TERMINAL_PORT = 'claudestrator.terminalHookPort';
 /** Where this window's Claude terminals reach the bridge, and with which token, while one is open: a reload keeps them. */
@@ -57,12 +50,6 @@ const BRIDGE_PORT = 'claudestrator.terminalBridgePort';
 const BRIDGE_SECRET_KEY = 'claudestrator.terminalBridgeToken';
 /** The Telegram bot's token, from @BotFather: whoever has it can sign in to the bot's Mini App, so it is a secret. */
 const TELEGRAM_SECRET_KEY = 'claudestrator.telegramToken';
-
-interface AuthInfo {
-  loggedIn: boolean;
-  email?: string;
-  plan?: string;
-}
 
 /** Settings the engine reads besides its own: the account the agents use (ctx-man and the Claude Code extension). */
 const ENGINE_SETTINGS = (platform: NodeJS.Platform): string[] => [`terminal.integrated.env.${platform === 'darwin' ? 'osx' : platform === 'win32' ? 'windows' : 'linux'}`, 'claudeCode.environmentVariables'];
@@ -111,6 +98,7 @@ class Orchestrator {
   retired: Engine[] = [];
   root: string | null;
   readonly health: HealthChecks;
+  readonly accounts: Accounts;
   readonly credentials: Credentials;
   /** Bitbucket Cloud's API token, from VS Code's secret storage. */
   /** The Telegram bot's token, and the bot it runs (remote.ts): one per process with a token, one of which polls. */
@@ -131,9 +119,6 @@ class Orchestrator {
   machines: Machines | null = null;
   /** The MCP server a terminal session started from here reaches Claudestrator through; started with the first one. */
   bridge: BridgeServer | null = null;
-  auth: Map<string, AuthInfo>;
-  claudeLoginTerminal: vscode.Terminal | null;
-  lastAccount: string | null | undefined;
   configSub: vscode.Disposable | undefined;
   /** The health probe running now, and the defaults asked of the CLI now (by their key): one of each at a time. */
   fireTimer: NodeJS.Timeout | null | undefined;
@@ -148,10 +133,10 @@ class Orchestrator {
     this.health = new HealthChecks({
       root: () => this.root,
       config: () => this.config(),
-      account: () => this.accountChoice().dir,
-      env: () => this.agentEnv(),
+      account: () => this.accounts.choice().dir,
+      env: () => this.accounts.agentEnv(),
       found: () => {
-        this.runAside(this.refreshAuth(), 'Reading the Claude accounts');
+        this.runAside(this.accounts.refreshAuth(), 'Reading the Claude accounts');
         if (!this.mcp.state.checkedAt) void this.mcp.refresh();
       },
       changed: () => this.fire(),
@@ -159,6 +144,19 @@ class Orchestrator {
       warn: (message) => this._onEngine.fire({ name: 'log', data: { level: 'warn', message } }),
       running: (taskId) => this.engines().some((e) => e.isRunning(taskId)),
       own: (stop) => this.own(stop),
+      runAside: (work, what) => this.runAside(work, what),
+    });
+    this.accounts = new Accounts({
+      globalState: context.globalState,
+      health: this.health,
+      changed: () => this.fire(),
+      switched: () => {
+        this.mcp.forget();
+        this.runAside(this.health.refreshDefaults(true), 'Reading the models and defaults');
+        void this.mcp.refresh();
+      },
+      emit: (e) => this._onEngine.fire(e),
+      untilEnded: (terminal, ended) => this.untilEnded(terminal, ended),
       runAside: (work, what) => this.runAside(work, what),
     });
     this.engine = null;
@@ -178,16 +176,13 @@ class Orchestrator {
     this.mcp = new McpService({
       dir: () => this.mcpDir(),
       root: () => this.root,
-      account: () => this.accountChoice().dir,
+      account: () => this.accounts.choice().dir,
       command: () => this.health.claudeCommand(),
-      env: () => this.agentEnv(),
+      env: () => this.accounts.agentEnv(),
       changed: () => this.fire(),
       emit: (e) => this._onEngine.fire(e),
       untilEnded: (terminal, ended) => this.untilEnded(terminal, ended),
     });
-    /** Claude Code sign-in per account folder: `{ loggedIn, email, plan }`, from `claude auth status`. */
-    this.auth = new Map();
-    this.claudeLoginTerminal = null;
   }
 
   /**
@@ -195,7 +190,7 @@ class Orchestrator {
    * by writing settings; it is followed unless an account is chosen here.
    */
   watchSettings(): void {
-    this.lastAccount = this.accountChoice().dir;
+    this.accounts.remember();
     this.configSub = vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration('claudestrator.workspaceFolder')) void this.rebuild();
       if (e.affectsConfiguration('claudestrator.claudePath')) this.runAside(this.health.refresh(), 'Finding Claude Code');
@@ -208,10 +203,7 @@ class Orchestrator {
       }
       else if (this.background && ['claudestrator', ...ENGINE_SETTINGS(process.platform)].some((k) => e.affectsConfiguration(k))) this.background.pushSettings();
       if (!['claudestrator.claudeConfigDir', 'terminal.integrated.env', 'claudeCode.environmentVariables'].some((k) => e.affectsConfiguration(k))) return;
-      const dir = this.accountChoice().dir;
-      if (dir === this.lastAccount) return;
-      this.lastAccount = dir;
-      this.onAccountChanged();
+      this.accounts.follow();
     });
   }
 
@@ -404,10 +396,10 @@ class Orchestrator {
       version: () => this.health.current?.claude.version,
       flags: () => new Set(this.health.current?.claude.flags || DEFAULT_FLAGS),
       settingSources: () => settings().get<string[]>('settingSources') || null,
-      mcpConfig: () => mcp.writeUserMcpConfig(this.mcp.agentFile(), this.agentEnv().CLAUDE_CONFIG_DIR),
+      mcpConfig: () => mcp.writeUserMcpConfig(this.mcp.agentFile(), this.accounts.agentEnv().CLAUDE_CONFIG_DIR),
       mcpServers: () => this.mcp.serverNames(),
       env: (): NodeJS.ProcessEnv => {
-        const dir = this.accountChoice().dir;
+        const dir = this.accounts.choice().dir;
         return dir ? { CLAUDE_CONFIG_DIR: dir } : {};
       },
     });
@@ -422,7 +414,7 @@ class Orchestrator {
       hooks: this.hooks,
       seen,
       // The account its sessions start under, as the runner's env names it.
-      account: () => this.accountChoice().dir || '',
+      account: () => this.accounts.choice().dir || '',
       atlassian: () => this.credentials.atlassian(),
       bitbucket: () => this.credentials.bitbucket(),
       mcpIntake: (tracker) => this.mcp.intakeServer(tracker),
@@ -437,7 +429,7 @@ class Orchestrator {
         this._onEngine.fire({ name, data } as EngineEvent);
         // The same windows again (each agent session reports them) change nothing: no write, no reload of the page.
         if (name === 'limits') {
-          const key = this.limitsKey();
+          const key = this.accounts.limitsKey();
           const before = this.context.globalState.get<StoredLimits>(key);
           if (before && before.source === 'agents' && sameWindows(before, data as StoredLimits)) return;
           void this.context.globalState.update(key, { ...data, source: 'agents' });
@@ -757,206 +749,6 @@ class Orchestrator {
     return value;
   }
 
-  /** The config folder of the agents' account (where its status-line snapshots live). */
-  accountDir(): string {
-    return this.accountChoice().shownDir;
-  }
-
-  limitsKey(): string {
-    return `claudestrator.limits:${this.accountDir()}`;
-  }
-
-  /**
-   * The account's 5-hour and weekly limits: whichever is newer of what agents last reported and the account's
-   * newest status-line snapshot. A window whose reset time has passed is reported as fresh (0%).
-   */
-  async limits(): Promise<StoredLimits | null> {
-    const stored = this.context.globalState.get<StoredLimits>(this.limitsKey());
-    const snap: StatuslineSnapshot | null = await statuslineSnapshot(this.accountDir());
-    const best = ([stored, snap].filter(Boolean) as StoredLimits[]).sort((a, b) => (b.at || 0) - (a.at || 0))[0];
-    if (!best) return null;
-    const now = Date.now() / 1000;
-    const fresh = (w: LimitWindow | undefined): LimitWindow | undefined => (w && w.resetsAt && w.resetsAt < now ? { pct: 0, resetsAt: undefined, reset: true } : w);
-    return { ...best, fiveHour: fresh(best.fiveHour), sevenDay: fresh(best.sevenDay) };
-  }
-
-  /**
-   * The Claude Code account (config folder) the agents, MCP checks and limits use, and where that choice comes from:
-   * this extension's setting, then the account ctx-man made active for VS Code terminals or the Claude Code
-   * extension, then VS Code's own environment, else the default (~/.claude with ~/.claude.json).
-   */
-  accountChoice(): AccountChoice {
-    const platform = ({ darwin: 'osx', win32: 'windows' } as Record<string, string>)[process.platform] || 'linux';
-    const all = vscode.workspace.getConfiguration();
-    const fromExtension = (all.get<{ name?: string; value?: string }[]>('claudeCode.environmentVariables') || []).find((e) => e && e.name === 'CLAUDE_CONFIG_DIR');
-    const candidates: [string, string | undefined, string][] = [
-      ['setting', settings().get<string>('claudeConfigDir'), 'chosen here'],
-      ['terminals', (all.get<Record<string, string>>(`terminal.integrated.env.${platform}`) || {}).CLAUDE_CONFIG_DIR, 'active for VS Code terminals (ctx-man)'],
-      ['claude-code', fromExtension && fromExtension.value, 'set for the Claude Code extension'],
-      ['environment', process.env.CLAUDE_CONFIG_DIR, 'VS Code was started with CLAUDE_CONFIG_DIR'],
-    ];
-    const hit = candidates.find(([, v]) => v);
-    const dir = hit ? path.resolve(expand(hit[1]!)) : null;
-    const shownDir = dir || path.join(os.homedir(), '.claude');
-    return { dir, shownDir, label: accountLabel(shownDir), source: hit ? hit[0] : 'default', sourceText: hit ? hit[2] : 'no account chosen: the default ~/.claude' };
-  }
-
-  /** The account with its email (from its config files) and what `claude auth status` said about it. */
-  async account(): Promise<Account> {
-    const choice = this.accountChoice();
-    const email = (await claudeAccounts()).find((a) => a.dir === choice.shownDir)?.email;
-    const auth = this.auth.get(choice.shownDir);
-    return { ...(auth && { loggedIn: auth.loggedIn, ...(auth.plan && { plan: auth.plan }) }), ...choice, ...(email && { email }) };
-  }
-
-  /** Every Claude Code account on this machine, without the ones hidden in ctx-man. */
-  async accounts(): Promise<AccountEntry[]> {
-    const hidden = vscode.workspace.getConfiguration('ctxMan').get<string[]>('hiddenAccounts') || [];
-    const removed = this.removedAccounts();
-    const current = this.accountChoice().shownDir;
-    return (await claudeAccounts())
-      .filter((a) => a.dir === current || (!removed.includes(a.dir) && !hidden.some((h) => h === a.label || path.resolve(expand(h)) === a.dir)))
-      .map((a) => {
-        const auth = this.auth.get(a.dir);
-        return { ...a, current: a.dir === current, ...(auth && { loggedIn: auth.loggedIn, ...(auth.email && { email: auth.email }), ...(auth.plan && { plan: auth.plan }) }) };
-      });
-  }
-
-  /** `claude auth status` for every account (local, no request to a model). */
-  async refreshAuth(): Promise<void> {
-    const health = this.health.current;
-    if (!health || !health.claude || !health.claude.ok) return;
-    const home = path.join(os.homedir(), '.claude');
-    const base = { ...getChildEnv() };
-    delete base.ELECTRON_RUN_AS_NODE;
-    await Promise.all(
-      (await claudeAccounts()).map(async (a) => {
-        const env: NodeJS.ProcessEnv = { ...base };
-        // The default account is the one without CLAUDE_CONFIG_DIR (its config is ~/.claude.json).
-        if (a.dir === home) delete env.CLAUDE_CONFIG_DIR;
-        else env.CLAUDE_CONFIG_DIR = a.dir;
-        const r = await exec(this.health.claudeCommand(), ['auth', 'status', '--json'], { cwd: os.homedir(), env, timeoutMs: 20000 });
-        try {
-          const j: unknown = JSON.parse(r.stdout);
-          if (typeof j !== 'object' || j === null) return;
-          const { loggedIn, email, subscriptionType } = j as Record<string, unknown>;
-          this.auth.set(a.dir, { loggedIn: loggedIn === true, ...(typeof email === 'string' && email && { email }), ...(typeof subscriptionType === 'string' && subscriptionType && { plan: subscriptionType }) });
-        } catch {
-          // an older CLI without `auth status`: leave the state unknown
-        }
-      })
-    );
-    this.fire();
-  }
-
-  /**
-   * `claude auth login` for the agents' account, in a terminal (it opens the browser and may ask for a code).
-   * `then` hears whether it ended signed in.
-   */
-  claudeLogin(then?: (ok: boolean) => unknown): void {
-    if (this.claudeLoginTerminal && !this.claudeLoginTerminal.exitStatus) return this.claudeLoginTerminal.show();
-    const { dir, label } = this.accountChoice();
-    const terminal = vscode.window.createTerminal({ name: `Claude sign-in · ${label}`, shellPath: this.health.claudeCommand(), shellArgs: ['auth', 'login'], cwd: os.homedir(), env: { PATH: getChildEnv().PATH, CLAUDE_CONFIG_DIR: dir || null }, iconPath: new vscode.ThemeIcon('account') });
-    terminal.show();
-    this.claudeLoginTerminal = terminal;
-    this.untilEnded(terminal, () => {
-      this.claudeLoginTerminal = null;
-      this.runAside(
-        this.refreshAuth().then(async () => {
-          const account = await this.account();
-          const ok = account.loggedIn === true;
-          this._onEngine.fire({ name: 'mcpLogin', data: { ok, kind: ok ? 'ok' : 'info', message: ok ? `Signed in to Claude as ${account.email || account.label}` : 'The Claude sign-in did not finish' } });
-          if (ok) this.onAccountChanged();
-          if (then) await then(ok);
-        }),
-        'Checking the Claude sign-in'
-      );
-    });
-  }
-
-  /** The folders of accounts removed here. */
-  removedAccounts(): string[] {
-    const stored: unknown = this.context.globalState.get(HIDDEN_ACCOUNTS);
-    return Array.isArray(stored) ? stored.filter((d): d is string => typeof d === 'string') : [];
-  }
-
-  /**
-   * Signs out of an account in each of its folders (`claude auth logout`) and leaves those folders off the lists; they
-   * stay on disk, with their sessions and settings. Agents that ran under it move to another signed-in account.
-   */
-  async removeAccount(dirs: string[]): Promise<void> {
-    const listed = await this.accounts();
-    const gone = dirs.filter((d) => listed.some((a) => a.dir === d));
-    if (!gone.length) throw new Error('No such Claude Code account here');
-    await this.health.ensureReady();
-    const home = path.join(os.homedir(), '.claude');
-    const base = { ...getChildEnv() };
-    delete base.ELECTRON_RUN_AS_NODE;
-    for (const dir of gone) {
-      const env: NodeJS.ProcessEnv = { ...base };
-      // The default account is the one without CLAUDE_CONFIG_DIR, as in refreshAuth.
-      if (dir === home) delete env.CLAUDE_CONFIG_DIR;
-      else env.CLAUDE_CONFIG_DIR = dir;
-      const r = await exec(this.health.claudeCommand(), ['auth', 'logout'], { cwd: os.homedir(), env, timeoutMs: 20000 });
-      if (r.code !== 0) throw new Error(`Could not sign out in ${dir}: ${(r.stderr || r.stdout).trim() || `exit ${r.code}`}`);
-      this.auth.delete(dir);
-    }
-    await this.context.globalState.update(HIDDEN_ACCOUNTS, [...new Set([...this.removedAccounts(), ...gone])]);
-    if (gone.includes(this.accountChoice().shownDir)) {
-      const next = listed.find((a) => !gone.includes(a.dir) && a.loggedIn);
-      await this.setAccount(next ? next.dir : '');
-    }
-    this.fire();
-  }
-
-  /** Whether a Claude sign-in runs in a terminal now. */
-  get signingIn(): boolean {
-    return Boolean(this.claudeLoginTerminal && !this.claudeLoginTerminal.exitStatus);
-  }
-
-  /** Ends the sign-in running now: its terminal closes, and the account is checked again. */
-  cancelClaudeLogin(): void {
-    this.claudeLoginTerminal?.dispose();
-  }
-
-  /**
-   * A new account: the next free `~/.claude-<n>` (Claude Code's config folder for it), made the agents' account and
-   * signed in to. A sign-in that does not finish puts the account back as it was, and the folder, still empty, goes.
-   */
-  async addAccount(home: string = os.homedir()): Promise<string> {
-    if (this.signingIn) throw new Error('A Claude sign-in is open already: finish it, or cancel it first');
-    const taken = new Set((await claudeAccounts()).map((a) => a.dir));
-    let dir = '';
-    for (let n = 2; !dir; n++) {
-      const candidate = path.join(home, `.claude-${n}`);
-      if (!taken.has(candidate) && !(await exists(candidate))) dir = candidate;
-    }
-    const before = settings().get<string>('claudeConfigDir') || '';
-    await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
-    await this.setAccount(dir);
-    this.claudeLogin(async (ok) => {
-      if (ok) return;
-      await this.setAccount(before);
-      await fs.promises.rmdir(dir).catch(() => undefined); // not empty: the sign-in wrote something, which stays
-    });
-    return dir;
-  }
-
-  /** The configuration listener above picks the change up. */
-  async setAccount(dir?: string | null): Promise<void> {
-    await settings().update('claudeConfigDir', dir || '', vscode.ConfigurationTarget.Global);
-  }
-
-  /** A new account means other MCP servers, limits and defaults. */
-  onAccountChanged(): void {
-    this.mcp.forget();
-    this.runAside(this.refreshAuth(), 'Reading the Claude accounts');
-    this.runAside(this.health.refreshDefaults(true), 'Reading the models and defaults');
-    void this.mcp.refresh();
-    this.fire();
-  }
-
-  /** The environment Claude Code runs in for the agents: login-shell PATH and their account. */
   /** The MCP configs this window writes, with the other windows': one folder, which no agent reads. */
   mcpDir(): string {
     return path.join(this.context.globalStorageUri.fsPath, 'mcp');
@@ -1023,24 +815,9 @@ class Orchestrator {
       command: this.health.claudeCommand(),
       args: (settings) => terminalArgs({ prompt, agents, mcpConfig: file, addDirs, settings }),
       cwd: root,
-      env: this.terminalEnv(),
+      env: this.accounts.terminalEnv(),
       icon: 'sparkle',
     });
-  }
-
-  /** What a Claude Code terminal gets: the PATH the agents get, under the agents' account. */
-  terminalEnv(dir: string | null | undefined = this.accountChoice().dir): Record<string, string | null> {
-    return { PATH: getChildEnv().PATH ?? null, CLAUDE_CONFIG_DIR: dir || null };
-  }
-
-  agentEnv(): NodeJS.ProcessEnv {
-    const dir = this.accountChoice().dir;
-    const env = { ...getChildEnv() };
-    if (dir) env.CLAUDE_CONFIG_DIR = dir;
-    else delete env.CLAUDE_CONFIG_DIR;
-    delete env.ELECTRON_RUN_AS_NODE;
-    delete env.CLAUDECODE;
-    return env;
   }
 
   // ---------- MCP ----------

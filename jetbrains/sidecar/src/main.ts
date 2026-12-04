@@ -38,7 +38,7 @@ async function pushState({ force = false }: { force?: boolean } = {}): Promise<v
   } catch {
     return; // a task deleted while it was read; the next push lists the rest
   }
-  const limits = await o.limits();
+  const limits = await o.accounts.limits();
   if (n !== pushes) return;
   const signature = JSON.stringify([o.root, cards, limits]);
   if (!force && signature === lastSignature) return;

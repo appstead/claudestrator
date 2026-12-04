@@ -73,7 +73,7 @@ let limitsShown = 0;
 /** `5h 31% · wk 26%`, like the Claude Code status line; warning colours from 80%. */
 async function updateLimits(item: vscode.StatusBarItem, o: Orchestrator): Promise<void> {
   const n = ++limitsShown;
-  const l = await o.limits();
+  const l = await o.accounts.limits();
   if (n !== limitsShown) return; // a newer update is on its way
   if (!l) return item.hide();
   const part = (label: string, w?: { pct: number }): string => (w ? `${label} ${w.pct}%` : '');

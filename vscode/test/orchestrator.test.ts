@@ -79,6 +79,7 @@ loader._load = function (this: unknown, request: string, ...rest: unknown[]) {
 };
 const { Orchestrator } = require('../src/orchestrator') as typeof import('../src/orchestrator');
 const { McpService } = require('../src/mcp-service') as typeof import('../src/mcp-service');
+const { Accounts } = require('../src/accounts') as typeof import('../src/accounts');
 const { TerminalSessions } = require('../src/terminals') as typeof import('../src/terminals');
 const { HookServer, TERMINAL_TOKEN_ENV } = require('../../core/src/hookserver') as typeof import('../../core/src/hookserver');
 loader._load = load;
@@ -238,19 +239,25 @@ test('orchestrator: an MCP check shows the configured servers once it starts, an
   assert.equal(checks, 1);
 });
 
-test('orchestrator: a new account gets the next free ~/.claude-<n>, is chosen and signed in to; a sign-in that does not finish puts the old one back', async () => {
+/** The window's accounts, over a store of its own and a found Claude Code (`claude`, unless named). */
+function accountsOf({ globalState, claude = 'claude' }: { globalState: Map<string, unknown>; claude?: string }) {
+  const memento = { get: (k: string) => globalState.get(k), update: async (k: string, v: unknown) => void globalState.set(k, v), keys: () => [...globalState.keys()] } as unknown as import('vscode').Memento;
+  const health = { current: { claude: { ok: true }, git: {}, gh: {}, glab: {} }, claudeCommand: () => claude, ensureReady: async () => undefined };
+  return new Accounts({ globalState: memento, health, changed: () => {}, switched: () => {}, emit: () => {}, untilEnded: () => {}, runAside: () => {} });
+}
+
+test('accounts: a new account gets the next free ~/.claude-<n>, is chosen and signed in to; a sign-in that does not finish puts the old one back', async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-orch-home-'));
   fs.mkdirSync(path.join(home, '.claude-2')); // taken: the next one is -3
   setting = { claudeConfigDir: '/accounts/before' };
   const chosen: (string | null | undefined)[] = [];
   let then: ((ok: boolean) => unknown) | undefined;
-  const orch = Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, {
-    claudeLoginTerminal: null,
-    setAccount: async (dir?: string | null) => void chosen.push(dir),
-    claudeLogin: (fn?: (ok: boolean) => unknown) => void (then = fn),
+  const orch = Object.assign(accountsOf({ globalState: new Map() }), {
+    set: async (dir?: string | null) => void chosen.push(dir),
+    login: (fn?: (ok: boolean) => unknown) => void (then = fn),
   });
   try {
-    const dir = await orch.addAccount(home);
+    const dir = await orch.add(home);
     assert.equal(dir, path.join(home, '.claude-3'));
     assert.ok(fs.statSync(dir).isDirectory());
     assert.deepEqual(chosen, [dir]);
@@ -258,20 +265,20 @@ test('orchestrator: a new account gets the next free ~/.claude-<n>, is chosen an
     assert.deepEqual(chosen, [dir, '/accounts/before'], 'the account it had before');
     assert.equal(fs.existsSync(dir), false, 'the empty folder goes');
 
-    const kept = await orch.addAccount(home);
+    const kept = await orch.add(home);
     await then!(true);
     assert.ok(fs.existsSync(kept), 'signed in: the account stays');
     assert.equal(chosen.at(-1), kept);
 
-    Object.assign(orch, { claudeLoginTerminal: { exitStatus: undefined } });
-    await assert.rejects(orch.addAccount(home), /sign-in is open already/);
+    Object.defineProperty(orch, 'signingIn', { get: () => true });
+    await assert.rejects(orch.add(home), /sign-in is open already/);
   } finally {
     setting = {};
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
 
-test('orchestrator: removing an account signs out in each of its folders, leaves them off the list and moves the agents to another', async () => {
+test('accounts: removing an account signs out in each of its folders, leaves them off the list and moves the agents to another', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-orch-rm-'));
   // A `claude` that writes down where it signed out (its CLAUDE_CONFIG_DIR) and what it was asked.
   const log = path.join(dir, 'log');
@@ -285,22 +292,19 @@ test('orchestrator: removing an account signs out in each of its folders, leaves
     { dir: '/acc/.claude-work', label: 'work', email: 'me@x.dev', current: true, loggedIn: true },
     { dir: '/acc/.claude-b', label: 'b', email: 'b@x.dev', current: false, loggedIn: true },
   ];
-  const orch = Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, {
-    context: { globalState: { get: (k: string) => state.get(k), update: async (k: string, v: unknown) => void state.set(k, v) } },
-    auth: new Map([[home, { loggedIn: true }]]),
-    accounts: async () => listed,
-    health: { ensureReady: async () => undefined, claudeCommand: () => claude },
-    accountChoice: () => ({ shownDir: '/acc/.claude-work' }),
-    setAccount: async (d?: string | null) => void chosen.push(d),
-    fire: () => {},
+  const orch = Object.assign(accountsOf({ globalState: state, claude }), {
+    list: async () => listed,
+    choice: () => ({ dir: '/acc/.claude-work', shownDir: '/acc/.claude-work', label: 'work', source: 'setting', sourceText: '' }),
+    set: async (d?: string | null) => void chosen.push(d),
   });
+  orch.auth.set(home, { loggedIn: true });
   try {
-    await orch.removeAccount([home, '/acc/.claude-work', '/not/an/account']);
+    await orch.remove([home, '/acc/.claude-work', '/not/an/account']);
     assert.deepEqual(fs.readFileSync(log, 'utf8').trim().split('\n'), ['default auth logout', '/acc/.claude-work auth logout'], 'the default folder signs out without CLAUDE_CONFIG_DIR');
-    assert.deepEqual(orch.removedAccounts(), [home, '/acc/.claude-work']);
+    assert.deepEqual(orch.removed(), [home, '/acc/.claude-work']);
     assert.deepEqual(chosen, ['/acc/.claude-b'], 'the agents ran under it: they move to the account left');
     assert.equal(orch.auth.has(home), false);
-    await assert.rejects(orch.removeAccount(['/not/an/account']), /No such Claude Code account/);
+    await assert.rejects(orch.remove(['/not/an/account']), /No such Claude Code account/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -476,8 +480,7 @@ test('orchestrator: Claude Code with Claudestrator opens in the workspace, told 
     context,
     health: { ensureReady: async () => {}, claudeCommand: () => '/opt/bin/claude' },
     config: async () => loadConfig({ workspace: ws, home }),
-    agentEnv: () => ({ CLAUDE_CONFIG_DIR: home }),
-    accountChoice: () => ({ dir: '/home/me/.claude-work' }),
+    accounts: { agentEnv: () => ({ CLAUDE_CONFIG_DIR: home }), choice: () => ({ dir: '/home/me/.claude-work' }), terminalEnv: (dir: string | null = '/home/me/.claude-work') => ({ PATH: process.env.PATH ?? null, CLAUDE_CONFIG_DIR: dir || null }) },
   });
   const mcp = mcpService({ root: ws, account: home, dir: () => orch.mcpDir() });
   mcp.state = { servers: [{ name: 'Grafana', scope: 'user', state: 'connected' }], checking: false, checkedAt: 'now', error: null };
@@ -516,7 +519,7 @@ test('orchestrator: Claude Code with Claudestrator opens in the workspace, told 
 
     // The window reloads: its bridge goes, its terminals stay, and the new window listens where they reach it.
     orch.bridge!.dispose();
-    const reloaded = Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, { root: ws, terminals: new TerminalSessions(new HookServer(), { get: () => undefined, set: async () => {} }), engine: orch.engine, context, accountChoice: orch.accountChoice });
+    const reloaded = Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, { root: ws, terminals: new TerminalSessions(new HookServer(), { get: () => undefined, set: async () => {} }), engine: orch.engine, context, accounts: orch.accounts });
     try {
       // As the constructor wires it.
       let forgot: Promise<void> | null = null;
@@ -648,7 +651,7 @@ test('orchestrator: after a reload the port stays while a terminal from before i
 test('orchestrator: a window takes back its terminals before anything else of it starts', async () => {
   const calls: string[] = [];
   const orch = Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, {
-    accountChoice: () => ({ dir: null }),
+    accounts: { remember: () => {}, follow: () => {} },
     terminals: { resume: async () => void calls.push('terminals') },
     reloadSecrets: async () => void calls.push('secrets'),
     rebuild: async () => void calls.push('engine'),
@@ -661,7 +664,7 @@ test('orchestrator: a window takes back its terminals before anything else of it
 test('orchestrator: a changed setting is heard in every host: the folder, the Claude Code path, the setting sources', async () => {
   const calls: string[] = [];
   const orch = Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, {
-    accountChoice: () => ({ dir: null }),
+    accounts: { remember: () => {}, follow: () => {} },
     rebuild: async () => void calls.push('engine'),
     health: { refresh: async () => void calls.push('health'), refreshDefaults: async () => void calls.push('defaults') },
     runAside: (p: Promise<unknown>) => void p,

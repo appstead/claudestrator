@@ -56,7 +56,7 @@ function terminalsFor(accountChoice: () => { dir: string | null }) {
   const terminals = new TerminalSessions(hooks, { get: () => undefined, set: async () => {} });
   return {
     terminals,
-    terminalEnv: (dir: string | null | undefined = accountChoice().dir) => ({ PATH: process.env.PATH ?? null, CLAUDE_CONFIG_DIR: dir || null }),
+    accounts: { choice: accountChoice, terminalEnv: (dir: string | null | undefined = accountChoice().dir) => ({ PATH: process.env.PATH ?? null, CLAUDE_CONFIG_DIR: dir || null }) },
     close: () => (terminals.dispose(), hooks.dispose()),
   };
 }
@@ -217,11 +217,11 @@ test('panel: Continue in terminal runs Claude itself, so no shell reads a path w
   const t = terminalsFor(accountChoice);
   try {
     for (const claude of ['C:\\Program Files\\Claude\\claude.exe', 'C:\\Users\\me\\AppData\\Roaming\\npm\\claude.cmd']) {
-      const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { engine: { svc: { state: async () => ({ source: { kind: 'text', text: 'x' } }) } }, root: 'C:\\ws', health: { claudeCommand: () => claude }, accountChoice, ...t } });
+      const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { engine: { svc: { state: async () => ({ source: { kind: 'text', text: 'x' } }) } }, root: 'C:\\ws', health: { claudeCommand: () => claude }, ...t } });
       await p.$resumeTerminal({ taskId: 'T-1', key: 'k' });
     }
     setShim('C:\\npm global\\claude.cmd', { file: 'C:\\Program Files\\nodejs\\node.exe', args: ['C:\\npm global\\node_modules\\@anthropic-ai\\claude-code\\cli.js'] });
-    const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { engine: { svc: { state: async () => ({ source: { kind: 'text', text: 'x' } }) } }, root: 'C:\\ws', health: { claudeCommand: () => 'C:\\npm global\\claude.cmd' }, accountChoice, ...t } });
+    const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { engine: { svc: { state: async () => ({ source: { kind: 'text', text: 'x' } }) } }, root: 'C:\\ws', health: { claudeCommand: () => 'C:\\npm global\\claude.cmd' }, ...t } });
     await p.$resumeTerminal({ taskId: 'T-1', key: 'k' });
     assert.deepEqual(
       t.terminals.list('T-1').map((s) => [s.kind, s.title, s.repo, s.state]),
@@ -261,7 +261,7 @@ test('panel: Fix in chat opens Claude in the repo of the failure, with it as the
   const accountChoice = () => ({ dir: '/home/me/.claude-work' });
   const t = terminalsFor(accountChoice);
   const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, {
-    orch: { engine, root: ws, health: { claudeCommand: () => '/usr/local/bin/claude' }, accountChoice, config: async () => ({ ok: false }), ...t },
+    orch: { engine, root: ws, health: { claudeCommand: () => '/usr/local/bin/claude' }, config: async () => ({ ok: false }), ...t },
   });
   /** The arguments after the prompt, the settings in their place: they are checked on their own. */
   const rest = (args: string[]) => args.slice(1).map((a, i, all) => (all[i - 1] === '--settings' ? '<settings>' : a));
@@ -320,7 +320,7 @@ test("panel: a pull request's terminals load only the user's settings, as its ag
   const t = terminalsFor(accountChoice);
   const panelOf = (source: unknown) =>
     Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, {
-      orch: { engine: { layout: workspaceLayout(ws), svc: { state: async () => ({ taskId: 'T-1', source, gitMode: 'branch', repos: [{ name: 'api' }], checkpoint: null }) } }, root: ws, health: { claudeCommand: () => '/usr/local/bin/claude' }, accountChoice, config: async () => ({ ok: false }), ...t },
+      orch: { engine: { layout: workspaceLayout(ws), svc: { state: async () => ({ taskId: 'T-1', source, gitMode: 'branch', repos: [{ name: 'api' }], checkpoint: null }) } }, root: ws, health: { claudeCommand: () => '/usr/local/bin/claude' }, config: async () => ({ ok: false }), ...t },
     });
   const sourcesOf = (args: string[]): string[] => args.flatMap((a, i) => (args[i - 1] === '--setting-sources' ? [a] : []));
   try {
@@ -356,7 +356,7 @@ test("panel: Fix in terminal after a pull request's review opens Claude in the w
             return tree;
           },
         },
-        root: ws, health: { claudeCommand: () => '/usr/local/bin/claude' }, accountChoice, config: async () => config, ...t,
+        root: ws, health: { claudeCommand: () => '/usr/local/bin/claude' }, config: async () => config, ...t,
       },
     });
   try {
@@ -407,7 +407,7 @@ test("panel: Refine in terminal resumes the planner's session over the plan's fi
           svc: { state: async () => ({ taskId: 'T-9', source: { kind: 'text', text: 'x' }, gitMode: 'branch', repos: [{ name: 'api' }], checkpoint: waiting, ...state }), dir: (id: string) => path.join(ws, '.orch', 'tasks', id) },
           checkpointContext: async () => ({ format: 'markdown', text: '## Plan', file: 'plan/planner.md' }),
         },
-        root: ws, health: { claudeCommand: () => '/usr/local/bin/claude' }, accountChoice, config: async () => ({ ok: false, error: 'x' }), ...t,
+        root: ws, health: { claudeCommand: () => '/usr/local/bin/claude' }, config: async () => ({ ok: false, error: 'x' }), ...t,
       },
     });
   try {
@@ -604,20 +604,19 @@ test("panel: a deleted task's screen hears so, and goes home", async () => {
 /** A panel over an orchestrator with only what Settings and the tools' health read. */
 function integrationsPanel(orch: Record<string, unknown>) {
   const base = {
-    accounts: async () => [],
-    account: async () => null,
     telegramSettings: async () => ({ hasToken: false, bot: null, paired: null, code: null, state: null, app: null, tunnel: 'cloudflared', server: { host: '', url: '', port: 8787 } }),
   };
   const credentials = { hasAtlassianToken: false, hasBitbucketToken: false, atlassianAuth: () => null, bitbucketAuth: () => null, ...(orch.credentials as object | undefined) };
+  const accounts = { list: async () => [], current: async () => null, limits: async () => null, ...(orch.accounts as object | undefined) };
   const health = { current: null, awakeTool: null, defaults: null, ensureReady: async () => {}, ...(orch.health as object | undefined) };
   const mcp = { state: { servers: [], checking: false, checkedAt: null, error: null }, intakeServer: async () => null, ...(orch.mcp as object | undefined) };
-  return Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { ...base, root: '/ws', ...orch, credentials, mcp, health } });
+  return Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { ...base, root: '/ws', ...orch, credentials, mcp, health, accounts } });
 }
 
 test('panel: only an account the host found is chosen (a folder with settings.json runs hooks); none picks the default', async () => {
   const chosen: (string | null | undefined)[] = [];
   const listed = [{ dir: '/home/me/.claude', label: 'default' }, { dir: '/home/me/.claude-2', label: 'work' }];
-  const p = integrationsPanel({ accounts: async () => listed, setAccount: async (d?: string | null) => void chosen.push(d), account: async () => 'account' });
+  const p = integrationsPanel({ accounts: { list: async () => listed, set: async (d?: string | null) => void chosen.push(d), current: async () => 'account' } });
   assert.equal(await p.$setAccount({ dir: '/home/me/.claude-2' }), 'account');
   assert.equal(await p.$setAccount({ dir: '' }), 'account', 'the default');
   await p.$setAccount({ dir: null });
@@ -689,7 +688,7 @@ test('panel: a task started to keep the computer awake does so, and the choice c
 test("panel: a skill goes into the account's skills folder or the project's, and leaves it once you confirm", async () => {
   const account = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-skill-acc-'));
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-skill-ws-'));
-  const p = integrationsPanel({ root: ws, accountChoice: () => ({ dir: account }) });
+  const p = integrationsPanel({ root: ws, accounts: { choice: () => ({ dir: account }) } });
   const states = async () => (await p.$skills()).filter((k) => k.name === 'claudestrator-library').map((k) => [k.user.state, k.project?.state]);
   assert.deepEqual(await states(), [['absent', 'absent']]);
 
@@ -716,7 +715,7 @@ test("panel: the overview counts only the MCP servers you did not hide, and says
     { name: 'jenkins', scope: 'user', state: 'failed' },
   ];
   const awakeTool = { name: 'caffeinate', path: '/usr/bin/caffeinate', install: null, about: 'caffeinate, built into macOS' };
-  const p = integrationsPanel({ root: '', engine: null, cards: async () => [], mcp: { state: { servers, checking: false, checkedAt: null, error: null } }, health: { awakeTool }, hasProjectConfig: async () => false, limits: async () => null, pendingPermissions: () => [] });
+  const p = integrationsPanel({ root: '', engine: null, cards: async () => [], mcp: { state: { servers, checking: false, checkedAt: null, error: null } }, health: { awakeTool }, hasProjectConfig: async () => false, pendingPermissions: () => [] });
   Object.assign(p, { context: { globalState: { get: (k: string) => stored.get(k), update: async (k: string, v: unknown) => void stored.set(k, v) } } });
   const o = await p.$overview();
   assert.deepEqual(o.mcp, { total: 2, connected: 1, problems: 1, installed: 0, checking: false }, 'the rail warns of jenkins only');
@@ -736,7 +735,7 @@ test('panel: Check again and Install… reach the orchestrator', async () => {
 
 test("panel: Open shows a skill's SKILL.md beside the dashboard, once it is added", async () => {
   const account = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-skill-open-'));
-  const p = integrationsPanel({ root: '', accountChoice: () => ({ dir: account }) });
+  const p = integrationsPanel({ root: '', accounts: { choice: () => ({ dir: account }) } });
   const shown: unknown[] = [];
   vscodeStub.window.showTextDocument = async (uri: { fsPath: string }, opts: unknown) => void shown.push([uri.fsPath, opts]);
   try {
@@ -814,7 +813,7 @@ test('panel: Resolve with Claude opens Claude Code in the repo whose merge stopp
   const t = terminalsFor(accountChoice);
   ctx.after(t.close);
   const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, {
-    orch: { health: { claudeCommand: () => '/opt/bin/claude' }, accountChoice, ...t },
+    orch: { health: { claudeCommand: () => '/opt/bin/claude' }, ...t },
     syncRun: {
       runId: 'r1',
       repos: [
