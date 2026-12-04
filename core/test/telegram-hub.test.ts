@@ -1,6 +1,6 @@
 // One bot for every window: the hub and its peers over a real local socket, the bot speaking for several folders, the
 // phone's page signing in to the folder it asks for, and another window taking over when the hub's closes.
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import * as assert from 'node:assert/strict';
 import { promises as fs } from 'node:fs';
 import * as os from 'node:os';
@@ -62,16 +62,18 @@ test('hub: a folder’s id is its path’s, the same in every process', () => {
   assert.match(workspaceOf('/work/shop').id, /^[0-9a-f]{12}$/);
 });
 
-test('hub: a peer brings its folder; its events come up, and the hub asks it, and opens page sessions in it', async () => {
+test('hub: a peer brings its folder; its events come up, and the hub asks it, and opens page sessions in it', async (t) => {
   const { paths: p } = await paths();
   const joined: WorkspaceProvider[] = [];
   const events: [string, EngineEvent['name']][] = [];
   const hub = new HubServer({ paths: p, log: () => undefined, onPeer: (x, j) => (j ? joined.push(x) : joined.splice(joined.indexOf(x), 1)), onEvent: (x, e) => void events.push([x.workspace.name, e.name]) });
+  t.after(() => hub.close());
   await hub.listen();
   if (process.platform !== 'win32') assert.equal((await fs.stat(p.token)).mode & 0o777, 0o600, 'the token is the user’s alone');
   const blog = folder(BLOG);
   const peer = await joinHub({ paths: p, provider: blog.provider, log: () => undefined });
   assert.ok(peer);
+  t.after(() => peer.close());
   await until(() => joined.length === 1);
   const remote = joined[0]!;
   assert.deepEqual(remote.workspace, BLOG);
@@ -110,25 +112,24 @@ test('hub: a peer brings its folder; its events come up, and the hub asks it, an
   peer.close();
   await until(() => joined.length === 0);
   await assert.rejects(async () => remote.engine.permissionReply('r2', true), /blog is no longer open/, 'an answer to a window that left is no answer');
-  hub.close();
 });
 
-test('hub: without the token no one joins', async () => {
+test('hub: without the token no one joins', async (t) => {
   const { paths: p } = await paths();
   const joined: WorkspaceProvider[] = [];
   const hub = new HubServer({ paths: p, log: () => undefined, onPeer: (x) => void joined.push(x), onEvent: () => undefined });
+  t.after(() => hub.close());
   await hub.listen();
   await fs.writeFile(p.token, 'f'.repeat(64));
   assert.equal(await joinHub({ paths: p, provider: folder(BLOG).provider, log: () => undefined }), null);
   await fs.rm(p.token);
   assert.equal(await joinHub({ paths: p, provider: folder(BLOG).provider, log: () => undefined }), null, 'no token file: no hub to join');
   assert.equal(joined.length, 0);
-  hub.close();
 });
 
 // ---------- the bot, for several folders ----------
 
-function botFor(folders: WorkspaceProvider[]) {
+function botFor(t: TestContext, folders: WorkspaceProvider[]) {
   const calls: { method: string; params: Record<string, unknown> }[] = [];
   let n = 100;
   const updates: unknown[] = [];
@@ -152,6 +153,7 @@ function botFor(folders: WorkspaceProvider[]) {
   };
   const bot = new TelegramBot({ api, botId: 123456789, workspaces: () => folders, pairing: { read: async () => ({ paired: { botId: 123456789, userId: 42, chatId: 42, name: 'Ada' }, pending: null }), write: async () => undefined }, log: () => undefined });
   void bot.run();
+  t.after(() => bot.stop());
   const from = { id: 42, first_name: 'Ada' };
   const chat = { id: 42, type: 'private' };
   return {
@@ -172,10 +174,10 @@ const settle = async (): Promise<void> => {
   for (let i = 0; i < 40; i++) await new Promise((r) => setImmediate(r));
 };
 
-test('bot: with several folders, a message says its folder, and its buttons act there', async () => {
+test('bot: with several folders, a message says its folder, and its buttons act there', async (c) => {
   const shop = folder(SHOP);
   const blog = folder(BLOG);
-  const t = botFor([shop.provider, blog.provider]);
+  const t = botFor(c, [shop.provider, blog.provider]);
   t.bot.onEvent(BLOG, { name: 'checkpoint', data: { taskId: 'blog-1', checkpoint: { id: 'approve-step', options: ['approve', 'stop'], at: 'A' }, title: 'Cap bets' } });
   await t.bot.idle;
   const msg = t.sent().at(-1)!;
@@ -189,13 +191,12 @@ test('bot: with several folders, a message says its folder, and its buttons act 
   t.bot.onEvent(SHOP, { name: 'checkpoint', data: { taskId: 'blog-1', checkpoint: { id: 'approve-step', options: ['approve', 'stop'], at: 'B' }, title: 'Same id' } });
   await t.bot.idle;
   assert.match(String(t.sent().at(-1)!.params.text), /^📁 shop\n/);
-  t.bot.stop();
 });
 
-test('bot: /tasks lists every folder’s, and /new asks which folder first', async () => {
+test('bot: /tasks lists every folder’s, and /new asks which folder first', async (c) => {
   const shop = folder(SHOP);
   const blog = folder(BLOG);
-  const t = botFor([shop.provider, blog.provider]);
+  const t = botFor(c, [shop.provider, blog.provider]);
   t.text('/tasks');
   await settle();
   assert.match(String(t.sent().at(-1)!.params.text), /📁 shop\n.*Task of shop[\s\S]*📁 blog\n.*Task of blog/);
@@ -217,19 +218,17 @@ test('bot: /tasks lists every folder’s, and /new asks which folder first', asy
   t.text('/task blog-1');
   await settle();
   assert.match(String(t.sent().at(-1)!.params.text), /^📁 blog\n/);
-  t.bot.stop();
 });
 
-test('bot: with one folder, nothing says which', async () => {
+test('bot: with one folder, nothing says which', async (c) => {
   const shop = folder(SHOP);
-  const t = botFor([shop.provider]);
+  const t = botFor(c, [shop.provider]);
   t.bot.onEvent(SHOP, { name: 'checkpoint', data: { taskId: 'shop-1', checkpoint: { id: 'approve-step', options: ['approve'], at: 'A' }, title: 'Cap bets' } });
   await t.bot.idle;
   assert.match(String(t.sent().at(-1)!.params.text), /^⏸ Cap bets/);
   t.text('/new Fix it');
   await settle();
   assert.match(String(t.sent().at(-1)!.params.text), /^Start “Fix it” as:/, 'no folder to choose');
-  t.bot.stop();
 });
 
 // ---------- the phone signs in to a folder ----------
@@ -242,29 +241,26 @@ function launch(): string {
   return new URLSearchParams([...fields]).toString();
 }
 
-test('mini app: the page signs in to the folder it asks for, and hears which are open; a closed folder’s sessions end', async () => {
+test('mini app: the page signs in to the folder it asks for, and hears which are open; a closed folder’s sessions end', async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cs-page-'));
   const shop = folder(SHOP);
   const blog = folder(BLOG);
   const server = new PageServer({ files: { dir, scripts: [] }, workspaces: () => [shop.provider, blog.provider], botToken: TOKEN, owner: async () => 42, log: () => undefined });
+  t.after(() => server.close());
   const base = `http://127.0.0.1:${await server.listen()}`;
   const auth = async (body: Record<string, string>) => (await fetch(`${base}/auth`, { method: 'POST', body: JSON.stringify({ initData: launch(), ...body }) })).json() as Promise<{ token: string; workspace: string; workspaces: Workspace[] }>;
-  try {
-    const first = await auth({});
-    assert.equal(first.workspace, SHOP.id, 'none asked: this process’s');
-    assert.deepEqual(first.workspaces, [SHOP, BLOG]);
-    const second = await auth({ workspace: BLOG.id, task: 'blog-1' });
-    assert.equal(second.workspace, BLOG.id);
-    assert.deepEqual(blog.sessions[0]!.route, { name: 'task', taskId: 'blog-1' });
-    const gone = await auth({ workspace: 'cccccccccccc' });
-    assert.equal(gone.workspace, SHOP.id, 'a folder no longer open: this process’s');
-    assert.equal(server.sessions, 3);
-    server.endWorkspace(BLOG.id);
-    assert.equal(server.sessions, 2);
-    assert.equal(blog.sessions[0]!.disposed, true);
-  } finally {
-    server.close();
-  }
+  const first = await auth({});
+  assert.equal(first.workspace, SHOP.id, 'none asked: this process’s');
+  assert.deepEqual(first.workspaces, [SHOP, BLOG]);
+  const second = await auth({ workspace: BLOG.id, task: 'blog-1' });
+  assert.equal(second.workspace, BLOG.id);
+  assert.deepEqual(blog.sessions[0]!.route, { name: 'task', taskId: 'blog-1' });
+  const gone = await auth({ workspace: 'cccccccccccc' });
+  assert.equal(gone.workspace, SHOP.id, 'a folder no longer open: this process’s');
+  assert.equal(server.sessions, 3);
+  server.endWorkspace(BLOG.id);
+  assert.equal(server.sessions, 2);
+  assert.equal(blog.sessions[0]!.disposed, true);
 });
 
 // ---------- windows ----------
@@ -282,7 +278,7 @@ function quietTelegram(sent: string[]): TelegramApi {
   };
 }
 
-test('remote: every window’s folder is the bot’s; when the hub’s window closes, another is the hub', async () => {
+test('remote: every window’s folder is the bot’s; when the hub’s window closes, another is the hub', async (t) => {
   const home = socketHome('cs-hub-');
   const pairing = path.join(home, '.claudestrator', 'telegram.json');
   await fs.mkdir(path.dirname(pairing), { recursive: true });
@@ -293,8 +289,10 @@ test('remote: every window’s folder is the bot’s; when the hub’s window cl
   const sentB: string[] = [];
   const common = { token: TOKEN, home, log: () => undefined, files: null, tunnel: TUNNELS.cloudflared, findTunnel: async () => null, retryMs: 50 };
   const a = new TelegramRemote({ ...common, local: () => shop.provider, api: quietTelegram(sentA) });
+  t.after(() => a.dispose());
   await until(() => a.state === 'polling');
   const b = new TelegramRemote({ ...common, local: () => blog.provider, api: quietTelegram(sentB) });
+  t.after(() => b.dispose());
   await until(() => a.workspaces().length === 2);
   assert.equal(b.state, 'elsewhere');
   assert.deepEqual(a.workspaces().map((w) => w.workspace.name), ['shop', 'blog']);
