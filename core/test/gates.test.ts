@@ -32,10 +32,11 @@ function changedRepo(): string {
 test('gates: a gate that runs out of time is killed with everything it started', { skip: process.platform === 'win32' }, async () => {
   const dir = changedRepo();
   const pidFile = path.join(dir, 'child.pid');
-  const r = await runShell(`sleep 30 & echo $! > "${pidFile}"; wait`, { cwd: dir, env: process.env, timeoutMs: 300 });
+  // Time enough for a loaded machine's shell to start the sleep and say which it is, before it runs out.
+  const r = await runShell(`sleep 30 & echo $! > "${pidFile}"; wait`, { cwd: dir, env: process.env, timeoutMs: 2000 });
   assert.equal(r.killed, 'timeout');
   assert.equal(r.code, 124);
-  assert.match(r.output, /killed after 0s/);
+  assert.match(r.output, /killed after 2s/);
   const pid = Number(fs.readFileSync(pidFile, 'utf8'));
   await waitFor(async () => !alive(pid), 5000);
 });
