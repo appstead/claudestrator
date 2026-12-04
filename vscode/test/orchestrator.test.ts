@@ -47,9 +47,10 @@ function close(t: FakeTerminal): void {
 }
 const terminals: FakeTerminal[] = [];
 const closeListeners: ((t: FakeTerminal) => void)[] = [];
+const configListeners: ((e: { affectsConfiguration(key: string): boolean }) => void)[] = [];
 const watcher = { onDidChange() {}, onDidCreate() {}, onDidDelete() {}, dispose() {} };
 const vscodeStub = {
-  workspace: { getConfiguration: () => ({ get: (key: string) => setting[key] }), workspaceFolders: [] as { uri: { fsPath: string } }[], createFileSystemWatcher: () => watcher, onDidChangeConfiguration: () => ({ dispose() {} }) },
+  workspace: { getConfiguration: () => ({ get: (key: string) => setting[key] }), workspaceFolders: [] as { uri: { fsPath: string } }[], createFileSystemWatcher: () => watcher, onDidChangeConfiguration: (fn: (e: { affectsConfiguration(key: string): boolean }) => void) => (configListeners.push(fn), { dispose: () => void configListeners.splice(configListeners.indexOf(fn), 1) }) },
   window: {
     createTerminal: (options: { name: string }) => {
       const t: FakeTerminal & { show(): void; sendText(text: string): void } = { name: options.name, options, creationOptions: options, sent: [], shown: false, show: () => void (t.shown = true), sendText: (text: string) => void t.sent.push(text) };
@@ -653,6 +654,29 @@ test('orchestrator: a window takes back its terminals before anything else of it
   });
   await orch.init();
   assert.deepEqual(calls, ['terminals', 'secrets', 'engine']);
+});
+
+test('orchestrator: a changed setting is heard in every host: the folder, the Claude Code path, the setting sources', async () => {
+  const calls: string[] = [];
+  const orch = Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, {
+    accountChoice: () => ({ dir: null }),
+    rebuild: async () => void calls.push('engine'),
+    refreshHealth: async () => void calls.push('health'),
+    refreshDefaults: async () => void calls.push('defaults'),
+    runAside: (p: Promise<unknown>) => void p,
+  });
+  orch.watchSettings();
+  const change = (key: string) => {
+    for (const l of [...configListeners]) l({ affectsConfiguration: (k: string) => k === key || key.startsWith(`${k}.`) });
+  };
+  try {
+    change('claudestrator.workspaceFolder');
+    change('claudestrator.claudePath');
+    change('claudestrator.settingSources');
+    assert.deepEqual(calls, ['engine', 'health', 'defaults']);
+  } finally {
+    orch.configSub?.dispose();
+  }
 });
 
 test("orchestrator: the terminals' port is kept in the window's workspace state", async () => {

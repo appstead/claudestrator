@@ -219,10 +219,16 @@ class Orchestrator {
     this.claudeLoginTerminal = null;
   }
 
-  async init(): Promise<void> {
+  /**
+   * What a changed setting does, in every host: each tells this of its editor's settings. ctx-man switches the account
+   * by writing settings; it is followed unless an account is chosen here.
+   */
+  watchSettings(): void {
     this.lastAccount = this.accountChoice().dir;
-    // ctx-man switches the account by writing these settings; follow it unless an account is chosen here.
     this.configSub = vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration('claudestrator.workspaceFolder')) void this.rebuild();
+      if (e.affectsConfiguration('claudestrator.claudePath')) this.runAside(this.refreshHealth(), 'Finding Claude Code');
+      else if (e.affectsConfiguration('claudestrator.settingSources')) this.runAside(this.refreshDefaults(true), 'Reading the models and defaults');
       if (e.affectsConfiguration('claudestrator.background')) this.attachBackground();
       // The fields of your server are saved one by one: the tunnel changes once they all are.
       if (['telegramTunnel', 'telegramTunnelHost', 'telegramTunnelUrl', 'telegramTunnelPort'].some((k) => e.affectsConfiguration(`claudestrator.${k}`))) {
@@ -236,6 +242,10 @@ class Orchestrator {
       this.lastAccount = dir;
       this.onAccountChanged();
     });
+  }
+
+  async init(): Promise<void> {
+    this.watchSettings();
     // The guard's server starts with the first agent (Engine.guardListening), not with VS Code: unless the terminals
     // this window opened before a reload still post to it.
     // Before anything else listens: a port the system picks must not take the one they post to.
