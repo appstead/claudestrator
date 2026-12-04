@@ -5,7 +5,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-import { ownTemp, ownTempRoot } from '../src/files';
+import { ownTemp, ownTempRoot, writeAtomic } from '../src/files';
 
 /** Runs `body` with the temp folder and the runtime folder pointed at a new folder of the test's own. */
 async function inTempFolder(body: (tmp: string) => Promise<void>): Promise<void> {
@@ -59,4 +59,17 @@ test('files: ownTempRoot lives in the runtime folder of the user when there is o
     assert.equal(ownTempRoot(), path.join(runtime, `claudestrator-${process.getuid!()}`));
     assert.ok((await ownTemp('x-')).startsWith(runtime + path.sep));
   });
+});
+
+test('files: writeAtomic gives a file the mode asked for from the start, over the one it had', { skip: !posix }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-atomic-'));
+  const file = path.join(dir, 'mcp.json');
+  await writeAtomic(file, '{}', { mode: 0o600 });
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  fs.chmodSync(file, 0o644);
+  await writeAtomic(file, '{"a":1}', { mode: 0o600 });
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600, 'a file left open to others is closed again');
+  await writeAtomic(file, '{"a":2}');
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600, 'none asked: its own');
+  assert.deepEqual(fs.readdirSync(dir), ['mcp.json'], 'no temporary file left');
 });

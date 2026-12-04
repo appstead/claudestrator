@@ -175,7 +175,7 @@ interface SessionSettingsArgs {
    * of the repos runs outside the sandbox (`Engine.runsOutside`: git's hooks folder, Claude Code's settings).
    */
   protect: string[];
-  /** Files it never reads besides the usual credentials: Claudestrator's own, such as the MCP config it writes. */
+  /** Files or folders it never reads besides the usual credentials: Claudestrator's own, such as the MCP configs it writes. */
   secrets: string[];
   /** Folders it never reads, Read tool or command: the work directory's other projects. */
   hidden?: string[] | undefined;
@@ -209,7 +209,7 @@ function sessionSettings({ hooks, guard, writeRoots, protect, secrets, hidden = 
   return {
     hooks,
     // Edit rules cover Write too. Git metadata is here as well as in the sandbox: the sandbox holds only shell commands.
-    permissions: { deny: [...[...SECRET_FILES, ...secrets.map((f) => ruleRoot(f)), ...hidden.flatMap((d) => [ruleRoot(d), `${ruleRoot(d)}/**`])].map((f) => `Read(${f})`), ...[...protect, ...writeRoots.map((r) => path.join(r, '.git'))].flatMap((p) => [`Edit(${ruleRoot(p)})`, `Edit(${ruleRoot(p)}/**)`]), ...DENIED_COMMANDS] },
+    permissions: { deny: [...[...SECRET_FILES, ...secrets.flatMap((f) => [ruleRoot(f), `${ruleRoot(f)}/**`]), ...hidden.flatMap((d) => [ruleRoot(d), `${ruleRoot(d)}/**`])].map((f) => `Read(${f})`), ...[...protect, ...writeRoots.map((r) => path.join(r, '.git'))].flatMap((p) => [`Edit(${ruleRoot(p)})`, `Edit(${ruleRoot(p)}/**)`]), ...DENIED_COMMANDS] },
     ...(sandbox && {
       sandbox: {
         enabled: true,

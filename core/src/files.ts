@@ -16,13 +16,14 @@ const exists = (p: string): Promise<boolean> =>
  * mid-write leaves the old file, never half a config.yaml that stops every task. A link (a config kept in your
  * dotfiles) stays a link: the file it points to is the one replaced.
  */
-async function writeAtomic(file: string, text: string): Promise<void> {
+async function writeAtomic(file: string, text: string, { mode: wanted }: { mode?: number } = {}): Promise<void> {
   const target = await fs.promises.realpath(file).catch(() => file);
   await fs.promises.mkdir(path.dirname(target), { recursive: true });
-  const mode = await fs.promises.stat(target).then(
+  // The mode asked for, else the file's own: the new file has it from the start, never readable by others meanwhile.
+  const mode = wanted ?? (await fs.promises.stat(target).then(
     (st) => st.mode & 0o777,
     () => undefined
-  );
+  ));
   const tmp = path.join(path.dirname(target), `.${path.basename(target)}.${crypto.randomBytes(4).toString('hex')}.tmp`);
   try {
     await fs.promises.writeFile(tmp, text, mode === undefined ? {} : { mode });

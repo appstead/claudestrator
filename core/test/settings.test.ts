@@ -175,3 +175,10 @@ test("settings: a rule's absolute path is //, and on Windows the drive is a fold
   assert.equal(ruleRoot('d:/work/cs', 'win32'), '//d/work/cs');
   assert.equal(ruleRoot('\\\\server\\share\\cs', 'win32'), '//server/share/cs', 'a network path keeps its server as the first folder');
 });
+
+test("settings: a folder of Claudestrator's secrets is read by no agent, nor any file in it", () => {
+  const s = sessionSettings({ hooks: { PreToolUse: [] }, guard: '127.0.0.1:4100', writeRoots: ['/ws/api'], protect: [], secrets: ['/store/mcp'], envVars: [], cwd: '/ws/api', sandbox: true, network: [], writable: [], localPorts: false });
+  for (const rule of ['Read(//store/mcp)', 'Read(//store/mcp/**)']) assert.ok(denyOf(s).includes(rule), rule);
+  assert.ok(sandboxOf(s).filesystem.denyRead.includes('/store/mcp'));
+});
+

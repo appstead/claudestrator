@@ -3,7 +3,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { exists } from './files';
+import { exists, writeAtomic } from './files';
 import { exec } from './git';
 import { readJsonFresh } from './env';
 import type { Agent } from './types';
@@ -200,9 +200,8 @@ async function writeUserMcpConfig(file: string, configDir?: string | null): Prom
   }
   let result: string | null = null;
   if (Object.keys(servers).length) {
-    await fs.promises.mkdir(path.dirname(file), { recursive: true });
-    await fs.promises.writeFile(file, JSON.stringify({ mcpServers: servers }), { mode: 0o600 });
-    await fs.promises.chmod(file, 0o600);
+    // Whole or not at all: another window's agents may be starting with it.
+    await writeAtomic(file, JSON.stringify({ mcpServers: servers }), { mode: 0o600 });
     result = file;
   }
   mcpConfigs.set(file, { sig, result });
