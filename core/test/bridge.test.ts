@@ -128,6 +128,43 @@ test('bridge: listened for twice at once it is one server; after a reload it lis
   assert.notEqual(elsewhere.token, 'not hex', 'a token that is not one of its own is not taken');
 });
 
+test('bridge: a wait ends when the session that asked hangs up, and when the bridge goes', async (t) => {
+  const { ops } = fakeOps();
+  const aborted: string[] = [];
+  const waits: BridgeOps = {
+    ...ops,
+    wait: ({ taskId, signal }) =>
+      new Promise((_, reject) => {
+        signal?.addEventListener('abort', () => (aborted.push(taskId), reject(new Error('the session that waited went away'))));
+      }),
+  };
+  const server = new BridgeServer(waits);
+  t.after(() => server.dispose());
+  const { url, token } = await server.listen();
+  const ask = (taskId: string, signal?: AbortSignal) => fetch(url, { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify(call('wait_task', { taskId, timeoutSec: 600 })), ...(signal && { signal }) });
+  const until = async (what: () => boolean): Promise<void> => {
+    for (const end = Date.now() + 5000; !what(); ) {
+      if (Date.now() > end) throw new Error('waited in vain');
+      await new Promise((r) => setTimeout(r, 10));
+    }
+  };
+
+  const hangUp = new AbortController();
+  const first = ask('T-1', hangUp.signal).catch(() => 'hung up');
+  await new Promise((r) => setTimeout(r, 50));
+  hangUp.abort();
+  assert.equal(await first, 'hung up');
+  await until(() => aborted.length === 1);
+  assert.deepEqual(aborted, ['T-1']);
+
+  const second = ask('T-2').catch(() => 'closed');
+  await new Promise((r) => setTimeout(r, 50));
+  server.dispose();
+  await until(() => aborted.length === 2);
+  assert.deepEqual(aborted, ['T-1', 'T-2'], 'the bridge went: no wait is left behind');
+  await second;
+});
+
 test('bridge: a session cannot answer what sends something out (a push, a review, a Jira comment): that is the user’s', async () => {
   const answered: { option: string; args?: { confirmed?: boolean } }[] = [];
   const at = (id: string, options: string[]) => ({ checkpoint: { id, options, at: 'A' } });
@@ -212,6 +249,11 @@ test('bridge: a task started from a terminal runs in the engine, stops at its pl
     assert.equal((await ops.wait({ taskId, until: ['checkpoint'], timeoutMs: 60000 })).matched, 'checkpoint');
     assert.ok(Date.now() - again < 5000, 'there already: it returns at once');
     assert.deepEqual(await ops.wait({ taskId, until: ['done'], timeoutMs: 300 }).then((r) => r.matched), null, 'not there in time: null, with where it is');
+    const gone = new AbortController();
+    const cut = Date.now();
+    setTimeout(() => gone.abort(), 50);
+    await assert.rejects(ops.wait({ taskId, until: ['done'], timeoutMs: 60000, signal: gone.signal }), /went away/, 'the session that waited went away: no one to answer');
+    assert.ok(Date.now() - cut < 5000, 'at once, not at the timeout');
     assert.ok(waiting.checkpoint!.options.includes('approve'));
     assert.match(waiting.checkpoint!.text, /## Summary/, "the plan, as the dashboard shows it");
     assert.equal(waiting.taskDir, path.join(ws, '.orch', 'tasks', taskId));
