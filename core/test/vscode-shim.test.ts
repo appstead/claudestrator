@@ -85,7 +85,10 @@ test('a terminal: opened through the host, closed when the host says its process
   const t = shim.window.createTerminal({ name: 'Claude sign-in', shellPath: '/usr/local/bin/claude', shellArgs: ['auth', 'login'], cwd: '/home/me', env: { CLAUDE_CONFIG_DIR: null } });
   await new Promise((r) => setImmediate(r));
   assert.deepEqual(h.calls[0], { method: 'terminalOpen', params: { id: t.id, name: 'Claude sign-in', cwd: '/home/me', env: { CLAUDE_CONFIG_DIR: null }, command: ['/usr/local/bin/claude', 'auth', 'login'] } });
+  assert.deepEqual(t.creationOptions.env, { CLAUDE_CONFIG_DIR: null }, 'what it was opened with');
+  assert.ok(shim.window.terminals.includes(t), 'listed while open');
   shim.terminalClosed(t.id, 0);
+  assert.ok(!shim.window.terminals.includes(t), 'not once closed');
   shim.terminalClosed(t.id, 1); // told twice: heard once
   sub.dispose();
   assert.deepEqual(closed, [0]);

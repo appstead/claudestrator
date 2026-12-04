@@ -258,7 +258,11 @@ class Terminal {
   private static count = 0;
   readonly id = ++Terminal.count;
 
+  /** What it was opened with, as VS Code keeps it: a window finds its own terminals by their env. */
+  readonly creationOptions: Readonly<TerminalOptions>;
+
   constructor(private readonly options: TerminalOptions) {
+    this.creationOptions = options;
     // A terminal that runs one process (a sign-in) is run by the IDE and reports when it ends; one without is a shell
     // the engine types a command into.
     const { shellPath, shellArgs, ...rest } = options;
@@ -387,6 +391,10 @@ const window = {
     return picked ? Uri.file(picked) : undefined;
   },
   createTerminal: (options: TerminalOptions): Terminal => new Terminal(options),
+  /** The terminals open now; the engine's process sees none it did not open. */
+  get terminals(): readonly Terminal[] {
+    return [...terminals.values()];
+  },
   onDidCloseTerminal: closeListeners.event,
   /** There is no status bar: the page shows it as a toast, which goes away by itself. */
   setStatusBarMessage: (text: string): Disposable => {
