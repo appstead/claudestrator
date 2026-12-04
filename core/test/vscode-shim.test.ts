@@ -181,3 +181,26 @@ test("a listener's error stays in that listener: the others still hear the event
   assert.deepEqual(heard, [7]);
   assert.equal(errors.length, 2, 'both logged');
 });
+
+test("the global state of several projects is one, kept by each without losing the others' keys; their own stays their own", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shim-global-'));
+  try {
+    const shared = path.join(dir, 'global');
+    const projectA = path.join(dir, 'a');
+    fs.mkdirSync(projectA);
+    fs.writeFileSync(path.join(projectA, 'global-state.json'), JSON.stringify({ hiddenAccounts: ['work'] }));
+    const open = (storageDir: string) => shim.createContext({ storageDir, globalStorageDir: shared, extensionDir: '/app', version: '1', host: 'jetbrains' });
+    const a = open(projectA);
+    const b = open(path.join(dir, 'b'));
+    assert.deepEqual(a.globalState.get('hiddenAccounts'), ['work'], 'the first time, it starts from what the project kept');
+    await a.globalState.update('limits', { pct: 31 });
+    await b.globalState.update('seen', 3);
+    await a.workspaceState.update('port', 4321);
+    const later = open(path.join(dir, 'c'));
+    assert.deepEqual([later.globalState.get('limits'), later.globalState.get('seen'), later.globalState.get('hiddenAccounts')], [{ pct: 31 }, 3, ['work']], 'both kept');
+    assert.equal(later.workspaceState.get('port'), undefined, "a project's own state is not another's");
+    assert.equal(open(projectA).workspaceState.get('port'), 4321);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

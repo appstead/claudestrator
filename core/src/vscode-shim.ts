@@ -449,21 +449,43 @@ interface Memento {
 }
 
 /** Small JSON file; what the engine keeps here (the last known usage limits) is cheap to lose. */
-function fileMemento(file: string): Memento {
-  let data: Record<string, unknown> = {};
+/** A file's state as an object, or null: missing, unreadable, or not an object. */
+const stateIn = (text: string): Record<string, unknown> | null => {
   try {
-    data = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;
+    const v: unknown = JSON.parse(text);
+    return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
   } catch {
-    // first run, or unreadable: start empty
+    return null;
   }
+};
+
+/**
+ * State kept in a file. Another process may keep its own in the same file (the global state of two IDE projects): a
+ * write takes what the file holds now and changes only the keys updated here since the last one. `seed` is what it
+ * starts from when the file is not there yet.
+ */
+function fileMemento(file: string, seed?: string): Memento {
+  const read = (f: string): Record<string, unknown> | null => {
+    try {
+      return stateIn(fs.readFileSync(f, 'utf8'));
+    } catch {
+      return null;
+    }
+  };
+  let data: Record<string, unknown> = read(file) ?? (seed !== undefined ? read(seed) : null) ?? {};
   /** Writes run one after another: two at once would interleave their bytes in the file. */
   let queue: Promise<void> = Promise.resolve();
   let writes = 0;
+  const pending = new Map<string, unknown>();
   return {
     get: <T>(key: string) => data[key] as T | undefined,
     update: (key, value) => {
       data = { ...data, [key]: value };
+      pending.set(key, value);
       const run = queue.then(async () => {
+        const now = await fs.promises.readFile(file, 'utf8').then(stateIn, () => null);
+        if (now) data = { ...now, ...Object.fromEntries(pending) };
+        pending.clear();
         // Whole or not at all: written beside the file, then moved over it. What is written is the newest data.
         const tmp = `${file}.${process.pid}.${writes++}.tmp`;
         await fs.promises.mkdir(path.dirname(file), { recursive: true });
@@ -496,9 +518,25 @@ interface ExtensionContext {
 
 /** Secrets (the Atlassian token) go to the IDE's password safe, not to a file. */
 /** `host` names the application (`jetbrains`, `desktop`): the extension's name is `claudestrator-<host>` there. */
-function createContext(options: { storageDir: string; extensionDir: string; version: string; host: string }): ExtensionContext {
+interface ContextOptions {
+  /** The window's own folder: its state, and its files. */
+  storageDir: string;
+  /**
+   * Where the global state is kept, when this process is one of several windows (an IDE's projects): it is the
+   * same for all of them, as VS Code's is. Left out, one window per process: kept with the window's.
+   */
+  globalStorageDir?: string | undefined;
+  extensionDir: string;
+  version: string;
+  host: string;
+}
+
+function createContext(options: ContextOptions): ExtensionContext {
   fs.mkdirSync(options.storageDir, { recursive: true });
-  const globalState = fileMemento(path.join(options.storageDir, 'global-state.json'));
+  const own = path.join(options.storageDir, 'global-state.json');
+  const workspaceState = fileMemento(own);
+  // The first time, the global state starts from what this window kept as its own before there was one.
+  const globalState = options.globalStorageDir ? fileMemento(path.join(options.globalStorageDir, 'global-state.json'), own) : workspaceState;
   return {
     globalStorageUri: Uri.file(options.storageDir),
     extensionPath: options.extensionDir,
@@ -518,7 +556,7 @@ function createContext(options: { storageDir: string; extensionDir: string; vers
       },
     },
     globalState,
-    workspaceState: globalState,
+    workspaceState,
     secrets: {
       get: (key) => request<string | undefined>('secret', { op: 'get', key }),
       store: async (key, value) => void (await request('secret', { op: 'store', key, value })),
