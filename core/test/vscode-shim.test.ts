@@ -98,6 +98,8 @@ test('the extension context keeps global state in a file, and secrets with the h
     const ctx = shim.createContext({ storageDir: dir, extensionDir: '/app', version: '1.2.3', host: 'jetbrains' });
     await ctx.globalState.update('limits', { pct: 31 });
     assert.deepEqual(shim.createContext({ storageDir: dir, extensionDir: '/app', version: '1.2.3', host: 'jetbrains' }).globalState.get('limits'), { pct: 31 });
+    await ctx.workspaceState.update('port', 4321);
+    assert.equal(shim.createContext({ storageDir: dir, extensionDir: '/app', version: '1.2.3', host: 'jetbrains' }).workspaceState.get('port'), 4321, "one window per process: the workspace's state is kept with the global one");
     assert.equal(await ctx.secrets.get('claudestrator.atlassian.token'), 'token-1');
     assert.deepEqual(h.calls, [{ method: 'secret', params: { op: 'get', key: 'claudestrator.atlassian.token' } }]);
     assert.equal(ctx.extension.packageJSON.version, '1.2.3');

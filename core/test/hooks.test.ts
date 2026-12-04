@@ -118,6 +118,23 @@ test('hooks: a terminal session reports its state on its own path, with its own 
   }
 });
 
+test('hooks: the server listens on the port asked for while it is free, else on another', async () => {
+  const [first, taken, again] = [new HookServer(), new HookServer(), new HookServer()];
+  try {
+    await first.listen();
+    const port = first.port();
+    await taken.listen(port);
+    assert.notEqual(taken.port(), port, 'taken: one the system picks');
+    first.dispose();
+    await Promise.all([again.listen(port), again.listen(port)]);
+    assert.equal(again.port(), port, 'free again: the same one, for the terminals that still post there; two calls at once, one server');
+    await again.listen(1);
+    assert.equal(again.port(), port, 'listening, it stays where it is');
+  } finally {
+    for (const s of [first, taken, again]) s.dispose();
+  }
+});
+
 test('hooks: the token travels in a variable whose name does not read as a credential', () => {
   // Claude Code, with CLAUDE_CODE_SUBPROCESS_ENV_SCRUB set (an agent outside the sandbox), interpolates no credential
   // into an HTTP hook header: CLAUDESTRATOR_HOOK_TOKEN arrived as a bare "Bearer" and every tool call was denied.

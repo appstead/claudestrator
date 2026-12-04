@@ -78,20 +78,43 @@ class HookServer {
   /** Where Claude Code posts tool calls, once listening. */
   url: string | null = null;
 
-  listen(): Promise<void> {
-    if (this.server) return Promise.resolve();
+  /**
+   * Listens on loopback: on `port` when it is free (the one a reloaded window's terminals still post to), else on one
+   * the system picks. Already listening, it stays where it is.
+   */
+  async listen(port?: number): Promise<void> {
+    if (this.server) return;
+    if (port) {
+      try {
+        return await this.#listenOn(port);
+      } catch {
+        // Taken by now (another window, another program): a new one.
+      }
+    }
+    await this.#listenOn(0);
+  }
+
+  #listenOn(port: number): Promise<void> {
     return new Promise((resolve, reject) => {
       const server = http.createServer((req, res) => void this.handle(req, res));
       server.on('error', reject);
-      // Loopback only, on a port the system picks: nothing outside this machine can reach it.
-      server.listen(0, '127.0.0.1', () => {
+      // Loopback only: nothing outside this machine can reach it.
+      server.listen(port, '127.0.0.1', () => {
         const addr = server.address();
         if (!addr || typeof addr === 'string') return reject(new Error('the guard server has no port'));
+        // Two calls at once (an agent and a terminal): the first to listen is the server, the other closes.
+        if (this.server) return void server.close(() => resolve());
         this.server = server;
         this.url = `http://127.0.0.1:${addr.port}${HOOK_PATH}`;
         resolve();
       });
     });
+  }
+
+  /** The port it listens on. */
+  port(): number {
+    if (!this.url) throw new Error('the guard server is not listening');
+    return Number(new URL(this.url).port);
   }
 
   /** `127.0.0.1:<port>`: what the sandbox's network proxy must let through for the hook to arrive. */
@@ -125,8 +148,9 @@ class HookServer {
   /**
    * A terminal session's settings (`--settings`), merged by Claude Code with yours: its state hooks, each event to its
    * own path, so a tool call's body is never read. None of them blocks: a server that is gone (a reloaded window)
-   * leaves the session as it is. With your sandbox on, Claude Code sends an http hook through the sandbox's proxy, which
-   * would ask you about this host on every event: it is allowed here.
+   * leaves the session as it is, and the window listens on that port again (TerminalSessions.resume) so that it is not
+   * told of a refused connection after every tool call. With your sandbox on, Claude Code sends an http hook through
+   * the sandbox's proxy, which would ask you about this host on every event: it is allowed here.
    */
   terminalSettings(): { hooks: Record<string, { hooks: Record<string, unknown>[] }[]>; sandbox: { network: { allowedDomains: string[] } } } {
     if (!this.url) throw new Error('the guard server is not listening');

@@ -467,6 +467,8 @@ interface ExtensionContext {
   /** Its settings stand for those a package.json declares: the background engine gets them as VS Code's own. */
   extension: { packageJSON: { name: string; version: string; contributes: { configuration: { properties: Settings } } } };
   globalState: Memento;
+  /** One window per process here: its workspace's state is the global one. */
+  workspaceState: Memento;
   secrets: { get(key: string): Promise<string | undefined>; store(key: string, value: string): Promise<void>; delete(key: string): Promise<void> };
   subscriptions: Disposable[];
 }
@@ -475,6 +477,7 @@ interface ExtensionContext {
 /** `host` names the application (`jetbrains`, `desktop`): the extension's name is `claudestrator-<host>` there. */
 function createContext(options: { storageDir: string; extensionDir: string; version: string; host: string }): ExtensionContext {
   fs.mkdirSync(options.storageDir, { recursive: true });
+  const globalState = fileMemento(path.join(options.storageDir, 'global-state.json'));
   return {
     globalStorageUri: Uri.file(options.storageDir),
     extensionPath: options.extensionDir,
@@ -493,7 +496,8 @@ function createContext(options: { storageDir: string; extensionDir: string; vers
         },
       },
     },
-    globalState: fileMemento(path.join(options.storageDir, 'global-state.json')),
+    globalState,
+    workspaceState: globalState,
     secrets: {
       get: (key) => request<string | undefined>('secret', { op: 'get', key }),
       store: async (key, value) => void (await request('secret', { op: 'store', key, value })),
