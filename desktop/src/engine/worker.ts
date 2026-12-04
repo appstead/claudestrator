@@ -88,12 +88,6 @@ async function start(msg: Extract<ToEngine, { type: 'init' }>): Promise<Started>
     const notice = noticeFor(e, noticeLevel(settings.all()['claudestrator.notifications']));
     if (notice) send({ type: 'notify', notice });
   });
-  // As extension.ts does: a new directory is a new engine, a new CLI is checked again.
-  shim.workspace.onDidChangeConfiguration((e) => {
-    if (e.affectsConfiguration('claudestrator.workspaceFolder')) void orch.rebuild();
-    if (e.affectsConfiguration('claudestrator.claudePath')) void orch.refreshHealth();
-    else if (e.affectsConfiguration('claudestrator.settingSources')) void orch.refreshDefaults(true);
-  });
   // How many tasks run here, for the main thread: a closed window or a quit then asks before stopping them.
   let running = 0;
   orch.onDidChange(() => {
