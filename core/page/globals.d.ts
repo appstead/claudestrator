@@ -77,6 +77,7 @@ type SyncRun = import('../src/wire').SyncRun;
 type RepoSync = import('../src/wire').RepoSync;
 type MergedBranch = import('../src/wire').MergedBranch;
 type Deleted = import('../src/wire').Deleted;
+type BlockedRepo = import('../src/wire').BlockedRepo;
 
 // ---------- requests ----------
 

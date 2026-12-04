@@ -21,7 +21,7 @@ test('git: branch mode branches clean checkouts, and refuses to touch one with u
   fs.writeFileSync(path.join(ws, 'web', 'wip.txt'), 'mine');
   const blocked = await prepareRepos({ workspace: ws, layout: workspaceLayout(ws), state: task(['api', 'web'], 'branch'), config });
   assert.ok(!blocked.ok && blocked.code === 'repos_not_ready');
-  assert.deepEqual(blocked.blocked!.map((b) => [b.repo, b.problem]), [['web', 'uncommitted changes']]);
+  assert.deepEqual(blocked.blocked!.map((b) => [b.kind, b.repo, b.problem]), [['dirty', 'web', 'uncommitted changes']]);
   assert.equal(git(path.join(ws, 'api'), 'rev-parse', '--abbrev-ref', 'HEAD'), 'main', 'nothing was changed, not even the clean one');
 
   fs.rmSync(path.join(ws, 'web', 'wip.txt'));
@@ -30,6 +30,14 @@ test('git: branch mode branches clean checkouts, and refuses to touch one with u
   for (const repo of ['api', 'web']) assert.equal(git(path.join(ws, repo), 'rev-parse', '--abbrev-ref', 'HEAD'), 'feat/cap-bets');
   const again = await prepareRepos({ workspace: ws, layout: workspaceLayout(ws), state: task(['api'], 'branch'), config });
   assert.ok(again.ok && again.repos.every((r) => r.status === 'ready'), 'a second time finds it ready');
+});
+
+test('git: a folder that is not a git repository blocks the task, said with where it was looked for', async () => {
+  const ws = workspace(['api'], '');
+  fs.mkdirSync(path.join(ws, 'docs'));
+  const p = await prepareRepos({ workspace: ws, layout: workspaceLayout(ws), state: task(['api', 'docs'], 'branch'), config });
+  assert.ok(!p.ok && p.code === 'repos_not_ready');
+  assert.deepEqual(p.blocked, [{ kind: 'not_repo', repo: 'docs', dir: path.join(ws, 'docs'), problem: 'not a git repository' }]);
 });
 
 test("git: worktree mode leaves your checkouts alone, the diff covers new files but not Claudestrator's, and cleanup keeps unsaved work", async () => {

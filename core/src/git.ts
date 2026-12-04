@@ -548,24 +548,24 @@ async function prepareRepos({ workspace, layout, state, config }: PrepareReposAr
   for (const { name, checkout, dir, git } of repos) {
     const main = new GitRepo(checkout);
     if (!(await main.isRepo())) {
-      blocked.push({ repo: name, dir: checkout, problem: 'not a git repository' });
+      blocked.push({ kind: 'not_repo', repo: name, dir: checkout, problem: 'not a git repository' });
       continue;
     }
     // A branch another task made (two tasks planned the same name before either started) holds that task's work.
     const owner = (await main.git('config', '--get', `branch.${branch}.${OWNER_KEY}`)).stdout.trim();
     if (owner && owner !== state.taskId) {
-      blocked.push({ repo: name, dir: checkout, problem: `the branch ${branch} holds the work of task ${owner}; plan this task again for another branch` });
+      blocked.push({ kind: 'branch_taken', repo: name, dir: checkout, problem: `the branch ${branch} holds the work of task ${owner}; plan this task again for another branch` });
       continue;
     }
     if ((await git.isRepo()) && (await git.branch()) === branch) continue;
     // A folder there already is someone's: a worktree a deleted task kept for its unsaved work, say. It is never
     // removed to make room.
     if (worktree) {
-      if (await exists(dir)) blocked.push({ repo: name, dir, problem: `${dir} is there already (a worktree an earlier task with this id kept?); remove it, or commit or save its work first` });
+      if (await exists(dir)) blocked.push({ kind: 'folder_taken', repo: name, dir, problem: `${dir} is there already (a worktree an earlier task with this id kept?); remove it, or commit or save its work first` });
       continue;
     }
     const dirty = await git.dirty();
-    if (dirty.length) blocked.push({ repo: name, dir, problem: 'uncommitted changes', files: dirty.slice(0, 20) });
+    if (dirty.length) blocked.push({ kind: 'dirty', repo: name, dir, problem: 'uncommitted changes', files: dirty.slice(0, 20) });
   }
   if (blocked.length) return { ok: false, code: 'repos_not_ready', error: 'some repos are not ready; nothing was changed', branch, blocked };
 
