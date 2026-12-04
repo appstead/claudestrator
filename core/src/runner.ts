@@ -336,22 +336,10 @@ class ClaudeSession {
     this.proc.stderr.on('data', (d) => {
       this.stderr = (this.stderr + d).slice(-STDERR_KEEP);
     });
-    let buf = '';
-    let skipping = false;
+    const stdout = new LineSplitter(MAX_LINE_CHARS);
     this.proc.stdout.on('data', (chunk: string) => {
-      let d = chunk;
-      if (skipping) {
-        // Inside a line that was too long: nothing of it until its end.
-        const end = d.indexOf('\n');
-        if (end < 0) return;
-        d = d.slice(end + 1);
-        skipping = false;
-      }
-      buf += d;
-      let i: number;
-      while ((i = buf.indexOf('\n')) >= 0) {
-        const line = buf.slice(0, i);
-        buf = buf.slice(i + 1);
+      const { lines, dropped } = stdout.push(chunk);
+      for (const line of lines) {
         if (!line.startsWith('{')) continue;
         let m: unknown;
         try {
@@ -373,9 +361,7 @@ class ClaudeSession {
           }
         }
       }
-      if (buf.length > MAX_LINE_CHARS) {
-        buf = '';
-        skipping = true;
+      if (dropped) {
         const message = `a line of Claude Code's output passed ${MAX_LINE_CHARS / 1024 / 1024} MB and was dropped`;
         if (this.req.onWarn) this.req.onWarn(message);
         else console.warn(`[claudestrator] ${message}`);
@@ -628,6 +614,38 @@ class ClaudeSession {
 export type { CliMessage, Limit, Limits, RunnerOptions, SessionRequest, TurnResult };
 
 /**
+ * Splits a stream into its lines, looking for a line's end only in the chunk that came: a long line (a big tool
+ * result) costs its length once, not once per chunk. A line that passes `max` before it ends is dropped, to its end.
+ */
+class LineSplitter {
+  #parts: string[] = [];
+  #length = 0;
+  #skipping = false;
+  constructor(private readonly max: number) {}
+
+  /** The lines this chunk ends, and whether the line it leaves open was dropped for its length. */
+  push(chunk: string): { lines: string[]; dropped: boolean } {
+    const lines: string[] = [];
+    let from = 0;
+    for (let i = chunk.indexOf('\n'); i >= 0; i = chunk.indexOf('\n', from)) {
+      if (this.#skipping) this.#skipping = false;
+      else lines.push(this.#parts.length ? [...this.#parts, chunk.slice(from, i)].join('') : chunk.slice(from, i));
+      this.#parts = [];
+      this.#length = 0;
+      from = i + 1;
+    }
+    if (from === chunk.length || this.#skipping) return { lines, dropped: false };
+    this.#parts.push(chunk.slice(from));
+    this.#length += chunk.length - from;
+    if (this.#length <= this.max) return { lines, dropped: false };
+    this.#parts = [];
+    this.#length = 0;
+    this.#skipping = true;
+    return { lines, dropped: true };
+  }
+}
+
+/**
  * How a stop signal reaches an agent's processes. On POSIX, its process group, with the signal itself. Windows has no
  * groups, and a signal to the CLI alone left what it started (a dev server, MCP servers) running: any stop ends the
  * whole tree there, with taskkill /t /f.
@@ -636,4 +654,4 @@ function stopping({ platform, pid, sig }: { platform: NodeJS.Platform; pid: numb
   return platform === 'win32' ? { kind: 'taskkill', args: ['/pid', String(pid), '/t', '/f'] } : { kind: 'group', sig };
 }
 
-export { ClaudeRunner, ClaudeSession, MAX_LINE_CHARS, buildArgs, capInput, parseFlags, limitsOf, sameWindows, stopping, versionProblem, withoutTrailingJson, MIN_CLAUDE_VERSION };
+export { ClaudeRunner, ClaudeSession, LineSplitter, MAX_LINE_CHARS, buildArgs, capInput, parseFlags, limitsOf, sameWindows, stopping, versionProblem, withoutTrailingJson, MIN_CLAUDE_VERSION };
