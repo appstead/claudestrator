@@ -5,6 +5,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 import * as shim from '../../core/src/vscode-shim';
+import { writeAtomic } from '../../core/src/files';
 import { checkpointTitle } from '../../core/src/describe';
 import { engineCalls, pushOf, runningIn } from './calls';
 import { Orchestrator } from '../src/orchestrator';
@@ -43,6 +44,8 @@ export class BackgroundEngine implements DaemonTarget {
   #started: Orchestrator | null = null;
   /** A window has said hello with its settings. */
   #heard = false;
+  /** The settings' last write: the next one waits for it. */
+  #kept: Promise<void> = Promise.resolve();
   draining = false;
   /** What it answers its clients (calls.ts). */
   readonly call: ReturnType<typeof engineCalls>;
@@ -123,9 +126,11 @@ export class BackgroundEngine implements DaemonTarget {
     this.#settings = settings;
     this.#secrets = { ...secrets };
     shim.setSettings(settings, changed);
-    // Kept for a start with no window: the settings only, never a secret.
-    void fs.promises
-      .writeFile(this.#args.paths.settings, JSON.stringify(settings), { mode: 0o600 })
+    // Kept for a start with no window: the settings only, never a secret. Whole or not at all, one write after the
+    // other: two windows' settings at once must not leave half of each, nor the older last.
+    const text = JSON.stringify(settings);
+    this.#kept = this.#kept
+      .then(() => writeAtomic(this.#args.paths.settings, text, { mode: 0o600 }))
       .catch((e: Error) => this.#args.log('warn', `the settings were not kept: ${e.message}`));
   }
 

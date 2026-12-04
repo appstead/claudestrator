@@ -41,3 +41,38 @@ test('background engine: a setup that failed is tried again on the next call, an
   assert.deepEqual(sent, ['T-1: hi'], 'set up again, it runs');
   assert.ok(logged.some((m) => m.startsWith('the engine did not start')));
 });
+
+test('background engine: the settings a window sends are kept whole, private, the last one last', async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-bg-settings-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const workspace = path.join(home, 'ws');
+  fs.mkdirSync(workspace);
+  const paths = daemonPaths({ home, workspace, host: 'vscode', version: '1.0.0' });
+  fs.mkdirSync(paths.dir, { recursive: true });
+  t.mock.method(Orchestrator.prototype, 'init', async () => undefined);
+  t.mock.method(Orchestrator.prototype, 'reloadSecrets', async () => undefined);
+  const engine = new BackgroundEngine({ workspace, paths, host: 'vscode', version: '1.0.0', extensionDir: home, log: () => undefined, notify: () => undefined, push: () => undefined, clients: () => 0, changed: () => undefined });
+  const big = 'x'.repeat(4_000_000);
+  // Read while it writes, as an engine that starts reads it: every read is a whole file.
+  const seen: string[] = [];
+  let writing = true;
+  const reader = (async () => {
+    while (writing) {
+      const text = await fs.promises.readFile(paths.settings, 'utf8').catch(() => null);
+      if (text !== null) seen.push(text.length < 2 || !text.endsWith('}') ? 'partial' : 'whole');
+      await new Promise((r) => setImmediate(r));
+    }
+  })();
+  await Promise.all(
+    Array.from({ length: 12 }, (_, i) => engine.call('settings', { settings: { 'claudestrator.claudePath': `/opt/claude-${i}`, 'claudestrator.claudeConfigDir': big }, secrets: { 'claudestrator.atlassianToken': 'secret' } }))
+  );
+  for (let i = 0; i < 200 && !(await fs.promises.readFile(paths.settings, 'utf8').catch(() => '')).includes('claude-11'); i++) await new Promise((r) => setTimeout(r, 20));
+  writing = false;
+  await reader;
+  assert.ok(!seen.includes('partial'), `a read saw half a file (${seen.filter((x) => x === 'partial').length} of ${seen.length})`);
+  const kept = JSON.parse(fs.readFileSync(paths.settings, 'utf8')) as Record<string, unknown>;
+  assert.equal(kept['claudestrator.claudePath'], '/opt/claude-11', 'the last one');
+  assert.equal(fs.statSync(paths.settings).mode & 0o777, 0o600);
+  assert.ok(!fs.readFileSync(paths.settings, 'utf8').includes('secret'), 'never a secret');
+  assert.deepEqual(fs.readdirSync(paths.dir).filter((f) => f.endsWith('.tmp')), [], 'no write left half done');
+});
