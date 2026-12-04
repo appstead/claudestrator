@@ -145,6 +145,8 @@ async function checkGit({ all, cwd, ctx, writes: checkWrites }: { all: string[];
     if (all.slice(0, i).some((o) => o === '-c' || o === '--config-env' || o.startsWith('--config-env=') || o === '--exec-path' || o.startsWith('--exec-path='))) {
       return deny('agents do not override git config (-c); Claudestrator owns git');
     }
+    // Another repository's metadata, or a work tree elsewhere: what the guard reads of the folder is no longer what git uses.
+    if (all.slice(0, i).some((o) => /^--(git-dir|work-tree)(=|$)/.test(o))) return deny('agents do not point git at other metadata or another work tree (--git-dir, --work-tree); run it in the repository, with -C');
     if (sub && !GIT_COMMANDS.has(sub)) return deny(`git ${sub} is not a git command an agent may run (aliases are not allowed)`);
     if (sub && !AGENT_GIT.has(sub) && !AGENT_GIT_WRITES.has(sub)) return deny(`agents do not run git ${sub}; they read git, stage and apply patches, and Claudestrator owns the rest`);
     const readOnly = sub ? AGENT_GIT_READ_ONLY[sub] : undefined;
@@ -160,10 +162,12 @@ async function checkGit({ all, cwd, ctx, writes: checkWrites }: { all: string[];
         return deny('agents do not create, rename or delete branches, or set their upstream; Claudestrator owns git');
       }
     }
-    // `git apply` writes where the patch says, under --directory, and with --unsafe-paths outside the repository too.
+    // `git apply` writes where the patch says, from the folder it runs in (into .git, run there), under --directory, and
+    // with --unsafe-paths outside the repository too.
     if (sub === 'apply' && flags.has('--unsafe-paths')) return deny('git apply --unsafe-paths writes outside the repository; apply the patch inside it');
     if (sub === 'apply') {
-      const writes = checkWrites(optionValues(args, ['--directory']).map((d) => path.join(d, 'x')), 'git apply', dir);
+      const looks = ['--check', '--stat', '--numstat', '--summary'].some((f) => flags.has(f)) && !flags.has('--apply');
+      const writes = checkWrites([...(looks ? [] : ['x']), ...optionValues(args, ['--directory']).map((d) => path.join(d, 'x'))], 'git apply', dir);
       if (!writes.allow) return writes;
     }
     // A refspec with a destination (`main:main`, `+sha:refs/heads/main`) writes that local ref; from stdin, any.

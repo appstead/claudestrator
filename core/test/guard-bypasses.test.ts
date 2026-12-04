@@ -49,3 +49,22 @@ test('guard: git, gh and glab take no subcommand or option an agent hands them t
     allowed: ['ls | xargs -I{} git log -- {}', 'git ls-files | xargs -I % git log -1 -- %', 'ls | parallel git log -- {}', 'ls | xargs -n 1 echo'],
   });
 });
+
+test('guard: git apply writes from the folder it runs in, never into .git; git is not pointed at other metadata', async () => {
+  await expect({
+    refused: [
+      'git -C .git apply x.patch',
+      'cd .git && git apply ../x.patch',
+      'git -C /ws/api/.git apply x.patch',
+      'git -C /ws/web apply x.patch',
+      'git --git-dir=/ws/web/.git status',
+      'git --git-dir /ws/web/.git log',
+      'git --work-tree=/ws/web status',
+      'git --work-tree /ws/web diff',
+    ],
+    allowed: ['git apply x.patch', 'git -C /ws/api apply --directory src x.patch', 'git -C /ws/api status', 'git -C /ws/web apply --check x.patch', 'git apply --stat x.patch'],
+  });
+  const reviewer = { ...agent, writeRoots: [] };
+  assert.equal((await guardBash('git apply --check x.patch', reviewer)).allow, true, 'a check writes nothing');
+  assert.equal((await guardBash('git apply x.patch', reviewer)).allow, false, 'a stage that writes nothing applies nothing');
+});
