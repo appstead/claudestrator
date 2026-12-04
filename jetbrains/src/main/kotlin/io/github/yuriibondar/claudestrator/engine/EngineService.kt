@@ -27,6 +27,7 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -67,6 +68,15 @@ class EngineService(private val project: Project) : Disposable {
 
     private val stateListeners = CopyOnWriteArrayList<() -> Unit>()
     private val pageSinks = CopyOnWriteArrayList<(String) -> Unit>()
+
+    /**
+     * The pages' requests the engine has not answered, by the id it was given: each page counts its own from 1, so two
+     * tabs of the dashboard (a split editor) would take each other's answers. Each answer goes to the page that asked.
+     */
+    private val pageRequests = ConcurrentHashMap<Int, PageRequest>()
+    private val nextPageRequest = AtomicInteger(1)
+
+    private class PageRequest(val id: Int, val reply: (String) -> Unit)
     private val nextCall = AtomicInteger(1)
     private val hostRequests = HostRequests(project, this)
     private val notifier = Notifier(project, this)
@@ -294,7 +304,7 @@ class EngineService(private val project: Project) : Disposable {
         when (type) {
             "ready" -> ready()
             "fatal" -> fail(synchronized(lock) { generation }, msg.str("message") ?: "The engine stopped.")
-            "post" -> msg.get("msg")?.let { page -> pageSinks.forEach { it(page.toString()) } }
+            "post" -> msg.obj("msg")?.let(::post)
             "revealDashboard" -> ApplicationManager.getApplication().invokeLater({ DashboardEditorProvider.reveal(project) }, project.disposed)
             "state" -> {
                 val next = EngineState.parse(msg)
@@ -336,6 +346,7 @@ class EngineService(private val project: Project) : Disposable {
     /** The process `s` has ended. Expected when it was stopped or replaced; otherwise the engine failed. */
     private fun onExit(s: Session) {
         s.failPending("The engine stopped.")
+        failPageRequests("The engine stopped: try again in a moment.")
         val unexpected = synchronized(lock) {
             if (current !== s) return
             current = null
@@ -369,7 +380,36 @@ class EngineService(private val project: Project) : Disposable {
         ApplicationManager.getApplication().invokeLater({ stateListeners.forEach { it() } }, project.disposed)
     }
 
-    fun pageMessage(msg: JsonElement) = send(jsonOf("type" to "page", "msg" to msg))
+    /**
+     * A message from a dashboard page. A request made while no engine runs (it starts, or restarts) is answered at
+     * once, to [reply] (that page alone): no engine would ever answer it, and the page would wait forever.
+     */
+    fun pageMessage(msg: JsonElement, reply: (String) -> Unit) {
+        val req = (msg as? JsonObject)?.takeIf { it.str("type") == "req" }
+        val id = req?.int("id")
+        if (current == null || status != EngineStatus.RUNNING) {
+            if (id != null) reply(failed(id, problem ?: "The engine is restarting: try again in a moment."))
+            return
+        }
+        if (req == null || id == null) return send(jsonOf("type" to "page", "msg" to msg))
+        val global = nextPageRequest.getAndIncrement()
+        pageRequests[global] = PageRequest(id, reply)
+        send(jsonOf("type" to "page", "msg" to req.deepCopy().also { it.addProperty("id", global) }))
+    }
+
+    /** What the engine posts to the pages: an answer to the page that asked, with its own id; anything else to all. */
+    private fun post(msg: JsonObject) {
+        val asked = msg.int("id")?.takeIf { msg.str("type") == "res" }?.let { pageRequests.remove(it) }
+        if (asked == null) return pageSinks.forEach { it(msg.toString()) }
+        asked.reply(msg.deepCopy().also { it.addProperty("id", asked.id) }.toString())
+    }
+
+    /** The engine went: the requests it had not answered never will be. */
+    private fun failPageRequests(reason: String) {
+        for (key in pageRequests.keys.toList()) pageRequests.remove(key)?.let { it.reply(failed(it.id, reason)) }
+    }
+
+    private fun failed(id: Int, error: String) = jsonOf("type" to "res", "id" to id, "ok" to false, "error" to error).toString()
 
     fun dashboardClosed() = send(jsonOf("type" to "dashboardClosed"))
 
@@ -402,6 +442,7 @@ class EngineService(private val project: Project) : Disposable {
         current = null
         state = EngineState.EMPTY
         s.failPending("The engine stopped.")
+        failPageRequests("The engine stopped: try again in a moment.")
         // Taken before the engine is told to stop: once Node has exited, its children no longer show as its descendants.
         val tree = runCatching { s.process.toHandle().descendants().toList() }.getOrDefault(emptyList())
         write(s, jsonOf("type" to "shutdown"))
