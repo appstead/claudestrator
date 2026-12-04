@@ -1,3 +1,9 @@
+## [0.21.2](https://github.com/yurii-bondar/claudestrator/compare/jetbrains-claudestrator-v0.21.1...jetbrains-claudestrator-v0.21.2) (2026-12-04)
+
+### Bug Fixes
+
+* **core:** advise each repo that is not ready by why, not always to commit or stash ([313d09e](https://github.com/yurii-bondar/claudestrator/commit/313d09ec1f071d45a9cbf11f5b38ea1d3faccae4))
+
 ## [0.21.1](https://github.com/yurii-bondar/claudestrator/compare/jetbrains-claudestrator-v0.21.0...jetbrains-claudestrator-v0.21.1) (2026-12-04)
 
 ### Bug Fixes
