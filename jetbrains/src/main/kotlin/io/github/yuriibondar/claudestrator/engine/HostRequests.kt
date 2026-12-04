@@ -64,7 +64,12 @@ internal class HostRequests(private val project: Project, private val engine: En
                 "openExternal" -> engine.respond(id, null).also { openExternal(p.str("url")) }
                 "clipboard" -> engine.respond(id, null).also { CopyPasteManager.getInstance().setContents(StringSelection(p.str("text") ?: "")) }
                 "secret" -> engine.respond(id, secret(p))
-                "setSetting" -> engine.respond(id, null).also { SettingsBridge.apply(project, p.str("key") ?: return@also, p.get("value") ?: JsonNull.INSTANCE) }
+                "setSetting" -> engine.respond(id, null).also {
+                    val key = p.str("key") ?: return@also
+                    SettingsBridge.apply(project, key, p.get("value") ?: JsonNull.INSTANCE)
+                    // An account or a folder picked in this project's dashboard: the other projects hear it too.
+                    EngineService.settingsChanged(project, listOf(key), toOrigin = false)
+                }
                 "terminalOpen" -> engine.respond(id, null).also { terminalOpen(p) }
                 "terminalShow" -> engine.respond(id, null).also { p.int("id")?.let { n -> shells[n]?.show() } }
                 "terminalSend" -> engine.respond(id, null).also { p.int("id")?.let { n -> shells[n]?.send(p.str("text") ?: "") } }

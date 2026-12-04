@@ -9,8 +9,10 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.PathManager
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
+import com.intellij.openapi.components.serviceIfCreated
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.project.ProjectManager
 import com.intellij.util.EnvironmentUtil
 import com.intellij.util.concurrency.AppExecutorUtil
 import io.github.yuriibondar.claudestrator.Notifier
@@ -429,5 +431,22 @@ class EngineService(private val project: Project) : Disposable {
         private const val AGES_REFRESH_MS = 50_000L
 
         fun getInstance(project: Project): EngineService = project.service()
+
+        /**
+         * Settings changed in [origin]: they are the IDE's (all but the workspace folder, which is the project's), so
+         * the engine of every open project hears them, not only this one's. [toOrigin] false: its engine changed them
+         * itself, and knows.
+         */
+        fun settingsChanged(origin: Project, changed: List<String>, toOrigin: Boolean = true) {
+            val shared = changed.filter { it !in PROJECT_SETTINGS }
+            for (p in ProjectManager.getInstance().openProjects) {
+                if (p.isDisposed) continue
+                val keys = if (p == origin) changed.takeIf { toOrigin } ?: emptyList() else shared
+                if (keys.isNotEmpty()) p.serviceIfCreated<EngineService>()?.settingsChanged(keys)
+            }
+        }
+
+        /** The settings kept per project: a change to one is that project's alone. */
+        private val PROJECT_SETTINGS = setOf("claudestrator.workspaceFolder")
     }
 }
