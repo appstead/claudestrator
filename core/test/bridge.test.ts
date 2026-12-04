@@ -106,6 +106,28 @@ test('bridge: only a session with its token reaches it, over the loopback, and n
   }
 });
 
+test('bridge: listened for twice at once it is one server; after a reload it listens where the terminals reach it, with their token', async (t) => {
+  const first = new BridgeServer(fakeOps().ops);
+  t.after(() => first.dispose());
+  const [a, b] = await Promise.all([first.listen(), first.listen()]);
+  assert.deepEqual(a, b, 'one server');
+  const port = first.port()!;
+  first.dispose();
+
+  const again = new BridgeServer(fakeOps().ops);
+  t.after(() => again.dispose());
+  assert.deepEqual(await again.listen({ port, token: a.token }), a, 'the same address and token');
+  const res = await fetch(a.url, { method: 'POST', headers: { Authorization: `Bearer ${a.token}` }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) });
+  assert.equal(res.status, 200, "the old terminal's token is let in");
+
+  const taken = new BridgeServer(fakeOps().ops);
+  t.after(() => taken.dispose());
+  const elsewhere = await taken.listen({ port, token: 'not hex' });
+  assert.notEqual(taken.port(), port, 'the port is taken: another one');
+  assert.match(elsewhere.token, /^[0-9a-f]{48}$/);
+  assert.notEqual(elsewhere.token, 'not hex', 'a token that is not one of its own is not taken');
+});
+
 test('bridge: a session cannot answer what sends something out (a push, a review, a Jira comment): that is the user’s', async () => {
   const answered: { option: string; args?: { confirmed?: boolean } }[] = [];
   const at = (id: string, options: string[]) => ({ checkpoint: { id, options, at: 'A' } });

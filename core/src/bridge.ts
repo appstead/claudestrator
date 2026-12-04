@@ -351,6 +351,8 @@ const MCP_PATH = '/mcp';
 class BridgeServer {
   #server: http.Server | null = null;
   #token = crypto.randomBytes(24).toString('hex');
+  /** The listen under way: a second call meanwhile gets the same server. */
+  #listening: Promise<{ url: string; token: string }> | null = null;
   #ops: BridgeOps;
   url: string | null = null;
 
@@ -358,22 +360,51 @@ class BridgeServer {
     this.#ops = ops;
   }
 
-  /** Listening (once) on a port the system picks; where a session reaches it, and with which token. */
-  async listen(): Promise<{ url: string; token: string }> {
-    if (!this.#server) {
-      await new Promise<void>((resolve, reject) => {
-        const server = http.createServer((req, res) => void this.handle(req, res).catch(() => void (res.headersSent ? res.destroy() : res.writeHead(500).end())));
-        server.on('error', reject);
-        server.listen(0, '127.0.0.1', () => {
-          const addr = server.address();
-          if (!addr || typeof addr === 'string') return reject(new Error('the bridge has no port'));
-          this.#server = server;
-          this.url = `http://127.0.0.1:${addr.port}${MCP_PATH}`;
-          resolve();
-        });
+  /**
+   * Listening (once): on `port` with `token` when given and the port is free (what a reloaded window's terminals still
+   * reach it at), else on a port the system picks. Where a session reaches it, and with which token.
+   */
+  listen({ port, token }: { port?: number | undefined; token?: string | undefined } = {}): Promise<{ url: string; token: string }> {
+    if (!this.#listening) {
+      if (token && /^[0-9a-f]{48}$/.test(token)) this.#token = token;
+      this.#listening = this.#listen(port).catch((e: unknown) => {
+        this.#listening = null;
+        throw e;
       });
     }
+    return this.#listening;
+  }
+
+  async #listen(port: number | undefined): Promise<{ url: string; token: string }> {
+    if (port) {
+      try {
+        await this.#listenOn(port);
+        return { url: this.url!, token: this.#token };
+      } catch {
+        // Taken by now (another window, another program): a new one.
+      }
+    }
+    await this.#listenOn(0);
     return { url: this.url!, token: this.#token };
+  }
+
+  #listenOn(port: number): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      const server = http.createServer((req, res) => void this.handle(req, res).catch(() => void (res.headersSent ? res.destroy() : res.writeHead(500).end())));
+      server.on('error', reject);
+      server.listen(port, '127.0.0.1', () => {
+        const addr = server.address();
+        if (!addr || typeof addr === 'string') return reject(new Error('the bridge has no port'));
+        this.#server = server;
+        this.url = `http://127.0.0.1:${addr.port}${MCP_PATH}`;
+        resolve();
+      });
+    });
+  }
+
+  /** The port it listens on, once it does. */
+  port(): number | null {
+    return this.url ? Number(new URL(this.url).port) : null;
   }
 
   /** Whether a request comes from a session with the token, and not from a page (DNS rebinding, a form) in a browser. */
@@ -429,6 +460,7 @@ class BridgeServer {
   dispose(): void {
     if (this.#server) this.#server.close();
     this.#server = null;
+    this.#listening = null;
     this.url = null;
   }
 }
