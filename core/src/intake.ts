@@ -285,8 +285,14 @@ function sourceRef(source: Source): string | undefined {
       return issueRef(source);
     case 'pr':
       return prRef(source);
-    default:
+    case 'confluence':
+    case 'text':
       return undefined;
+    default: {
+      // A new kind is named above; the compiler says so here. One from an older log refers to nothing.
+      const unhandled: never = source;
+      return unhandled && undefined;
+    }
   }
 }
 
@@ -419,8 +425,11 @@ async function runIntake({ taskId, source, opts = {} }: RunIntakeArgs): Promise<
         links: [{ title: page.title, url: page.url }],
       };
     }
+    default: {
+      const unhandled: never = source;
+      throw new IntakeError('fetch_failed', `unknown source ${(unhandled as { kind: string }).kind}`);
+    }
   }
-  throw new IntakeError('fetch_failed', `unknown source ${(source as { kind: string }).kind}`);
 }
 
 interface FromForgeArgs {

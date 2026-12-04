@@ -236,6 +236,10 @@ export class Runs {
           case 'post-review':
             await this.ctx.postPr(s);
             break;
+          default: {
+            const unhandled: never = next;
+            throw new Error(`unhandled next action ${(unhandled as { kind: string }).kind}`);
+          }
         }
       }
     } finally {

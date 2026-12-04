@@ -173,8 +173,13 @@ export class Checkpoints {
         this.ctx.questionContext.set(s.taskId, { id: cp.id, at: cp.at, value });
         return value;
       }
-      default:
+      case 'agent-failure':
+      case 'hook-failure':
         return { format: 'log', text: cp.reason || '' };
+      default: {
+        const unhandled: never = cp.id;
+        return { format: 'log', text: `unknown question ${unhandled as string}` };
+      }
     }
   }
 
