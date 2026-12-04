@@ -152,3 +152,9 @@ test('intake: a Confluence link keeps its address, a page link its title and a f
   // Text that would look like what is set aside is only text.
   assert.equal(storageToText('<p>a &#xE000;0&#xE000; b <code>x</code></p>'), 'a 0 b `x`');
 });
+
+test('intake: a URL with a stray % is text, alone or in a sentence, not an error', () => {
+  assert.deepEqual(classifyInput('https://example.com/100%/b'), { kind: 'text', text: 'https://example.com/100%/b' });
+  assert.equal(classifyInput('Make https://example.com/100%/b load faster', { embedded: true }).kind, 'text');
+  assert.deepEqual(classifyInput('https://github.com/acme/api/issues/12'), { kind: 'github', host: 'github.com', repo: 'acme/api', number: 12 }, 'a link that decodes still does');
+});

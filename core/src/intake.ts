@@ -182,7 +182,7 @@ function forgeIssue(url: URL): Source | null {
   if (!/^https?:$/.test(url.protocol)) return null;
   // `www.github.com` is github.com (it sends you there), and so for GitLab's own.
   const host = url.host.toLowerCase().replace(/^www\.(?=(github|gitlab)\.com$)/, '');
-  const path = decodeURIComponent(url.pathname).replace(/\/+$/, '');
+  const path = decoded(url.pathname).replace(/\/+$/, '');
   const ghPr = path.match(/^\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)(?:\/[\w-]*)?$/);
   if (ghPr && forgeOfHost(host) === 'github') return { kind: 'pr', forge: 'github', host, project: ghPr[1]!, number: Number(ghPr[2]) };
   const glMr = path.match(/^\/(.+?)\/-\/merge_requests\/(\d+)(?:\/[\w-]*)?$/);
@@ -196,6 +196,15 @@ function forgeIssue(url: URL): Source | null {
   const github = path.match(/^\/([\w.-]+\/[\w.-]+)\/issues\/(\d+)$/);
   if (github && forgeOfHost(host) === 'github') return { kind: 'github', host, repo: github[1]!, number: Number(github[2]) };
   return null;
+}
+
+/** A path with its escapes undone; one with a stray `%` (`/100%/b`) as it is, which no forge's link has. */
+function decoded(path: string): string {
+  try {
+    return decodeURIComponent(path);
+  } catch {
+    return path;
+  }
 }
 
 /** Whether a Jira key's project is one of `allowed`, written in any case; an empty list allows every project. */
