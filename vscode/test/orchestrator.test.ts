@@ -679,6 +679,18 @@ test('orchestrator: a changed setting is heard in every host: the folder, the Cl
   }
 });
 
+test('orchestrator: before the host exits, the agents stop and the phone ends, both waited for', async () => {
+  const done: string[] = [];
+  const later = (what: string) => new Promise<void>((r) => setTimeout(() => (done.push(what), r()), 20));
+  const orch = Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, {
+    engine: { stopAll: (_: unknown, reason: string) => later(`agents: ${reason}`) },
+    retired: [],
+    telegram: { shutdown: () => later('phone') },
+  });
+  await orch.shutdown('VS Code closed the workspace');
+  assert.deepEqual(done.sort(), ['agents: VS Code closed the workspace', 'phone']);
+});
+
 test("orchestrator: the terminals' port is kept in the window's workspace state", async () => {
   const probe = new HookServer();
   await probe.listen();

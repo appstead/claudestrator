@@ -1396,6 +1396,14 @@ class Orchestrator {
     await Promise.all([...(this.engine ? [this.engine] : []), ...this.retired].map((e) => e.stopAll(undefined, reason)));
   }
 
+  /**
+   * Before the host exits: the agents stopped cleanly (their tasks resume from the same step), and the phone's tunnel
+   * and bot ended, so no program of this window outlives it.
+   */
+  async shutdown(reason: string): Promise<void> {
+    await Promise.all([this.stopAll(reason), this.telegram?.shutdown()]);
+  }
+
   async list(): Promise<TaskEntry[]> {
     if (!this.engine) return [];
     try {
