@@ -207,3 +207,36 @@ test("atlassian: an epic's children are read page by page until the search says 
   assert.match(found.calls[1]!.url, /&nextPageToken=tok%202$/, 'the second page is asked for with the first one\'s token');
   assert.doesNotMatch(found.calls[0]!.url, /nextPageToken/);
 });
+
+test('atlassian: an issue, its children and a page that come back oddly shaped read as what they have, never a TypeError', async () => {
+  const sleep = async (): Promise<void> => undefined;
+  const odd = scripted([
+    {
+      status: 200,
+      body: {
+        key: 'PROJ-1',
+        fields: {
+          summary: 7,
+          description: { type: 'doc', content: [{ type: 'heading', attrs: { level: -1 }, content: [{ type: 'text', text: 'AC' }] }, { type: 'heading', attrs: { level: 1000 }, content: [{ type: 'text', text: 'Deep' }] }] },
+          comment: { comments: 'none' },
+          issuelinks: [null, { outwardIssue: { key: 5 } }, { type: { inward: 'is blocked by' }, inwardIssue: { key: 'PROJ-2', fields: { summary: 'First' } } }],
+          issuetype: 'Story',
+        },
+      },
+    },
+  ]);
+  const issue = await new AtlassianClient(AUTH, { fetch: odd.fetch, sleep }).issue('PROJ-1');
+  assert.deepEqual(
+    { ...issue, url: undefined },
+    { key: 'PROJ-1', url: undefined, summary: '', issueType: '', description: '# AC\n\n###### Deep', comments: [], links: [{ key: 'PROJ-2', summary: 'First', relation: 'is blocked by', url: 'https://acme.atlassian.net/browse/PROJ-2' }] }
+  );
+
+  const nothing = scripted([{ status: 200, body: [] }]);
+  await assert.rejects(new AtlassianClient(AUTH, { fetch: nothing.fetch, sleep }).issue('PROJ-1'), (e: Error) => e instanceof AtlassianError && /answered without the issue/.test(e.message));
+
+  const kids = scripted([{ status: 200, body: { isLast: true, issues: [null, 'x', { key: 'PROJ-3', fields: { summary: 'Child', issuetype: { name: 'Sub-task' }, status: { statusCategory: { key: 'done' } } } }] } }]);
+  assert.deepEqual(await new AtlassianClient(AUTH, { fetch: kids.fetch, sleep }).children('PROJ-1'), [{ key: 'PROJ-3', summary: 'Child', type: 'Sub-task', done: true }]);
+
+  const page = scripted([{ status: 200, body: { title: ['x'], body: { storage: { value: 3 } } } }]);
+  assert.deepEqual(await new AtlassianClient(AUTH, { fetch: page.fetch, sleep }).page('42'), { id: '42', title: '', url: 'https://acme.atlassian.net/wiki/pages/42', body: '' });
+});

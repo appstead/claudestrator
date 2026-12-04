@@ -645,6 +645,12 @@ function attachment(...names: unknown[]): string {
   return `[attachment: ${name ? name.trim() : 'a file'}]`;
 }
 
+/** A heading's level as Markdown has them, 1 to 6: Jira's own, or the nearest; 1 for one that is no number. */
+function headingLevel(level: unknown): number {
+  const n = Number(level ?? 1);
+  return Number.isFinite(n) ? Math.min(6, Math.max(1, Math.round(n))) : 1;
+}
+
 function blocks(raw: unknown, depth: number): string {
   if (!raw || typeof raw !== 'object') return '';
   const n = raw as AdfNode;
@@ -660,7 +666,7 @@ function blocks(raw: unknown, depth: number): string {
     case 'paragraph':
       return `${inline(n)}\n\n`;
     case 'heading':
-      return `${'#'.repeat(Number((n.attrs && n.attrs.level) ?? 1))} ${inline(n)}\n\n`;
+      return `${'#'.repeat(headingLevel(n.attrs && n.attrs.level))} ${inline(n)}\n\n`;
     case 'codeBlock':
       return `${fenced(kids(n).map((c) => c.text ?? '').join(''), String((n.attrs && n.attrs.language) ?? ''))}\n\n`;
     case 'rule':
@@ -970,35 +976,18 @@ function unreachable(e: Error, host: string): string {
 }
 
 /** The Jira and Confluence replies, as far as this client reads them. */
-interface JiraIssueReply {
-  key: string;
-  fields?: {
-    summary?: string;
-    description?: string | AdfNode | null;
-    comment?: { comments?: { author?: { displayName?: string }; created?: string; body: string | AdfNode }[] };
-    issuetype?: { name?: string };
-    issuelinks?: { type?: { outward?: string; inward?: string }; outwardIssue?: JiraLinked; inwardIssue?: JiraLinked }[];
-  };
-}
-interface JiraLinked {
-  key: string;
-  fields?: { summary?: string };
-}
 /** The most pages of a search that are followed: a bound on a server that never says it is done. */
 const MAX_SEARCH_PAGES = 20;
 
-/** A search's issues, as `children` reads them. */
-interface JiraSearchReply {
-  nextPageToken?: string;
-  isLast?: boolean;
-  issues?: { key: string; fields?: { summary?: string; issuetype?: { name?: string }; status?: { statusCategory?: { key?: string } } } }[];
-}
-interface ConfluencePageReply {
-  id: string | number;
-  title?: string;
-  body?: { storage?: { value?: string } };
-  _links?: { webui?: string };
-}
+/**
+ * Reads a reply of Atlassian's REST API a field at a time: a field of another type than the one expected is not there,
+ * so a server that answers oddly makes a ticket with less in it, never a TypeError.
+ */
+const obj = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
+const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
+const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+/** A Jira description or comment: Markdown already (Server), or ADF (Cloud). */
+const jiraText = (v: unknown): string => (typeof v === 'string' ? v : v ? adfToText(v) : '');
 
 interface RequestArgs {
   method: string;
@@ -1029,7 +1018,7 @@ class AtlassianClient {
    * One REST call with a timeout. A GET is tried again after a network error, a timeout or a "try later" status;
    * a POST only after a status that says the server did not handle it.
    */
-  async request<T = unknown>({ method, pathAndQuery, body }: RequestArgs): Promise<T> {
+  async request({ method, pathAndQuery, body }: RequestArgs): Promise<unknown> {
     const retryable = method === 'GET' ? RETRY_STATUS : RETRY_STATUS_POST;
     const credentials = Buffer.from(`${this.auth.email}:${this.auth.token}`).toString('base64');
     // What goes into an error never carries the token, whatever a server or a library put in its text (an API token is
@@ -1039,7 +1028,7 @@ class AtlassianClient {
     for (let attempt = 1; ; attempt++) {
       const backoff = 1000 * 2 ** (attempt - 1);
       let res: Response;
-      let data: T | undefined;
+      let data: unknown;
       try {
         res = await this.fetch(`${this.base}${pathAndQuery}`, {
           method,
@@ -1052,7 +1041,7 @@ class AtlassianClient {
           signal: AbortSignal.timeout(this.timeoutMs),
         });
         // The body is read under the same timeout as the request: a server that stops mid-answer fails here, like any other.
-        if (res.ok) data = (await res.json()) as T;
+        if (res.ok) data = await res.json();
       } catch (e) {
         const timedOut = (e as Error).name === 'TimeoutError' || (e as Error).name === 'AbortError';
         if (method === 'GET' && attempt < ATTEMPTS) {
@@ -1070,13 +1059,13 @@ class AtlassianClient {
         const hint = refusal(res.status, this.site);
         throw fail(`${res.status}${res.statusText ? ` ${res.statusText}` : ''}${hint ? `: ${hint}` : ''}`, res.status);
       }
-      return data as T;
+      return data;
     }
   }
 
   async myself(): Promise<{ name: string | undefined; email: string | undefined }> {
-    const me = await this.request<{ displayName?: string; emailAddress?: string }>({ method: 'GET', pathAndQuery: '/rest/api/3/myself' });
-    return { name: me.displayName, email: me.emailAddress };
+    const me = obj(await this.request({ method: 'GET', pathAndQuery: '/rest/api/3/myself' }));
+    return { name: str(me.displayName), email: str(me.emailAddress) };
   }
 
   async addComment(key: string, text: string): Promise<string> {
@@ -1085,29 +1074,35 @@ class AtlassianClient {
       .map((p) => p.trim())
       .filter(Boolean)
       .map((p) => ({ type: 'paragraph', content: p.split('\n').flatMap((line, i) => [...(i ? [{ type: 'hardBreak' }] : []), ...(line ? [{ type: 'text', text: line }] : [])]) }));
-    const r = await this.request<{ id: string | number }>({ method: 'POST', pathAndQuery: `/rest/api/3/issue/${encodeURIComponent(key)}/comment`, body: { body: { type: 'doc', version: 1, content } } });
-    return String(r.id);
+    const id = obj(await this.request({ method: 'POST', pathAndQuery: `/rest/api/3/issue/${encodeURIComponent(key)}/comment`, body: { body: { type: 'doc', version: 1, content } } })).id;
+    if (typeof id !== 'string' && typeof id !== 'number') throw new AtlassianError(`POST /rest/api/3/issue/${key}/comment: ${this.site} did not say which comment it made`, null);
+    return String(id);
   }
 
   async issue(key: string) {
-    const data = await this.request<JiraIssueReply>({ method: 'GET', pathAndQuery: `/rest/api/3/issue/${encodeURIComponent(key)}?fields=summary,description,comment,issuelinks,issuetype` });
-    const f = data.fields ?? {};
+    const data = obj(await this.request({ method: 'GET', pathAndQuery: `/rest/api/3/issue/${encodeURIComponent(key)}?fields=summary,description,comment,issuelinks,issuetype` }));
+    const found = str(data.key);
+    if (!found) throw new AtlassianError(`GET /rest/api/3/issue/${key}: ${this.site} answered without the issue`, null);
+    const f = obj(data.fields);
     const browse = (k: string): string => `${this.base}/browse/${k}`;
     return {
-      key: data.key,
-      url: browse(data.key),
-      summary: f.summary ?? '',
-      issueType: (f.issuetype && f.issuetype.name) ?? '',
-      description: f.description ? (typeof f.description === 'string' ? f.description : adfToText(f.description)) : '',
-      comments: ((f.comment && f.comment.comments) ?? []).map((c) => ({
-        author: (c.author && c.author.displayName) ?? 'unknown',
-        created: c.created ?? '',
-        body: typeof c.body === 'string' ? c.body : adfToText(c.body),
-      })),
-      links: (f.issuelinks ?? []).flatMap((l) => {
-        const other = l.outwardIssue ?? l.inwardIssue;
-        if (!other) return [];
-        return [{ key: other.key, summary: (other.fields && other.fields.summary) ?? '', relation: (l.outwardIssue ? l.type && l.type.outward : l.type && l.type.inward) ?? 'relates to', url: browse(other.key) }];
+      key: found,
+      url: browse(found),
+      summary: str(f.summary) ?? '',
+      issueType: str(obj(f.issuetype).name) ?? '',
+      description: jiraText(f.description),
+      comments: list(obj(f.comment).comments).map((raw) => {
+        const c = obj(raw);
+        return { author: str(obj(c.author).displayName) ?? 'unknown', created: str(c.created) ?? '', body: jiraText(c.body) };
+      }),
+      links: list(f.issuelinks).flatMap((raw) => {
+        const l = obj(raw);
+        const outward = str(obj(l.outwardIssue).key) !== undefined;
+        const other = obj(outward ? l.outwardIssue : l.inwardIssue);
+        const otherKey = str(other.key);
+        if (!otherKey) return [];
+        const type = obj(l.type);
+        return [{ key: otherKey, summary: str(obj(other.fields).summary) ?? '', relation: str(outward ? type.outward : type.inward) ?? 'relates to', url: browse(otherKey) }];
       }),
     };
   }
@@ -1116,26 +1111,34 @@ class AtlassianClient {
   async children(key: string): Promise<ChildIssue[]> {
     if (!JIRA_KEY.test(key)) return [];
     const jql = encodeURIComponent(`parent = ${key} ORDER BY key ASC`);
-    const issues: NonNullable<JiraSearchReply['issues']> = [];
+    const issues: unknown[] = [];
     // The search answers a page at a time, with the token of the next one until `isLast`; an epic may have many more than 100.
     let token: string | undefined;
     for (let page = 0; page < MAX_SEARCH_PAGES; page++) {
-      const data = await this.request<JiraSearchReply>({ method: 'GET', pathAndQuery: `/rest/api/3/search/jql?jql=${jql}&fields=summary,issuetype,status&maxResults=100${token ? `&nextPageToken=${encodeURIComponent(token)}` : ''}` });
-      issues.push(...(data.issues ?? []));
-      token = data.isLast === false || (data.isLast === undefined && data.nextPageToken) ? data.nextPageToken : undefined;
+      const data = obj(await this.request({ method: 'GET', pathAndQuery: `/rest/api/3/search/jql?jql=${jql}&fields=summary,issuetype,status&maxResults=100${token ? `&nextPageToken=${encodeURIComponent(token)}` : ''}` }));
+      issues.push(...list(data.issues));
+      const next = str(data.nextPageToken);
+      token = data.isLast === false || (data.isLast === undefined && next) ? next : undefined;
       if (!token) break;
     }
-    return childIssues(issues.map((i) => ({ key: i.key, summary: i.fields?.summary, type: i.fields?.issuetype?.name, done: i.fields?.status?.statusCategory?.key === 'done' })));
+    // childIssues narrows what each one says.
+    return childIssues(
+      issues.map((raw) => {
+        const i = obj(raw);
+        const f = obj(i.fields);
+        return { key: i.key, summary: f.summary, type: obj(f.issuetype).name, done: obj(obj(f.status).statusCategory).key === 'done' };
+      })
+    );
   }
 
   async page(id: string) {
-    const data = await this.request<ConfluencePageReply>({ method: 'GET', pathAndQuery: `/wiki/api/v2/pages/${encodeURIComponent(id)}?body-format=storage` });
-    const webui = data._links && data._links.webui;
+    const data = obj(await this.request({ method: 'GET', pathAndQuery: `/wiki/api/v2/pages/${encodeURIComponent(id)}?body-format=storage` }));
+    const webui = str(obj(data._links).webui);
     return {
-      id: String(data.id),
-      title: data.title ?? '',
+      id: typeof data.id === 'string' || typeof data.id === 'number' ? String(data.id) : id,
+      title: str(data.title) ?? '',
       url: webui ? `${this.base}/wiki${webui}` : `${this.base}/wiki/pages/${id}`,
-      body: storageToText((data.body && data.body.storage && data.body.storage.value) ?? ''),
+      body: storageToText(str(obj(obj(data.body).storage).value) ?? ''),
     };
   }
 }
