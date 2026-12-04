@@ -69,10 +69,10 @@ const calls: Record<string, (params: CallParams) => Promise<unknown>> = {
     await orch!.engine!.stop(taskId(params));
   },
   async deleteTask(params) {
-    await showDashboard().$deleteTask({ taskId: taskId(params) });
+    await showDashboard().rpc.$deleteTask({ taskId: taskId(params) });
   },
   async openConfig() {
-    await showDashboard().$openConfig({ which: 'project' });
+    await showDashboard().rpc.$openConfig({ which: 'project' });
   },
   async checkHealth() {
     return orch!.health.refresh();

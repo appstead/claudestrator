@@ -145,7 +145,7 @@ function dashboard({ s, route, reveal }: DashboardArgs): DashboardPanel {
 async function command(s: Started, c: Command): Promise<void> {
   switch (c) {
     case 'pickRoot':
-      await dashboard({ s, route: { name: 'settings', section: 'workspace' }, reveal: true }).$pickWorkspace();
+      await dashboard({ s, route: { name: 'settings', section: 'workspace' }, reveal: true }).rpc.$pickWorkspace();
       return;
     case 'revealRoot':
       if (s.orch.root) await main({ method: 'reveal', path: s.orch.root });
