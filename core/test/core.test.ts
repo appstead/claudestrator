@@ -26,7 +26,7 @@ import { resolveDefaults, effectiveFor, modelName } from '../src/defaults';
 import * as mcp from '../src/mcp';
 import { findRepos, reposFromFolders, repoLayerOf } from '../src/setup';
 import { execFileSync } from 'child_process';
-import { parseReadiness, parseAudit, parsePlanMeta, validateSetting, validateConfigLayer } from '../src/protocol';
+import { parseReadiness, parseAudit, parsePlanMeta, publishes, validateSetting, validateConfigLayer } from '../src/protocol';
 import { renderReport, jiraText } from '../src/report';
 import type { Agent, Config, EventBody, TaskGroup, EventOf, OrchEvent, Output, PlanMeta, PlanRepo, Source, Spec, StoredPipeline, TaskState } from '../src/types';
 import type { GuardContext, GuardVerdict } from '../src/guard';
@@ -2128,4 +2128,10 @@ test('config: an edit writes the whole file or nothing, keeps a linked config a 
     /changed while it was being edited/
   );
   assert.equal(fs.readFileSync(dotfiles, 'utf8'), 'language: Ukrainian\n', "the other window's edit stays");
+});
+
+test("protocol: an answer to a question named after one of Object's keys publishes nothing, and is no type error", () => {
+  for (const id of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) assert.equal(publishes(id, 'push'), false, id);
+  assert.equal(publishes('confirm-push', 'push'), true);
+  assert.equal(publishes('confirm-push', 'cancel'), false);
 });

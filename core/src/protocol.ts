@@ -70,7 +70,8 @@ const PUBLISHING_ANSWERS: Readonly<Partial<Record<CheckpointId, readonly string[
   'post-review': ['post'],
   'approve-plan': ['approve-post'],
 };
-const publishes = (checkpointId: string, option: string): boolean => (PUBLISHING_ANSWERS[checkpointId as CheckpointId] ?? []).includes(option);
+// Its own keys only: a question named after one of Object's (`constructor`) is no question that publishes.
+const publishes = (checkpointId: string, option: string): boolean => Object.hasOwn(PUBLISHING_ANSWERS, checkpointId) && (PUBLISHING_ANSWERS[checkpointId as CheckpointId] ?? []).includes(option);
 
 /** Informational events: recorded for the UI and the audit trail, they never change state. */
 const INFO_EVENT_TYPES = ['agent_stopped', 'agent_progress', 'pr_opened', 'note', 'gates_ran', 'transition_rejected', 'jira_comment'] as const;
