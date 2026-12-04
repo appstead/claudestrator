@@ -3,27 +3,24 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { exists } from './files';
+import { exists, writeAtomic } from './files';
 import { exec } from './git';
 import { readJsonFresh } from './env';
 import type { Agent } from './types';
 import type { McpServer, McpSummary } from './wire';
 
-/** `~/.claude.json` as far as this module reads it. */
-interface ClaudeJson {
-  mcpServers?: Record<string, { type?: string; url?: string } | undefined>;
-  projects?: Record<string, { disabledMcpServers?: string[]; mcpServers?: ClaudeJson['mcpServers'] } | undefined>;
-  disabledMcpjsonServers?: string[];
-}
+// Claude Code's config files (`~/.claude.json`, `.mcp.json`, `settings.local.json`) are read a field at a time: one of
+// another type than Claude Code writes (a list of servers, a null, a number for a transport) is not there.
+const record = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
+const names = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+/** The servers of an `mcpServers`, by name: each one's config an object, or it is no server. */
+const serversIn = (v: unknown): [string, Record<string, unknown>][] => Object.entries(record(v)).flatMap(([name, cfg]) => (cfg && typeof cfg === 'object' && !Array.isArray(cfg) ? [[name, cfg as Record<string, unknown>] as [string, Record<string, unknown>]] : []));
 
-/** One of Claude Code's config files, parsed once per change (`readJsonFresh`). */
-const readJson = async (file: string): Promise<ClaudeJson | null> => {
-  const value = await readJsonFresh(file);
-  return typeof value === 'object' && value !== null ? (value as ClaudeJson) : null;
-};
+/** One of Claude Code's config files, parsed once per change (`readJsonFresh`): its fields, none when it is not an object. */
+const readJson = async (file: string): Promise<Record<string, unknown>> => record(await readJsonFresh(file));
 
 interface AddArgs {
-  servers: ClaudeJson['mcpServers'];
+  servers: unknown;
   scope: string;
   isDisabled: (name: string) => boolean;
 }
@@ -35,22 +32,21 @@ interface AddArgs {
  */
 async function configuredMcpServers(workspace: string, configDir?: string | null): Promise<McpServer[]> {
   const dir = configDir;
-  const global = (await readJson(dir ? path.join(dir, '.claude.json') : path.join(os.homedir(), '.claude.json'))) || {};
-  const project = (global.projects && global.projects[workspace]) || {};
-  const disabled = new Set(Array.isArray(project.disabledMcpServers) ? project.disabledMcpServers : []);
-  const local = (await readJson(path.join(workspace, '.claude', 'settings.local.json'))) || {};
-  const disabledJson = new Set(Array.isArray(local.disabledMcpjsonServers) ? local.disabledMcpjsonServers : []);
+  const global = await readJson(dir ? path.join(dir, '.claude.json') : path.join(os.homedir(), '.claude.json'));
+  const project = record(record(global.projects)[workspace]);
+  const disabled = new Set(names(project.disabledMcpServers));
+  const local = await readJson(path.join(workspace, '.claude', 'settings.local.json'));
+  const disabledJson = new Set(names(local.disabledMcpjsonServers));
   const out: McpServer[] = [];
   const add = ({ servers, scope, isDisabled }: AddArgs): void => {
-    if (!servers || typeof servers !== 'object') return;
-    for (const [name, cfg] of Object.entries(servers)) {
-      const transport = (cfg && (cfg.type || (cfg.url ? 'http' : 'stdio'))) || 'stdio';
+    for (const [name, cfg] of serversIn(servers)) {
+      const transport = typeof cfg.type === 'string' && cfg.type ? cfg.type : typeof cfg.url === 'string' && cfg.url ? 'http' : 'stdio';
       out.push({ name, scope, state: 'installed', transport, ...(isDisabled(name) && { disabled: true }) });
     }
   };
   add({ servers: global.mcpServers, scope: 'user', isDisabled: (n) => disabled.has(n) });
   add({ servers: project.mcpServers, scope: 'local', isDisabled: (n) => disabled.has(n) });
-  add({ servers: ((await readJson(path.join(workspace, '.mcp.json'))) || ({} as ClaudeJson)).mcpServers, scope: 'project', isDisabled: (n) => disabledJson.has(n) || disabled.has(n) });
+  add({ servers: (await readJson(path.join(workspace, '.mcp.json'))).mcpServers, scope: 'project', isDisabled: (n) => disabledJson.has(n) || disabled.has(n) });
   return out;
 }
 
@@ -193,16 +189,14 @@ async function writeUserMcpConfig(file: string, configDir?: string | null): Prom
   if (hit && hit.sig === sig && (hit.result === null || (await exists(file)))) return hit.result;
   let servers: Record<string, unknown> = {};
   try {
-    const global = JSON.parse(await fs.promises.readFile(source, 'utf8')) as ClaudeJson;
-    if (global.mcpServers && typeof global.mcpServers === 'object') servers = global.mcpServers;
+    servers = Object.fromEntries(serversIn(record(JSON.parse(await fs.promises.readFile(source, 'utf8'))).mcpServers));
   } catch {
     // no account file, or one being rewritten: no servers this time
   }
   let result: string | null = null;
   if (Object.keys(servers).length) {
-    await fs.promises.mkdir(path.dirname(file), { recursive: true });
-    await fs.promises.writeFile(file, JSON.stringify({ mcpServers: servers }), { mode: 0o600 });
-    await fs.promises.chmod(file, 0o600);
+    // Whole or not at all: another window's agents may be starting with it.
+    await writeAtomic(file, JSON.stringify({ mcpServers: servers }), { mode: 0o600 });
     result = file;
   }
   mcpConfigs.set(file, { sig, result });

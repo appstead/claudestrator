@@ -7,6 +7,7 @@ import * as path from 'path';
 import { execFileSync } from 'child_process';
 
 import { probeSandbox, sandboxLauncher, sandboxProblem, shq } from '../src/sandbox';
+import { socketHome } from './fixtures/socket-home';
 import { runShell } from '../src/gates';
 import { Engine } from '../src/engine';
 import { ClaudeRunner } from '../src/runner';
@@ -68,7 +69,7 @@ test("sandbox: a check reads no background engine's token, and cannot reach its 
   // As the engine has them: its folder, which the sandbox never reads, and a socket in a folder it may read.
   const engine = tmp('cs-sbx-engine-');
   fs.writeFileSync(path.join(engine, 'engine.token'), 'f'.repeat(64), { mode: 0o600 });
-  const sockDir = fs.mkdtempSync('/tmp/cs-sbx-sock-');
+  const sockDir = socketHome('cs-sbx-sock-');
   const sock = path.join(sockDir, 's');
   const server = (await import('net')).createServer((c) => c.end('WELCOME\n')).listen(sock);
   await new Promise((r) => server.once('listening', r));

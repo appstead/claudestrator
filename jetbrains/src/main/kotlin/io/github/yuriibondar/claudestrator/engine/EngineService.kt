@@ -9,8 +9,10 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.PathManager
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
+import com.intellij.openapi.components.serviceIfCreated
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.project.ProjectManager
 import com.intellij.util.EnvironmentUtil
 import com.intellij.util.concurrency.AppExecutorUtil
 import io.github.yuriibondar.claudestrator.Notifier
@@ -25,6 +27,7 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -65,6 +68,15 @@ class EngineService(private val project: Project) : Disposable {
 
     private val stateListeners = CopyOnWriteArrayList<() -> Unit>()
     private val pageSinks = CopyOnWriteArrayList<(String) -> Unit>()
+
+    /**
+     * The pages' requests the engine has not answered, by the id it was given: each page counts its own from 1, so two
+     * tabs of the dashboard (a split editor) would take each other's answers. Each answer goes to the page that asked.
+     */
+    private val pageRequests = ConcurrentHashMap<Int, PageRequest>()
+    private val nextPageRequest = AtomicInteger(1)
+
+    private class PageRequest(val id: Int, val reply: (String) -> Unit)
     private val nextCall = AtomicInteger(1)
     private val hostRequests = HostRequests(project, this)
     private val notifier = Notifier(project, this)
@@ -86,6 +98,8 @@ class EngineService(private val project: Project) : Disposable {
 
     /** When the list was last told about a state; the engine re-sends an unchanged one every minute so ages move on. */
     @Volatile private var lastNotified = 0L
+    /** Whether the Tasks tool window shows; a restarted engine is told in [ready]. */
+    @Volatile private var listShown = false
 
     // ---------- lifecycle ----------
 
@@ -136,6 +150,7 @@ class EngineService(private val project: Project) : Disposable {
                     "workspaceFolders" to listOf(workDir).map { com.google.gson.JsonPrimitive(it) },
                     "settings" to settingsJson(),
                     "storageDir" to storageDir().toString(),
+                    "globalStorageDir" to globalStorageDir().toString(),
                     "extensionDir" to engineDir.toString(),
                     "version" to pluginVersion(),
                 ),
@@ -163,6 +178,9 @@ class EngineService(private val project: Project) : Disposable {
 
     /** One folder per project: the engine writes its hook and MCP files there, and two windows must not share them. */
     private fun storageDir(): Path = PathManager.getSystemDir().resolve("claudestrator").resolve(project.locationHash)
+
+    /** The global state's folder, one for all the projects, as VS Code's global state is one for all its windows. */
+    private fun globalStorageDir(): Path = PathManager.getSystemDir().resolve("claudestrator").resolve("global")
 
     /** What Gradle wrote into the jar (generateVersionFile in build.gradle.kts): the plugin's version and its folder's name. */
     private val built: java.util.Properties by lazy {
@@ -292,7 +310,7 @@ class EngineService(private val project: Project) : Disposable {
         when (type) {
             "ready" -> ready()
             "fatal" -> fail(synchronized(lock) { generation }, msg.str("message") ?: "The engine stopped.")
-            "post" -> msg.get("msg")?.let { page -> pageSinks.forEach { it(page.toString()) } }
+            "post" -> msg.obj("msg")?.let(::post)
             "revealDashboard" -> ApplicationManager.getApplication().invokeLater({ DashboardEditorProvider.reveal(project) }, project.disposed)
             "state" -> {
                 val next = EngineState.parse(msg)
@@ -304,7 +322,7 @@ class EngineService(private val project: Project) : Disposable {
             }
             "engine" -> {
                 val name = msg.str("name") ?: return
-                ApplicationManager.getApplication().invokeLater({ notifier.onEngineEvent(name, msg.get("data")) }, project.disposed)
+                ApplicationManager.getApplication().invokeLater({ notifier.onEngineEvent(name, msg.get("data"), msg.obj("notice")) }, project.disposed)
             }
             "req" -> {
                 val id = msg.int("id") ?: return
@@ -325,6 +343,7 @@ class EngineService(private val project: Project) : Disposable {
             dashboardRequest.also { dashboardRequest = null }
         }
         notifyState()
+        send(jsonOf("type" to "taskList", "shown" to listShown))
         when {
             asked != null -> send(jsonOf("type" to "dashboard", "route" to asked))
             DashboardEditorProvider.hasOpenTab(project) -> send(jsonOf("type" to "dashboard", "reveal" to false))
@@ -334,6 +353,7 @@ class EngineService(private val project: Project) : Disposable {
     /** The process `s` has ended. Expected when it was stopped or replaced; otherwise the engine failed. */
     private fun onExit(s: Session) {
         s.failPending("The engine stopped.")
+        failPageRequests("The engine stopped: try again in a moment.")
         val unexpected = synchronized(lock) {
             if (current !== s) return
             current = null
@@ -367,9 +387,45 @@ class EngineService(private val project: Project) : Disposable {
         ApplicationManager.getApplication().invokeLater({ stateListeners.forEach { it() } }, project.disposed)
     }
 
-    fun pageMessage(msg: JsonElement) = send(jsonOf("type" to "page", "msg" to msg))
+    /**
+     * A message from a dashboard page. A request made while no engine runs (it starts, or restarts) is answered at
+     * once, to [reply] (that page alone): no engine would ever answer it, and the page would wait forever.
+     */
+    fun pageMessage(msg: JsonElement, reply: (String) -> Unit) {
+        val req = (msg as? JsonObject)?.takeIf { it.str("type") == "req" }
+        val id = req?.int("id")
+        if (current == null || status != EngineStatus.RUNNING) {
+            if (id != null) reply(failed(id, problem ?: "The engine is restarting: try again in a moment."))
+            return
+        }
+        if (req == null || id == null) return send(jsonOf("type" to "page", "msg" to msg))
+        val global = nextPageRequest.getAndIncrement()
+        pageRequests[global] = PageRequest(id, reply)
+        send(jsonOf("type" to "page", "msg" to req.deepCopy().also { it.addProperty("id", global) }))
+    }
+
+    /** What the engine posts to the pages: an answer to the page that asked, with its own id; anything else to all. */
+    private fun post(msg: JsonObject) {
+        val asked = msg.int("id")?.takeIf { msg.str("type") == "res" }?.let { pageRequests.remove(it) }
+        if (asked == null) return pageSinks.forEach { it(msg.toString()) }
+        asked.reply(msg.deepCopy().also { it.addProperty("id", asked.id) }.toString())
+    }
+
+    /** The engine went: the requests it had not answered never will be. */
+    private fun failPageRequests(reason: String) {
+        for (key in pageRequests.keys.toList()) pageRequests.remove(key)?.let { it.reply(failed(it.id, reason)) }
+    }
+
+    private fun failed(id: Int, error: String) = jsonOf("type" to "res", "id" to id, "ok" to false, "error" to error).toString()
 
     fun dashboardClosed() = send(jsonOf("type" to "dashboardClosed"))
+
+    /** Whether the Tasks tool window shows: hidden, the engine stops re-reading the task list every minute. */
+    fun taskListShown(shown: Boolean) {
+        if (listShown == shown) return
+        listShown = shown
+        send(jsonOf("type" to "taskList", "shown" to shown))
+    }
 
     fun settingsChanged(changed: List<String>) = send(jsonOf("type" to "settings", "settings" to settingsJson(), "changed" to changed))
 
@@ -400,6 +456,7 @@ class EngineService(private val project: Project) : Disposable {
         current = null
         state = EngineState.EMPTY
         s.failPending("The engine stopped.")
+        failPageRequests("The engine stopped: try again in a moment.")
         // Taken before the engine is told to stop: once Node has exited, its children no longer show as its descendants.
         val tree = runCatching { s.process.toHandle().descendants().toList() }.getOrDefault(emptyList())
         write(s, jsonOf("type" to "shutdown"))
@@ -429,5 +486,22 @@ class EngineService(private val project: Project) : Disposable {
         private const val AGES_REFRESH_MS = 50_000L
 
         fun getInstance(project: Project): EngineService = project.service()
+
+        /**
+         * Settings changed in [origin]: they are the IDE's (all but the workspace folder, which is the project's), so
+         * the engine of every open project hears them, not only this one's. [toOrigin] false: its engine changed them
+         * itself, and knows.
+         */
+        fun settingsChanged(origin: Project, changed: List<String>, toOrigin: Boolean = true) {
+            val shared = changed.filter { it !in PROJECT_SETTINGS }
+            for (p in ProjectManager.getInstance().openProjects) {
+                if (p.isDisposed) continue
+                val keys = if (p == origin) changed.takeIf { toOrigin } ?: emptyList() else shared
+                if (keys.isNotEmpty()) p.serviceIfCreated<EngineService>()?.settingsChanged(keys)
+            }
+        }
+
+        /** The settings kept per project: a change to one is that project's alone. */
+        private val PROJECT_SETTINGS = setOf("claudestrator.workspaceFolder")
     }
 }

@@ -43,6 +43,9 @@ engine.onerror = (e) => {
   void Utils.showMessageBox({ type: 'error', title: 'Claudestrator', message: 'The engine stopped.', detail: `${e.message}\n\nThe log: ${join(storageDir, LOG_FILE)}`, buttons: ['OK'] });
 };
 
+/** When the last box about an engine error was shown. */
+let lastErrorBox = 0;
+
 async function fromEngine(msg: FromEngine): Promise<void> {
   switch (msg.type) {
     case 'ready':
@@ -51,6 +54,14 @@ async function fromEngine(msg: FromEngine): Promise<void> {
       console.error('[desktop] the engine could not start', msg.message);
       await Utils.showMessageBox({ type: 'error', title: 'Claudestrator', message: 'Claudestrator could not start.', detail: msg.message, buttons: ['OK'] });
       return;
+    case 'error': {
+      // One box a minute at most: an error that repeats is in the log.
+      if (Date.now() - lastErrorBox < 60_000) return;
+      lastErrorBox = Date.now();
+      const { response } = await Utils.showMessageBox({ type: 'warning', title: 'Claudestrator', message: 'The engine hit an error and goes on.', detail: `${msg.message}\n\nThe log has the details.`, buttons: ['OK', 'Show Log'] });
+      if (response === 1) Utils.openPath(join(storageDir, LOG_FILE));
+      return;
+    }
     case 'posts':
       // One RPC message for the batch: one encryption and one socket frame, however much an agent streamed.
       return void page?.rpc.send.host(msg.msgs);

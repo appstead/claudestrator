@@ -44,8 +44,11 @@ interface BridgeOps {
   answer(args: { taskId: string; option: string; feedback?: string; at?: string; confirmed?: boolean }): Promise<void>;
   stop(taskId: string): Promise<void>;
   resume(taskId: string): Promise<void>;
-  /** Waits until the task is at one of `until`, or `timeoutMs` passed: `matched` says which, null on a timeout. */
-  wait(args: { taskId: string; until: readonly WaitUntil[]; timeoutMs: number | null }): Promise<{ matched: WaitUntil | null; report: TaskReport }>;
+  /**
+   * Waits until the task is at one of `until`, or `timeoutMs` passed: `matched` says which, null on a timeout. Throws
+   * once `signal` aborts: no one is there to be answered.
+   */
+  wait(args: { taskId: string; until: readonly WaitUntil[]; timeoutMs: number | null; signal?: AbortSignal | undefined }): Promise<{ matched: WaitUntil | null; report: TaskReport }>;
 }
 
 /** Where a wait ends: at a checkpoint, done, failed, or stopped (also cut off, with nothing running it). */
@@ -143,8 +146,9 @@ function engineOps(engineOf: () => Engine | null): BridgeOps {
     async resume(taskId) {
       await engine().resume(taskId);
     },
-    async wait({ taskId, until, timeoutMs }) {
+    async wait({ taskId, until, timeoutMs, signal }) {
       const e = engine();
+      signal?.throwIfAborted();
       const where = async (): Promise<WaitUntil | null> => {
         if (!(await e.svc.exists(taskId))) throw new Error(`${taskId} was deleted`);
         const at = settledAt((await view.summary(e, { taskId, state: await e.svc.state(taskId) })).status.key);
@@ -160,6 +164,7 @@ function engineOps(engineOf: () => Engine | null): BridgeOps {
             clearTimeout(timer);
             clearInterval(poll);
             e.off('changed', onChange);
+            signal?.removeEventListener('abort', onAbort);
             if (err) reject(err);
             else resolve(v);
           };
@@ -179,9 +184,12 @@ function engineOps(engineOf: () => Engine | null): BridgeOps {
             }
           };
           const onChange = (id: string): void => void (id === taskId && look());
-          const timer = timeoutMs === null ? undefined : setTimeout(() => finish(null), timeoutMs);
-          const poll = setInterval(() => void look(), WAIT_LOOK_MS);
+          const onAbort = (): void => finish(null, new Error('the session that waited went away'));
+          // A wait keeps no process up: the window closing ends it.
+          const timer = timeoutMs === null ? undefined : setTimeout(() => finish(null), timeoutMs).unref();
+          const poll = setInterval(() => void look(), WAIT_LOOK_MS).unref();
           e.on('changed', onChange);
+          signal?.addEventListener('abort', onAbort, { once: true });
           void look();
         });
       }
@@ -351,29 +359,62 @@ const MCP_PATH = '/mcp';
 class BridgeServer {
   #server: http.Server | null = null;
   #token = crypto.randomBytes(24).toString('hex');
+  /** The listen under way: a second call meanwhile gets the same server. */
+  #listening: Promise<{ url: string; token: string }> | null = null;
   #ops: BridgeOps;
+  /** The requests being answered: a wait among them ends with the bridge. */
+  readonly #pending = new Set<AbortController>();
   url: string | null = null;
 
   constructor(ops: BridgeOps) {
     this.#ops = ops;
   }
 
-  /** Listening (once) on a port the system picks; where a session reaches it, and with which token. */
-  async listen(): Promise<{ url: string; token: string }> {
-    if (!this.#server) {
-      await new Promise<void>((resolve, reject) => {
-        const server = http.createServer((req, res) => void this.handle(req, res).catch(() => void (res.headersSent ? res.destroy() : res.writeHead(500).end())));
-        server.on('error', reject);
-        server.listen(0, '127.0.0.1', () => {
-          const addr = server.address();
-          if (!addr || typeof addr === 'string') return reject(new Error('the bridge has no port'));
-          this.#server = server;
-          this.url = `http://127.0.0.1:${addr.port}${MCP_PATH}`;
-          resolve();
-        });
+  /**
+   * Listening (once): on `port` with `token` when given and the port is free (what a reloaded window's terminals still
+   * reach it at), else on a port the system picks. Where a session reaches it, and with which token.
+   */
+  listen({ port, token }: { port?: number | undefined; token?: string | undefined } = {}): Promise<{ url: string; token: string }> {
+    if (!this.#listening) {
+      if (token && /^[0-9a-f]{48}$/.test(token)) this.#token = token;
+      this.#listening = this.#listen(port).catch((e: unknown) => {
+        this.#listening = null;
+        throw e;
       });
     }
+    return this.#listening;
+  }
+
+  async #listen(port: number | undefined): Promise<{ url: string; token: string }> {
+    if (port) {
+      try {
+        await this.#listenOn(port);
+        return { url: this.url!, token: this.#token };
+      } catch {
+        // Taken by now (another window, another program): a new one.
+      }
+    }
+    await this.#listenOn(0);
     return { url: this.url!, token: this.#token };
+  }
+
+  #listenOn(port: number): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      const server = http.createServer((req, res) => void this.handle(req, res).catch(() => void (res.headersSent ? res.destroy() : res.writeHead(500).end())));
+      server.on('error', reject);
+      server.listen(port, '127.0.0.1', () => {
+        const addr = server.address();
+        if (!addr || typeof addr === 'string') return reject(new Error('the bridge has no port'));
+        this.#server = server;
+        this.url = `http://127.0.0.1:${addr.port}${MCP_PATH}`;
+        resolve();
+      });
+    });
+  }
+
+  /** The port it listens on, once it does. */
+  port(): number | null {
+    return this.url ? Number(new URL(this.url).port) : null;
   }
 
   /** Whether a request comes from a session with the token, and not from a page (DNS rebinding, a form) in a browser. */
@@ -421,17 +462,36 @@ class BridgeServer {
     } catch {
       return send(400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'not JSON' } });
     }
-    const replies = (await Promise.all((Array.isArray(msg) ? msg : [msg]).map((m) => handleMessage(this.#ops, m)))).filter((r): r is RpcReply => r !== null);
-    if (!replies.length) return send(202);
-    send(200, Array.isArray(msg) ? replies : replies[0]);
+    // A session that hangs up (closed, killed, its terminal gone) is waited for no longer.
+    const abort = new AbortController();
+    const gone = (): void => abort.abort();
+    res.on('close', gone);
+    this.#pending.add(abort);
+    const ops: BridgeOps = { ...this.#ops, wait: (args) => this.#ops.wait({ ...args, signal: abort.signal }) };
+    try {
+      const replies = (await Promise.all((Array.isArray(msg) ? msg : [msg]).map((m) => handleMessage(ops, m)))).filter((r): r is RpcReply => r !== null);
+      if (abort.signal.aborted) return void res.destroy();
+      if (!replies.length) return send(202);
+      send(200, Array.isArray(msg) ? replies : replies[0]);
+    } finally {
+      res.off('close', gone);
+      this.#pending.delete(abort);
+    }
   }
 
   dispose(): void {
-    if (this.#server) this.#server.close();
+    for (const abort of this.#pending) abort.abort();
+    this.#pending.clear();
+    if (this.#server) {
+      this.#server.close();
+      this.#server.closeAllConnections();
+    }
     this.#server = null;
+    this.#listening = null;
     this.url = null;
   }
 }
+
 
 export type { BridgeOps, TaskReport, WaitUntil };
 export { BridgeServer, engineOps, handleMessage, settledAt, TOOLS };

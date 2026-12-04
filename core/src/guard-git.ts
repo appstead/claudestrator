@@ -1,12 +1,12 @@
-// The guard's policy for git, gh and glab: what an agent may run of them, and what nobody pushes, merges or credits.
+// The guard's policy for git, gh and glab: what an agent may run of them. Commits, pushes and pull requests are Claudestrator's.
 import * as path from 'path';
-import { allow, deny, lost } from './guard-verdict';
+import { allow, deny } from './guard-verdict';
 import type { Dir, Verdict } from './guard-verdict';
 import type { GuardContext } from './guard';
 import { flagSet, optionValues, plainWords, resolveIn } from './shell';
 
 /** Where a command may write, as the guard decides it: the one check of its own that git's policy needs (`git apply --directory`). */
-type WritesCheck = (targets: string[], cmd: string, dir: Dir) => Verdict;
+type WritesCheck = (args: { targets: string[]; cmd: string; dir: Dir }) => Verdict;
 
 /**
  * Git's environment changes what a command does: GIT_EXTERNAL_DIFF or GIT_PAGER run a program, GIT_CONFIG_* is `-c`,
@@ -27,25 +27,6 @@ function gitEnvRefusal({ cmd, env, args }: GitEnvRefusalArgs): Verdict | null {
   const set = cmd === 'git' ? env : DECLARES.has(cmd) ? args.filter((a) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(a)) : [];
   const bad = set.find((v) => GIT_ENV.test(v) && !GIT_ENV_OK.test(v));
   return bad ? deny(`agents do not set git's environment (${bad.split('=')[0]}); Claudestrator owns git`) : null;
-}
-
-interface AttributionInArgs {
-  texts: string[];
-  files: string[];
-  dir: Dir;
-  ctx: GuardContext;
-}
-
-async function attributionIn({ texts, files, dir, ctx }: AttributionInArgs): Promise<Verdict> {
-  if (!ctx.policy.forbidAiAttribution) return allow;
-  if (texts.some((t) => AI_CREDIT.test(t))) return deny('no AI attribution in commits or PRs (policy.forbidAiAttribution); remove the Co-Authored-By / Generated-with lines');
-  for (const f of files) {
-    if (f === '-') continue;
-    if (dir === null && !path.isAbsolute(f)) return lost(`the message in ${f}`);
-    const content = await ctx.readFile(path.resolve(dir ?? '/', f));
-    if (content && AI_CREDIT.test(content)) return deny(`no AI attribution in ${f} (policy.forbidAiAttribution)`);
-  }
-  return allow;
 }
 
 /** Git's own commands. Anything else is an alias or an add-on, which the guard cannot see into. */
@@ -138,154 +119,117 @@ async function checkGit({ all, cwd, ctx, writes: checkWrites }: { all: string[];
   }
   const [sub, ...args] = all.slice(i);
   const flags = flagSet(args);
-  const protectedBranches = ctx.policy.protectedBranches;
 
-  if (ctx.agent) {
-    // `-c alias.x=…` or `-c core.hooksPath=…` would change what a later command does.
-    if (all.slice(0, i).some((o) => o === '-c' || o === '--config-env' || o.startsWith('--config-env=') || o === '--exec-path' || o.startsWith('--exec-path='))) {
-      return deny('agents do not override git config (-c); Claudestrator owns git');
-    }
-    if (sub && !GIT_COMMANDS.has(sub)) return deny(`git ${sub} is not a git command an agent may run (aliases are not allowed)`);
-    if (sub && !AGENT_GIT.has(sub) && !AGENT_GIT_WRITES.has(sub)) return deny(`agents do not run git ${sub}; they read git, stage and apply patches, and Claudestrator owns the rest`);
-    const readOnly = sub ? AGENT_GIT_READ_ONLY[sub] : undefined;
-    if (readOnly && sub !== 'stash' && sub !== 'worktree' && args[0] !== undefined && !args[0].startsWith('-') && !readOnly.includes(args[0])) return deny(`agents only read with git ${sub} (${readOnly.join(', ')})`);
-    const option = agentGitOption(args, sub);
-    if (option) return deny(`git ${sub} ${option.split('=')[0]} runs a program or writes a file; redirect the output instead`);
-    if (sub === 'config' && !gitConfigReads(args)) return deny('agents only read git config (--get, --list, get, list, or a key alone); Claudestrator owns git');
-    const action = sub === 'remote' ? plainWords(args, [])[0] : undefined;
-    if (action !== undefined && action !== 'show' && action !== 'get-url') return deny('agents do not change git remotes');
-    if (sub === 'branch') {
-      const branchFlags = [...flags];
-      if (branchFlags.some((f) => GIT_BRANCH_WRITES.has(f)) || (plainWords(args, ['--sort', '--format', '--points-at']).length > 0 && !branchFlags.some((f) => GIT_BRANCH_LISTS.includes(f)))) {
-        return deny('agents do not create, rename or delete branches, or set their upstream; Claudestrator owns git');
-      }
-    }
-    // `git apply` writes where the patch says, under --directory, and with --unsafe-paths outside the repository too.
-    if (sub === 'apply' && flags.has('--unsafe-paths')) return deny('git apply --unsafe-paths writes outside the repository; apply the patch inside it');
-    if (sub === 'apply') {
-      const writes = checkWrites(optionValues(args, ['--directory']).map((d) => path.join(d, 'x')), 'git apply', dir);
-      if (!writes.allow) return writes;
-    }
-    // A refspec with a destination (`main:main`, `+sha:refs/heads/main`) writes that local ref; from stdin, any.
-    if (sub === 'fetch' && (flags.has('--stdin') || [...plainWords(args, GIT_FETCH_VALUED).slice(1), ...optionValues(args, ['--refmap'])].some((r) => r.includes(':')))) {
-      return deny('git fetch into a local branch (a refspec with :) is not allowed: fetch without one; Claudestrator owns git');
+  // `-c alias.x=…` or `-c core.hooksPath=…` would change what a later command does.
+  if (all.slice(0, i).some((o) => o === '-c' || o === '--config-env' || o.startsWith('--config-env=') || o === '--exec-path' || o.startsWith('--exec-path='))) {
+    return deny('agents do not override git config (-c); Claudestrator owns git');
+  }
+  // Another repository's metadata, or a work tree elsewhere: what the guard reads of the folder is no longer what git uses.
+  if (all.slice(0, i).some((o) => /^--(git-dir|work-tree)(=|$)/.test(o))) return deny('agents do not point git at other metadata or another work tree (--git-dir, --work-tree); run it in the repository, with -C');
+  if (sub && !GIT_COMMANDS.has(sub)) return deny(`git ${sub} is not a git command an agent may run (aliases are not allowed)`);
+  if (sub && !AGENT_GIT.has(sub) && !AGENT_GIT_WRITES.has(sub)) return deny(`agents do not run git ${sub}; they read git, stage and apply patches, and Claudestrator owns the rest`);
+  const readOnly = sub ? AGENT_GIT_READ_ONLY[sub] : undefined;
+  if (readOnly && sub !== 'stash' && sub !== 'worktree' && args[0] !== undefined && !args[0].startsWith('-') && !readOnly.includes(args[0])) return deny(`agents only read with git ${sub} (${readOnly.join(', ')})`);
+  const option = agentGitOption(args, sub);
+  if (option) return deny(`git ${sub} ${option.split('=')[0]} runs a program or writes a file; redirect the output instead`);
+  if (sub === 'config' && !gitConfigReads(args)) return deny('agents only read git config (--get, --list, get, list, or a key alone); Claudestrator owns git');
+  const action = sub === 'remote' ? plainWords(args, [])[0] : undefined;
+  if (action !== undefined && action !== 'show' && action !== 'get-url') return deny('agents do not change git remotes');
+  if (sub === 'branch') {
+    const branchFlags = [...flags];
+    if (branchFlags.some((f) => GIT_BRANCH_WRITES.has(f)) || (plainWords(args, ['--sort', '--format', '--points-at']).length > 0 && !branchFlags.some((f) => GIT_BRANCH_LISTS.includes(f)))) {
+      return deny('agents do not create, rename or delete branches, or set their upstream; Claudestrator owns git');
     }
   }
-  if (ctx.agent && sub && AGENT_GIT_WRITES.has(sub) && !(AGENT_GIT_READ_ONLY[sub] || []).includes(args[0] ?? '')) return deny(`agents do not run git ${sub}; Claudestrator owns git (commits, branches, pushes)`);
-
-  if (!ctx.policy.allowNoVerify && sub !== undefined && ['commit', 'push', 'merge', 'am'].includes(sub) && (flags.has('--no-verify') || (sub === 'commit' && flags.has('-n')))) {
-    return deny('skipping git hooks is not allowed; the hooks are part of the gates (policy.allowNoVerify)');
+  // `git apply` writes where the patch says, from the folder it runs in (into .git, run there), under --directory, and
+  // with --unsafe-paths outside the repository too.
+  if (sub === 'apply' && flags.has('--unsafe-paths')) return deny('git apply --unsafe-paths writes outside the repository; apply the patch inside it');
+  if (sub === 'apply') {
+    const looks = ['--check', '--stat', '--numstat', '--summary'].some((f) => flags.has(f)) && !flags.has('--apply');
+    const writes = checkWrites({ targets: [...(looks ? [] : ['x']), ...optionValues(args, ['--directory']).map((d) => path.join(d, 'x'))], cmd: 'git apply', dir });
+    if (!writes.allow) return writes;
   }
-
-  switch (sub) {
-    case 'push': {
-      if (['--force', '-f', '--force-with-lease', '--force-if-includes', '--mirror'].some((f) => flags.has(f))) return deny('force-push is not allowed; do it by hand if it is really needed');
-      if (flags.has('--delete') || flags.has('-d')) return deny('deleting remote branches is not allowed');
-      const positional = args.filter((a) => !a.startsWith('-'));
-      const refspecs = positional.slice(1);
-      if (refspecs.some((r) => r.startsWith('+'))) return deny('forced refspecs (+branch) are not allowed');
-      if (refspecs.some((r) => r.startsWith(':'))) return deny('deleting remote branches is not allowed');
-      const targets = refspecs.map((r) => r.split(':').pop()!.replace(/^refs\/heads\//, ''));
-      if (dir === null && (refspecs.length === 0 || targets.includes('HEAD'))) return lost('git push of the current branch');
-      const current = dir === null ? null : await ctx.branchOf(dir);
-      if (refspecs.length === 0 && current) targets.push(current);
-      const hit = targets.find((t) => protectedBranches.includes(t) || (t === 'HEAD' && protectedBranches.includes(current ?? '')));
-      if (hit) return deny(`pushing to ${hit === 'HEAD' ? current : hit} is not allowed; push the feature branch`);
-      if (ctx.task && !ctx.task.canPush) return deny(`task ${ctx.task.taskId} has not reached publish: push only after the user confirms it`);
-      return allow;
-    }
-    case 'commit': {
-      if (dir === null) return lost('git commit');
-      const b = await ctx.branchOf(dir);
-      if (b && protectedBranches.includes(b)) return deny(`refusing to commit on ${b} in ${dir}; create the task branch first`);
-      return attributionIn({ texts: optionValues(args, ['-m', '--message']), files: optionValues(args, ['-F', '--file']), dir, ctx });
-    }
-    case 'branch':
-      if (ctx.task && (flags.has('-D') || (flags.has('-d') && flags.has('--force')))) return deny('force-deleting branches is not allowed during a task');
-      return allow;
+  // A refspec with a destination (`main:main`, `+sha:refs/heads/main`) writes that local ref; from stdin, any.
+  if (sub === 'fetch' && (flags.has('--stdin') || [...plainWords(args, GIT_FETCH_VALUED).slice(1), ...optionValues(args, ['--refmap'])].some((r) => r.includes(':')))) {
+    return deny('git fetch into a local branch (a refspec with :) is not allowed: fetch without one; Claudestrator owns git');
   }
-
-  if (!ctx.task) return allow;
-  if (sub === 'reset' && flags.has('--hard')) return deny('git reset --hard would discard work; not allowed during a task');
-  if (sub === 'clean' && (flags.has('-f') || flags.has('--force'))) return deny('git clean would delete untracked files; not allowed during a task');
-  if (sub === 'worktree' && args[0] === 'remove' && (flags.has('--force') || flags.has('-f'))) return deny('force-removing a worktree would discard its work; not allowed during a task');
-  if (sub === 'stash' && !['list', 'show'].includes(args[0] ?? '')) return deny('git stash is not allowed during a task; the orchestrator never hides your work');
-  if ((sub === 'checkout' || sub === 'restore') && args.includes('.') && !flags.has('--staged')) return deny(`git ${sub} . would discard changes; not allowed during a task`);
+  // Commits, branches, pushes and what discards work (reset, clean, checkout .) are Claudestrator's, never an agent's.
+  if (sub && AGENT_GIT_WRITES.has(sub) && !(AGENT_GIT_READ_ONLY[sub] || []).includes(args[0] ?? '')) return deny(`agents do not run git ${sub}; Claudestrator owns git (commits, branches, pushes)`);
   return allow;
 }
 
 /** gh actions an agent may use, for reading only. */
 const AGENT_GH_READ = new Set<string>(['view', 'list', 'diff', 'checks', 'status']);
 
-interface CheckGhArgs {
-  all: string[];
-  dir: Dir;
-  ctx: GuardContext;
-}
-
-async function checkGh({ all, dir, ctx }: CheckGhArgs): Promise<Verdict> {
-  const [group, action, ...args] = all;
+function checkGh(all: string[]): Verdict {
+  const [group, action] = all;
   // `gh auth status --show-token` and `gh auth token` print the token: no gh auth at all, whatever reads.
-  if (ctx.agent && (group === 'auth' || all.some((a) => a.startsWith('--show-token')))) return deny('agents do not use gh auth: it can print your GitHub token');
-  if (ctx.agent && group !== 'api' && !AGENT_GH_READ.has(action ?? '')) return deny(`agents only read with gh (view, list, diff, checks, status); gh ${group} ${action ?? ''} is the orchestrator's`);
-  if (ctx.agent && group === 'api' && ghApiWrites(all)) return deny('agents only read with gh api (GET)');
-  if (group === 'pr' && action === 'merge') return deny('merging PRs is for humans');
+  if (group === 'auth' || all.some((a) => a.startsWith('--show-token'))) return deny('agents do not use gh auth: it can print your GitHub token');
+  if (group !== 'api' && !AGENT_GH_READ.has(action ?? '')) return deny(`agents only read with gh (view, list, diff, checks, status); gh ${group} ${action ?? ''} is the orchestrator's`);
+  if (group === 'api' && ghApiWrites(all)) return deny('agents only read with gh api (GET)');
   if (group === 'api' && all.some((a) => /\/merges?(\b|$)/.test(a) && a.includes('/'))) return deny('merging PRs is for humans');
-  if (group === 'repo' && ['delete', 'edit', 'archive', 'rename'].includes(action ?? '')) return deny('repository settings are out of scope');
-  if (group === 'pr' && (action === 'create' || action === 'edit')) {
-    if (action === 'create') {
-      const flags = flagSet(args);
-      if (ctx.policy.draftPrsOnly && !flags.has('--draft') && !flags.has('-d')) return deny('PRs are opened as drafts only: add --draft (policy.draftPrsOnly)');
-      if (ctx.task && !ctx.task.canPush) return deny(`task ${ctx.task.taskId} has not reached publish: open PRs only after the user confirms the push`);
-    }
-    return attributionIn({ texts: optionValues(args, ['--body', '-b', '--title', '-t']), files: optionValues(args, ['--body-file', '-F']), dir, ctx });
-  }
   return allow;
 }
 
 /** glab actions an agent may use, for reading only (`ci trace` prints a job's log). */
 const AGENT_GLAB_READ = new Set<string>(['view', 'list', 'diff', 'status', 'trace']);
 
-interface CheckGlabArgs {
-  all: string[];
-  dir: Dir;
-  ctx: GuardContext;
-}
-
 /**
  * GitLab's CLI, as gh: agents only read (merge requests, issues, pipelines), never sign in or read glab's config (it
- * holds the token), and nobody merges. An MR is opened as a draft, and only once the task may push.
+ * holds the token), and do not merge through its API.
  */
-async function checkGlab({ all, dir, ctx }: CheckGlabArgs): Promise<Verdict> {
-  const [group, action, ...args] = all;
-  if (ctx.agent && (group === 'auth' || group === 'config' || group === 'token')) return deny(`agents do not use glab ${group}: it can print your GitLab token`);
-  if (ctx.agent && group !== 'api' && !AGENT_GLAB_READ.has(action ?? '')) return deny(`agents only read with glab (view, list, diff, status); glab ${group ?? ''} ${action ?? ''} is the orchestrator's`);
-  if (ctx.agent && group === 'api' && ghApiWrites(all)) return deny('agents only read with glab api (GET)');
-  if (group === 'mr' && (action === 'merge' || action === 'approve')) return deny('merging MRs is for humans');
+function checkGlab(all: string[]): Verdict {
+  const [group, action] = all;
+  if (group === 'auth' || group === 'config' || group === 'token') return deny(`agents do not use glab ${group}: it can print your GitLab token`);
+  if (group !== 'api' && !AGENT_GLAB_READ.has(action ?? '')) return deny(`agents only read with glab (view, list, diff, status); glab ${group ?? ''} ${action ?? ''} is the orchestrator's`);
+  if (group === 'api' && ghApiWrites(all)) return deny('agents only read with glab api (GET)');
   if (group === 'api' && all.some((a) => /\/merge_requests\/[^/\s]+\/merge(\b|$)/.test(a))) return deny('merging MRs is for humans');
-  if (group === 'repo' && ['delete', 'archive', 'transfer'].includes(action ?? '')) return deny('repository settings are out of scope');
-  if (group === 'mr' && (action === 'create' || action === 'update')) {
-    if (action === 'create') {
-      const flags = flagSet(args);
-      if (ctx.policy.draftPrsOnly && !flags.has('--draft') && !flags.has('--wip')) return deny('MRs are opened as drafts only: add --draft (policy.draftPrsOnly)');
-      if (ctx.task && !ctx.task.canPush) return deny(`task ${ctx.task.taskId} has not reached publish: open MRs only after the user confirms the push`);
-    }
-    return attributionIn({ texts: optionValues(args, ['--description', '-d', '--title', '-t']), files: [], dir, ctx });
-  }
   return allow;
 }
 
 /** Whether a `gh api` call changes something: a method other than GET, or fields / input (which make it a POST). */
+/** gh api's and glab api's short flags that take a value: the rest of their cluster (`-XDELETE`, `-X=DELETE`) or the next argument. */
+const API_SHORT_VALUE = new Set(['X', 'f', 'F', 'H', 'p', 'q', 't']);
+/** Their long flags that take a value, as the next argument when it is not after `=`. */
+const API_LONG_VALUE = new Set(['--method', '--field', '--raw-field', '--input', '--header', '--hostname', '--jq', '--template', '--preview', '--cache']);
+const API_FIELDS = new Set(['f', 'F', '--field', '--raw-field', '--input']);
+
+/**
+ * Whether `gh api` (or `glab api`) writes, read as their flag parser (pflag) reads it: short flags cluster (`-iXDELETE`,
+ * `-if title=x`), a value may follow `=` (`-X=DELETE`). An explicit method decides; without one, a field or an input
+ * makes it a POST. A GraphQL call with a field is a write whatever the method: the query can be a mutation.
+ */
 function ghApiWrites(all: string[]): boolean {
   let method: string | undefined;
-  for (let i = 0; i < all.length; i++) {
+  let fields = false;
+  const positional: string[] = [];
+  const set = (flag: string, value: string | undefined): void => {
+    if (flag === 'X' || flag === '--method') method = value ?? '';
+    else if (API_FIELDS.has(flag)) fields = true;
+  };
+  for (let i = 1; i < all.length; i++) {
     const a = all[i]!;
-    if (a === '-X' || a === '--method') method = all[i + 1];
-    else if (a.startsWith('--method=')) method = a.slice('--method='.length);
-    else if (/^-X[A-Za-z]+$/.test(a)) method = a.slice(2);
+    if (a === '--') {
+      positional.push(...all.slice(i + 1));
+      break;
+    }
+    if (a.startsWith('--')) {
+      const eq = a.indexOf('=');
+      const flag = eq < 0 ? a : a.slice(0, eq);
+      set(flag, eq < 0 ? (API_LONG_VALUE.has(flag) ? all[++i] : undefined) : a.slice(eq + 1));
+    } else if (a.startsWith('-') && a.length > 1) {
+      for (let j = 1; j < a.length; j++) {
+        const c = a[j]!;
+        if (!API_SHORT_VALUE.has(c)) continue;
+        const rest = a.slice(j + 1);
+        set(c, rest ? rest.replace(/^=/, '') : all[++i]);
+        break;
+      }
+    } else positional.push(a);
   }
+  if (positional[0] === 'graphql' && fields) return true;
   if (method !== undefined) return method.toUpperCase() !== 'GET';
-  return all.some((a) => /^(-f|-F|--field|--raw-field|--input)(=|$)/.test(a) || /^-[fF].+/.test(a));
+  return fields;
 }
 
 const AI_CREDIT = /co-authored-by:[^\n]*(claude|anthropic|copilot|cursor|openai|codex|gemini)|generated (with|by)[^\n]*(claude|\bai\b)|claude\.com\/claude-code|🤖/i;

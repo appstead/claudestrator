@@ -20,12 +20,15 @@ test('messages of the protocol are narrowed field by field', () => {
   assert.deepEqual(parseIncoming('{"type":"res","id":1,"ok":false,"error":"x"}'), { type: 'res', id: 1, ok: false, error: 'x' });
   assert.deepEqual(parseIncoming('{"type":"terminalClosed","id":2,"code":1}'), { type: 'terminalClosed', id: 2, code: 1 });
   assert.deepEqual(parseIncoming('{"type":"dashboard","route":{"name":"home"},"reveal":false}'), { type: 'dashboard', route: { name: 'home' }, reveal: false });
+  assert.deepEqual(parseIncoming('{"type":"taskList","shown":false}'), { type: 'taskList', shown: false });
+  assert.equal(parseIncoming('{"type":"taskList","shown":"no"}'), null, 'only a yes or no says whether the list shows');
   assert.deepEqual(parseIncoming('{"type":"dashboard","route":"home"}'), { type: 'dashboard' });
 });
 
 test('init needs its folders, settings and paths', () => {
-  const ok = '{"type":"init","workspaceFolders":["/w"],"settings":{},"storageDir":"/s","extensionDir":"/e","version":"1"}';
+  const ok = '{"type":"init","workspaceFolders":["/w"],"settings":{},"storageDir":"/s","globalStorageDir":"/g","extensionDir":"/e","version":"1"}';
   assert.equal(parseIncoming(ok)?.type, 'init');
-  assert.equal(parseIncoming('{"type":"init","workspaceFolders":[1],"settings":{},"storageDir":"/s","extensionDir":"/e","version":"1"}'), null);
-  assert.equal(parseIncoming('{"type":"init","workspaceFolders":[],"settings":null,"storageDir":"/s","extensionDir":"/e","version":"1"}'), null);
+  assert.equal(parseIncoming('{"type":"init","workspaceFolders":["/w"],"settings":{},"storageDir":"/s","extensionDir":"/e","version":"1"}'), null, 'no global folder');
+  assert.equal(parseIncoming('{"type":"init","workspaceFolders":[1],"settings":{},"storageDir":"/s","globalStorageDir":"/g","extensionDir":"/e","version":"1"}'), null);
+  assert.equal(parseIncoming('{"type":"init","workspaceFolders":[],"settings":null,"storageDir":"/s","globalStorageDir":"/g","extensionDir":"/e","version":"1"}'), null);
 });

@@ -53,6 +53,6 @@ class ClaudestratorConfigurable(private val project: Project) : BoundSearchableC
         super.apply()
         val after = SettingsBridge.snapshot(project)
         val changed = after.keys.filter { before[it] != after[it] }
-        if (changed.isNotEmpty()) EngineService.getInstance(project).settingsChanged(changed)
+        if (changed.isNotEmpty()) EngineService.settingsChanged(project, changed)
     }
 }

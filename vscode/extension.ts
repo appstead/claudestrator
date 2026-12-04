@@ -1,21 +1,22 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
-import { Orchestrator, settings } from './src/orchestrator';
+import { Orchestrator } from './src/orchestrator';
+import { settings } from './src/settings';
 import { SectionColors, TaskTree, escapeMd } from './src/tree';
-import { DashboardPanel, deleteTask, openConfig } from './src/panel';
+import { deleteTask, openConfig } from './src/panel';
+import { DashboardPanel } from './src/webview-panel';
 import * as view from '../core/src/view';
 import { commandTaskId } from '../core/src/requests';
-import { CHECKPOINT_TITLE } from '../core/src/describe';
+import { noticeFor, noticeLevel, wanted, type NoticeAction } from '../core/src/notices';
 import { installLauncher, refreshLauncher } from './src/cli-install';
 import type { Route } from './src/panel';
 import type { StoredLimits } from './src/orchestrator';
 
 let orch: Orchestrator;
 
-const notify = (kind: string): boolean => {
-  const level = settings().get<string>('notifications');
-  return level === 'all' || (level === 'needsYou' && kind === 'needsYou');
-};
+
+/** Whether the notifications setting lets a notice of this kind through. */
+const notify = (kind: 'needsYou' | 'all'): boolean => wanted(noticeLevel(settings().get('notifications')), kind);
 
 function open(context: vscode.ExtensionContext, route?: Route): DashboardPanel {
   return DashboardPanel.show({ context, orch, route });
@@ -73,7 +74,7 @@ let limitsShown = 0;
 /** `5h 31% · wk 26%`, like the Claude Code status line; warning colours from 80%. */
 async function updateLimits(item: vscode.StatusBarItem, o: Orchestrator): Promise<void> {
   const n = ++limitsShown;
-  const l = await o.limits();
+  const l = await o.accounts.limits();
   if (n !== limitsShown) return; // a newer update is on its way
   if (!l) return item.hide();
   const part = (label: string, w?: { pct: number }): string => (w ? `${label} ${w.pct}%` : '');
@@ -128,7 +129,7 @@ function activate(context: vscode.ExtensionContext) {
   };
 
   // A `claudestrator` launcher installed before runs this build from now on.
-  const launcher = orch.cliLauncher();
+  const launcher = orch.background.cliLauncher();
   if (launcher) void refreshLauncher(launcher).catch((e: Error) => write({ level: 'warn', message: `The claudestrator launcher was not updated: ${e.message}` }));
   orch.init().then(refresh, (e: Error) => {
     write({ level: 'error', message: `Claudestrator could not start: ${e.stack || e.message}` });
@@ -138,39 +139,24 @@ function activate(context: vscode.ExtensionContext) {
   // What an agent does now: the tree's line for its task, without reading every task again.
   context.subscriptions.push(orch.onEngine((e) => e.name === 'live' && tree.setLive(e.data.taskId, e.data.live)));
 
-  // Notifications: a checkpoint, a finished task, a failure, a permission prompt. Their text comes from tasks, agents
-  // and tools, so it goes through plainNotice: none of it becomes a link.
+  // Notifications: a checkpoint, a finished task, a failure, a permission prompt. What each says, and offers, is the
+  // core's (notices.ts), as in every host.
   orch.onEngine(async (e) => {
-    const visible = DashboardPanel.current && DashboardPanel.current.panel.visible;
-    if (e.name === 'checkpoint' && notify('needsYou') && !visible) {
-      const { taskId, checkpoint, title } = e.data;
-      const choice = await vscode.window.showInformationMessage(view.plainNotice(`${taskId} needs you: ${CHECKPOINT_TITLE[checkpoint.id]}`), { detail: title }, 'Open');
-      if (choice) open(context, { name: 'task', taskId });
-    } else if (e.name === 'finished' && notify('all')) {
-      const { taskId, state } = e.data;
-      // Only web addresses open, as on the dashboard: a PR's value is what `gh` printed.
-      const prs = Object.values(state.prs || {}).filter(view.isWebLink);
-      const msg = state.outcome === 'published' ? `${taskId}: draft PRs are open.` : `${taskId} is done.`;
-      const choice = await vscode.window.showInformationMessage(view.plainNotice(msg), ...(prs.length ? ['Open PRs'] : []), 'Open');
-      if (choice === 'Open PRs') prs.forEach((u) => vscode.env.openExternal(vscode.Uri.parse(u)));
-      else if (choice) open(context, { name: 'task', taskId });
-    } else if (e.name === 'log' && e.data.level === 'error' && notify('all') && !visible) {
-      const { taskId, message } = e.data;
-      const choice = await vscode.window.showErrorMessage(view.plainNotice(`${taskId ? `${taskId}: ` : ''}${message}`), ...(taskId ? ['Open'] : []));
-      if (choice && taskId) open(context, { name: 'task', taskId });
-    } else if (e.name === 'permission' && notify('needsYou') && !visible) {
-      // A question for you, like a checkpoint: the dashboard, when it shows, asks it itself.
+    const n = noticeFor(e, noticeLevel(settings().get('notifications')));
+    if (!n || (n.whenAway && DashboardPanel.current && DashboardPanel.current.panel.visible)) return;
+    const labels: Record<NoticeAction, string> = { open: 'Open', openPrs: 'Open PRs', allow: 'Allow', deny: 'Deny' };
+    const show = { info: vscode.window.showInformationMessage, warning: vscode.window.showWarningMessage, error: vscode.window.showErrorMessage }[n.severity];
+    const choice = await show(n.text, n.detail === null ? {} : { detail: n.detail }, ...n.actions.map((a) => labels[a]));
+    const action = n.actions.find((a) => labels[a] === choice);
+    if (action === 'openPrs') n.prs.forEach((u) => vscode.env.openExternal(vscode.Uri.parse(u)));
+    else if (action === 'open' && n.taskId) open(context, { name: 'task', taskId: n.taskId });
+    else if ((action === 'allow' || action === 'deny') && e.name === 'permission') {
       const p = e.data;
-      // A command the notification cannot show whole is allowed on the dashboard, where you read all of it.
-      const { text, whole } = view.permissionNotice(p);
-      const choice = await vscode.window.showWarningMessage(text, { detail: `Task ${p.taskId}` }, ...(whole ? ['Allow'] : []), 'Deny', 'Open');
-      if (choice === 'Allow' || choice === 'Deny') {
-        const answered = await orch.permissionReply({ requestId: p.requestId, allow: choice === 'Allow' }).catch((err: Error) => {
-          void vscode.window.showErrorMessage(view.plainNotice(err.message));
-          return true;
-        });
-        if (!answered) void vscode.window.showInformationMessage(view.plainNotice(`${p.agent}'s question was answered already: on the dashboard, or denied when nobody answered in time.`));
-      } else if (choice === 'Open') open(context, { name: 'task', taskId: p.taskId });
+      const answered = await orch.permissionReply({ requestId: p.requestId, allow: action === 'allow' }).catch((err: Error) => {
+        void vscode.window.showErrorMessage(view.plainNotice(err.message));
+        return true;
+      });
+      if (!answered) void vscode.window.showInformationMessage(view.plainNotice(`${p.agent}'s question was answered already: on the dashboard, or denied when nobody answered in time.`));
     }
   }, null, context.subscriptions);
 
@@ -205,7 +191,7 @@ function activate(context: vscode.ExtensionContext) {
     limitsItem,
     orch.onDidChange(() => void refresh()),
     reg('claudestrator.open', () => open(context, { name: 'home' })),
-    reg('claudestrator.claudeTerminal', () => orch.openClaudeTerminal()),
+    reg('claudestrator.claudeTerminal', () => orch.claudeTerminals.open()),
     reg('claudestrator.newTask', (text) => open(context, { name: 'home', compose: typeof text === 'string' ? text : '' })),
     reg('claudestrator.checkReadiness', (text) => open(context, { name: 'home', scenario: 'readiness', compose: typeof text === 'string' ? text : '' })),
     reg('claudestrator.audit', (text) => open(context, { name: 'home', scenario: 'audit', compose: typeof text === 'string' ? text : '' })),
@@ -230,7 +216,7 @@ function activate(context: vscode.ExtensionContext) {
     reg('claudestrator.runTask', async (arg) => {
       const taskId = commandTaskId(arg) || (await pickTask('Resume which task?', (c) => c.status.resumable));
       if (!taskId) return;
-      await orch.ensureReady();
+      await orch.health.ensureReady();
       try {
         await orch.engine!.resume(taskId);
       } catch (e) {
@@ -268,14 +254,14 @@ function activate(context: vscode.ExtensionContext) {
       return openConfig(orch.root, 'project');
     }),
     reg('claudestrator.checkHealth', async () => {
-      const h = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Checking Claude Code, Git and GitHub CLI…' }, () => orch.refreshHealth());
+      const h = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Checking Claude Code, Git and GitHub CLI…' }, () => orch.health.refresh());
       const line = ({ ok, name, text }: LineArgs): string => `${ok ? '✓' : '✗'} ${name}${text ? `: ${text}` : ''}`;
       const detail = [line({ ok: h.claude.ok, name: 'Claude Code', text: h.claude.version || h.claude.error }), line({ ok: h.git.ok, name: 'Git', text: h.git.version }), line({ ok: h.gh.ok, name: 'GitHub CLI', text: h.gh.ok ? h.gh.account || h.gh.version : h.gh.error })].join('\n');
       vscode.window.showInformationMessage(h.claude.ok && h.git.ok ? 'Claudestrator is ready.' : 'Claudestrator needs attention.', { modal: true, detail });
     }),
     reg('claudestrator.showLog', () => log.show()),
     reg('claudestrator.installCli', async () => {
-      const launcher = orch.cliLauncher();
+      const launcher = orch.background.cliLauncher();
       if (!launcher) return;
       try {
         const { file, onPath } = await installLauncher(launcher);
@@ -287,25 +273,26 @@ function activate(context: vscode.ExtensionContext) {
     }),
     reg('claudestrator.stopBackgroundEngine', async () => {
       const go = await vscode.window.showWarningMessage('Stop the background engine?', { modal: true, detail: 'The tasks it runs stop now; each resumes from the same step when you resume it.' }, 'Stop');
-      if (go) void vscode.window.showInformationMessage(await orch.stopBackground());
+      if (go) void vscode.window.showInformationMessage(await orch.background.stop());
     }),
     reg('claudestrator.refresh', async () => {
       await orch.rebuild();
-      await orch.refreshHealth();
+      await orch.health.refresh();
       await refresh();
     }),
-    vscode.workspace.onDidChangeWorkspaceFolders(() => void orch.rebuild()),
-    vscode.workspace.onDidChangeConfiguration((e) => {
-      if (e.affectsConfiguration('claudestrator.workspaceFolder')) void orch.rebuild();
-      if (e.affectsConfiguration('claudestrator.claudePath')) orch.runAside(orch.refreshHealth(), 'Finding Claude Code');
-      else if (e.affectsConfiguration('claudestrator.settingSources')) orch.runAside(orch.refreshDefaults(true), 'Reading the models and defaults');
-
-    })
+    vscode.workspace.onDidChangeWorkspaceFolders(() => void orch.rebuild())
   );
 
-  // Ages in the tree ("5m ago") drift; refresh them now and then.
-  const tick = setInterval(() => tree.cards.length && void refresh(), 60000);
-  context.subscriptions.push({ dispose: () => clearInterval(tick) });
+  // Ages in the tree ("5m ago") drift; refresh them now and then, while the list shows (reading every task's state
+  // for a list nobody sees is not worth it), and when it shows again. The limits' "Nm ago" is in the status bar.
+  const tick = setInterval(() => {
+    if (treeView.visible) void (tree.cards.length && refresh());
+    else void updateLimits(limitsItem, orch);
+  }, 60000);
+  context.subscriptions.push(
+    { dispose: () => clearInterval(tick) },
+    treeView.onDidChangeVisibility((e) => e.visible && void refresh())
+  );
 
   // For integration tests and other extensions.
   return { orchestrator: orch, tree, DashboardPanel };
@@ -313,8 +300,8 @@ function activate(context: vscode.ExtensionContext) {
 
 async function deactivate(): Promise<void> {
   // Agents are child processes of this window; stop them cleanly so their tasks resume from the same step. Those of
-  // the background engine are not: they go on.
-  if (orch) await orch.stopAll('VS Code closed the workspace');
+  // the background engine are not: they go on. The phone's tunnel ends with the window.
+  if (orch) await orch.shutdown('VS Code closed the workspace');
 }
 
 export { activate, deactivate };

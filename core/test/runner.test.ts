@@ -4,7 +4,7 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'fs';
 import * as path from 'path';
 
-import { ClaudeRunner, ClaudeSession, capInput, versionProblem } from '../src/runner';
+import { ClaudeRunner, ClaudeSession, LineSplitter, capInput, stopping, versionProblem } from '../src/runner';
 import type { RunnerOptions } from '../src/runner';
 import type { TranscriptItem } from '../src/store';
 
@@ -198,4 +198,33 @@ test('runner: a line of output past the cap is dropped to its newline, and the l
   } finally {
     s.close();
   }
+});
+
+test("runner: a stop ends the agent's process group on POSIX, and its whole process tree on Windows, whatever the signal", () => {
+  assert.deepEqual(stopping({ platform: 'darwin', pid: 4242, sig: 'SIGTERM' }), { kind: 'group', sig: 'SIGTERM' });
+  assert.deepEqual(stopping({ platform: 'linux', pid: 4242, sig: 'SIGKILL' }), { kind: 'group', sig: 'SIGKILL' });
+  for (const sig of ['SIGTERM', 'SIGINT', 'SIGKILL'] as const) {
+    assert.deepEqual(stopping({ platform: 'win32', pid: 4242, sig }), { kind: 'taskkill', args: ['/pid', '4242', '/t', '/f'] }, sig);
+  }
+});
+
+test('runner: a 31 MB line in 64 KB chunks comes whole; lines around it too; one past the cap is dropped to its end', () => {
+  const big = JSON.stringify({ type: 'user', text: 'x'.repeat(31 * 1024 * 1024) });
+  const stream = `{"a":1}\n${big}\n{"b":2}\n`;
+  const lines = new LineSplitter(32 * 1024 * 1024);
+  const out: string[] = [];
+  for (let i = 0; i < stream.length; i += 64 * 1024) {
+    const r = lines.push(stream.slice(i, i + 64 * 1024));
+    assert.equal(r.dropped, false);
+    out.push(...r.lines);
+  }
+  assert.deepEqual(out.map((l) => l.length), [7, big.length, 7]);
+  assert.equal(out[1], big);
+
+  const capped = new LineSplitter(10);
+  assert.deepEqual(capped.push('one\ntwo\nthr'), { lines: ['one', 'two'], dropped: false });
+  assert.deepEqual(capped.push('ee-and-on'), { lines: [], dropped: true }, 'past the cap');
+  assert.deepEqual(capped.push('-and-on'), { lines: [], dropped: false }, 'still inside the dropped line');
+  assert.deepEqual(capped.push('\nfour\nfi'), { lines: ['four'], dropped: false }, 'the next line comes again');
+  assert.deepEqual(capped.push('ve\n'), { lines: ['five'], dropped: false });
 });

@@ -3,6 +3,7 @@
 import test from 'node:test';
 import * as assert from 'node:assert/strict';
 import * as fs from 'fs';
+import { createRequire } from 'module';
 import * as os from 'os';
 import * as path from 'path';
 
@@ -85,7 +86,10 @@ test('a terminal: opened through the host, closed when the host says its process
   const t = shim.window.createTerminal({ name: 'Claude sign-in', shellPath: '/usr/local/bin/claude', shellArgs: ['auth', 'login'], cwd: '/home/me', env: { CLAUDE_CONFIG_DIR: null } });
   await new Promise((r) => setImmediate(r));
   assert.deepEqual(h.calls[0], { method: 'terminalOpen', params: { id: t.id, name: 'Claude sign-in', cwd: '/home/me', env: { CLAUDE_CONFIG_DIR: null }, command: ['/usr/local/bin/claude', 'auth', 'login'] } });
+  assert.deepEqual(t.creationOptions.env, { CLAUDE_CONFIG_DIR: null }, 'what it was opened with');
+  assert.ok(shim.window.terminals.includes(t), 'listed while open');
   shim.terminalClosed(t.id, 0);
+  assert.ok(!shim.window.terminals.includes(t), 'not once closed');
   shim.terminalClosed(t.id, 1); // told twice: heard once
   sub.dispose();
   assert.deepEqual(closed, [0]);
@@ -98,6 +102,8 @@ test('the extension context keeps global state in a file, and secrets with the h
     const ctx = shim.createContext({ storageDir: dir, extensionDir: '/app', version: '1.2.3', host: 'jetbrains' });
     await ctx.globalState.update('limits', { pct: 31 });
     assert.deepEqual(shim.createContext({ storageDir: dir, extensionDir: '/app', version: '1.2.3', host: 'jetbrains' }).globalState.get('limits'), { pct: 31 });
+    await ctx.workspaceState.update('port', 4321);
+    assert.equal(shim.createContext({ storageDir: dir, extensionDir: '/app', version: '1.2.3', host: 'jetbrains' }).workspaceState.get('port'), 4321, "one window per process: the workspace's state is kept with the global one");
     assert.equal(await ctx.secrets.get('claudestrator.atlassian.token'), 'token-1');
     assert.deepEqual(h.calls, [{ method: 'secret', params: { op: 'get', key: 'claudestrator.atlassian.token' } }]);
     assert.equal(ctx.extension.packageJSON.version, '1.2.3');
@@ -156,5 +162,118 @@ test("a file watcher: a task's folder renamed away (Move) is a folder deleted, n
   } finally {
     folders.dispose();
     logs.dispose();
+  }
+});
+
+test("a listener's error stays in that listener: the others still hear the event, as in VS Code", async (t) => {
+  const errors: unknown[] = [];
+  t.mock.method(console, 'error', (...args: unknown[]) => void errors.push(args));
+  const emitter = new shim.EventEmitter<number>();
+  const heard: number[] = [];
+  emitter.event(() => {
+    throw new Error('first');
+  });
+  emitter.event(async () => {
+    throw new Error('second');
+  });
+  emitter.event((n) => void heard.push(n));
+  emitter.fire(7);
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(heard, [7]);
+  assert.equal(errors.length, 2, 'both logged');
+});
+
+test("the global state of several projects is one, kept by each without losing the others' keys; their own stays their own", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shim-global-'));
+  try {
+    const shared = path.join(dir, 'global');
+    const projectA = path.join(dir, 'a');
+    fs.mkdirSync(projectA);
+    fs.writeFileSync(path.join(projectA, 'global-state.json'), JSON.stringify({ hiddenAccounts: ['work'] }));
+    const open = (storageDir: string) => shim.createContext({ storageDir, globalStorageDir: shared, extensionDir: '/app', version: '1', host: 'jetbrains' });
+    const a = open(projectA);
+    const b = open(path.join(dir, 'b'));
+    assert.deepEqual(a.globalState.get('hiddenAccounts'), ['work'], 'the first time, it starts from what the project kept');
+    await a.globalState.update('limits', { pct: 31 });
+    await b.globalState.update('seen', 3);
+    await a.workspaceState.update('port', 4321);
+    const later = open(path.join(dir, 'c'));
+    assert.deepEqual([later.globalState.get('limits'), later.globalState.get('seen'), later.globalState.get('hiddenAccounts')], [{ pct: 31 }, 3, ['work']], 'both kept');
+    assert.equal(later.workspaceState.get('port'), undefined, "a project's own state is not another's");
+    assert.equal(open(projectA).workspaceState.get('port'), 4321);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a file watcher: a single file, or a pattern of one segment, is watched in its folder alone, not in the tree under it", async (t) => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-shim-one-')));
+  fs.mkdirSync(path.join(root, 'projects', 'x', 'worktrees', 'a'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'config.yaml'), 'a: 1\n');
+  const recursive = new Map<string, boolean>();
+  // The module itself: this file's `fs` only reads through to it, and the shim's too.
+  const real = createRequire(__filename)('fs') as typeof fs;
+  const watch = real.watch;
+  t.mock.method(real, 'watch', (dir: string, options: fs.WatchOptionsWithStringEncoding, listener: fs.WatchListener<string>) => {
+    recursive.set(path.relative(root, dir) || '.', options.recursive === true);
+    return watch(dir, options, listener);
+  });
+  const single = shim.workspace.createFileSystemWatcher(new shim.RelativePattern(shim.Uri.file(root), 'config.yaml'));
+  const seen: string[] = [];
+  single.onDidChange((u) => void seen.push(path.relative(root, u.fsPath)));
+  const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 400));
+  const watched = async (): Promise<void> => {
+    for (const deadline = Date.now() + 5000; !recursive.size; ) {
+      if (Date.now() > deadline) throw new Error('never watched');
+      await new Promise((r) => setTimeout(r, 10));
+    }
+  };
+  try {
+    await watched();
+    assert.deepEqual([...recursive], [['.', false]], 'the folder of the file, alone');
+    for (const [glob, deep] of [['*', false], ['*/events.ndjson', true], ['projects/**', true]] as const) {
+      recursive.clear();
+      const w = shim.workspace.createFileSystemWatcher(new shim.RelativePattern(shim.Uri.file(root), glob));
+      await watched();
+      w.dispose();
+      assert.deepEqual([...recursive.values()], [deep], glob);
+    }
+    await settle();
+    fs.writeFileSync(path.join(root, 'projects', 'x', 'worktrees', 'a', 'f.txt'), 'x');
+    fs.writeFileSync(path.join(root, 'config.yaml'), 'a: 2\n');
+    await settle();
+    assert.deepEqual([...new Set(seen)], ['config.yaml'], 'a change of the file is heard; one in the tree under it is not');
+  } finally {
+    single.dispose();
+  }
+});
+
+test('a file watcher: a folder that is not there yet is watched once it appears, and not after its watcher is gone', async (t) => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-shim-late-')));
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const later = shim.workspace.createFileSystemWatcher(new shim.RelativePattern(shim.Uri.file(root), 'tasks/*'));
+  const gone = shim.workspace.createFileSystemWatcher(new shim.RelativePattern(shim.Uri.file(root), 'gone/*'));
+  const seen: string[] = [];
+  later.onDidChange((u) => void seen.push(path.relative(root, u.fsPath)));
+  gone.onDidChange((u) => void seen.push(path.relative(root, u.fsPath)));
+  const tick = async (): Promise<void> => {
+    t.mock.timers.tick(2000);
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+  };
+  try {
+    gone.dispose();
+    fs.mkdirSync(path.join(root, 'tasks'));
+    fs.mkdirSync(path.join(root, 'gone'));
+    await tick();
+    t.mock.timers.reset();
+    await new Promise((r) => setTimeout(r, 300));
+    fs.writeFileSync(path.join(root, 'tasks', 'T-1'), '');
+    fs.writeFileSync(path.join(root, 'gone', 'T-1'), '');
+    for (const deadline = Date.now() + 5000; !seen.length && Date.now() < deadline; ) await new Promise((r) => setTimeout(r, 20));
+    await new Promise((r) => setTimeout(r, 300));
+    assert.deepEqual([...new Set(seen)], [path.join('tasks', 'T-1')]);
+  } finally {
+    later.dispose();
   }
 });

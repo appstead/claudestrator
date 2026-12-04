@@ -40,6 +40,8 @@ const SECRET_FILES = [
   // config.yaml, its libraries and the context files it lists are read by agents.
   `~/${TELEGRAM_DIR}/**`,
   `~/${TELEGRAM_FILE}`,
+  // macOS's login keychain (gh's token among what it holds).
+  '~/Library/Keychains/**',
   // Read by builds too, so only Read is refused them: a build's own tool still reads its registry's settings.
   '~/.m2/settings.xml',
   '~/.gradle/gradle.properties',
@@ -93,6 +95,9 @@ const SECRET_PATHS = [
   '~/.bash_history',
   '~/.zsh_history',
   '~/.local/share/fish/fish_history',
+  // macOS's login keychain, where gh keeps its token: the sandbox lets a command reach the keychain's service, and an
+  // item that trusts /usr/bin/security (gh's) is handed to any command that runs it, unasked. Without its files, none.
+  '~/Library/Keychains',
 ];
 
 /**
@@ -175,7 +180,7 @@ interface SessionSettingsArgs {
    * of the repos runs outside the sandbox (`Engine.runsOutside`: git's hooks folder, Claude Code's settings).
    */
   protect: string[];
-  /** Files it never reads besides the usual credentials: Claudestrator's own, such as the MCP config it writes. */
+  /** Files or folders it never reads besides the usual credentials: Claudestrator's own, such as the MCP configs it writes. */
   secrets: string[];
   /** Folders it never reads, Read tool or command: the work directory's other projects. */
   hidden?: string[] | undefined;
@@ -209,7 +214,7 @@ function sessionSettings({ hooks, guard, writeRoots, protect, secrets, hidden = 
   return {
     hooks,
     // Edit rules cover Write too. Git metadata is here as well as in the sandbox: the sandbox holds only shell commands.
-    permissions: { deny: [...[...SECRET_FILES, ...secrets.map((f) => ruleRoot(f)), ...hidden.flatMap((d) => [ruleRoot(d), `${ruleRoot(d)}/**`])].map((f) => `Read(${f})`), ...[...protect, ...writeRoots.map((r) => path.join(r, '.git'))].flatMap((p) => [`Edit(${ruleRoot(p)})`, `Edit(${ruleRoot(p)}/**)`]), ...DENIED_COMMANDS] },
+    permissions: { deny: [...[...SECRET_FILES, ...secrets.flatMap((f) => [ruleRoot(f), `${ruleRoot(f)}/**`]), ...hidden.flatMap((d) => [ruleRoot(d), `${ruleRoot(d)}/**`])].map((f) => `Read(${f})`), ...[...protect, ...writeRoots.map((r) => path.join(r, '.git'))].flatMap((p) => [`Edit(${ruleRoot(p)})`, `Edit(${ruleRoot(p)}/**)`]), ...DENIED_COMMANDS] },
     ...(sandbox && {
       sandbox: {
         enabled: true,

@@ -1,3 +1,41 @@
+## [0.10.0](https://github.com/yurii-bondar/claudestrator/compare/desktop-claudestrator-v0.9.1...desktop-claudestrator-v0.10.0) (2026-12-03)
+
+### Features
+
+* **core:** a delivery's draft PRs are ticked on its screen to start a PR review of each ([39b6ebe](https://github.com/yurii-bondar/claudestrator/commit/39b6ebe76c03be68c4a899df35671b781a8ec705))
+* **core:** a finished PR review offers Review again and Fix in terminal, on Opus at high effort until you pick ([fd53d17](https://github.com/yurii-bondar/claudestrator/commit/fd53d178e4df20aefff0ae71938e432cf6885ddd))
+* **core:** a new project's tasks, worktrees and logs live in ~/.claudestrator/projects, not in its repos ([ed24010](https://github.com/yurii-bondar/claudestrator/commit/ed24010d05dfc7b2c3e1d67dd2840859f0b32e44))
+* **core:** a plan waiting for approval offers Refine in terminal, with Approve & post to Jira and Request changes in a More menu beside Approve plan and Stop task ([f619c0e](https://github.com/yurii-bondar/claudestrator/commit/f619c0ea0a2dfd10203a2cb9ea413bf96aea45d5))
+* **core:** Settings show where a project's tasks are, and Move takes them out of .orch ([cd4b2ad](https://github.com/yurii-bondar/claudestrator/commit/cd4b2adeee6b8bc31318971ba5a35cf63dad937f))
+* **vscode:** Refine in terminal resumes the planner's session over the plan's file, or starts one with the task's repos ([3fcfc39](https://github.com/yurii-bondar/claudestrator/commit/3fcfc3934c6366e79b2a62030071a1aeb22ff7f3))
+* **vscode:** the dashboard keeps and follows a project's tasks in its work folder, and an old .orch until its tasks move ([33d3330](https://github.com/yurii-bondar/claudestrator/commit/33d3330b5a410f20ef09a2c4a78378507e690c0e))
+
+### Bug Fixes
+
+* **core:** a config file written while the config was read is read again, not kept as it was before ([1a3a282](https://github.com/yurii-bondar/claudestrator/commit/1a3a2825140cf9afff26c5d171b0bc1844061220))
+* **core:** a PR review task links to its pull request from the start, so the delivery's Review PRs card finds it at once ([c959ab5](https://github.com/yurii-bondar/claudestrator/commit/c959ab556420139594142cc9546019155a1e5ea3))
+* **core:** a task that turns up in .orch does not take back a project whose tasks are in the work directory ([1290e5c](https://github.com/yurii-bondar/claudestrator/commit/1290e5c033f44954cd017480c7fb67b057b4d3ac))
+* **core:** a terminal's prompt names the task's event log events.ndjson, as it is ([7cacd20](https://github.com/yurii-bondar/claudestrator/commit/7cacd20a92e5f5367143692c082739464398ef5e))
+* **core:** a workDir the config refuses does not decide where the tasks are ([b09a857](https://github.com/yurii-bondar/claudestrator/commit/b09a8571968bb4762aa654c4a6c2844623bfd639))
+* **core:** a write to a task whose folder moved does not make it again in .orch, and the host is told ([e9b4ae2](https://github.com/yurii-bondar/claudestrator/commit/e9b4ae2f86c555991760b78a8e53b8030fd69ab2))
+* **core:** an agent reads none of the other projects beside its own folder when workDir changed since ([edd6f38](https://github.com/yurii-bondar/claudestrator/commit/edd6f3881f5461a478715078fe174f465e471fef))
+* **core:** an agent, a check or a hook reads no other project's tasks in the work directory ([e1b685a](https://github.com/yurii-bondar/claudestrator/commit/e1b685a9fc2117f0c3b0068489fd815435320392))
+* **core:** Fix in terminal makes the pull request's worktree again at its tip, since the review's own is removed when it ends ([9e4cb92](https://github.com/yurii-bondar/claudestrator/commit/9e4cb92517e90fb41b416e5ae1b96d1e83512a35))
+* **core:** Move leaves in .orch a task the work directory has already, with its worktrees and their uncommitted work ([ed5b68b](https://github.com/yurii-bondar/claudestrator/commit/ed5b68b9dc52a32f80b22e74698535d5c4390025))
+* **core:** Move takes each task under its lease and lock, and no task starts in .orch while they move ([71a3d43](https://github.com/yurii-bondar/claudestrator/commit/71a3d43f0405b3c6812fec6e86646b9361a53f41))
+* **core:** on Windows the deny rules name a path as Claude Code matches it, //c/Users/... ([093add5](https://github.com/yurii-bondar/claudestrator/commit/093add58383e2e72838df647f33866f0135c677e))
+* **core:** Settings offer Move for whatever .orch still holds, also once the tasks are in the work directory ([ba1dd16](https://github.com/yurii-bondar/claudestrator/commit/ba1dd161f8a045d52a55b5ad3eb1085bd95ca2e8))
+* **core:** the phone does not draw Fix in terminal, which opens a terminal on the computer ([4c7c09f](https://github.com/yurii-bondar/claudestrator/commit/4c7c09fc87649094148e6a442a044d695f21f301))
+* **core:** the phone shows no menu left empty, such as the task's More, nor the button that opens it ([b1cc5b3](https://github.com/yurii-bondar/claudestrator/commit/b1cc5b37763726e5e2e1c8e7353ccd4fb515fa5a))
+* **core:** the shim's file watcher does not take the folder it watches for a file deleted in it ([3f67e26](https://github.com/yurii-bondar/claudestrator/commit/3f67e2654f55404e98782d1c9ad7535bd01c5f78))
+* **core:** the task skill finds a task's folder in the work directory workDir names, not always ~/.claudestrator ([523b492](https://github.com/yurii-bondar/claudestrator/commit/523b492017deb24ed73bed4877c2c7c299fb19e9))
+* **vscode:** a task another window deletes leaves this window's list too ([cc538f1](https://github.com/yurii-bondar/claudestrator/commit/cc538f1c48f6b335855d2b68a178f045aeac12cf))
+* **vscode:** a window follows a change of workDir in your own config ([56749ba](https://github.com/yurii-bondar/claudestrator/commit/56749ba6b97127c7c5ebc2aede6125971701d31f))
+* **vscode:** a window, the background engine and the desktop app follow another's Move ([8005d97](https://github.com/yurii-bondar/claudestrator/commit/8005d97a2a324595323e9566328af048453bf72e))
+* **vscode:** Fix in terminal opens in the worktree the engine makes for the pull request, not the review's removed one ([65aaa07](https://github.com/yurii-bondar/claudestrator/commit/65aaa07cbab135f6d4f87d13ed61a505b83ec9f2))
+* **vscode:** Move's question names the folder the tasks go to, also under your workDir ([dcb0648](https://github.com/yurii-bondar/claudestrator/commit/dcb064843b44e59f2099ffaa039725b050c3dae3))
+* **vscode:** the task logs are watched from the tasks folder, not the whole project folder with its worktrees ([bb28a1f](https://github.com/yurii-bondar/claudestrator/commit/bb28a1fd3bc409c139d33007d54090a2693b9bf7))
+
 ## [0.9.1](https://github.com/yurii-bondar/claudestrator/compare/desktop-claudestrator-v0.9.0...desktop-claudestrator-v0.9.1) (2026-12-02)
 
 ### Bug Fixes

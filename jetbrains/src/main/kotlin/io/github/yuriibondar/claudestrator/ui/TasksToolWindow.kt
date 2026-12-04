@@ -14,6 +14,8 @@ import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.wm.ToolWindow
 import com.intellij.openapi.wm.ToolWindowFactory
+import com.intellij.openapi.wm.ToolWindowManager
+import com.intellij.openapi.wm.ex.ToolWindowManagerListener
 import com.intellij.ui.AnimatedIcon
 import com.intellij.ui.ColoredTreeCellRenderer
 import com.intellij.ui.DoubleClickListener
@@ -53,7 +55,16 @@ class TasksToolWindowFactory : ToolWindowFactory, DumbAware {
         toolWindow.setAdditionalGearActions(
             DefaultActionGroup(action("Claudestrator.Repos"), action("Claudestrator.DashboardSettings"), action("Claudestrator.OpenConfig"), action("Claudestrator.Setup"), action("Claudestrator.CheckHealth")),
         )
-        EngineService.getInstance(project).ensureStarted()
+        val engine = EngineService.getInstance(project)
+        engine.ensureStarted()
+        // The engine re-reads every task's state each minute for the ages in the list; only while the list shows.
+        engine.taskListShown(toolWindow.isVisible)
+        project.messageBus.connect(toolWindow.disposable).subscribe(
+            ToolWindowManagerListener.TOPIC,
+            object : ToolWindowManagerListener {
+                override fun stateChanged(toolWindowManager: ToolWindowManager) = engine.taskListShown(toolWindow.isVisible)
+            },
+        )
     }
 }
 

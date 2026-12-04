@@ -169,8 +169,8 @@ test('forge: GitLab merge requests over glab api, drafts by their title', async 
 });
 
 test('guard: agents only read with glab, and nobody merges an MR', async () => {
-  const policy = { protectedBranches: ['main'], draftPrsOnly: true, forbidAiAttribution: true, allowNoVerify: false, sandbox: true, localPorts: false, network: [], writable: [], checkEnv: [], protectedChanges: 'ask' as const };
-  const ctx = (extra: Partial<GuardContext> = {}): GuardContext => ({ policy, cwd: '/ws/api', workspace: '/ws', home: '/home/u', agent: true, task: { taskId: 'T', canPush: false }, writeRoots: ['/ws/api'], branchOf: async () => 'feat/x', isRepoRoot: async (d) => d === '/ws/api', readFile: async () => null, ...extra });
+  const policy = { draftPrsOnly: true, forbidAiAttribution: true, sandbox: true, localPorts: false, network: [], writable: [], checkEnv: [], protectedChanges: 'ask' as const };
+  const ctx = (extra: Partial<GuardContext> = {}): GuardContext => ({ policy, cwd: '/ws/api', workspace: '/ws', home: '/home/u', writeRoots: ['/ws/api'], isRepoRoot: async (d) => d === '/ws/api', readFile: async () => null, ...extra });
   const allowed = async (command: string, c = ctx()): Promise<boolean> => (await guardBash(command, c)).allow;
   assert.ok(await allowed('glab mr view 3'));
   assert.ok(await allowed('glab issue list'));
@@ -181,11 +181,8 @@ test('guard: agents only read with glab, and nobody merges an MR', async () => {
   assert.ok(!(await allowed('glab mr note 3 -m hi')));
   assert.ok(!(await allowed('glab api -X POST projects/1/issues')));
   assert.ok(!(await allowed('glab api projects/1/issues -f title=x')));
-  const human = ctx({ agent: false, task: { taskId: 'T', canPush: true } });
-  assert.ok(!(await allowed('glab mr merge 3', human)));
-  assert.ok(!(await allowed('glab api -X PUT projects/1/merge_requests/3/merge', human)));
-  assert.ok(!(await allowed('glab mr create --fill', human)), 'drafts only');
-  assert.ok(await allowed('glab mr create --draft --fill', human));
+  assert.ok(!(await allowed('glab mr merge 3')));
+  assert.ok(!(await allowed('glab api projects/1/merge_requests/3/merge')), 'merging, even as a GET');
 });
 
 test('pr: an issue task branches with its id, a Linear PR title carries its key, a PR body closes its GitHub issue', async () => {

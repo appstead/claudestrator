@@ -41,6 +41,9 @@ test('mini app: a launch Telegram signed for this bot names its person; anything
   assert.ok(checkInitData({ initData: launch({ authDate: NOW / 1000 - 14 * 60 }), botToken: TOKEN, now: NOW }), 'fourteen minutes old');
   assert.equal(checkInitData({ initData: launch({ authDate: NOW / 1000 + 3600 }), botToken: TOKEN, now: NOW }), null, 'from the future');
   assert.equal(checkInitData({ initData: `${launch()}&user=x`, botToken: TOKEN, now: NOW }), null, 'a field twice');
+  assert.equal(checkInitData({ initData: `${launch()}&auth_date=${NOW / 1000}`, botToken: TOKEN, now: NOW }), null, 'a field twice, the same both times');
+  assert.ok(checkInitData({ initData: launch({ extra: { pad: 'x'.repeat(7500) } }), botToken: TOKEN, now: NOW }), 'long, under the limit');
+  assert.equal(checkInitData({ initData: launch({ extra: { pad: 'x'.repeat(8200) } }), botToken: TOKEN, now: NOW }), null, 'signed, but longer than any launch');
   assert.equal(checkInitData({ initData: '', botToken: TOKEN, now: NOW }), null);
   assert.equal(checkInitData({ initData: 'hash=zz', botToken: TOKEN, now: NOW }), null);
 });
@@ -500,16 +503,19 @@ test('remote: another tunnel replaces the one there is; the bot and the page ser
       return p.proc;
     },
   });
-  for (let i = 0; i < 200 && !started.length; i++) await new Promise((r) => setTimeout(r, 5));
+  for (const deadline = Date.now() + 10000; !started.length && Date.now() < deadline; ) await new Promise((r) => setTimeout(r, 5));
   procs[0]!.say('INF |  https://fancy-words.trycloudflare.com  |');
   assert.equal(remote.app, 'https://fancy-words.trycloudflare.com');
   remote.setTunnel(TUNNELS.ngrok);
-  for (let i = 0; i < 200 && started.length < 2; i++) await new Promise((r) => setTimeout(r, 5));
+  for (const deadline = Date.now() + 10000; started.length < 2 && Date.now() < deadline; ) await new Promise((r) => setTimeout(r, 5));
   assert.deepEqual(started, ['/usr/bin/cloudflared', '/usr/bin/ngrok']);
   assert.equal(procs[0]!.proc.killed, true, 'the old tunnel ends');
   assert.equal(remote.app, null, 'no address until the new one has one');
   assert.equal(remote.state, 'polling', 'the bot went on');
-  remote.dispose();
+  const ending = remote.shutdown();
+  assert.equal(procs[1]!.proc.killed, true, 'the tunnel program ends at once, before the host waits for anything');
+  await ending;
+  assert.equal(remote.state, 'stopped', 'the bot stopped, the hub closed');
 });
 
 // ---------- the bot opens it ----------
@@ -542,4 +548,33 @@ test('bot: with the app reachable, the chat’s menu opens it, and a question ha
   bot.setApp(null);
   await bot.idle;
   assert.deepEqual(calls.at(-1)!.params.menu_button, { type: 'default' }, 'the tunnel is down: the menu is the plain one again');
+});
+
+test('mini app: a session no page listens to ends after a quarter of an hour; a task of a folder not open is no route; a big sign-in is refused', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const s = await served();
+  try {
+    const signIn = async (args: { task?: string; workspace?: string } = {}): Promise<string> => ((await (await s.auth({ initData: launch({ authDate: s.clock.now / 1000 }), ...args })).json()) as { token: string }).token;
+    const quiet = await signIn();
+    assert.equal((await s.rpc(quiet, { type: 'req', id: 1, method: 'overview' })).status, 204);
+    s.clock.now += 14 * 60_000;
+    t.mock.timers.tick(60_000);
+    assert.equal(s.server.sessions, 1, 'fourteen minutes: it stays');
+    s.clock.now += 2 * 60_000;
+    t.mock.timers.tick(60_000);
+    assert.equal(s.server.sessions, 0, 'sixteen: it is ended');
+    assert.equal((await s.rpc(quiet, { type: 'req', id: 2, method: 'overview' })).status, 401);
+    assert.equal(s.opened[0]!.disposed, true);
+
+    // From a task's button of a folder that is not open here: the folder this process has, at its start.
+    await signIn({ task: 'T-1', workspace: 'cccccccccccc' });
+    assert.deepEqual([s.opened[1]!.ws, s.opened[1]!.route], [SHOP.id, null]);
+    await signIn({ task: 'T-1', workspace: BLOG.id });
+    assert.deepEqual([s.opened[2]!.ws, s.opened[2]!.route], [BLOG.id, { name: 'task', taskId: 'T-1' }], 'of a folder that is: there, on the task');
+
+    const big = await fetch(`${s.base}/auth`, { method: 'POST', body: JSON.stringify({ initData: launch({ authDate: s.clock.now / 1000 }), pad: 'x'.repeat(17 * 1024) }) });
+    assert.equal(big.status, 413);
+  } finally {
+    s.server.close();
+  }
 });

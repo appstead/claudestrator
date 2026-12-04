@@ -58,6 +58,8 @@ class TelegramRemote {
   #peer: { event(e: EngineEvent): void; close(): void } | null = null;
   #timer: NodeJS.Timeout | undefined;
   #disposed = false;
+  /** While this process is the hub: its run, which ends with the bot, the hub's servers and its lock. */
+  #hubRun: Promise<void> | null = null;
   /** The bot, as Telegram named it; null until it answered. */
   me: { id: number; username: string } | null = null;
   /** The Mini App's address while this process serves it through its tunnel. */
@@ -105,6 +107,16 @@ class TelegramRemote {
     if (this.#hub?.page) this.#openTunnel(this.#hub.bot, this.#hub.page);
   }
 
+  /**
+   * Ends it before the process exits: the tunnel program at once, as a host that exits waits for no child of its own,
+   * then the bot, the hub's servers and its lock, so another window can be the hub.
+   */
+  async shutdown(): Promise<void> {
+    this.#hub?.page?.tunnel?.dispose();
+    this.dispose();
+    await this.#hubRun?.catch(() => undefined);
+  }
+
   dispose(): void {
     this.#disposed = true;
     clearTimeout(this.#timer);
@@ -147,7 +159,11 @@ class TelegramRemote {
     }
     const mine = !held.has(this.#lock) && (await this.#take());
     if (this.#disposed) return mine ? this.#release() : undefined;
-    if (mine) return this.#beHub(this.me.id);
+    if (mine) {
+      const run = this.#beHub(this.me.id);
+      this.#hubRun = run;
+      return run;
+    }
     this.#state = 'elsewhere';
     await this.#join();
   }

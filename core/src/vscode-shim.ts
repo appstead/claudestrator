@@ -40,6 +40,8 @@ interface Disposable {
 }
 type Listener<T> = (value: T) => unknown;
 
+const listenerFailed = (e: unknown): void => console.error('[claudestrator] a listener failed:', e instanceof Error ? e.stack || e.message : e);
+
 class EventEmitter<T = void> {
   private readonly fns = new Set<Listener<T>>();
 
@@ -51,8 +53,19 @@ class EventEmitter<T = void> {
     return d;
   };
 
+  /**
+   * As in VS Code, a listener that throws is logged and the others still hear it; one that returns a promise that
+   * rejects too, where VS Code's would be an unhandled rejection that ends a Node process.
+   */
   fire(value: T): void {
-    for (const fn of [...this.fns]) fn(value);
+    for (const fn of [...this.fns]) {
+      try {
+        const r = fn(value);
+        if (r instanceof Promise) r.catch(listenerFailed);
+      } catch (e) {
+        listenerFailed(e);
+      }
+    }
   }
 
   dispose(): void {
@@ -146,9 +159,19 @@ function staticPrefix(glob: string): string {
 const APPEAR_POLL_MS = 2000;
 
 /**
+ * Whether a glob reaches below the folder of its static prefix: `**`, or a pattern of more than one segment there
+ * (`*\/events.ndjson`). A single file (`config.yaml`) or a pattern of one segment (`*`) is matched in that folder alone.
+ */
+function reachesBelow(glob: string, prefix: string): boolean {
+  const rest = glob.split('/').slice(prefix ? prefix.split('/').length : 0);
+  return rest.length > 1 || rest.includes('**');
+}
+
+/**
  * Watches only the folder the pattern can match in, not the whole workspace: a recursive watch of the workspace would
- * walk node_modules, .git and the agents' worktrees (on Linux, one inotify watch per folder). Recursive watching works
- * on macOS, Windows and, from Node 20 (the minimum, see main.ts), Linux.
+ * walk node_modules, .git and the agents' worktrees (on Linux, one inotify watch per folder). And that folder alone
+ * when the pattern goes no deeper: a file's folder may hold a project's whole tree. Recursive watching works on macOS,
+ * Windows and, from Node 20 (the minimum, see main.ts), Linux.
  */
 function watchFiles(pattern: RelativePattern): FileSystemWatcher {
   const changed = new EventEmitter<Uri>();
@@ -158,12 +181,13 @@ function watchFiles(pattern: RelativePattern): FileSystemWatcher {
   const match = globToRegExp(glob);
   const prefix = staticPrefix(glob);
   const dir = path.join(pattern.base, prefix);
+  const recursive = reachesBelow(glob, prefix);
   let watcher: fs.FSWatcher | undefined;
   let poll: NodeJS.Timeout | undefined;
 
   const start = (): void => {
     try {
-      watcher = fs.watch(dir, { recursive: true, persistent: false }, (_event, name) => {
+      watcher = fs.watch(dir, { recursive, persistent: false }, (_event, name) => {
         // macOS names the watched folder itself, by its own name, when a change in it touches it: that is no file in it.
         if (!name || name.toString() === path.basename(dir)) return;
         const rel = [prefix, name.toString().replace(/\\/g, '/')].filter(Boolean).join('/');
@@ -178,21 +202,28 @@ function watchFiles(pattern: RelativePattern): FileSystemWatcher {
       console.error('[claudestrator] cannot watch', dir, (e as Error).message);
     }
   };
-  if (fs.existsSync(dir)) start();
-  else {
-    poll = setInterval(() => {
-      if (!fs.existsSync(dir)) return;
-      clearInterval(poll);
-      poll = undefined;
-      start();
-    }, APPEAR_POLL_MS);
-    poll.unref();
-  }
+  let disposed = false;
+  // Looked for without blocking: the engine's thread is the page's and the agents' too.
+  const appear = (): void => {
+    fs.promises.access(dir).then(
+      () => {
+        if (disposed || watcher) return;
+        clearInterval(poll);
+        poll = undefined;
+        start();
+      },
+      () => undefined
+    );
+  };
+  poll = setInterval(appear, APPEAR_POLL_MS);
+  poll.unref();
+  appear();
   return {
     onDidChange: changed.event,
     onDidCreate: created.event,
     onDidDelete: deleted.event,
     dispose: () => {
+      disposed = true;
       if (poll) clearInterval(poll);
       watcher?.close();
       [changed, created, deleted].forEach((e) => e.dispose());
@@ -258,7 +289,11 @@ class Terminal {
   private static count = 0;
   readonly id = ++Terminal.count;
 
+  /** What it was opened with, as VS Code keeps it: a window finds its own terminals by their env. */
+  readonly creationOptions: Readonly<TerminalOptions>;
+
   constructor(private readonly options: TerminalOptions) {
+    this.creationOptions = options;
     // A terminal that runs one process (a sign-in) is run by the IDE and reports when it ends; one without is a shell
     // the engine types a command into.
     const { shellPath, shellArgs, ...rest } = options;
@@ -387,6 +422,10 @@ const window = {
     return picked ? Uri.file(picked) : undefined;
   },
   createTerminal: (options: TerminalOptions): Terminal => new Terminal(options),
+  /** The terminals open now; the engine's process sees none it did not open. */
+  get terminals(): readonly Terminal[] {
+    return [...terminals.values()];
+  },
   onDidCloseTerminal: closeListeners.event,
   /** There is no status bar: the page shows it as a toast, which goes away by itself. */
   setStatusBarMessage: (text: string): Disposable => {
@@ -428,21 +467,43 @@ interface Memento {
 }
 
 /** Small JSON file; what the engine keeps here (the last known usage limits) is cheap to lose. */
-function fileMemento(file: string): Memento {
-  let data: Record<string, unknown> = {};
+/** A file's state as an object, or null: missing, unreadable, or not an object. */
+const stateIn = (text: string): Record<string, unknown> | null => {
   try {
-    data = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;
+    const v: unknown = JSON.parse(text);
+    return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
   } catch {
-    // first run, or unreadable: start empty
+    return null;
   }
+};
+
+/**
+ * State kept in a file. Another process may keep its own in the same file (the global state of two IDE projects): a
+ * write takes what the file holds now and changes only the keys updated here since the last one. `seed` is what it
+ * starts from when the file is not there yet.
+ */
+function fileMemento(file: string, seed?: string): Memento {
+  const read = (f: string): Record<string, unknown> | null => {
+    try {
+      return stateIn(fs.readFileSync(f, 'utf8'));
+    } catch {
+      return null;
+    }
+  };
+  let data: Record<string, unknown> = read(file) ?? (seed !== undefined ? read(seed) : null) ?? {};
   /** Writes run one after another: two at once would interleave their bytes in the file. */
   let queue: Promise<void> = Promise.resolve();
   let writes = 0;
+  const pending = new Map<string, unknown>();
   return {
     get: <T>(key: string) => data[key] as T | undefined,
     update: (key, value) => {
       data = { ...data, [key]: value };
+      pending.set(key, value);
       const run = queue.then(async () => {
+        const now = await fs.promises.readFile(file, 'utf8').then(stateIn, () => null);
+        if (now) data = { ...now, ...Object.fromEntries(pending) };
+        pending.clear();
         // Whole or not at all: written beside the file, then moved over it. What is written is the newest data.
         const tmp = `${file}.${process.pid}.${writes++}.tmp`;
         await fs.promises.mkdir(path.dirname(file), { recursive: true });
@@ -467,14 +528,33 @@ interface ExtensionContext {
   /** Its settings stand for those a package.json declares: the background engine gets them as VS Code's own. */
   extension: { packageJSON: { name: string; version: string; contributes: { configuration: { properties: Settings } } } };
   globalState: Memento;
+  /** One window per process here: its workspace's state is the global one. */
+  workspaceState: Memento;
   secrets: { get(key: string): Promise<string | undefined>; store(key: string, value: string): Promise<void>; delete(key: string): Promise<void> };
   subscriptions: Disposable[];
 }
 
 /** Secrets (the Atlassian token) go to the IDE's password safe, not to a file. */
 /** `host` names the application (`jetbrains`, `desktop`): the extension's name is `claudestrator-<host>` there. */
-function createContext(options: { storageDir: string; extensionDir: string; version: string; host: string }): ExtensionContext {
+interface ContextOptions {
+  /** The window's own folder: its state, and its files. */
+  storageDir: string;
+  /**
+   * Where the global state is kept, when this process is one of several windows (an IDE's projects): it is the
+   * same for all of them, as VS Code's is. Left out, one window per process: kept with the window's.
+   */
+  globalStorageDir?: string | undefined;
+  extensionDir: string;
+  version: string;
+  host: string;
+}
+
+function createContext(options: ContextOptions): ExtensionContext {
   fs.mkdirSync(options.storageDir, { recursive: true });
+  const own = path.join(options.storageDir, 'global-state.json');
+  const workspaceState = fileMemento(own);
+  // The first time, the global state starts from what this window kept as its own before there was one.
+  const globalState = options.globalStorageDir ? fileMemento(path.join(options.globalStorageDir, 'global-state.json'), own) : workspaceState;
   return {
     globalStorageUri: Uri.file(options.storageDir),
     extensionPath: options.extensionDir,
@@ -493,7 +573,8 @@ function createContext(options: { storageDir: string; extensionDir: string; vers
         },
       },
     },
-    globalState: fileMemento(path.join(options.storageDir, 'global-state.json')),
+    globalState,
+    workspaceState,
     secrets: {
       get: (key) => request<string | undefined>('secret', { op: 'get', key }),
       store: async (key, value) => void (await request('secret', { op: 'store', key, value })),

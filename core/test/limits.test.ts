@@ -89,3 +89,31 @@ test("limits: the status line's snapshots are looked for no more than every few 
   assert.equal((await statuslineSnapshot(account, t + 1000))!.fiveHour!.pct, 10, 'a refresh a second later reads nothing');
   assert.equal((await statuslineSnapshot(account, t + 6000))!.fiveHour!.pct, 55, 'a few seconds later it looks again');
 });
+
+test('limits: two tasks started together in branch mode: one runs, the other waits for it, named', async () => {
+  const ws = workspace(['api'], 'repos:\n  api: {}\ngit: { mode: branch }\n');
+  const h = await harness(ws, { FAKE_REPOS: 'api' });
+  try {
+    const a = (await h.engine.start({ text: 'First thing' })).taskId;
+    const b = (await h.engine.start({ text: 'Second thing' })).taskId;
+    const outcomes = await Promise.allSettled([h.engine.run(a), h.engine.run(b)]);
+    const refused = outcomes.flatMap((o, i) => (o.status === 'rejected' ? [{ id: [a, b][i]!, error: o.reason as Error & { code?: string } }] : []));
+    assert.equal(refused.length, 1, `one runs: ${JSON.stringify(refused.map((r) => r.error.message))}`);
+    const ran = refused[0]!.id === a ? b : a;
+    assert.equal(refused[0]!.error.code, 'busy');
+    assert.match(refused[0]!.error.message, new RegExp(`^${ran} is running and branch mode shares your checkouts`), 'it names the one that runs');
+  } finally {
+    h.hooks.dispose();
+  }
+});
+
+test("limits: a status line snapshot's fields of another type are not read; a usage that is no number is none", async () => {
+  const account = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-acct-odd-'));
+  fs.mkdirSync(path.join(account, 'statusline'));
+  const file = path.join(account, 'statusline', 's1.json');
+  fs.writeFileSync(file, JSON.stringify({ five_hour: { used_percentage: 'lots', resets_at: 1 }, seven_day: { used_percentage: 40.4, resets_at: 'soon' }, updated_at: 'now', model: { id: 'x' }, effort: 3 }));
+  const mtime = fs.statSync(file).mtimeMs;
+  assert.deepEqual(await statuslineSnapshot(account, 1_000_000), { fiveHour: undefined, sevenDay: { pct: 40, resetsAt: undefined }, at: mtime, source: 'statusline' });
+  fs.writeFileSync(file, JSON.stringify({ five_hour: 'full' }));
+  assert.equal(await statuslineSnapshot(account, 1_010_000), null, 'nothing it can show');
+});

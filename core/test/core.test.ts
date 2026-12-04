@@ -26,7 +26,7 @@ import { resolveDefaults, effectiveFor, modelName } from '../src/defaults';
 import * as mcp from '../src/mcp';
 import { findRepos, reposFromFolders, repoLayerOf } from '../src/setup';
 import { execFileSync } from 'child_process';
-import { parseReadiness, parseAudit, parsePlanMeta, validateSetting, validateConfigLayer } from '../src/protocol';
+import { parseReadiness, parseAudit, parsePlanMeta, publishes, validateSetting, validateConfigLayer } from '../src/protocol';
 import { renderReport, jiraText } from '../src/report';
 import type { Agent, Config, EventBody, TaskGroup, EventOf, OrchEvent, Output, PlanMeta, PlanRepo, Source, Spec, StoredPipeline, TaskState } from '../src/types';
 import type { GuardContext, GuardVerdict } from '../src/guard';
@@ -557,14 +557,14 @@ repos:
     config.setScenario({ workspace: ws, scenario: 'audit', agents: ['auditor'] }),
     config.setRepo({ workspace: ws, name: 'web', layer: { path: './web' } }),
   ]);
-  const overlapped = await config.readProjectLayer(ws);
+  const overlapped = await config.validProjectLayer(ws);
   assert.deepEqual([overlapped.agents!.planner!.model, overlapped.agents!.developer!.model, overlapped.limits, overlapped.scenarios!.audit, overlapped.repos!.web], ['sonnet', 'opus', { budgetUsd: 7 }, ['auditor'], { path: './web' }]);
   await config.setProjectValue({ workspace: ws, keyPath: ['limits'], value: undefined });
 
   const file = await config.ensureInstructionsFile({ workspace: ws, agentName: 'developer', resolved: again.config.agents.developer });
   assert.equal(file, path.join(ws, '.claudestrator', 'prompts', 'developer.md'));
   assert.match(fs.readFileSync(file, 'utf8'), /You implement one repository/);
-  assert.deepEqual((await config.readProjectLayer(ws)).agents!.developer!.instructions, { mode: 'replace', file: './prompts/developer.md' });
+  assert.deepEqual((await config.validProjectLayer(ws)).agents!.developer!.instructions, { mode: 'replace', file: './prompts/developer.md' });
 
   fs.writeFileSync(config.projectConfigFile(ws), 'agents:\n  planner: { modle: opus }\n');
   const bad = failed(await loadCfg({ workspace: ws, home }));
@@ -590,8 +590,8 @@ test('reports: plan and verdict blocks are validated, nulls tolerated', async ()
 });
 
 test('guard: a command is recognised behind paths, shell keywords, wrappers, eval, sh -lc and find -exec', async () => {
-  const policy = { protectedBranches: ['main'], draftPrsOnly: true, forbidAiAttribution: false, allowNoVerify: false, sandbox: true, localPorts: false, network: [], writable: [], checkEnv: [], protectedChanges: 'ask' as const };
-  const ctx: GuardContext = { policy, cwd: '/ws/api', workspace: '/ws', home: '/home/u', agent: true, task: { taskId: 'T', canPush: false }, branchOf: async () => 'feat/x', isRepoRoot: async (d) => d === '/ws/api', readFile: async () => null };
+  const policy = { draftPrsOnly: true, forbidAiAttribution: false, sandbox: true, localPorts: false, network: [], writable: [], checkEnv: [], protectedChanges: 'ask' as const };
+  const ctx: GuardContext = { policy, cwd: '/ws/api', workspace: '/ws', home: '/home/u', isRepoRoot: async (d) => d === '/ws/api', readFile: async () => null };
   const refused = [
     '/usr/bin/git push --force origin main',
     'if true; then git push --force; fi',
@@ -677,8 +677,8 @@ interface CheckArgs {
 }
 
 test('guard: an agent writes files only where its stage works or in a temp folder, never into .git', async () => {
-  const policy = { protectedBranches: ['main'], draftPrsOnly: true, forbidAiAttribution: false, allowNoVerify: false, sandbox: true, localPorts: false, network: [], writable: [], checkEnv: [], protectedChanges: 'ask' as const };
-  const base: GuardContext = { policy, cwd: '/ws/api', workspace: '/ws', home: '/home/u', agent: true, task: { taskId: 'T', canPush: false }, branchOf: async () => 'feat/x', isRepoRoot: async (d) => d === '/ws/api' || d === '/ws/web', readFile: async () => null };
+  const policy = { draftPrsOnly: true, forbidAiAttribution: false, sandbox: true, localPorts: false, network: [], writable: [], checkEnv: [], protectedChanges: 'ask' as const };
+  const base: GuardContext = { policy, cwd: '/ws/api', workspace: '/ws', home: '/home/u', isRepoRoot: async (d) => d === '/ws/api' || d === '/ws/web', readFile: async () => null };
   const developer = { ...base, writeRoots: ['/ws/api'] };
   const reviewer = { ...base, writeRoots: [] };
   const check = async ({ ctx, list, allowed }: CheckArgs): Promise<void> => {
@@ -720,8 +720,8 @@ test('guard: an agent writes files only where its stage works or in a temp folde
 });
 
 test('guard: an agent makes no link to git metadata or to Claudestrator\'s config, and .git is .git in any case', async () => {
-  const policy = { protectedBranches: ['main'], draftPrsOnly: true, forbidAiAttribution: false, allowNoVerify: false, sandbox: true, localPorts: false, network: [], writable: [], checkEnv: [], protectedChanges: 'ask' as const };
-  const ctx: GuardContext = { policy, cwd: '/ws/api', workspace: '/ws', home: '/home/u', agent: true, task: { taskId: 'T', canPush: false }, writeRoots: ['/ws/api'], protect: ['/ws/.claudestrator'], branchOf: async () => 'feat/x', isRepoRoot: async (d) => d === '/ws/api', readFile: async () => null };
+  const policy = { draftPrsOnly: true, forbidAiAttribution: false, sandbox: true, localPorts: false, network: [], writable: [], checkEnv: [], protectedChanges: 'ask' as const };
+  const ctx: GuardContext = { policy, cwd: '/ws/api', workspace: '/ws', home: '/home/u', writeRoots: ['/ws/api'], protect: ['/ws/.claudestrator'], isRepoRoot: async (d) => d === '/ws/api', readFile: async () => null };
   // A write through the link would land in the file it leads to: Write and Edit run outside the sandbox.
   for (const command of [
     'ln -s .git/config cfg',
@@ -754,8 +754,8 @@ test('hook: a tool call that is not in the expected shape is refused, never pass
 });
 
 test('guard: agents never touch git history, destructive commands are refused', async () => {
-  const policy = { protectedBranches: ['main'], draftPrsOnly: true, forbidAiAttribution: true, allowNoVerify: false, sandbox: true, localPorts: false, network: [], writable: [], checkEnv: [], protectedChanges: 'ask' as const };
-  const ctx = (extra: Partial<GuardContext> = {}): GuardContext => ({ policy, cwd: '/ws/api', workspace: '/ws', home: '/home/u', agent: true, task: { taskId: 'T', canPush: false }, branchOf: async () => 'feat/x', isRepoRoot: async (d) => d === '/ws/api', readFile: async () => null, ...extra });
+  const policy = { draftPrsOnly: true, forbidAiAttribution: true, sandbox: true, localPorts: false, network: [], writable: [], checkEnv: [], protectedChanges: 'ask' as const };
+  const ctx = (extra: Partial<GuardContext> = {}): GuardContext => ({ policy, cwd: '/ws/api', workspace: '/ws', home: '/home/u', isRepoRoot: async (d) => d === '/ws/api', readFile: async () => null, ...extra });
   const refusal = async (command: string, c: GuardContext) => denied(await guard(command, c)).reason;
   assert.equal((await guard('npm test && git status', ctx())).allow, true);
   assert.match(await refusal('git commit -m "x"', ctx()), /agents do not run git commit/);
@@ -765,11 +765,6 @@ test('guard: agents never touch git history, destructive commands are refused', 
   assert.match(await refusal('rm -rf ~', ctx()), /not allowed/);
   assert.equal((await guard('rm -rf node_modules', ctx())).allow, true);
   assert.match(await refusal('gh pr create --title x', ctx()), /only read with gh/);
-  const orchestrator = ctx({ agent: false, task: { taskId: 'T', canPush: true } });
-  assert.match(await refusal('git push --force', orchestrator), /force-push/);
-  assert.match(await refusal('gh pr create --title x --body y', orchestrator), /drafts only/);
-  assert.match(await refusal('git commit -m "x" -m "Co-Authored-By: Claude <noreply@anthropic.com>"', ctx({ agent: false, branchOf: async () => 'feat/x' })), /AI attribution/);
-  assert.match(await refusal('git commit --no-verify -m x', ctx({ agent: false })), /hooks/);
   // Redirections are not arguments: what an agent appends to a read-only command does not turn it into a write.
   for (const read of ['git branch -a 2>/dev/null', 'git branch 2>&1 | head', 'git branch --list > /tmp/branches.txt', 'git log --oneline 2> /dev/null']) {
     assert.equal((await guard(read, ctx())).allow, true, read);
@@ -807,7 +802,6 @@ test('guard: agents never touch git history, destructive commands are refused', 
   }
   assert.equal((await guard('npm run publish-docs && npm pack', ctx())).allow, true, 'a script named after publishing is not npm publish');
   assert.match(await refusal('security find-generic-password -s gh:github.com -w', ctx()), /keychain/);
-  assert.equal((await guard('npm publish', orchestrator)).allow, true, 'only agents are held to it');
 });
 
 test('intake: invocations, sources and acceptance criteria', async () => {
@@ -1080,8 +1074,8 @@ test('repos outside the workspace: picked folders, paths and the guard', async (
   assert.deepEqual(r.notRepos, [path.join(outer, 'plain')]);
   assert.equal((await reposFromFolders({ root: ws, folders: [outer], taken: { names: [], dirs: [path.join(outer, 'billing'), path.join(outer, 'group', 'auth')] } })).repos.length, 0, 'already configured repos are skipped');
 
-  const policy = { protectedBranches: ['main'], draftPrsOnly: true, forbidAiAttribution: false, allowNoVerify: false, sandbox: true, localPorts: false, network: [], writable: [], checkEnv: [], protectedChanges: 'ask' as const };
-  const ctx = { policy, cwd: path.join(outer, 'billing'), workspace: ws, repoDirs: [path.join(outer, 'billing')], agent: true, branchOf: async () => 'feat/x', isRepoRoot: async (d: string) => d === path.join(outer, 'billing'), readFile: async () => null };
+  const policy = { draftPrsOnly: true, forbidAiAttribution: false, sandbox: true, localPorts: false, network: [], writable: [], checkEnv: [], protectedChanges: 'ask' as const };
+  const ctx = { policy, cwd: path.join(outer, 'billing'), workspace: ws, repoDirs: [path.join(outer, 'billing')], isRepoRoot: async (d: string) => d === path.join(outer, 'billing'), readFile: async () => null };
   assert.equal((await guard('rm -rf dist', ctx)).allow, true, 'cleaning inside an outside repo is fine');
   assert.match(denied(await guard(`rm -rf ${path.join(outer, 'billing')}`, ctx)).reason, /contains the workspace, a repository/);
   assert.match(denied(await guard('rm -rf .git', ctx)).reason, /git metadata/);
@@ -1575,7 +1569,7 @@ test('libraries: added for you or for the project, removed only when nothing nee
   assert.equal(fs.readFileSync(path.join(shared, 'prompts', 'perf-auditor.md'), 'utf8'), 'Measure before you judge.\n');
   assert.match(fs.readFileSync(path.join(shared, 'library.yaml'), 'utf8'), /^agents:\n {2}perf-auditor:\n {4}/m, 'written as a person would, not on one line');
   assert.equal(fs.existsSync(path.join(ws, config.CONFIG_DIR, config.PROMPTS_DIR, 'perf-auditor.md')), false, 'the project copy is gone');
-  const projectNow = await config.readProjectLayer(ws);
+  const projectNow = await config.validProjectLayer(ws);
   assert.ok(!(projectNow.agents && projectNow.agents['perf-auditor']) && !(projectNow.scenarios && projectNow.scenarios['perf-audit']));
   const after = passed(await loadCfg({ workspace: ws, home })).config;
   assert.equal(after.custom['perf-audit']!.source, 'library:shared-agents');
@@ -1645,7 +1639,7 @@ test('backup: agents, pipeline and scenarios are saved as YAML with the instruct
   const broken = tmp('cs-backup-');
   fs.mkdirSync(path.join(broken, config.CONFIG_DIR));
   fs.writeFileSync(config.projectConfigFile(broken), 'agents: [unclosed\n');
-  await assert.rejects(() => backups.createBackup({ workspace: broken, now: new Date() }), /does not parse/);
+  await assert.rejects(() => backups.createBackup({ workspace: broken, now: new Date() }), /config\.yaml has errors; fix them first: /);
 });
 
 test('backup: restore into another project writes the agents with their instruction files, the pipeline and the scenarios', async () => {
@@ -1667,7 +1661,7 @@ test('backup: restore into another project writes the agents with their instruct
   assert.equal(after.config.agents['security-reviewer']!.description, 'Reviews for security');
   assert.match(after.config.agents['security-reviewer']!.instructions, /Look for injection first\./);
   assert.equal(after.config.agents.developer!.model, 'opus');
-  assert.deepEqual((await config.readProjectLayer(to)).pipeline, ['planner', 'developer', 'tester', 'security-reviewer']);
+  assert.deepEqual((await config.validProjectLayer(to)).pipeline, ['planner', 'developer', 'tester', 'security-reviewer']);
   assert.deepEqual(Object.values(after.config.custom).filter((sc) => sc.source !== 'built-in').map((sc) => sc.id).sort(), ['hotfix', 'mine'], 'a scenario that is not in the backup is not touched');
   assert.deepEqual(after.config.removedScenarios, ['audit']);
 
@@ -1709,7 +1703,7 @@ test('backup: what the project cannot run is left out and said so, a file outsid
   await backups.restoreBackup({ workspace: ws, backup, home });
   const after = passed(await loadCfg({ workspace: ws, home }));
   assert.ok(after.config.agents.a && !after.config.agents.b);
-  assert.equal((await config.readProjectLayer(ws)).pipeline, undefined, 'a pipeline naming an unknown agent is not written');
+  assert.equal((await config.validProjectLayer(ws)).pipeline, undefined, 'a pipeline naming an unknown agent is not written');
   assert.equal(fs.existsSync(path.join(ws, 'escape.md')), false);
   // A backup of which nothing can be restored writes nothing and says why.
   const none = await backups.restoreBackup({ workspace: ws, backup: { ...noBackup, agents: { x: { extends: 'nope' } } }, home });
@@ -1742,7 +1736,7 @@ test('backup: file paths mean the same on Windows and on macOS/Linux', async () 
   assert.deepEqual((await backups.previewRestore({ workspace: ws, backup: parsed.backup, home })).agents.add, ['a']);
   await backups.restoreBackup({ workspace: ws, backup: parsed.backup, home });
   assert.equal(fs.readFileSync(path.join(ws, config.CONFIG_DIR, 'prompts', 'a.md'), 'utf8'), 'A');
-  assert.deepEqual((await config.readProjectLayer(ws)).agents!.a!.instructions, { mode: 'append', file: './prompts/a.md' }, 'the config names the file with `/`');
+  assert.deepEqual((await config.validProjectLayer(ws)).agents!.a!.instructions, { mode: 'append', file: './prompts/a.md' }, 'the config names the file with `/`');
   assert.match(passed(await loadCfg({ workspace: ws, home })).config.agents.a!.instructions, /A/);
 });
 
@@ -1834,9 +1828,9 @@ test('config: what the project config relaxes of your safety policy is said, not
     assert.ok(r.ok);
     return r.warnings.filter((w) => w.code === 'policy_loosened').map((w) => w.message);
   };
-  const said = await project("policy: { sandbox: false, network: ['*'], protectedBranches: [main], forbidAiAttribution: false, allowNoVerify: true, draftPrsOnly: false }\njira: { allowedProjects: [CP, OPS] }\n");
-  for (const m of [/turns the sandbox off/, /reach any host/, /no longer protects master/, /allows AI attribution/, /git hooks be skipped/, /not as drafts|instead of as drafts/, /Jira projects you did not \(OPS\)/]) assert.ok(said.some((x) => m.test(x)), `${m}: ${said.join(' | ')}`);
-  assert.deepEqual(await project("policy: { sandbox: true, protectedBranches: [main, master, release] }\njira: { allowedProjects: [CP] }\n"), [], 'tightening it says nothing');
+  const said = await project("policy: { sandbox: false, network: ['*'], forbidAiAttribution: false, draftPrsOnly: false }\njira: { allowedProjects: [CP, OPS] }\n");
+  for (const m of [/turns the sandbox off/, /reach any host/, /allows AI attribution/, /not as drafts|instead of as drafts/, /Jira projects you did not \(OPS\)/]) assert.ok(said.some((x) => m.test(x)), `${m}: ${said.join(' | ')}`);
+  assert.deepEqual(await project("policy: { sandbox: true }\njira: { allowedProjects: [CP] }\n"), [], 'tightening it says nothing');
   // What widens the sandbox without turning it off: a host, a folder, a credential for the checks, a tool that reaches out.
   const wider = await project('policy: { network: [evil.example], writable: [~/Library/LaunchAgents], localPorts: true, checkEnv: [GH_TOKEN, DATABASE_URL] }\nagents:\n  developer: { tools: [Read, Edit, Write, Bash, WebFetch, mcp__github] }\n');
   for (const m of [/reach evil\.example/, /write ~\/Library\/LaunchAgents/, /open local ports and reach every service listening on this machine/, /hands GH_TOKEN, DATABASE_URL to checks.*a GitHub token/, /gives the developer agent WebFetch, mcp__github/]) assert.ok(wider.some((x) => m.test(x)), `${m}: ${wider.join(' | ')}`);
@@ -2128,4 +2122,10 @@ test('config: an edit writes the whole file or nothing, keeps a linked config a 
     /changed while it was being edited/
   );
   assert.equal(fs.readFileSync(dotfiles, 'utf8'), 'language: Ukrainian\n', "the other window's edit stays");
+});
+
+test("protocol: an answer to a question named after one of Object's keys publishes nothing, and is no type error", () => {
+  for (const id of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) assert.equal(publishes(id, 'push'), false, id);
+  assert.equal(publishes('confirm-push', 'push'), true);
+  assert.equal(publishes('confirm-push', 'cancel'), false);
 });

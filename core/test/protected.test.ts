@@ -49,9 +49,9 @@ test('protected: the settings files a command the sandbox refused names, as it n
 });
 
 test('guard: a command that writes the settings tells the agent the way that works', async () => {
-  const policy = { protectedBranches: ['main'], draftPrsOnly: true, forbidAiAttribution: false, allowNoVerify: false, sandbox: true, localPorts: false, network: [], writable: [], checkEnv: [], protectedChanges: 'ask' as const };
+  const policy = { draftPrsOnly: true, forbidAiAttribution: false, sandbox: true, localPorts: false, network: [], writable: [], checkEnv: [], protectedChanges: 'ask' as const };
   const api = '/ws/api';
-  const ctx = { policy, cwd: api, workspace: '/ws', agent: true, writeRoots: [api], runsOutside: [`${api}/.claude`, `${api}/.mcp.json`, `${api}/.husky/_`], branchOf: async () => 'feat/x', isRepoRoot: async () => true, readFile: async () => null };
+  const ctx = { policy, cwd: api, workspace: '/ws', writeRoots: [api], runsOutside: [`${api}/.claude`, `${api}/.mcp.json`, `${api}/.husky/_`], isRepoRoot: async () => true, readFile: async () => null };
   const settings = await guardBash('cp /tmp/forms.md .claude/rules/forms.md', ctx);
   assert.ok(!settings.allow && /use the Write or Edit tool instead/.test(settings.reason), JSON.stringify(settings));
   const hooks = await guardBash('echo x > .husky/_/pre-commit', ctx);

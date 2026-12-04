@@ -6,7 +6,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as YAML from 'yaml';
-import { CONFIG_DIR, LIBRARY_FILE, PROMPTS_DIR, editProjectConfig, editYamlFile, libraryFile, libraryLabel, projectConfigFile, projectInstructionsProblem, projectSnapshotsDir, readProjectLayer, userConfigFile, userSnapshotsDir, withConfigRollback, withStepTexts, writeIn } from './config';
+import { CONFIG_DIR, LIBRARY_FILE, PROMPTS_DIR, editProjectConfig, editYamlFile, libraryFile, libraryLabel, projectConfigFile, projectInstructionsProblem, projectSnapshotsDir, userConfigFile, userSnapshotsDir, validProjectLayer, withConfigRollback, withStepTexts, writeIn } from './config';
 import { exists, writeAtomic, writeBelow } from './files';
 import { agentOf, flattenSteps } from './steps';
 import { validateConfigLayer, validateLibraryLayer } from './protocol';
@@ -147,7 +147,7 @@ async function moveToLibrary({ library, agents = [], scenarios = [], ...where }:
   const target = (await listLibraries(where)).find((l) => l.file === library);
   if (!target) throw new Error('That is not one of this project\'s libraries');
   if (!target.exists) throw new Error(`Library ${target.label} is not at ${target.file}`);
-  const project = await readProjectLayer(where.workspace);
+  const project = await validProjectLayer(where.workspace);
   const own = project.agents ?? {};
   const names = new Set(agents);
   for (const id of scenarios) {

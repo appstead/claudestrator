@@ -2,7 +2,7 @@
 // its token, runs a task it is handed to the task's first question and tells its windows, and exits once drained.
 import test from 'node:test';
 import * as assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'child_process';
+import { execFileSync, spawn, spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as net from 'net';
 import * as os from 'os';
@@ -86,6 +86,19 @@ test('daemon: a notification is a command with its text as arguments, where the 
   assert.deepEqual(args.slice(-2), ['T-1 needs you', 'say "hi"; rm -rf ~'], 'never inside the script');
   assert.deepEqual(notifyCommand({ platform: 'linux', title: 't', body: 'b' }), ['notify-send', ['--app-name=Claudestrator', '--', 't', 'b']]);
   assert.equal(notifyCommand({ platform: 'win32', title: 't', body: 'b' }), null);
+});
+
+test('daemon: an engine that finds the folder taken says so in its log, with the holder', { skip: process.platform === 'win32' && 'a named pipe; checked by hand' }, async () => {
+  const home = tmp('cs-daemon-taken-');
+  const ws = workspace();
+  const version = `taken-${process.pid}`;
+  const paths = daemonPaths({ home, workspace: ws, host: 'vscode', version });
+  fs.mkdirSync(paths.dir, { recursive: true });
+  // This process holds it, as an engine that started a moment ago.
+  fs.writeFileSync(paths.lock, String(process.pid));
+  const run = spawnSync(process.execPath, [MAIN, '--workspace', ws, '--host', 'vscode', '--version', version, '--extension-dir', path.join(__dirname, '..', '..', '..')], { env: { ...process.env, HOME: home }, timeout: 30000 });
+  assert.equal(run.status, 0);
+  assert.match(fs.readFileSync(paths.log, 'utf8'), new RegExp(`not started \\(pid \\d+\\): the engine of process ${process.pid} holds this folder`));
 });
 
 test('daemon: it runs a task a window hands it to its first question, tells the window, and exits once drained', { skip: process.platform === 'win32' && 'a named pipe; checked by hand' }, async () => {

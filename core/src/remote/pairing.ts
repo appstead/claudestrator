@@ -4,6 +4,7 @@
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import * as crypto from 'node:crypto';
+import { sameToken } from '../daemon/discovery';
 
 /** How long a code may be sent. */
 const CODE_TTL_MS = 10 * 60_000;
@@ -99,8 +100,7 @@ function claim({ state, botId, code, userId, chatId, name, now }: ClaimArgs): { 
   const p = state.pending;
   if (!p || p.botId !== botId || pairedWith(state, botId)) return { state, paired: false };
   if (p.expiresAt <= now) return { state: { ...state, pending: null }, paired: false };
-  const ok = code.length === p.code.length && crypto.timingSafeEqual(Buffer.from(code), Buffer.from(p.code));
-  if (!ok) return { state, paired: false };
+  if (!sameToken(code, p.code)) return { state, paired: false };
   return { state: { paired: { botId, userId, chatId, name }, pending: null }, paired: true };
 }
 

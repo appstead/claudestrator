@@ -4,9 +4,10 @@ import { exitCleanly, onBeforeExit, onMessage, request, send } from './transport
 import * as shim from '../../../core/src/vscode-shim';
 import type { Incoming } from './protocol';
 import { Orchestrator } from '../../../vscode/src/orchestrator';
-import { DashboardPanel } from '../../../vscode/src/panel';
+import { DashboardPanel } from '../../../vscode/src/webview-panel';
 import * as view from '../../../core/src/view';
-import { CHECKPOINT_TITLE } from '../../../core/src/describe';
+import { engineMessage } from './events';
+import { stopAgents } from './stop';
 import type { Route } from '../../../core/src/wire';
 import { installLauncher, refreshLauncher } from '../../../vscode/src/cli-install';
 
@@ -21,23 +22,34 @@ const toVscodeContext = (c: shim.ExtensionContext): ConstructorParameters<typeof
 let pushes = 0;
 /** What the plugin was last told, as text: an unchanged task list and limits are not sent again. */
 let lastSignature = '';
+/** The task list last read, sent again with fresh limits while the plugin's list is hidden. */
+let lastCards: Awaited<ReturnType<typeof view.summary>>[] | null = null;
+/** Whether the plugin's task list shows (it says so when that changes; until then, as if it did). */
+let listShown = true;
+
+interface PushArgs {
+  /** Send even an unchanged list: the plugin shows ages like "5m ago" that drift. */
+  force?: boolean;
+  /** Send the list last read, with the limits read anew: the list is hidden, and reading every task is not worth it. */
+  keepCards?: boolean;
+}
 
 /**
- * Sends the task list and the account's usage limits when either changed since the last send (`force` sends them
- * anyway: the plugin shows ages like "5m ago" that drift). One read while a later push started is dropped for that one.
- * The health checks are not sent: the plugin does not show them.
+ * Sends the task list and the account's usage limits when either changed since the last send. One read while a later
+ * push started is dropped for that one. The health checks are not sent: the plugin does not show them.
  */
-async function pushState({ force = false }: { force?: boolean } = {}): Promise<void> {
+async function pushState({ force = false, keepCards = false }: PushArgs = {}): Promise<void> {
   if (!orch) return;
   const n = ++pushes;
   const o = orch;
   let cards: Awaited<ReturnType<typeof view.summary>>[];
   try {
-    cards = await o.cards();
+    cards = keepCards && lastCards ? lastCards : await o.cards();
   } catch {
     return; // a task deleted while it was read; the next push lists the rest
   }
-  const limits = await o.limits();
+  lastCards = cards;
+  const limits = await o.accounts.limits();
   if (n !== pushes) return;
   const signature = JSON.stringify([o.root, cards, limits]);
   if (!force && signature === lastSignature) return;
@@ -51,20 +63,6 @@ function showDashboard(route?: Route): DashboardPanel {
   return DashboardPanel.show({ context: toVscodeContext(context), orch, route });
 }
 
-/** What the plugin shows for an engine event; a checkpoint gets its title from the engine's table (describe.ts). */
-function forEvent(name: string, data: unknown): unknown {
-  if (name !== 'checkpoint' || typeof data !== 'object' || data === null) return data;
-  const checkpoint = (data as { checkpoint?: { id?: unknown } }).checkpoint;
-  const id = checkpoint && typeof checkpoint.id === 'string' ? checkpoint.id : undefined;
-  const title = id ? (CHECKPOINT_TITLE as Readonly<Record<string, string | undefined>>)[id] : undefined;
-  return title ? { ...data, checkpointTitle: title } : data;
-}
-
-/** Agents are children of this process; stopped cleanly, their tasks resume from the same step. */
-async function stopAgents(): Promise<void> {
-  await orch?.engine?.stopAll();
-}
-
 type CallParams = Record<string, unknown>;
 
 const taskId = (params: CallParams): string => {
@@ -75,25 +73,25 @@ const taskId = (params: CallParams): string => {
 const calls: Record<string, (params: CallParams) => Promise<unknown>> = {
   async runTask(params) {
     const o = orch!;
-    await o.ensureReady();
+    await o.health.ensureReady();
     await o.engine!.resume(taskId(params));
   },
   async stopTask(params) {
     await orch!.engine!.stop(taskId(params));
   },
   async deleteTask(params) {
-    await showDashboard().$deleteTask({ taskId: taskId(params) });
+    await showDashboard().rpc.$deleteTask({ taskId: taskId(params) });
   },
   async openConfig() {
-    await showDashboard().$openConfig({ which: 'project' });
+    await showDashboard().rpc.$openConfig({ which: 'project' });
   },
   async checkHealth() {
-    return orch!.refreshHealth();
+    return orch!.health.refresh();
   },
   async refresh() {
     const o = orch!;
     await o.rebuild();
-    await o.refreshHealth();
+    await o.health.refresh();
     void pushState();
   },
   async permissionReply(params) {
@@ -103,7 +101,7 @@ const calls: Record<string, (params: CallParams) => Promise<unknown>> = {
   },
   /** Writes the `claudestrator` launcher: this plugin's command line, with the Node the engine runs on. */
   async installCli() {
-    const launcher = orch!.cliLauncher();
+    const launcher = orch!.background.cliLauncher();
     if (!launcher) throw new Error('this build has no command line');
     return installLauncher(launcher);
   },
@@ -115,18 +113,20 @@ const calls: Record<string, (params: CallParams) => Promise<unknown>> = {
 async function start(msg: Extract<Incoming, { type: 'init' }>): Promise<void> {
   shim.setSettings(msg.settings, []);
   shim.setWorkspaceFolders(msg.workspaceFolders);
-  context = shim.createContext({ storageDir: msg.storageDir, extensionDir: msg.extensionDir, version: msg.version, host: 'jetbrains' });
+  context = shim.createContext({ storageDir: msg.storageDir, globalStorageDir: msg.globalStorageDir, extensionDir: msg.extensionDir, version: msg.version, host: 'jetbrains' });
   orch = new Orchestrator(toVscodeContext(context));
   orch.onDidChange(() => void pushState());
-  orch.onEngine(({ name, data }) => {
-    if (['checkpoint', 'finished', 'log', 'permission', 'permissionDone'].includes(name)) send({ type: 'engine', name, data: forEvent(name, data) });
+  orch.onEngine((e) => {
+    const message = engineMessage(e, shim.workspace.getConfiguration('claudestrator').get('notifications'));
+    if (message) send(message);
   });
   await orch.init();
   // A `claudestrator` launcher installed from here before runs this build from now on.
-  const launcher = orch.cliLauncher();
+  const launcher = orch.background.cliLauncher();
   if (launcher) void refreshLauncher(launcher).catch((e: Error) => console.error('[sidecar] the claudestrator launcher was not updated:', e.message));
-  // The ages in the task list ("5m ago") drift; refresh them now and then.
-  setInterval(() => void pushState({ force: true }), 60_000).unref();
+  // The ages in the task list ("5m ago") drift; refresh them now and then while the list shows, and when it shows
+  // again. Hidden, only the limits in the status bar are brought up to date.
+  setInterval(() => void pushState({ force: true, keepCards: !listShown }), 60_000).unref();
   await pushState();
   send({ type: 'ready' });
 }
@@ -146,6 +146,10 @@ async function handle(msg: Incoming): Promise<void> {
       return;
     case 'dashboardClosed':
       return shim.closeDashboard();
+    case 'taskList':
+      listShown = msg.shown;
+      if (msg.shown) void pushState({ force: true });
+      return;
     case 'terminalClosed':
       return shim.terminalClosed(msg.id, msg.code);
     case 'call': {
@@ -177,7 +181,7 @@ if (major < MIN_NODE_MAJOR) {
 
 // What the engine asks of an editor goes to the plugin over stdio.
 shim.setHost({ request, post: (msg) => send({ type: 'post', msg }), revealDashboard: () => send({ type: 'revealDashboard' }) });
-onBeforeExit(stopAgents);
+onBeforeExit(() => stopAgents(orch));
 
 onMessage((msg) => {
   handle(msg).catch((e: Error) => {

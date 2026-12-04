@@ -34,21 +34,34 @@ interface FakeTerminal {
   name: string;
   /** What it was created with: the process it runs, its folder and environment. */
   options: Record<string, unknown>;
+  creationOptions?: Record<string, unknown>;
   sent: string[];
   shown: boolean;
+  closed?: boolean;
+}
+
+/** Closes a fake terminal as VS Code does: it is no longer open, and the window hears so. */
+function close(t: FakeTerminal): void {
+  t.closed = true;
+  for (const l of [...closeListeners]) l(t);
 }
 const terminals: FakeTerminal[] = [];
 const closeListeners: ((t: FakeTerminal) => void)[] = [];
+const configListeners: ((e: { affectsConfiguration(key: string): boolean }) => void)[] = [];
 const watcher = { onDidChange() {}, onDidCreate() {}, onDidDelete() {}, dispose() {} };
 const vscodeStub = {
-  workspace: { getConfiguration: () => ({ get: (key: string) => setting[key] }), workspaceFolders: [] as { uri: { fsPath: string } }[], createFileSystemWatcher: () => watcher, onDidChangeConfiguration: () => ({ dispose() {} }) },
+  workspace: { getConfiguration: () => ({ get: (key: string) => setting[key] }), workspaceFolders: [] as { uri: { fsPath: string } }[], createFileSystemWatcher: () => watcher, onDidChangeConfiguration: (fn: (e: { affectsConfiguration(key: string): boolean }) => void) => (configListeners.push(fn), { dispose: () => void configListeners.splice(configListeners.indexOf(fn), 1) }) },
   window: {
     createTerminal: (options: { name: string }) => {
-      const t: FakeTerminal & { show(): void; sendText(text: string): void } = { name: options.name, options, sent: [], shown: false, show: () => void (t.shown = true), sendText: (text: string) => void t.sent.push(text) };
+      const t: FakeTerminal & { show(): void; sendText(text: string): void } = { name: options.name, options, creationOptions: options, sent: [], shown: false, show: () => void (t.shown = true), sendText: (text: string) => void t.sent.push(text) };
       terminals.push(t);
       return t;
     },
     onDidCloseTerminal: (fn: (t: FakeTerminal) => void) => (closeListeners.push(fn), { dispose: () => void closeListeners.splice(closeListeners.indexOf(fn), 1) }),
+    /** What is open in the window: the terminals a test made and has not closed. */
+    get terminals() {
+      return terminals.filter((t) => !t.closed);
+    },
   },
   EventEmitter,
   /** Where a watcher looks and for what, as VS Code's keeps them. */
@@ -65,6 +78,10 @@ loader._load = function (this: unknown, request: string, ...rest: unknown[]) {
   return request === 'vscode' ? vscodeStub : load.call(this, request, ...rest);
 };
 const { Orchestrator } = require('../src/orchestrator') as typeof import('../src/orchestrator');
+const { McpService } = require('../src/mcp-service') as typeof import('../src/mcp-service');
+const { Accounts } = require('../src/accounts') as typeof import('../src/accounts');
+const { ClaudeTerminals } = require('../src/claude-terminals') as typeof import('../src/claude-terminals');
+const { BackgroundLink } = require('../src/background-link') as typeof import('../src/background-link');
 const { TerminalSessions } = require('../src/terminals') as typeof import('../src/terminals');
 const { HookServer, TERMINAL_TOKEN_ENV } = require('../../core/src/hookserver') as typeof import('../../core/src/hookserver');
 loader._load = load;
@@ -82,11 +99,26 @@ function engine(running: string[], waiting: PermissionRequest[]) {
   return { e: e as unknown as Engine, answered, stopped };
 }
 
+interface LinkArgs {
+  client?: unknown;
+  fired?: { name: string; data: unknown }[];
+  name?: string;
+  root?: string | null;
+}
+
+/** The link to a background engine, over a connection that is only `client` (none: not connected), of a build named `name`. */
+function backgroundLink({ client = null, fired = [], name = 'claudestrator', root = null }: LinkArgs) {
+  const context = { extensionPath: '/app/engine', extension: { packageJSON: { name, version: '0.8.0' } }, secrets: { get: async () => undefined } } as unknown as import('vscode').ExtensionContext;
+  const link = new BackgroundLink({ context, root: () => root, changed: () => {}, emit: (e) => void fired.push(e) });
+  link.client = client as InstanceType<typeof BackgroundLink>['client'];
+  return link;
+}
+
 test('orchestrator: a question of a replaced engine\'s agent is listed and answered, and its task is stopped there', async () => {
   const ask = (requestId: string, taskId: string) => ({ requestId, taskId, agent: 'developer', tool: 'Bash', input: {}, at: 0 }) as PermissionRequest;
   const current = engine(['NEW-1'], [ask('r-new', 'NEW-1')]);
   const old = engine(['OLD-1'], [ask('r-old', 'OLD-1')]);
-  const orch = Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, { engine: current.e, retired: [old.e], background: null, remotePermissions: new Map() });
+  const orch = Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, { engine: current.e, retired: [old.e], background: backgroundLink({}) });
 
   assert.deepEqual(orch.pendingPermissions().map((p) => p.requestId), ['r-new', 'r-old']);
   assert.equal(await orch.permissionReply({ requestId: 'r-old', allow: true }), true);
@@ -110,17 +142,16 @@ test("orchestrator: the background engine's agents' questions are listed with th
     },
   };
   const awake: unknown[][] = [];
+  const link = backgroundLink({ client: background, fired });
   const orch = Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, {
     engine: here.e,
     retired: [],
-    background,
-    keepAwake: { want: (...a: unknown[]) => void awake.push(['want', ...a]), drop: (...a: unknown[]) => void awake.push(['drop', ...a]) },
-    remotePermissions: new Map(),
-    _onEngine: { fire: (e: { name: string; data: unknown }) => fired.push(e) },
+    background: link,
+    health: { keepAwake: { want: (...a: unknown[]) => void awake.push(['want', ...a]), drop: (...a: unknown[]) => void awake.push(['drop', ...a]) } },
     fire: () => {},
   });
 
-  orch.onBackground(here.e, { type: 'permission', request: ask('r-bg', 'T-2') });
+  link.onPush(here.e, { type: 'permission', request: ask('r-bg', 'T-2') });
   assert.deepEqual(orch.pendingPermissions().map((p) => p.requestId), ['r-here', 'r-bg']);
   assert.deepEqual(fired.map((e) => e.name), ['permission'], 'shown as one of its own');
   assert.equal(await orch.permissionReply({ requestId: 'r-here', allow: true }), true);
@@ -129,10 +160,10 @@ test("orchestrator: the background engine's agents' questions are listed with th
   assert.deepEqual(calls, [['permissionReply', { requestId: 'r-bg', allow: false, message: 'not that file' }]]);
   assert.deepEqual(orch.pendingPermissions().map((p) => p.requestId), ['r-here']);
 
-  orch.onBackground(here.e, { type: 'permission', request: ask('r-bg2', 'T-2') });
-  orch.onBackground(here.e, { type: 'log', level: 'error', message: 'Run failed: boom', taskId: 'T-2' });
+  link.onPush(here.e, { type: 'permission', request: ask('r-bg2', 'T-2') });
+  link.onPush(here.e, { type: 'log', level: 'error', message: 'Run failed: boom', taskId: 'T-2' });
   assert.deepEqual(fired[fired.length - 1], { name: 'log', data: { level: 'error', message: '[background] Run failed: boom', taskId: 'T-2' } });
-  orch.clearRemotePermissions();
+  link.forgetQuestions();
   assert.deepEqual(orch.pendingPermissions().map((p) => p.requestId), ['r-here'], 'the engine went away');
   assert.ok(fired.some((e) => e.name === 'permissionDone' && e.data === 'r-bg2'));
 
@@ -157,14 +188,9 @@ test('orchestrator: an answer to the background engine is true only once it conf
       return reply;
     },
   };
-  const orch = Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, {
-    engine: null,
-    retired: [],
-    background,
-    remotePermissions: new Map([['r1', ask('r1')], ['r2', ask('r2')]]),
-    _onEngine: { fire: (e: { name: string; data: unknown }) => fired.push(e) },
-    fire: () => {},
-  });
+  const link = backgroundLink({ client: background, fired });
+  for (const id of ['r1', 'r2']) link.onPush(null as unknown as Engine, { type: 'permission', request: ask(id) });
+  const orch = Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, { engine: null, retired: [], background: link, fire: () => {} });
 
   reply = new Error('the background engine did not answer permissionReply');
   await assert.rejects(orch.permissionReply({ requestId: 'r1', allow: true }), /did not reach the background engine: the background engine did not answer/);
@@ -201,39 +227,48 @@ test('orchestrator: rebuilds of the engine run one after another, and a failed o
   assert.deepEqual(results.map((r) => r.status), ['fulfilled', 'rejected', 'fulfilled']);
 });
 
+/** The MCP servers of a workspace and an account folder, as the window reads them. */
+function mcpService({ root, account, dir }: { root: string; account: string; dir?: () => string }) {
+  const none = (): never => {
+    throw new Error('not used here');
+  };
+  return new McpService({ dir: dir ?? none, root: () => root, account: () => account, command: none, env: () => ({ CLAUDE_CONFIG_DIR: account }), changed: () => {}, emit: () => {}, untilEnded: () => {} });
+}
+
 test('orchestrator: an MCP check shows the configured servers once it starts, and two refreshes start one check', async () => {
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-orch-mcp-'));
   const account = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-orch-acct-'));
   fs.writeFileSync(path.join(account, '.claude.json'), JSON.stringify({ mcpServers: { Grafana: { type: 'http', url: 'http://g' } } }));
   fs.writeFileSync(path.join(ws, '.mcp.json'), JSON.stringify({ mcpServers: { sentry: { type: 'sse', url: 'https://s' } } }));
   let checks = 0;
-  const orch = Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, {
-    root: ws,
-    mcp: { servers: [], checking: false, checkedAt: null, error: null },
-    agentEnv: () => ({ CLAUDE_CONFIG_DIR: account }),
-    fire: () => {},
-  });
+  const service = mcpService({ root: ws, account });
   // The check itself runs `claude mcp list`; here it only counts.
-  (orch as unknown as { checkMcp: () => Promise<void> }).checkMcp = async () => void checks++;
-  await Promise.all([orch.refreshMcp(), orch.refreshMcp()]);
-  assert.deepEqual(orch.mcp.servers.map((s) => s.name), ['Grafana', 'sentry']);
-  assert.equal(orch.mcp.checking, true);
+  (service as unknown as { check: () => Promise<void> }).check = async () => void checks++;
+  await Promise.all([service.refresh(), service.refresh()]);
+  assert.deepEqual(service.state.servers.map((s) => s.name), ['Grafana', 'sentry']);
+  assert.equal(service.state.checking, true);
   assert.equal(checks, 1);
 });
 
-test('orchestrator: a new account gets the next free ~/.claude-<n>, is chosen and signed in to; a sign-in that does not finish puts the old one back', async () => {
+/** The window's accounts, over a store of its own and a found Claude Code (`claude`, unless named). */
+function accountsOf({ globalState, claude = 'claude' }: { globalState: Map<string, unknown>; claude?: string }) {
+  const memento = { get: (k: string) => globalState.get(k), update: async (k: string, v: unknown) => void globalState.set(k, v), keys: () => [...globalState.keys()] } as unknown as import('vscode').Memento;
+  const health = { current: { claude: { ok: true }, git: {}, gh: {}, glab: {} }, claudeCommand: () => claude, ensureReady: async () => undefined };
+  return new Accounts({ globalState: memento, health, changed: () => {}, switched: () => {}, emit: () => {}, untilEnded: () => {}, runAside: () => {} });
+}
+
+test('accounts: a new account gets the next free ~/.claude-<n>, is chosen and signed in to; a sign-in that does not finish puts the old one back', async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-orch-home-'));
   fs.mkdirSync(path.join(home, '.claude-2')); // taken: the next one is -3
   setting = { claudeConfigDir: '/accounts/before' };
   const chosen: (string | null | undefined)[] = [];
   let then: ((ok: boolean) => unknown) | undefined;
-  const orch = Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, {
-    claudeLoginTerminal: null,
-    setAccount: async (dir?: string | null) => void chosen.push(dir),
-    claudeLogin: (fn?: (ok: boolean) => unknown) => void (then = fn),
+  const orch = Object.assign(accountsOf({ globalState: new Map() }), {
+    set: async (dir?: string | null) => void chosen.push(dir),
+    login: (fn?: (ok: boolean) => unknown) => void (then = fn),
   });
   try {
-    const dir = await orch.addAccount(home);
+    const dir = await orch.add(home);
     assert.equal(dir, path.join(home, '.claude-3'));
     assert.ok(fs.statSync(dir).isDirectory());
     assert.deepEqual(chosen, [dir]);
@@ -241,20 +276,20 @@ test('orchestrator: a new account gets the next free ~/.claude-<n>, is chosen an
     assert.deepEqual(chosen, [dir, '/accounts/before'], 'the account it had before');
     assert.equal(fs.existsSync(dir), false, 'the empty folder goes');
 
-    const kept = await orch.addAccount(home);
+    const kept = await orch.add(home);
     await then!(true);
     assert.ok(fs.existsSync(kept), 'signed in: the account stays');
     assert.equal(chosen.at(-1), kept);
 
-    Object.assign(orch, { claudeLoginTerminal: { exitStatus: undefined } });
-    await assert.rejects(orch.addAccount(home), /sign-in is open already/);
+    Object.defineProperty(orch, 'signingIn', { get: () => true });
+    await assert.rejects(orch.add(home), /sign-in is open already/);
   } finally {
     setting = {};
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
 
-test('orchestrator: removing an account signs out in each of its folders, leaves them off the list and moves the agents to another', async () => {
+test('accounts: removing an account signs out in each of its folders, leaves them off the list and moves the agents to another', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-orch-rm-'));
   // A `claude` that writes down where it signed out (its CLAUDE_CONFIG_DIR) and what it was asked.
   const log = path.join(dir, 'log');
@@ -268,23 +303,19 @@ test('orchestrator: removing an account signs out in each of its folders, leaves
     { dir: '/acc/.claude-work', label: 'work', email: 'me@x.dev', current: true, loggedIn: true },
     { dir: '/acc/.claude-b', label: 'b', email: 'b@x.dev', current: false, loggedIn: true },
   ];
-  const orch = Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, {
-    context: { globalState: { get: (k: string) => state.get(k), update: async (k: string, v: unknown) => void state.set(k, v) } },
-    auth: new Map([[home, { loggedIn: true }]]),
-    accounts: async () => listed,
-    ensureReady: async () => undefined,
-    claudeCommand: () => claude,
-    accountChoice: () => ({ shownDir: '/acc/.claude-work' }),
-    setAccount: async (d?: string | null) => void chosen.push(d),
-    fire: () => {},
+  const orch = Object.assign(accountsOf({ globalState: state, claude }), {
+    list: async () => listed,
+    choice: () => ({ dir: '/acc/.claude-work', shownDir: '/acc/.claude-work', label: 'work', source: 'setting', sourceText: '' }),
+    set: async (d?: string | null) => void chosen.push(d),
   });
+  orch.auth.set(home, { loggedIn: true });
   try {
-    await orch.removeAccount([home, '/acc/.claude-work', '/not/an/account']);
+    await orch.remove([home, '/acc/.claude-work', '/not/an/account']);
     assert.deepEqual(fs.readFileSync(log, 'utf8').trim().split('\n'), ['default auth logout', '/acc/.claude-work auth logout'], 'the default folder signs out without CLAUDE_CONFIG_DIR');
-    assert.deepEqual(orch.removedAccounts(), [home, '/acc/.claude-work']);
+    assert.deepEqual(orch.removed(), [home, '/acc/.claude-work']);
     assert.deepEqual(chosen, ['/acc/.claude-b'], 'the agents ran under it: they move to the account left');
     assert.equal(orch.auth.has(home), false);
-    await assert.rejects(orch.removeAccount(['/not/an/account']), /No such Claude Code account/);
+    await assert.rejects(orch.remove(['/not/an/account']), /No such Claude Code account/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -315,8 +346,8 @@ function orchestratorFor(PATH: string) {
   vscodeStub.workspace.workspaceFolders = [{ uri: { fsPath: ws } }];
   const state = new Map<string, unknown>();
   const globalState = { get: (k: string) => state.get(k), update: async (k: string, v: unknown) => void state.set(k, v) };
-  const orch = new Orchestrator({ subscriptions: [], globalState } as unknown as import('vscode').ExtensionContext);
-  orch.health = { PATH, claude: { ok: false }, git: {}, gh: {}, glab: {} };
+  const orch = new Orchestrator({ subscriptions: [], globalState, workspaceState: globalState } as unknown as import('vscode').ExtensionContext);
+  orch.health.current = { PATH, claude: { ok: false }, git: {}, gh: {}, glab: {} };
   return orch;
 }
 
@@ -350,20 +381,20 @@ test('orchestrator: a task chosen to stay awake holds the computer with the tool
   const tool = fakeAwakeTool();
   const orch = orchestratorFor(tool.bin);
   try {
-    assert.equal((await orch.checkAwake()).path, path.join(tool.bin, tool.name), 'found on the PATH a terminal has');
+    assert.equal((await orch.health.checkAwake()).path, path.join(tool.bin, tool.name), 'found on the PATH a terminal has');
     await orch.rebuild();
     const engine = orch.engine!;
 
     engine.running.add('T-1');
-    orch.keepAwake.want('T-1', null);
+    orch.health.keepAwake.want('T-1', null);
     await until(() => tool.read() !== '', 'the tool to start');
     assert.match(tool.read(), tool.name === 'caffeinate' ? new RegExp(`^-i -m -s -w ${process.pid}\\n`) : new RegExp(`--pid=${process.pid} -f /dev/null\\n`), 'it ends with this process');
-    assert.ok(orch.keepAwake.holding);
+    assert.ok(orch.health.keepAwake.holding);
 
     // The engine says the task stopped running (it waits for you): the computer may sleep.
     engine.running.delete('T-1');
     engine.emit('changed', 'T-1');
-    assert.equal(orch.keepAwake.holding, false);
+    assert.equal(orch.health.keepAwake.holding, false);
     await until(() => /stopped/.test(tool.read()), 'the tool to be stopped');
 
     // It runs on after your answer: awake again, as long as it runs.
@@ -374,8 +405,8 @@ test('orchestrator: a task chosen to stay awake holds the computer with the tool
 
     // Finished: its choice is done with, though the engine has not let go of it yet.
     engine.emit('finished', { taskId: 'T-1', state: {} });
-    assert.equal(orch.keepAwake.of('T-1'), null);
-    assert.equal(orch.keepAwake.holding, false);
+    assert.equal(orch.health.keepAwake.of('T-1'), null);
+    assert.equal(orch.health.keepAwake.holding, false);
     await until(() => /stopped/.test(tool.read()), 'the tool to be stopped once it finished');
   } finally {
     orch.dispose();
@@ -385,9 +416,9 @@ test('orchestrator: a task chosen to stay awake holds the computer with the tool
 test('orchestrator: closing the window lets the computer sleep; a tool that does not start says so and holds nothing', { skip: process.platform === 'win32' && 'neither tool is on Windows' }, async () => {
   const tool = fakeAwakeTool();
   const orch = orchestratorFor(tool.bin);
-  await orch.checkAwake();
+  await orch.health.checkAwake();
   orch.engine = { isRunning: (id: string) => id === 'T-1' } as unknown as Engine;
-  orch.keepAwake.want('T-1', 30);
+  orch.health.keepAwake.want('T-1', 30);
   await until(() => tool.read() !== '', 'the tool to start');
   orch.dispose();
   await until(() => /stopped/.test(tool.read()), 'the tool to be stopped with the window');
@@ -395,23 +426,23 @@ test('orchestrator: closing the window lets the computer sleep; a tool that does
   const broken = orchestratorFor(tool.bin);
   const said: { level: string; message: string }[] = [];
   broken.onEngine((e) => e.name === 'log' && void said.push(e.data));
-  broken.awakeTool = { name: tool.name as 'caffeinate', path: path.join(tool.bin, 'gone'), install: null, about: 'x' };
+  broken.health.awakeTool = { name: tool.name as 'caffeinate', path: path.join(tool.bin, 'gone'), install: null, about: 'x' };
   broken.engine = { isRunning: () => true } as unknown as Engine;
-  broken.keepAwake.want('T-1', null);
+  broken.health.keepAwake.want('T-1', null);
   await until(() => said.length > 0, 'a warning');
   assert.match(said[0]!.message, new RegExp(`${tool.name} did not start, so the computer may sleep`));
-  await until(() => !broken.keepAwake.holding, 'nothing held');
+  await until(() => !broken.health.keepAwake.holding, 'nothing held');
   broken.dispose();
 });
 
 test('orchestrator: Install… types the command into a terminal for you to run, and looks for the tool again when it closes', async () => {
   const orch = orchestratorFor('/nowhere');
-  orch.awakeTool = { name: 'systemd-inhibit', path: null, install: 'sudo apt-get install -y systemd', about: 'systemd-inhibit (part of systemd) is not installed' };
+  orch.health.awakeTool = { name: 'systemd-inhibit', path: null, install: 'sudo apt-get install -y systemd', about: 'systemd-inhibit (part of systemd) is not installed' };
   let looked = 0;
-  orch.checkAwake = async () => (looked++, orch.awakeTool!);
+  orch.health.checkAwake = async () => (looked++, orch.health.awakeTool!);
   terminals.length = 0;
   const listening = closeListeners.length;
-  orch.installAwake();
+  orch.health.installAwake();
   assert.deepEqual(terminals.map((t) => [t.name, t.sent, t.shown]), [['Install systemd-inhibit', ['sudo apt-get install -y systemd'], true]], 'typed, not run for you: it asks for your password');
   for (const fn of [...closeListeners]) fn({ name: 'another', options: {}, sent: [], shown: false });
   assert.equal(looked, 0, 'another terminal closing changes nothing');
@@ -419,8 +450,8 @@ test('orchestrator: Install… types the command into a terminal for you to run,
   assert.equal(looked, 1);
   assert.equal(closeListeners.length, listening, 'it stops listening');
 
-  orch.awakeTool = { name: 'caffeinate', path: '/usr/bin/caffeinate', install: null, about: 'caffeinate, built into macOS' };
-  assert.throws(() => orch.installAwake(), /nothing to install/);
+  orch.health.awakeTool = { name: 'caffeinate', path: '/usr/bin/caffeinate', install: null, about: 'caffeinate, built into macOS' };
+  assert.throws(() => orch.health.installAwake(), /nothing to install/);
   orch.dispose();
 });
 
@@ -429,15 +460,12 @@ test('orchestrator: the MCP servers an agent could be denied are the ones the la
   const account = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-orch-names-acct-'));
   fs.writeFileSync(path.join(account, '.claude.json'), JSON.stringify({ mcpServers: { Grafana: { type: 'http', url: 'http://g' } } }));
   fs.writeFileSync(path.join(ws, '.mcp.json'), JSON.stringify({ mcpServers: { sentry: { type: 'sse', url: 'https://s' } } }));
-  const orch = Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, {
-    root: ws,
-    mcp: { servers: [{ name: 'claude.ai Slack', scope: 'claude.ai', state: 'connected' }, { name: 'Grafana', scope: 'user', state: 'connected' }], checking: false, checkedAt: 'now', error: null },
-    agentEnv: () => ({ CLAUDE_CONFIG_DIR: account }),
-  });
-  assert.deepEqual(await orch.mcpServerNames(), ['claude.ai Slack', 'Grafana', 'sentry'], 'each once');
+  const service = mcpService({ root: ws, account });
+  service.state = { servers: [{ name: 'claude.ai Slack', scope: 'claude.ai', state: 'connected' }, { name: 'Grafana', scope: 'user', state: 'connected' }], checking: false, checkedAt: 'now', error: null };
+  assert.deepEqual(await service.serverNames(), ['claude.ai Slack', 'Grafana', 'sentry'], 'each once');
 });
 
-test('orchestrator: Claude Code with Claudestrator opens in the workspace, told of it, with its agents, the bridge and the repos outside it', async () => {
+test('claude terminals: Claude Code with Claudestrator opens in the workspace, told of it, with its agents, the bridge and the repos outside it', async () => {
   const { loadConfig } = require('../../core/src/config') as typeof import('../../core/src/config');
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-orch-term-')));
   const ws = path.join(root, 'ws');
@@ -449,20 +477,36 @@ test('orchestrator: Claude Code with Claudestrator opens in the workspace, told 
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-orch-term-home-'));
   terminals.length = 0;
   const hooks = new HookServer();
-  const orch = Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, {
-    root: ws,
-    terminals: new TerminalSessions(hooks),
-    engine: { layout: workspaceLayout(ws), svc: { list: async () => [] } },
-    context: { globalStorageUri: { fsPath: storage } },
-    mcp: { servers: [{ name: 'Grafana', scope: 'user', state: 'connected' }], checking: false, checkedAt: 'now', error: null },
-    ensureReady: async () => {},
-    config: async () => loadConfig({ workspace: ws, home }),
-    agentEnv: () => ({ CLAUDE_CONFIG_DIR: home }),
-    claudeCommand: () => '/opt/bin/claude',
-    accountChoice: () => ({ dir: '/home/me/.claude-work' }),
-  });
+  const state = new Map<string, unknown>();
+  const secrets = new Map<string, string>();
+  const context = {
+    globalStorageUri: { fsPath: storage },
+    workspaceState: { get: (k: string) => state.get(k), update: async (k: string, v: unknown) => void state.set(k, v) },
+    secrets: { get: async (k: string) => secrets.get(k), store: async (k: string, v: string) => void secrets.set(k, v), delete: async (k: string) => void secrets.delete(k) },
+  };
+  const mcpDir = path.join(storage, 'mcp');
+  const mcp = mcpService({ root: ws, account: home, dir: () => mcpDir });
+  mcp.state = { servers: [{ name: 'Grafana', scope: 'user', state: 'connected' }], checking: false, checkedAt: 'now', error: null };
+  const engine = { layout: workspaceLayout(ws), svc: { list: async () => [] } } as unknown as Engine;
+  /** A window's Claude terminals, as the orchestrator makes them, over the sessions it reports to. */
+  const claudeTerminals = (sessions: InstanceType<typeof TerminalSessions>) =>
+    new ClaudeTerminals({
+      sessions,
+      workspaceState: context.workspaceState as unknown as import('vscode').Memento,
+      secrets: context.secrets as unknown as import('vscode').SecretStorage,
+      storage: () => storage,
+      mcpDir: () => mcpDir,
+      engine: () => engine,
+      root: () => ws,
+      config: async () => loadConfig({ workspace: ws, home }) as Promise<import('../src/orchestrator').ConfigResult>,
+      health: { ensureReady: async () => {}, claudeCommand: () => '/opt/bin/claude' },
+      accounts: { terminalEnv: (dir: string | null | undefined = '/home/me/.claude-work') => ({ PATH: process.env.PATH ?? null, CLAUDE_CONFIG_DIR: dir || null }) },
+      mcp,
+    });
+  const orch = { terminals: new TerminalSessions(hooks, { get: () => undefined, set: async () => {} }) } as { terminals: InstanceType<typeof TerminalSessions>; claude: InstanceType<typeof ClaudeTerminals> };
+  orch.claude = claudeTerminals(orch.terminals);
   try {
-    await orch.openClaudeTerminal();
+    await orch.claude.open();
     const [t] = terminals;
     assert.equal(t!.name, 'Claude · Claudestrator');
     assert.equal(t!.shown, true);
@@ -481,31 +525,219 @@ test('orchestrator: Claude Code with Claudestrator opens in the workspace, told 
     assert.deepEqual(o.shellArgs.slice(o.shellArgs.indexOf('--add-dir') + 1), [path.join(root, 'ext')], 'only the repo outside the workspace');
 
     const file = arg('--mcp-config');
-    assert.equal(file, orch.terminalMcpFile());
+    assert.equal(file, orch.claude.mcpFile(orch.claude.bridge!.port()!));
     assert.equal(fs.statSync(file).mode & 0o777, 0o600, 'the token is only yours to read');
-    assert.ok(orch.secretFiles().includes(file), 'and no agent reads it');
+    const secretFiles = Orchestrator.prototype.secretFiles.call({ mcpDir: () => mcpDir } as unknown as InstanceType<typeof Orchestrator>);
+    assert.ok(secretFiles.some((dir) => file.startsWith(dir + path.sep)), 'and no agent reads it');
+    assert.ok(mcp.agentFile().startsWith(mcpDir + path.sep), "nor the agents' own");
     const server = (JSON.parse(fs.readFileSync(file, 'utf8')) as { mcpServers: { claudestrator: { url: string; headers: { Authorization: string } } } }).mcpServers.claudestrator;
-    assert.equal(server.url, orch.bridge!.url);
+    assert.equal(server.url, orch.claude.bridge!.url);
     const tools = await fetch(server.url, { method: 'POST', headers: { Authorization: server.headers.Authorization, 'Content-Type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) });
     assert.equal(tools.status, 200, 'the bridge answers the session with that token');
 
-    await orch.openClaudeTerminal();
+    await orch.claude.open();
     assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).mcpServers.claudestrator.url, server.url, 'a second terminal reaches the same bridge');
 
+    // The window reloads: its bridge goes, its terminals stay, and the new window listens where they reach it.
+    orch.claude.dispose();
+    const reloadedSessions = new TerminalSessions(new HookServer(), { get: () => undefined, set: async () => {} });
+    try {
+      let forgot: Promise<void> | null = null;
+      const reloaded = claudeTerminals(reloadedSessions);
+      const forget = reloaded.forget.bind(reloaded);
+      reloaded.forget = () => (forgot = forget());
+      await reloadedSessions.resume();
+      await reloaded.resume();
+      assert.equal(reloaded.bridge!.url, server.url);
+      const again = await fetch(server.url, { method: 'POST', headers: { Authorization: server.headers.Authorization }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) });
+      assert.equal(again.status, 200, "the terminal's token from before the reload");
+      for (const t of [...terminals]) close(t);
+      assert.ok(forgot, 'the last Claude terminal closed');
+      await forgot;
+      assert.equal(state.get('claudestrator.terminalBridgePort'), undefined, 'the last Claude terminal closed: nothing kept');
+      assert.equal(secrets.size, 0);
+      assert.ok(!fs.existsSync(file), 'nor its config');
+    } finally {
+      reloadedSessions.dispose();
+    }
+
     fs.writeFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'repos: [oops]\n');
-    await assert.rejects(() => orch.openClaudeTerminal(), /The config has errors/);
+    await assert.rejects(() => orch.claude.open(), /The config has errors/);
     assert.equal(terminals.length, 2);
   } finally {
-    if (orch.bridge) orch.bridge.dispose();
+    orch.claude.dispose();
     orch.terminals.dispose();
     hooks.dispose();
   }
 });
 
+test('orchestrator: after a reload the terminals Claudestrator opened find a server on the port they post to', async (t) => {
+  terminals.length = 0;
+  const stored = new Map<string, unknown>();
+  const memory = { get: () => stored.get('port'), set: async (port: number | undefined) => void stored.set('port', port) };
+  const open = (sessions: InstanceType<typeof TerminalSessions>) => sessions.open({ kind: 'claude', title: 'Claude', command: '/opt/bin/claude', args: (settings) => ['--settings', settings], cwd: os.tmpdir(), env: {}, icon: 'x' });
+  const before = new HookServer();
+  const sessions = new TerminalSessions(before, memory);
+  t.after(() => (sessions.dispose(), before.dispose()));
+  await open(sessions);
+  const settings = JSON.parse((terminals[0]!.options as { shellArgs: string[] }).shellArgs[1]!) as { hooks: { PostToolUse: { hooks: { url: string }[] }[] } };
+  const url = settings.hooks.PostToolUse[0]!.hooks[0]!.url;
+  assert.equal(stored.get('port'), before.port(), 'kept while its terminal is open');
+  // The window reloads: its server goes, its terminal stays.
+  sessions.dispose();
+  before.dispose();
+
+  const after = new HookServer();
+  const reloaded = new TerminalSessions(after, memory);
+  t.after(() => (reloaded.dispose(), after.dispose()));
+  await reloaded.resume();
+  const res = await fetch(url, { method: 'POST', headers: { Authorization: `Bearer ${'0'.repeat(48)}` }, body: '{}' });
+  assert.deepEqual([res.status, await res.text()], [200, '{}'], 'answered with nothing, not refused');
+  await open(reloaded);
+  await open(reloaded);
+  assert.equal(stored.get('port'), after.port());
+  close(terminals[1]!);
+  assert.equal(stored.get('port'), after.port(), 'one of two closed: the other still posts there');
+  close(terminals[2]!);
+  assert.equal(stored.get('port'), after.port(), 'the one from before the reload still posts there');
+  close(terminals[0]!);
+  assert.equal(stored.get('port'), undefined, 'the last terminal closed: nothing to listen for');
+  for (const port of [undefined, 'x', 0, 1.5, 70000]) {
+    const fresh = new HookServer();
+    try {
+      await new TerminalSessions(fresh, { get: () => port, set: async () => {} }).resume();
+      assert.equal(fresh.url, null, `a window with no terminal (${String(port)}) opens no port`);
+    } finally {
+      fresh.dispose();
+    }
+  }
+});
+
+test('orchestrator: a terminal opened before anything listens takes the remembered port; a memory that cannot write costs nothing', async () => {
+  terminals.length = 0;
+  const probe = new HookServer();
+  await probe.listen();
+  const port = probe.port();
+  probe.dispose();
+  const hooks = new HookServer();
+  const sessions = new TerminalSessions(hooks, { get: () => port, set: () => Promise.reject(new Error('disk full')) });
+  try {
+    await sessions.open({ kind: 'claude', title: 'Claude', command: '/opt/bin/claude', args: (settings) => ['--settings', settings], cwd: os.tmpdir(), env: {}, icon: 'x' });
+    assert.equal(hooks.port(), port);
+    assert.deepEqual(sessions.list().map((s) => s.state), ['starting'], 'opened all the same');
+    for (const l of [...closeListeners]) l(terminals[0]!);
+    await new Promise((resolve) => setImmediate(resolve));
+  } finally {
+    sessions.dispose();
+    hooks.dispose();
+  }
+});
+
+test('orchestrator: after a reload the port stays while a terminal from before it is open, however many new ones close', async (t) => {
+  terminals.length = 0;
+  const stored = new Map<string, unknown>();
+  const memory = { get: () => stored.get('port'), set: async (port: number | undefined) => void stored.set('port', port) };
+  const open = (sessions: InstanceType<typeof TerminalSessions>, kind: 'claude' | 'fix' = 'claude') => sessions.open({ kind, title: kind, command: '/opt/bin/claude', args: (settings) => ['--settings', settings], cwd: os.tmpdir(), env: {}, icon: 'x' });
+  const before = new HookServer();
+  const sessions = new TerminalSessions(before, memory);
+  t.after(() => (sessions.dispose(), before.dispose()));
+  await open(sessions);
+  await open(sessions, 'fix');
+  const port = before.port();
+  terminals.push({ name: 'a shell of yours', options: {}, creationOptions: { env: { CLAUDESTRATOR_TERMINAL: 'nonsense' } }, sent: [], shown: false });
+  sessions.dispose();
+  before.dispose();
+
+  const after = new HookServer();
+  const reloaded = new TerminalSessions(after, memory);
+  t.after(() => (reloaded.dispose(), after.dispose()));
+  const emptied: string[] = [];
+  reloaded.onDidEmpty((kind) => void emptied.push(kind));
+  await reloaded.resume();
+  assert.equal(after.port(), port);
+  assert.deepEqual(reloaded.list(), [], 'what they do is no longer heard: not listed');
+  assert.equal(reloaded.alive('claude'), true, 'but open');
+  await open(reloaded);
+  close(terminals.at(-1)!);
+  assert.equal(stored.get('port'), port, 'a new one closed: the old ones still post there');
+  assert.equal(reloaded.alive('claude'), true);
+  close(terminals[0]!);
+  assert.deepEqual(emptied, ['claude'], 'the last Claude terminal closed');
+  assert.equal(stored.get('port'), port, 'the Fix terminal is still open');
+  close(terminals[1]!);
+  assert.deepEqual(emptied, ['claude', 'fix']);
+  assert.equal(stored.get('port'), undefined, 'none left: nothing to listen for');
+});
+
+test('orchestrator: a window takes back its terminals before anything else of it starts', async () => {
+  const calls: string[] = [];
+  const orch = Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, {
+    accounts: { remember: () => {}, follow: () => {} },
+    terminals: { resume: async () => void calls.push('terminals') },
+    claudeTerminals: { resume: async () => void calls.push('bridge') },
+    reloadSecrets: async () => void calls.push('secrets'),
+    rebuild: async () => void calls.push('engine'),
+  });
+  await orch.init();
+  orch.configSub?.dispose();
+  assert.deepEqual(calls, ['terminals', 'bridge', 'secrets', 'engine']);
+});
+
+test('orchestrator: a changed setting is heard in every host: the folder, the Claude Code path, the setting sources', async () => {
+  const calls: string[] = [];
+  const orch = Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, {
+    accounts: { remember: () => {}, follow: () => {} },
+    rebuild: async () => void calls.push('engine'),
+    health: { refresh: async () => void calls.push('health'), refreshDefaults: async () => void calls.push('defaults') },
+    telegram: { settingChanged: () => false },
+    background: { settingChanged: () => {} },
+    runAside: (p: Promise<unknown>) => void p,
+  });
+  orch.watchSettings();
+  const change = (key: string) => {
+    for (const l of [...configListeners]) l({ affectsConfiguration: (k: string) => k === key || key.startsWith(`${k}.`) });
+  };
+  try {
+    change('claudestrator.workspaceFolder');
+    change('claudestrator.claudePath');
+    change('claudestrator.settingSources');
+    assert.deepEqual(calls, ['engine', 'health', 'defaults']);
+  } finally {
+    orch.configSub?.dispose();
+  }
+});
+
+test('orchestrator: before the host exits, the agents stop and the phone ends, both waited for', async () => {
+  const done: string[] = [];
+  const later = (what: string) => new Promise<void>((r) => setTimeout(() => (done.push(what), r()), 20));
+  const orch = Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, {
+    engine: { stopAll: (_: unknown, reason: string) => later(`agents: ${reason}`) },
+    retired: [],
+    telegram: { shutdown: () => later('phone') },
+  });
+  await orch.shutdown('VS Code closed the workspace');
+  assert.deepEqual(done.sort(), ['agents: VS Code closed the workspace', 'phone']);
+});
+
+test("orchestrator: the terminals' port is kept in the window's workspace state", async () => {
+  const probe = new HookServer();
+  await probe.listen();
+  const port = probe.port();
+  probe.dispose();
+  const state = new Map<string, unknown>([['claudestrator.terminalHookPort', port]]);
+  const workspaceState = { get: (k: string) => state.get(k), update: async (k: string, v: unknown) => void state.set(k, v) };
+  const orch = new Orchestrator({ subscriptions: [], globalState: { get: () => undefined, update: async () => {} }, workspaceState } as unknown as import('vscode').ExtensionContext);
+  try {
+    await orch.terminals.resume();
+    assert.equal(orch.hooks.port(), port);
+  } finally {
+    orch.dispose();
+  }
+});
+
 test("orchestrator: whose engine this is, by the extension's name; the desktop app's launcher names its directory", () => {
-  const of = (name: string, root: string | null = '/Users/me/Claudestrator') =>
-    Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, { root, context: { extensionPath: '/app/engine', extension: { packageJSON: { name, version: '0.8.0' } } } });
-  assert.deepEqual(['claudestrator', 'claudestrator-jetbrains', 'claudestrator-desktop', 'other'].map((n) => of(n).engineHost()), ['vscode', 'jetbrains', 'desktop', null]);
+  const of = (name: string, root: string | null = '/Users/me/Claudestrator') => backgroundLink({ name, root });
+  assert.deepEqual(['claudestrator', 'claudestrator-jetbrains', 'claudestrator-desktop', 'other'].map((n) => of(n).host()), ['vscode', 'jetbrains', 'desktop', null]);
   const desktop = of('claudestrator-desktop').cliLauncher()!;
   assert.deepEqual([desktop.host, desktop.workspace, desktop.script], ['desktop', '/Users/me/Claudestrator', path.join('/app/engine', 'dist', 'vscode', 'daemon', 'cli.js')]);
   assert.equal(of('claudestrator').cliLauncher()!.workspace, null, 'VS Code: the folder it is run in');
@@ -549,7 +781,7 @@ test('orchestrator: a config change under a root that was left, or a disposal, d
     const orch = orchestratorFor('/nowhere');
     const refreshed: string[] = [];
     orch.onDidChangeConfig(() => void refreshed.push('config'));
-    orch.refreshDefaults = async () => (refreshed.push('defaults'), null);
+    orch.health.refreshDefaults = async () => (refreshed.push('defaults'), null);
     orch.watch('/ws-a', workspaceLayout('/ws-a'));
     const configChanged = handlers[1]!;
     configChanged();

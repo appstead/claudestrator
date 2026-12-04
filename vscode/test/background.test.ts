@@ -98,6 +98,15 @@ test('background: tasks outlive the window that started them; another window ans
     assert.ok(old, 'the engine is up');
     a.client.dispose();
     assert.equal((await a.engine.svc.state(taskId)).checkpoint!.id, 'approve-plan');
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(a.engine.backgroundPid, old.pid, 'a client let go of says nothing more: what it would clear is its successor’s');
+
+    // A client let go of while it connects: the connection it opens is closed, and nothing is said.
+    const late = window('1.0.0');
+    const connecting = late.client.call({ method: 'permissions', params: {} });
+    late.client.dispose();
+    await assert.rejects(connecting, /no longer uses the background engine/);
+    assert.equal(late.engine.backgroundPid, null, 'it never said it was connected');
 
     // Window B approves the plan; the engine goes on, and its agent's question reaches B, which answers it.
     const b = window('1.0.0');

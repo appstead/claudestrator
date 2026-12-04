@@ -11,6 +11,7 @@ import * as path from 'path';
 import { Machines, realClock, sshProcess, type MachineView } from '../../core/src/machines';
 import { daemonPaths, prepareDirs, readInfo } from '../../core/src/daemon/discovery';
 import { installLauncher } from '../src/cli-install';
+import { socketHome } from '../../core/test/fixtures/socket-home';
 
 const CLI = path.join(__dirname, '..', 'daemon', 'cli.js');
 const FAKE = path.join(__dirname, '..', '..', 'core', 'test', 'fixtures', 'fake-claude.js');
@@ -75,8 +76,7 @@ test('machines: over ssh, another machine’s engine is started, its task listed
   Object.assign(process.env, GIT_ENV, { HOME: home, PATH: `${bin}${path.delimiter}${process.env.PATH}`, FAKE_STATE: state, FAKE_LOG: path.join(state, 'calls.ndjson'), FAKE_REPOS: 'api' });
   delete process.env.CLAUDESTRATOR_AGENT;
 
-  // Sockets want a short path (104 bytes on macOS), whatever TMPDIR the run has (a release's is long).
-  const machines = new Machines({ ssh: sshProcess(), clock: realClock, socketDir: path.join(fs.mkdtempSync('/tmp/cs-m-'), 'm'), onChange: () => {} });
+  const machines = new Machines({ ssh: sshProcess(), clock: realClock, socketDir: path.join(socketHome('cs-m-'), 'm'), onChange: () => {} });
   const view = (name: string): MachineView | undefined => machines.list().find((m) => m.name === name);
   try {
     machines.set([

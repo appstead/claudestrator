@@ -31,7 +31,7 @@ When the extension's engine or page changes, nothing here changes unless the wir
 | Commands (`Claudestrator: …`) | Tools | Claudestrator, the tool window's title and gear menus, Find Action |
 | Status bar items | Status bar widgets (tasks, Claude limits) |
 | Secret storage (Atlassian token) | Password safe |
-| Integrated terminal | Sign-ins run in the Run tool window; "continue in terminal" opens the Terminal tool window with the command on the clipboard |
+| Integrated terminal | A Claude Code session (Claudestrator terminal, Continue in terminal, Fix in chat, Fix review, Refine plan) runs in a terminal console with a tty, in the Run tool window, where you type to it; sign-ins run there as plain output; a command for a shell of your own opens the Terminal tool window with it on the clipboard |
 | Editor context menu "Start a Task from Selection" | Editor context menu, same name |
 
 ### Tasks in the background

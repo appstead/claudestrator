@@ -9,6 +9,13 @@ import { spawnSync } from 'child_process';
 import { TaskService, withLock } from '../src/store';
 import { workspaceLayout } from '../src/state';
 
+/** Waits for what a timer or another process brings about, up to a deadline a loaded machine still meets. */
+const until = async (what: () => boolean, ms = 10000): Promise<void> => {
+  const deadline = Date.now() + ms;
+  while (!what() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
+  assert.ok(what(), 'it never came to be');
+};
+
 test('store: transcript lines are written asynchronously, in order, and readable before they land', async () => {
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-tr-'));
   const svc = new TaskService({ layout: workspaceLayout(ws) });
@@ -31,8 +38,8 @@ test('store: a lock left by a crashed process is taken over at once', async () =
   const dead = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' });
   fs.writeFileSync(lock, `${dead.stdout}\n`);
   const started = Date.now();
-  assert.equal(await withLock(lock, async () => 'ran', { timeoutMs: 2000, staleMs: 60000 }), 'ran');
-  assert.ok(Date.now() - started < 500, 'no wait for a holder that is gone');
+  assert.equal(await withLock(lock, async () => 'ran', { timeoutMs: 30000, staleMs: 60000 }), 'ran');
+  assert.ok(Date.now() - started < 5000, 'no wait for a holder that is gone');
   assert.ok(!fs.existsSync(lock), 'released');
 
   fs.writeFileSync(lock, `${process.ppid}\n`); // alive, and not this process: a real holder
@@ -45,12 +52,13 @@ test('store: waiting for a lock another process holds leaves the event loop free
   fs.writeFileSync(lock, `${process.ppid}\n`); // a live holder: the claudestrator CLI, say
   let ticks = 0;
   const timer = setInterval(() => ticks++, 5);
-  const waited = withLock(lock, async () => 'ran', { timeoutMs: 300, staleMs: 60000 }).catch((e: Error) => e.message);
-  await new Promise((r) => setTimeout(r, 150));
+  let settled = false;
+  const waited = withLock(lock, async () => 'ran', { timeoutMs: 30000, staleMs: 60000 }).catch((e: Error) => e.message).finally(() => (settled = true));
+  await until(() => ticks >= 10); // timers keep running while it waits
+  clearInterval(timer);
+  assert.equal(settled, false, 'still waiting for the holder');
   fs.rmSync(lock); // it lets go
   assert.equal(await waited, 'ran');
-  clearInterval(timer);
-  assert.ok(ticks >= 10, `timers kept running while it waited (${ticks} ticks)`);
 
   // In this process, dispatches of one task run one after another: each reads the log the one before wrote.
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-queue-'));
@@ -358,7 +366,8 @@ test("store: a lease released while a renewal is in flight is no loss, and a los
   const held = await svc.takeLease('T-1', () => void lost++);
   assert.ok(held.ok);
   fs.writeFileSync(file, `${process.ppid} theirs\n`);
-  await new Promise((r) => setTimeout(r, 60));
+  await until(() => lost > 0);
+  await new Promise((r) => setTimeout(r, 50));
   assert.equal(lost, 1, 'told once, with a renewal every millisecond');
   if (held.ok) await held.release();
 });
@@ -374,8 +383,58 @@ test("store: a run whose lease another process took over is told, and does not r
   await new Promise((r) => setTimeout(r, 80));
   assert.equal(lost, 0, 'renewing its own lease is no loss');
   fs.writeFileSync(file, `${process.ppid} theirs\n`);
-  await new Promise((r) => setTimeout(r, 100));
+  await until(() => lost > 0);
+  await new Promise((r) => setTimeout(r, 60));
   assert.equal(lost, 1, 'told once');
   if (held.ok) await held.release();
   assert.equal(fs.readFileSync(file, 'utf8'), `${process.ppid} theirs\n`, "the other holder's lease stays");
+});
+
+test("store: what another process appended to a task's log is read alone, on what was read before; a rewritten log is read whole", async (t) => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-grown-'));
+  const writer = new TaskService({ layout: workspaceLayout(ws) });
+  const reader = new TaskService({ layout: workspaceLayout(ws) });
+  const { taskId } = await writer.start(TASK);
+  const file = writer.store(taskId).file;
+  await writer.record(taskId, { type: 'note', message: 'one' });
+  assert.equal((await reader.events(taskId)).length, 2);
+
+  await writer.record(taskId, { type: 'note', message: 'two' });
+  const readFile = t.mock.method(fs.promises, 'readFile');
+  const readsOfLog = (): number => readFile.mock.calls.filter((c) => c.arguments[0] === file).length;
+  // Half a line, as a write in progress leaves it: nothing of it yet, and all of it once it is whole.
+  fs.appendFileSync(file, '{"seq":4,"type":"no');
+  assert.deepEqual((await reader.events(taskId)).map((e) => e.seq), [1, 2, 3]);
+  fs.appendFileSync(file, `te","message":"three","at":"${new Date().toISOString()}"}\n`);
+  const state = await reader.state(taskId);
+  assert.deepEqual((await reader.events(taskId)).map((e) => e.seq), [1, 2, 3, 4]);
+  assert.equal(readsOfLog(), 0, 'the reader read only what was added');
+  assert.deepEqual(state, await new TaskService({ layout: workspaceLayout(ws) }).state(taskId), 'and has the state a whole reading has');
+
+  // Rewritten, longer than before: what was read no longer holds.
+  const lines = fs.readFileSync(file, 'utf8').split('\n').slice(0, 2);
+  fs.writeFileSync(file, `${lines.join('\n')}\n${JSON.stringify({ seq: 3, type: 'note', message: 'a much longer note than any before it, so that the log is longer than it was', at: new Date().toISOString() })}\n`);
+  assert.deepEqual((await reader.events(taskId)).map((e) => (e.type === 'note' ? e.message : e.type)), ['task_created', 'one', 'a much longer note than any before it, so that the log is longer than it was']);
+});
+
+test('store: a transcript line that is no item of its type is left out; the rest read as written', async () => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-tr-bad-'));
+  const svc = new TaskService({ layout: workspaceLayout(ws) });
+  fs.mkdirSync(svc.dir('T-1'), { recursive: true });
+  const good = [
+    { type: 'prompt', text: 'Do it' },
+    { type: 'tool_use', id: 'u1', name: 'Bash', input: { command: 'ls' }, t: 1 },
+    { type: 'tool_result', id: 'u1', isError: false, text: 'a.ts' },
+    { type: 'thinking' },
+    { type: 'user', text: 'and this' },
+    { type: 'gates', status: 'pass', attempt: 1, summary: 'ok' },
+    { type: 'turn_end', ok: true, costUsd: 0.1, turns: 2 },
+    { type: 'usage', model: 'claude-x', effort: null, ctxTokens: 10, tokens: 20, costUsd: 0.1 },
+  ];
+  const bad = ['5', 'null', '"text"', '[]', '{"type":"tool_use","name":"Bash"}', '{"type":"text","text":3}', '{"type":"gates","status":"maybe","attempt":1,"summary":"x"}', '{"type":"nope"}', '{"type":"text","text":"x","t":"now"}'];
+  const lines = [JSON.stringify(good[0]), ...bad.slice(0, 5), ...good.slice(1).map((g) => JSON.stringify(g)), ...bad.slice(5), '{"type":"te'];
+  const file = svc.transcriptFile('T-1', '0001-dev');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, lines.join('\n'));
+  assert.deepEqual(await svc.readTranscript({ taskId: 'T-1', key: '0001-dev' }), good);
 });

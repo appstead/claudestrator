@@ -188,7 +188,7 @@ export class StepSessions {
     const webHosts = await this.ctx.webHosts(state, config);
     // The file tools' changes, as each file would read after them.
     const workDirs = stage.scope === 'repo' ? [{ name: step.repo as string, dir: repoDir as string }] : workRepos;
-    const propose: Propose = async (outside, abs, tool, input) => {
+    const propose: Propose = async ({ outside, abs, tool, input }) => {
       const repo = workDirs.find((r) => path.dirname(outside) === r.dir);
       if (!repo) return false;
       const rel = path.relative(await realPath(outside), await realPath(abs));

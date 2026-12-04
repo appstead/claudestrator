@@ -8,6 +8,12 @@ import com.intellij.credentialStore.CredentialAttributes
 import com.intellij.credentialStore.Credentials
 import com.intellij.credentialStore.generateServiceName
 import com.intellij.execution.RunContentExecutor
+import com.intellij.execution.configurations.PtyCommandLine
+import com.intellij.execution.executors.DefaultRunExecutor
+import com.intellij.execution.process.KillableProcessHandler
+import com.intellij.execution.ui.RunContentDescriptor
+import com.intellij.execution.ui.RunContentManager
+import com.intellij.terminal.TerminalExecutionConsole
 import com.intellij.execution.configurations.GeneralCommandLine
 import com.intellij.execution.ui.ConsoleViewContentType
 import com.intellij.execution.process.OSProcessHandler
@@ -58,7 +64,12 @@ internal class HostRequests(private val project: Project, private val engine: En
                 "openExternal" -> engine.respond(id, null).also { openExternal(p.str("url")) }
                 "clipboard" -> engine.respond(id, null).also { CopyPasteManager.getInstance().setContents(StringSelection(p.str("text") ?: "")) }
                 "secret" -> engine.respond(id, secret(p))
-                "setSetting" -> engine.respond(id, null).also { SettingsBridge.apply(project, p.str("key") ?: return@also, p.get("value") ?: JsonNull.INSTANCE) }
+                "setSetting" -> engine.respond(id, null).also {
+                    val key = p.str("key") ?: return@also
+                    SettingsBridge.apply(project, key, p.get("value") ?: JsonNull.INSTANCE)
+                    // An account or a folder picked in this project's dashboard: the other projects hear it too.
+                    EngineService.settingsChanged(project, listOf(key), toOrigin = false)
+                }
                 "terminalOpen" -> engine.respond(id, null).also { terminalOpen(p) }
                 "terminalShow" -> engine.respond(id, null).also { p.int("id")?.let { n -> shells[n]?.show() } }
                 "terminalSend" -> engine.respond(id, null).also { p.int("id")?.let { n -> shells[n]?.send(p.str("text") ?: "") } }
@@ -185,16 +196,49 @@ internal class HostRequests(private val project: Project, private val engine: En
         val name = p.str("name") ?: "Claude"
         val cwd = p.str("cwd") ?: project.basePath
         val command = p.get("command")?.takeIf { it.isJsonArray }?.asJsonArray?.map { it.asString }
-        if (command != null) runProcess(id, name, command, cwd, p.obj("env"))
-        else openShell(id, cwd)
+        val env = p.obj("env")
+        when {
+            command == null -> openShell(id, cwd)
+            env?.has(SESSION_ENV) == true -> runInTerminal(id, name, command, cwd, env)
+            else -> runProcess(id, name, command, cwd, env)
+        }
     }
 
-    /** A one-off process (a sign-in) in the Run tool window; the engine hears when it ends. */
+    /**
+     * A Claude Code session the engine opens (it marks its terminals with [SESSION_ENV]): an interactive program, so it
+     * runs in a pseudo-terminal, shown in a terminal console in the Run tool window, where you type to it.
+     */
+    private fun runInTerminal(id: Int, name: String, command: List<String>, cwd: String?, env: JsonObject) {
+        val line = PtyCommandLine(command).withInitialColumns(TERMINAL_COLUMNS).withInitialRows(TERMINAL_ROWS).withConsoleMode(false)
+        line.withParentEnvironmentType(GeneralCommandLine.ParentEnvironmentType.CONSOLE).withCharset(StandardCharsets.UTF_8)
+        cwd?.let { line.withWorkDirectory(it) }
+        withEnv(line, env)
+        line.environment.putIfAbsent("TERM", "xterm-256color")
+        val handler = KillableProcessHandler(line)
+        processes[id] = handler
+        handler.addProcessListener(object : ProcessListener {
+            override fun processTerminated(event: ProcessEvent) {
+                processes.remove(id)
+                engine.terminalClosed(id, event.exitCode)
+            }
+        })
+        ApplicationManager.getApplication().invokeLater({
+            val console = TerminalExecutionConsole(project, handler)
+            RunContentManager.getInstance(project).showRunContent(DefaultRunExecutor.getRunExecutorInstance(), RunContentDescriptor(console, handler, console.component, name))
+            handler.startNotify()
+        }, project.disposed)
+    }
+
+    /** `null` in the engine's env means "unset this one". */
+    private fun withEnv(line: GeneralCommandLine, env: JsonObject?) {
+        env?.entrySet()?.forEach { (k, v) -> if (v.isJsonNull) line.environment.remove(k) else line.environment[k] = v.asString }
+    }
+
+    /** A one-off process (a sign-in) in the Run tool window, its output as it prints it; the engine hears when it ends. */
     private fun runProcess(id: Int, name: String, command: List<String>, cwd: String?, env: JsonObject?) {
         val line = GeneralCommandLine(command).withParentEnvironmentType(GeneralCommandLine.ParentEnvironmentType.CONSOLE).withCharset(StandardCharsets.UTF_8)
         cwd?.let { line.withWorkDirectory(it) }
-        // `null` in the engine's env means "unset this one".
-        env?.entrySet()?.forEach { (k, v) -> if (v.isJsonNull) line.environment.remove(k) else line.environment[k] = v.asString }
+        withEnv(line, env)
         val handler = OSProcessHandler(line)
         processes[id] = handler
         handler.addProcessListener(object : ProcessListener {
@@ -216,5 +260,12 @@ internal class HostRequests(private val project: Project, private val engine: En
         id ?: return
         processes.remove(id)?.destroyProcess()
         shells.remove(id)?.close()
+    }
+
+    private companion object {
+        /** Set in a terminal the engine opens for a Claude Code session (vscode/src/terminals.ts, TERMINAL_ENV). */
+        const val SESSION_ENV = "CLAUDESTRATOR_TERMINAL"
+        const val TERMINAL_COLUMNS = 120
+        const val TERMINAL_ROWS = 40
     }
 }

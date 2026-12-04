@@ -60,6 +60,17 @@ test('daemon client: welcomed with the token, answers by id, pushes passed on; a
     engine.kill();
     await assert.rejects(waiting, (e: Error & { code?: string }) => e.code === 'closed');
     assert.equal(closed, 1);
+    // Asked after it went: no answer will come, and nothing would end a wait with no timeout.
+    const late = await Promise.race([
+      conn.call('wait', { taskId: 'T-1', until: ['done'], timeoutMs: null }, { timeoutMs: null }).then(
+        () => 'answered',
+        (e: Error & { code?: string }) => e.code
+      ),
+      new Promise((r) => setTimeout(() => r('hangs'), 1000)),
+    ]);
+    assert.equal(late, 'closed', 'a call on a closed connection fails at once');
+    conn.onClose(() => closed++);
+    assert.equal(closed, 2, 'told at once that it is closed');
   } finally {
     await engine.close();
   }

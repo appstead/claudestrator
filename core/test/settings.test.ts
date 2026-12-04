@@ -34,6 +34,14 @@ test("settings: the background engine's folder (its token, record and socket) is
   assert.ok(sandboxOf(s).filesystem.denyRead.includes('~/.claudestrator/engines'));
 });
 
+test("settings: macOS's login keychain, where gh keeps its token, is read by no agent and no command", () => {
+  const s = sessionSettings({ hooks: { PreToolUse: [] }, guard: '127.0.0.1:4100', writeRoots: ['/ws/api'], protect: [], secrets: [], envVars: [], cwd: '/ws/api', sandbox: true, network: [], writable: [], localPorts: false });
+  assert.ok(denyOf(s).includes('Read(~/Library/Keychains/**)'));
+  // The sandbox still lets a command reach the keychain's service; an item that trusts /usr/bin/security (gh's token)
+  // is read through it from the keychain's file, which this keeps out of reach.
+  assert.ok(sandboxOf(s).filesystem.denyRead.includes('~/Library/Keychains'));
+});
+
 test("settings: the Telegram bot's tokens and paired chats are read by no agent and no command, the user's config and libraries are", () => {
   const s = sessionSettings({ hooks: { PreToolUse: [] }, guard: '127.0.0.1:4100', writeRoots: ['/ws/api'], protect: [], secrets: [], envVars: [], cwd: '/ws/api', sandbox: true, network: [], writable: [], localPorts: false });
   for (const rule of ['Read(~/.claudestrator/telegram/**)', 'Read(~/.claudestrator/telegram.json)']) assert.ok(denyOf(s).includes(rule), rule);
@@ -175,3 +183,10 @@ test("settings: a rule's absolute path is //, and on Windows the drive is a fold
   assert.equal(ruleRoot('d:/work/cs', 'win32'), '//d/work/cs');
   assert.equal(ruleRoot('\\\\server\\share\\cs', 'win32'), '//server/share/cs', 'a network path keeps its server as the first folder');
 });
+
+test("settings: a folder of Claudestrator's secrets is read by no agent, nor any file in it", () => {
+  const s = sessionSettings({ hooks: { PreToolUse: [] }, guard: '127.0.0.1:4100', writeRoots: ['/ws/api'], protect: [], secrets: ['/store/mcp'], envVars: [], cwd: '/ws/api', sandbox: true, network: [], writable: [], localPorts: false });
+  for (const rule of ['Read(//store/mcp)', 'Read(//store/mcp/**)']) assert.ok(denyOf(s).includes(rule), rule);
+  assert.ok(sandboxOf(s).filesystem.denyRead.includes('/store/mcp'));
+});
+

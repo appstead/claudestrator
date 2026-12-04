@@ -36,14 +36,5 @@ class ClaudestratorSettings : PersistentStateComponent<ClaudestratorSettings.Sta
         val SETTING_SOURCES = listOf("user", "project", "local")
 
         fun get(): State = ApplicationManager.getApplication().getService(ClaudestratorSettings::class.java).state
-
-        /** Whether a notification of this kind is wanted: `needsYou` is the one kind that `needsYou` mode lets through. */
-        fun wants(kind: NotificationKind): Boolean = when (get().notifications) {
-            "all" -> true
-            "needsYou" -> kind == NotificationKind.NEEDS_YOU
-            else -> false
-        }
     }
 }
-
-enum class NotificationKind { NEEDS_YOU, INFO }

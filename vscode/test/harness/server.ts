@@ -191,7 +191,7 @@ const broadcast = (msg: unknown) => {
 void (async () => {
   const orch = new Orchestrator(context);
   await orch.init();
-  await orch.ensureReady();
+  await orch.health.ensureReady();
   if (process.env.PREVIEW_SETUP) {
     const { createProjectConfig } = require(path.join(DIST, 'core', 'src', 'config.js')) as typeof import('../../../core/src/config');
     // Checks run in the sandbox, which writes only in the repo and its own temp folder: the flaky gate's mark goes there.

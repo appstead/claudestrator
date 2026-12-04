@@ -48,6 +48,16 @@ const HOOK_FILE = /^(\.husky\/|\.githooks\/|\.git-hooks\/|\.lefthook\/|\.?leftho
 
 const excerptOf = (match: string): string => `${match.slice(0, 6)}… (${match.length} characters)`;
 
+/** The credentials on a line the diff adds to `file`, at `line` of the new file. */
+function scanAdded({ added, file, line, secrets }: { added: string; file: string; line: number; secrets: SecretFinding[] }): void {
+  for (const { what, re } of PATTERNS) {
+    const m = added.match(re);
+    if (m) secrets.push({ file, line, what, excerpt: excerptOf(m[0]) });
+  }
+  const url = added.match(URL_PASSWORD);
+  if (url && !LOCAL_HOST.test(url[2]!) && !PLACEHOLDER.test(url[1]!)) secrets.push({ file, line, what: 'a password in a URL', excerpt: excerptOf(url[0]) });
+}
+
 /**
  * Reads a unified diff (`git diff base..branch`): credentials on the lines it adds, files that hold credentials by
  * name, and changed files of git hook managers (`.husky/`, `lefthook.yml`) or of `hooksDir` (relative to the repo).
@@ -57,7 +67,28 @@ function scanDiff(diff: string, { hooksDir }: { hooksDir?: string | undefined } 
   const hooks = new Set<string>();
   let file: string | null = null;
   let line = 0;
+  // What is left of the hunk, by its header's counts: a line in it is the file's, even one that reads `+++ …` (an
+  // added line that starts with `++`), which would otherwise be taken for the next file's header.
+  let oldLeft = 0;
+  let newLeft = 0;
   for (const text of diff.split('\n')) {
+    // A line of no hunk (the next file's `diff --git`) ends it, whatever its header counted; an empty one is a blank
+    // line of the file whose leading space was trimmed.
+    if (text !== '' && !/^[ +\-\\]/.test(text)) oldLeft = newLeft = 0;
+    if (oldLeft > 0 || newLeft > 0) {
+      if (text.startsWith('\\')) continue;
+      if (text.startsWith('+')) {
+        if (file) scanAdded({ added: text.slice(1), file, line, secrets });
+        line++;
+        newLeft--;
+      } else if (text.startsWith('-')) oldLeft--;
+      else {
+        line++;
+        oldLeft--;
+        newLeft--;
+      }
+      continue;
+    }
     if (text.startsWith('+++ ')) {
       const name = text.slice(4).replace(/^b\//, '').replace(/\t.*$/, '');
       file = name === '/dev/null' ? null : name;
@@ -65,22 +96,12 @@ function scanDiff(diff: string, { hooksDir }: { hooksDir?: string | undefined } 
       if (file && (HOOK_FILE.test(file) || (hooksDir && hooksDir !== '.' && (file === hooksDir || file.startsWith(`${hooksDir}/`))))) hooks.add(file);
       continue;
     }
-    const hunk = text.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+    const hunk = text.match(/^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/);
     if (hunk) {
-      line = Number(hunk[1]);
-      continue;
+      oldLeft = Number(hunk[1] ?? 1);
+      line = Number(hunk[2]);
+      newLeft = Number(hunk[3] ?? 1);
     }
-    if (!file) continue;
-    if (text.startsWith('+')) {
-      const added = text.slice(1);
-      for (const { what, re } of PATTERNS) {
-        const m = added.match(re);
-        if (m) secrets.push({ file, line, what, excerpt: excerptOf(m[0]) });
-      }
-      const url = added.match(URL_PASSWORD);
-      if (url && !LOCAL_HOST.test(url[2]!) && !PLACEHOLDER.test(url[1]!)) secrets.push({ file, line, what: 'a password in a URL', excerpt: excerptOf(url[0]) });
-      line++;
-    } else if (!text.startsWith('-') && !text.startsWith('\\')) line++;
   }
   return { secrets, hooks: [...hooks] };
 }

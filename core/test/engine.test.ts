@@ -8,9 +8,11 @@ import { execFileSync } from 'child_process';
 
 import { setChildEnv, getChildEnv } from '../src/git';
 import { buildArgs } from '../src/runner';
-import { writeUserMcpConfig } from '../src/mcp';
+import { configuredMcpServers, writeUserMcpConfig } from '../src/mcp';
 import { AtlassianClient } from '../src/intake';
 import * as view from '../src/view';
+import { TaskService } from '../src/store';
+import { workspaceLayout } from '../src/state';
 import { git, workspace, harness, only, runTask, previewOf, text, waitFor } from './helpers/e2e';
 import type { Engine, PermissionRequest } from '../src/engine';
 import type { Agent, Readiness } from '../src/types';
@@ -1285,4 +1287,48 @@ test('engine: a task whose lease the background engine holds shows as running th
     other.kill();
     h.hooks.dispose();
   }
+});
+
+test("engine: a Stop another process writes ends this one's run of the task at once; another change of its log does not", async () => {
+  const ws = workspace(['api'], 'repos:\n  api: {}\n');
+  const h = await harness(ws, { FAKE_REPOS: 'api' });
+  setChildEnv({ ...getChildEnv(), FAKE_HANG: 'developer' });
+  try {
+    const { taskId } = await h.engine.start({ text: 'Do a thing --auto' });
+    h.engine.launch(taskId);
+    await waitFor(async () => h.engine.sessions.has(taskId) && h.engine.live(taskId) && h.engine.live(taskId)!.phase === 'agent' && h.engine.live(taskId)!.step!.agent === 'developer');
+    // Another window, or the CLI: its own reading of the task's log.
+    const elsewhere = new TaskService({ layout: workspaceLayout(ws) });
+    await elsewhere.record(taskId, { type: 'note', message: 'a note from the other window' });
+    await h.engine.changedElsewhere(taskId);
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(h.engine.isRunning(taskId), true, 'a note stops nothing');
+
+    await elsewhere.dispatch(taskId, { type: 'stopped', reason: 'stopped in the other window' });
+    const started = Date.now();
+    await h.engine.changedElsewhere(taskId);
+    await waitFor(async () => !h.engine.isRunning(taskId), 10000);
+    assert.ok(Date.now() - started < 10000, 'its agent was interrupted, not left to its next tool call');
+    const s = await h.engine.svc.state(taskId);
+    assert.equal(s.status, 'stopped');
+    assert.equal(s.running[0]!.agent, 'developer', 'the step to resume');
+  } finally {
+    setChildEnv({ ...getChildEnv(), FAKE_HANG: '' });
+    h.hooks.dispose();
+  }
+});
+
+test("mcp: an account's or a project's MCP config of another shape than Claude Code writes lists, and hands the agents, only real servers", async () => {
+  const cfg = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-acc-odd-'));
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-ws-odd-'));
+  const out = path.join(cfg, 'out', 'mcp.json');
+  fs.writeFileSync(path.join(cfg, '.claude.json'), JSON.stringify({ mcpServers: ['Grafana'], projects: { [ws]: { disabledMcpServers: 'all', mcpServers: { local: { type: 7, url: 'http://l' }, gone: null } } } }));
+  fs.writeFileSync(path.join(ws, '.mcp.json'), JSON.stringify({ mcpServers: { shared: { command: 'x' }, bad: 'x' } }));
+  assert.equal(await writeUserMcpConfig(out, cfg), null, 'a list is no servers: nothing to hand the agents');
+  assert.deepEqual((await configuredMcpServers(ws, cfg)).map((s) => [s.name, s.scope, s.transport, s.disabled === true]), [
+    ['local', 'local', 'http', false],
+    ['shared', 'project', 'stdio', false],
+  ]);
+  fs.writeFileSync(path.join(cfg, '.claude.json'), 'null');
+  assert.equal(await writeUserMcpConfig(out, cfg), null, 'nor is a file of null');
 });

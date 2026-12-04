@@ -49,7 +49,9 @@ test('hooks: a session is asked about its own tool calls, and only with its toke
     const broken = server.register(() => {
       throw new Error('boom');
     });
-    assert.match((await post({ url: server.url!, body: read, token: broken.token })).reason!, /Claudestrator error: boom/, 'a failing policy denies');
+    const failed = await post({ url: server.url!, body: read, token: broken.token });
+    assert.equal(failed.decision, 'deny', 'a failing policy denies');
+    assert.match(failed.reason!, /Claudestrator error: boom/, 'and says why');
     assert.equal((await fetch(server.url!.replace('/pretooluse', '/other'), { method: 'POST', body: '{}' })).status, 404);
     assert.equal((await fetch(server.url!)).status, 404, 'only POST');
   } finally {
@@ -115,6 +117,23 @@ test('hooks: a terminal session reports its state on its own path, with its own 
     assert.deepEqual(events, [], 'a closed session no longer reports');
   } finally {
     server.dispose();
+  }
+});
+
+test('hooks: the server listens on the port asked for while it is free, else on another', async () => {
+  const [first, taken, again] = [new HookServer(), new HookServer(), new HookServer()];
+  try {
+    await first.listen();
+    const port = first.port();
+    await taken.listen(port);
+    assert.notEqual(taken.port(), port, 'taken: one the system picks');
+    first.dispose();
+    await Promise.all([again.listen(port), again.listen(port)]);
+    assert.equal(again.port(), port, 'free again: the same one, for the terminals that still post there; two calls at once, one server');
+    await again.listen(1);
+    assert.equal(again.port(), port, 'listening, it stays where it is');
+  } finally {
+    for (const s of [first, taken, again]) s.dispose();
   }
 });
 
@@ -188,5 +207,19 @@ test('hooks: the guard starts with the first agent, also after it was not listen
     assert.match(h.hooks.url!, /^http:\/\/127\.0\.0\.1:\d+\/pretooluse$/);
   } finally {
     h.hooks.dispose();
+  }
+});
+
+test('hooks: a tool call larger than the server reads is denied, even with the token of a session that allows all', async () => {
+  const server = new HookServer({ maxBody: 1024 });
+  await server.listen();
+  try {
+    const all = server.register(() => ({ allow: true }));
+    const call = (content: string): string => JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Write', tool_input: { file_path: '/ws/a.ts', content }, cwd: '/ws' });
+    assert.equal((await post({ url: server.url!, body: call('x'), token: all.token })).decision, 'allow');
+    const big = await post({ url: server.url!, body: call('x'.repeat(2048)), token: all.token });
+    assert.deepEqual([big.decision, big.reason], ['deny', 'Claudestrator: the tool call is too large to check']);
+  } finally {
+    server.dispose();
   }
 });

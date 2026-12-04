@@ -275,8 +275,11 @@ function stageCompleted(s: TaskState, e: Ev<'stage_completed'>): Transition {
       if (inGroup(s, step)) memberDone({ s, step, at: e.at });
       else advance({ s, from: step, at: e.at });
       return ok(s);
+    default: {
+      const unhandled: never = stage.output;
+      return fail('unknown_output', `unknown output ${unhandled as string}`);
+    }
   }
-  return fail('unknown_output', `unknown output ${stage.output as string}`);
 }
 
 function checkpointAnswered(s: TaskState, e: Ev<'checkpoint_answered'>): Transition {
@@ -358,6 +361,10 @@ function checkpointAnswered(s: TaskState, e: Ev<'checkpoint_answered'>): Transit
         if (e.omit && e.omit.length) s.reviewOmit = e.omit;
       }
       break;
+    default: {
+      const unhandled: never = cp.id;
+      return fail('wrong_checkpoint', `unhandled checkpoint ${unhandled as string}`);
+    }
   }
   return ok(s);
 }
@@ -782,8 +789,13 @@ function artifactPath({ output, agent, round, repo }: ArtifactPathArgs): string 
     case 'readiness':
     case 'audit':
       return `${output}/${agent}.md`;
-    default:
+    case 'code':
+    case 'tests':
       return `reports/r${round}/${agent}${repo ? `-${repo}` : ''}.md`;
+    default: {
+      const unhandled: never = output;
+      throw new Error(`unknown output ${unhandled as string}`);
+    }
   }
 }
 

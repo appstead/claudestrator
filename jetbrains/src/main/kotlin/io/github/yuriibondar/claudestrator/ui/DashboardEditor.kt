@@ -114,7 +114,7 @@ class DashboardEditor(private val project: Project, private val file: VirtualFil
         Disposer.register(this, query)
         query.addHandler { message ->
             try {
-                engine.pageMessage(JsonParser.parseString(message))
+                engine.pageMessage(JsonParser.parseString(message)) { json -> deliver(json) }
             } catch (e: Exception) {
                 LOG.warn("Bad message from the page", e)
             }

@@ -28,8 +28,6 @@ interface GuardContext {
   cwd: string;
   workspace: string;
   home?: string | undefined;
-  task?: { taskId: string; canPush: boolean } | undefined;
-  agent?: boolean | undefined;
   repoDirs?: string[] | undefined;
   /**
    * Where the command may write files (redirections, `tee`, `sed -i`, `cp`, `mv`, `touch`…), besides the temp folders.
@@ -43,7 +41,6 @@ interface GuardContext {
    * `.husky/_`), Claude Code's settings (`.claude/`, `.mcp.json`). Never written, like git metadata.
    */
   runsOutside?: string[] | undefined;
-  branchOf(dir: string): Promise<string | null>;
   isRepoRoot(dir: string): Promise<boolean>;
   readFile(file: string): Promise<string | null>;
   /** The whole command line, as guardBash got it: what else in it may write a script a command of it reads. */
@@ -51,16 +48,18 @@ interface GuardContext {
 }
 
 /**
- * Whether a path is in git metadata: a `.git` folder in any case (macOS and Windows file systems ignore it) and with
- * the trailing dots or spaces Windows drops.
+ * Whether a path is in git metadata: a `.git` folder in any case (macOS and Windows file systems ignore it), with the
+ * trailing dots or spaces Windows drops, by the stream name Windows also opens it by (`.git::$INDEX_ALLOCATION`), and
+ * by its short name (`GIT~1`).
  */
-const inGitMetadata = (p: string): boolean => p.split(/[\\/]/).some((s) => s.replace(/[. ]+$/, '').toLowerCase() === '.git');
+const inGitMetadata = (p: string): boolean =>
+  p.split(/[\\/]/).some((s) => {
+    const name = s.replace(/:.*$/s, '').replace(/[. ]+$/, '').toLowerCase();
+    return name === '.git' || /^git~\d+$/.test(name);
+  });
 
 
-/**
- * ctx: { policy, cwd, workspace, home?, task?: { taskId, canPush }, agent?: boolean,
- *        branchOf(dir) → string|null, isRepoRoot(dir) → boolean, readFile(file) → string|null }
- */
+/** Whether an agent's Bash command may run (its only caller is the tool policy, for an agent's session): or why not. */
 async function guardBash(command: string, ctx: GuardContext): Promise<Verdict> {
   return guardIn({ command, ctx: { ...ctx, line: command }, start: ctx.cwd });
 }
@@ -145,6 +144,18 @@ function cdTarget(cmd: string, args: string[]): string | null {
   return to;
 }
 
+/** The commands whose subcommands and options decide what the guard lets an agent do. */
+const FED_CLIS = new Set(['git', 'gh', 'glab']);
+
+/**
+ * Whether what xargs or parallel read only fills arguments after a `--` past the subcommand (`xargs -I{} git log -- {}`):
+ * there it is a path, never a subcommand or an option. Appended to the end (no replace string), it can be either.
+ */
+function inputAfterDashes(args: string[]): boolean {
+  const dashes = args.indexOf('--');
+  return dashes >= 1 && args.some((a) => a.includes(INPUT)) && args.every((a, i) => i > dashes || !a.includes(INPUT));
+}
+
 interface CheckSimpleArgs {
   simple: Simple;
   dir: Dir;
@@ -166,10 +177,11 @@ async function checkSimple({ simple, dir, ctx }: CheckSimpleArgs): Promise<Verdi
     return writes.allow ? guardIn({ command: split.argv.join(' '), ctx, start: dir }) : writes;
   }
   // A command named by what only the shell knows (`$CMD`, `$(which git)`, a pattern) cannot be checked.
-  if (ctx.agent && first !== '[' && first !== '[[' && /[$`*?[\]{}]/.test(first)) return deny(`${first} is not a command the guard can read: spell out its name`);
+  if (first !== '[' && first !== '[[' && /[$`*?[\]{}]/.test(first)) return deny(`${first} is not a command the guard can read: spell out its name`);
   const cmd = commandName(first);
-  const env = ctx.agent ? gitEnvRefusal({ cmd, env: split.env, args }) : null;
+  const env = gitEnvRefusal({ cmd, env: split.env, args });
   if (env) return env;
+  if (split.fed && FED_CLIS.has(cmd) && !inputAfterDashes(args)) return deny(`${cmd} with arguments xargs or parallel read from input is not allowed: the guard cannot see them, and they can be a subcommand or an option; name them, or put the input after -- (xargs -I{} ${cmd} … -- {})`);
   // xargs and parallel add what they read from input to the command: a recursive delete of paths nobody sees.
   if (split.fed && cmd === 'rm' && recursive(args)) return deny('rm -r of paths xargs or parallel read from input is not allowed: the guard cannot see them; name them, or use find … -exec rm -r {} +');
   if (split.fed && ctx.writeRoots && fedWriter(cmd, args)) return deny(`${cmd} of paths xargs or parallel read from input is not allowed: the guard cannot see them; name them, or use find … -exec ${cmd} … {} +`);
@@ -1449,7 +1461,7 @@ function ownedBy(abs: string, ctx: GuardContext): string | null {
  * tool is refused too, but Claudestrator keeps that change and puts it to the user; a command's is lost.
  */
 function settingsWay(abs: string, ctx: GuardContext): string {
-  const root = ctx.agent ? (ctx.runsOutside || []).find((h) => inside(abs, path.resolve(h))) : undefined;
+  const root = (ctx.runsOutside || []).find((h) => inside(abs, path.resolve(h)));
   return root && /^\.(claude|mcp\.json|vscode)$/i.test(path.basename(root)) ? '. To change it, use the Write or Edit tool instead: Claudestrator keeps that change and puts it to the user when your step ends' : '';
 }
 
@@ -1558,14 +1570,14 @@ async function checkCommand({ cmd, args, herestring, dir, ctx }: CheckCommandArg
     const c = args.findIndex((a) => /^-[A-Za-z]*c[A-Za-z]*$/.test(a));
     if (c !== -1) return inner(args[c + 1] ?? '');
     const file = args.find((a) => !a.startsWith('-') && !a.startsWith('+'));
-    if (!ctx.agent || args.some((a) => a === '--version' || a === '--help')) return allow;
+    if (args.some((a) => a === '--version' || a === '--help')) return allow;
     if (!file || args.includes('-s') || FROM_INPUT.test(file)) return fromInput();
     if (unreadable(file)) return deny(`${cmd} ${file}: spell out the script's path`);
     return allow;
   }
   if (cmd === 'source' || cmd === '.') {
     const [file] = args;
-    if (!ctx.agent || file === undefined) return allow;
+    if (file === undefined) return allow;
     if (FROM_INPUT.test(file)) return fromInput();
     if (unreadable(file)) return deny(`${cmd} ${file}: spell out the script's path`);
     return allow;
@@ -1604,28 +1616,28 @@ async function checkCommand({ cmd, args, herestring, dir, ctx }: CheckCommandArg
   // They run a command the guard does not follow: as another user or root (chpst, the daemontools ones, chroot, su,
   // runuser), in other namespaces (nsenter, unshare), as a daemon or a unit (start-stop-daemon, systemd-run), each script
   // of a folder (run-parts); busybox --install links its applets into a folder.
-  if (ctx.agent && UNFOLLOWED.has(cmd) && !(cmd === 'run-parts' && args.some((a) => a === '--test' || a === '--list'))) return deny(`agents do not run ${cmd}: it runs commands the guard does not see`);
-  if (ctx.agent && cmd === '--install') return deny('busybox --install writes links to its applets into a folder: not for agents');
+  if (UNFOLLOWED.has(cmd) && !(cmd === 'run-parts' && args.some((a) => a === '--test' || a === '--list'))) return deny(`agents do not run ${cmd}: it runs commands the guard does not see`);
+  if (cmd === '--install') return deny('busybox --install writes links to its applets into a folder: not for agents');
   // They run commands later, outside any check.
-  if (ctx.agent && ['at', 'batch', 'crontab'].includes(cmd) && !args.includes('-l')) return deny(`agents do not schedule commands (${cmd}): they would run later, unchecked`);
+  if (['at', 'batch', 'crontab'].includes(cmd) && !args.includes('-l')) return deny(`agents do not schedule commands (${cmd}): they would run later, unchecked`);
   if (cmd === 'find') return checkFind({ args, dir, ctx });
-  if (cmd === 'git') return checkGit({ all: args, cwd: dir, ctx, writes: (targets, name, where) => checkWrites({ targets, cmd: name, dir: where, ctx }) });
-  if (cmd === 'gh') return checkGh({ all: args, dir, ctx });
-  if (cmd === 'glab') return checkGlab({ all: args, dir, ctx });
+  if (cmd === 'git') return checkGit({ all: args, cwd: dir, ctx, writes: ({ targets, cmd: name, dir: where }) => checkWrites({ targets, cmd: name, dir: where, ctx }) });
+  if (cmd === 'gh') return checkGh(args);
+  if (cmd === 'glab') return checkGlab(args);
   if (cmd === 'rm') return checkRm({ args, dir, ctx });
   // `npm@10`, `yarn@4` (through corepack or npx) are npm and yarn.
   const tool = cmd.replace(/(?<=.)@.*$/, '');
-  if (ctx.agent && drivesClaudestrator(tool, args)) return deny('agents do not drive Claudestrator (claudestrator): starting, answering and stopping tasks is for the person it works for');
+  if (drivesClaudestrator(tool, args)) return deny('agents do not drive Claudestrator (claudestrator): starting, answering and stopping tasks is for the person it works for');
   const run = runs(tool, args);
   if (run) {
     const verdict = await checkSimple({ simple: { words: run, redirects: [], herestring, producers: [] }, dir, ctx });
     if (!verdict.allow) return verdict;
   }
-  if (ctx.agent && publishes(tool, args)) return deny(`${cmd} ${plainWords(args, VALUED[tool] ?? []).slice(0, 2).join(' ')} publishes a package or an image, or changes one in its registry; releases are for humans`);
+  if (publishes(tool, args)) return deny(`${cmd} ${plainWords(args, VALUED[tool] ?? []).slice(0, 2).join(' ')} publishes a package or an image, or changes one in its registry; releases are for humans`);
   // The keychain holds gh's token and Claude Code's own; the sandbox does not close it. `security` reads it with any
   // option first (-q) or from stdin (-i), and git's credential helpers print what it holds for a host.
-  if (ctx.agent && cmd === 'security') return deny('agents do not use the keychain (security)');
-  if (ctx.agent && cmd.startsWith('git-credential')) return deny(`agents do not run ${cmd}: it prints stored credentials`);
+  if (cmd === 'security') return deny('agents do not use the keychain (security)');
+  if (cmd.startsWith('git-credential')) return deny(`agents do not run ${cmd}: it prints stored credentials`);
   return allow;
 }
 
@@ -1664,7 +1676,7 @@ async function checkTmux({ args, dir, ctx }: CheckTmuxArgs): Promise<Verdict> {
     else commands[commands.length - 1]!.push(a);
   }
   for (const [name, ...rest] of commands) {
-    if (ctx.agent && ['send-keys', 'send', 'source-file', 'source', 'command-prompt', 'confirm-before'].includes(name ?? '')) return deny(`tmux ${name} types or runs tmux commands the guard cannot read`);
+    if (['send-keys', 'send', 'source-file', 'source', 'command-prompt', 'confirm-before'].includes(name ?? '')) return deny(`tmux ${name} types or runs tmux commands the guard cannot read`);
     if (name === undefined || !TMUX_RUNS.has(name)) continue;
     const words = plainWords(rest, TMUX_VALUED);
     const verdict = await guardIn({ command: name === 'if-shell' || name === 'if' ? (words[0] ?? '') : words.join(' '), ctx, start: dir });

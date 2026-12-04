@@ -36,6 +36,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { analyzeCommits } from '@semantic-release/commit-analyzer';
 import { generateNotes } from '@semantic-release/release-notes-generator';
+import { pageScripts } from './page-scripts.cjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CORE = path.join(ROOT, 'core');
@@ -379,25 +380,6 @@ function buildPlugin(version, notes) {
   return path.join(PLUGIN, 'build', 'distributions', `claudestrator-${version}.zip`);
 }
 
-/**
- * The scripts of the dashboard page as each side lists them: the VS Code extension's `PAGE_SCRIPTS` (panel.ts) and the
- * JetBrains plugin's `SCRIPTS` (PageHtml.kt), which inlines the same files. A script one side leaves out (stream.js
- * did) loads nowhere there, and the screens that use it never register.
- */
-function pageScripts() {
-  const listed = (file, pattern) => {
-    const m = pattern.exec(fs.readFileSync(file, 'utf8'));
-    if (!m) throw new Error(`no list of the dashboard's scripts found in ${path.relative(ROOT, file)}`);
-    return [...m[1].matchAll(/['"]([^'"]+\.js)['"]/g)].map((x) => x[1]);
-  };
-  return {
-    vscode: listed(path.join(EXTENSION, 'src', 'panel.ts'), /const PAGE_SCRIPTS = \[([^\]]*)\]/),
-    jetbrains: listed(path.join(PLUGIN, 'src', 'main', 'kotlin', 'io', 'github', 'yuriibondar', 'claudestrator', 'ui', 'PageHtml.kt'), /val SCRIPTS = listOf\(([^)]*)\)/),
-    // The desktop page loads them as files: `<script src="page/app.js">`, in its <body>.
-    desktop: listed(path.join(DESKTOP, 'src', 'view', 'index.html'), /<body>([\s\S]*)<\/body>/).filter((s) => s.startsWith('page/')).map((s) => s.slice('page/'.length)),
-  };
-}
-
 function verifyPlugin(zip, version) {
   if (!fs.existsSync(zip)) throw new Error(`${path.relative(ROOT, zip)} was not built`);
   const entries = zipEntries(zip);
@@ -405,7 +387,7 @@ function verifyPlugin(zip, version) {
   const problems = [];
   if (!entries.includes(jar)) problems.push(`${jar} is missing`);
   if (!entries.some((e) => e.startsWith('claudestrator/engine/'))) problems.push('the engine is missing');
-  const scripts = pageScripts();
+  const scripts = pageScripts(ROOT);
   if (scripts.jetbrains.join() !== scripts.vscode.join()) problems.push(`its dashboard loads ${scripts.jetbrains.join(', ')}, where VS Code loads ${scripts.vscode.join(', ')} (PageHtml.kt SCRIPTS, panel.ts PAGE_SCRIPTS)`);
   for (const name of scripts.jetbrains) if (!entries.includes(`claudestrator/engine/dist/page/${name}`)) problems.push(`the engine has no dist/page/${name}`);
   const daemon = checkDaemon('jetbrains', zipSizes(zip), problems);
@@ -450,7 +432,7 @@ function verifyDesktop(artifacts, version) {
   for (const need of ['app/bun/index.js', 'app/engine/worker.js', 'app/engine/node_modules/@anthropic-ai/sandbox-runtime/package.json', 'app/views/dashboard/index.html', 'app/views/dashboard/index.js', 'app/views/dashboard/theme.css', 'app/views/dashboard/page/app.css']) {
     if (!find(need)) problems.push(`${need} is missing`);
   }
-  const scripts = pageScripts();
+  const scripts = pageScripts(ROOT);
   if (scripts.desktop.join() !== scripts.vscode.join()) problems.push(`its dashboard loads ${scripts.desktop.join(', ')}, where VS Code loads ${scripts.vscode.join(', ')} (desktop/src/view/index.html, panel.ts PAGE_SCRIPTS)`);
   for (const name of scripts.desktop) if (!find(`app/views/dashboard/page/${name}`)) problems.push(`the page has no ${name}`);
   // Ours are bundled: a TypeScript source outside the shipped packages means one went in unbuilt.

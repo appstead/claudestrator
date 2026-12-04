@@ -32,10 +32,11 @@ function changedRepo(): string {
 test('gates: a gate that runs out of time is killed with everything it started', { skip: process.platform === 'win32' }, async () => {
   const dir = changedRepo();
   const pidFile = path.join(dir, 'child.pid');
-  const r = await runShell(`sleep 30 & echo $! > "${pidFile}"; wait`, { cwd: dir, env: process.env, timeoutMs: 300 });
+  // Time enough for a loaded machine's shell to start the sleep and say which it is, before it runs out.
+  const r = await runShell(`sleep 30 & echo $! > "${pidFile}"; wait`, { cwd: dir, env: process.env, timeoutMs: 2000 });
   assert.equal(r.killed, 'timeout');
   assert.equal(r.code, 124);
-  assert.match(r.output, /killed after 0s/);
+  assert.match(r.output, /killed after 2s/);
   const pid = Number(fs.readFileSync(pidFile, 'utf8'));
   await waitFor(async () => !alive(pid), 5000);
 });
@@ -49,11 +50,11 @@ test('gates: stdout and stderr both kept, non-ASCII intact, and a stopped run sk
   setChildEnv({ ...process.env });
   const repo: RepoConfig = { name: 'api', path: dir, baseBranch: 'main', gates: [{ name: 'slow', cmd: 'sleep 30' }, { name: 'lint', cmd: 'true' }], services: [] };
   const abort = new AbortController();
-  const started = Date.now();
+  let stoppedAt = 0;
   // Stopped once the slow gate runs, however long the git calls before it take on a busy machine.
-  const onGate = (name: string): void => void (name === 'slow' && setTimeout(() => abort.abort(), 200));
+  const onGate = (name: string): void => void (name === 'slow' && setTimeout(() => ((stoppedAt = Date.now()), abort.abort()), 200));
   const r = await runGates({ repo, dir, logDir: path.join(dir, 'logs'), signal: abort.signal, onGate });
-  assert.ok(Date.now() - started < 5000, 'stopping does not wait for the gate');
+  assert.ok(stoppedAt > 0 && Date.now() - stoppedAt < 5000, 'stopping does not wait for the gate');
   assert.deepEqual(r.results.map((x) => [x.gate, x.status]), [['slow', 'fail'], ['lint', 'skipped']]);
   assert.match(fs.readFileSync(path.join(dir, 'logs', 'api.slow.log'), 'utf8'), /stopped with the task/);
 });

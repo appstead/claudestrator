@@ -60,6 +60,16 @@ interface RepoLayer {
   forge?: ForgeOverride;
 }
 
+/**
+ * Policy settings an older config may still have, read for nothing: the engine commits and pushes only a task's own
+ * branch, and agents commit and push nothing, so no branch needs protecting and no hook can be skipped. A config with
+ * them loads, with a warning.
+ */
+interface RetiredPolicy {
+  protectedBranches?: string[];
+  allowNoVerify?: boolean;
+}
+
 interface ConfigLayer {
   agents?: Record<string, AgentLayer>;
   pipeline?: string[];
@@ -72,7 +82,7 @@ interface ConfigLayer {
   intake?: IntakeLayer;
   repos?: Record<string, RepoLayer>;
   jira?: { allowedProjects?: string[] };
-  policy?: Partial<Policy>;
+  policy?: Partial<Policy> & RetiredPolicy;
   git?: { mode?: GitMode };
   /** The claudestrator CLI's; the extension leaves it to it. */
   editor?: string;
@@ -127,7 +137,7 @@ interface Merged {
   /** The layer each repo's service came from, by `repo/service`. */
   serviceFrom: Record<string, string>;
   jira: NonNullable<ConfigLayer['jira']>;
-  policy: Partial<Policy>;
+  policy: Partial<Policy> & RetiredPolicy;
   scenarios: Record<string, ScenarioEntry>;
   groups: Record<string, GroupLayer>;
   instructions: Record<string, InstructionLayer>;
@@ -169,4 +179,4 @@ interface Inherited {
   output?: Output | undefined;
 }
 
-export type { InstructionsInput, AgentLayer, CustomScenarioLayer, IntakeLayer, GroupLayer, InstructionLayer, RepoLayer, ConfigLayer, Layer, InstructionOp, Draft, ScenarioEntry, Merged, Flags, ReadFile, ResolveResult, Inherited };
+export type { InstructionsInput, AgentLayer, CustomScenarioLayer, IntakeLayer, GroupLayer, InstructionLayer, RepoLayer, ConfigLayer, RetiredPolicy, Layer, InstructionOp, Draft, ScenarioEntry, Merged, Flags, ReadFile, ResolveResult, Inherited };

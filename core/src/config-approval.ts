@@ -2,12 +2,13 @@
 import * as crypto from 'crypto';
 import * as os from 'os';
 import * as path from 'path';
+import { isDeepStrictEqual } from 'util';
 import { GITHUB_TOKENS } from './settings';
 import { ServiceApprovals } from './services';
 import type { Diagnostic, Policy } from './types';
 import type { AgentLayer, ConfigLayer, Layer } from './config-types';
-import { CONFIG_DIR, CONFIG_FILE, clone } from './config-util';
-import { LIBRARY_PREFIX, loadLayers, mergeLayers } from './config-layers';
+import { CONFIG_DIR, CONFIG_FILE, clone, projectConfigFile } from './config-util';
+import { LIBRARY_PREFIX, libraryFile, loadLayers, mergeLayers, readProjectLayer } from './config-layers';
 
 /**
  * One thing the project's config, or a library it lists, sets that the layers under it do not: a looser safety
@@ -22,6 +23,8 @@ interface Loosening {
   kind: 'safety' | 'check';
   /** What an approval is for: this exact setting. A changed value is another one. */
   token: string;
+  /** Where the project's config.yaml says it (`['policy', 'sandbox']`); a library's agents by the `libraries` that list it. */
+  key: readonly string[];
   /** Takes it out of a copy of its layer's config. */
   strip(config: ConfigLayer): void;
   /** The same setting of other agents, or the other checks of its repo, said with it in one line (`approvalLines`). */
@@ -38,6 +41,7 @@ interface LooseningGroup {
 
 interface SafetyArgs {
   token: string;
+  field: keyof Policy;
   message: string;
   strip: (policy: Partial<Policy>) => void;
 }
@@ -51,6 +55,7 @@ interface LimitArgs {
 interface AddArgs {
   name: string;
   token: string;
+  field: keyof AgentLayer;
   message: string;
   /** The message for several agents that set the same: `the a, b and c agents`. */
   say: (agents: string) => string;
@@ -71,41 +76,38 @@ function looseningsOf(layers: Layer[]): Loosening[] {
   if (!project) return [];
   const brought = layers.filter((l) => l.listedBy === 'project');
   const under = mergeLayers(layers.filter((l) => l !== project && !brought.includes(l)));
-  const was = { sandbox: true, localPorts: false, allowNoVerify: false, draftPrsOnly: true, forbidAiAttribution: false, protectedBranches: ['main', 'master'], protectedChanges: 'ask', ...under.policy };
+  const was = { sandbox: true, localPorts: false, draftPrsOnly: true, forbidAiAttribution: false, protectedChanges: 'ask', ...under.policy };
   const p = project.config.policy ?? {};
   const out: Loosening[] = [];
-  const safety = ({ token, message, strip }: SafetyArgs): void => {
-    out.push({ layer: project, kind: 'safety', token, message, strip: (c) => c.policy && strip(c.policy) });
+  const safety = ({ token, field, message, strip }: SafetyArgs): void => {
+    out.push({ layer: project, kind: 'safety', token, key: ['policy', field], message, strip: (c) => c.policy && strip(c.policy) });
   };
   const without = (mine: string[] | undefined, drop: readonly string[]): string[] => (mine ?? []).filter((x) => !drop.includes(x));
-  if (p.sandbox === false && was.sandbox) safety({ token: 'policy.sandbox=false', message: "turns the sandbox off: agents' commands, checks and git hooks run without it, and the guard alone does not stop a command that hides what it does (node -e, python -c, an npm script)", strip: (c) => delete c.sandbox });
-  if (p.network && p.network.includes('*')) safety({ token: 'policy.network=*', message: 'lets sandboxed commands reach any host (network: "*")', strip: (c) => (c.network = without(c.network, ['*'])) });
-  if (p.localPorts === true && !was.localPorts) safety({ token: 'policy.localPorts=true', message: 'lets sandboxed commands open local ports and reach every service listening on this machine (localPorts)', strip: (c) => delete c.localPorts });
-  if (p.allowNoVerify === true && !was.allowNoVerify) safety({ token: 'policy.allowNoVerify=true', message: 'lets git hooks be skipped (allowNoVerify)', strip: (c) => delete c.allowNoVerify });
-  if (p.protectedChanges === 'rules' && was.protectedChanges !== 'rules') safety({ token: 'policy.protectedChanges=rules', message: 'applies the rules agents write in .claude/rules/ without asking (protectedChanges: rules)', strip: (c) => delete c.protectedChanges });
-  else if (p.protectedChanges === 'ask' && was.protectedChanges === 'off') safety({ token: 'policy.protectedChanges=ask', message: "lets you apply the changes agents make to the repos' Claude Code and VS Code settings (protectedChanges: ask)", strip: (c) => delete c.protectedChanges });
-  if (p.draftPrsOnly === false && was.draftPrsOnly) safety({ token: 'policy.draftPrsOnly=false', message: 'opens PRs ready for review instead of as drafts', strip: (c) => delete c.draftPrsOnly });
-  if (p.forbidAiAttribution === false && was.forbidAiAttribution) safety({ token: 'policy.forbidAiAttribution=false', message: 'allows AI attribution in commits and PRs', strip: (c) => delete c.forbidAiAttribution });
-  const unprotected = p.protectedBranches ? was.protectedBranches.filter((b) => !p.protectedBranches!.includes(b)) : [];
-  if (unprotected.length) safety({ token: `policy.protectedBranches-=${unprotected.join(',')}`, message: `no longer protects ${unprotected.join(', ')}`, strip: (c) => (c.protectedBranches = [...new Set([...(c.protectedBranches ?? []), ...unprotected])]) });
+  if (p.sandbox === false && was.sandbox) safety({ token: 'policy.sandbox=false', field: 'sandbox', message: "turns the sandbox off: agents' commands, checks and git hooks run without it, and the guard alone does not stop a command that hides what it does (node -e, python -c, an npm script)", strip: (c) => delete c.sandbox });
+  if (p.network && p.network.includes('*')) safety({ token: 'policy.network=*', field: 'network', message: 'lets sandboxed commands reach any host (network: "*")', strip: (c) => (c.network = without(c.network, ['*'])) });
+  if (p.localPorts === true && !was.localPorts) safety({ token: 'policy.localPorts=true', field: 'localPorts', message: 'lets sandboxed commands open local ports and reach every service listening on this machine (localPorts)', strip: (c) => delete c.localPorts });
+  if (p.protectedChanges === 'rules' && was.protectedChanges !== 'rules') safety({ token: 'policy.protectedChanges=rules', field: 'protectedChanges', message: 'applies the rules agents write in .claude/rules/ without asking (protectedChanges: rules)', strip: (c) => delete c.protectedChanges });
+  else if (p.protectedChanges === 'ask' && was.protectedChanges === 'off') safety({ token: 'policy.protectedChanges=ask', field: 'protectedChanges', message: "lets you apply the changes agents make to the repos' Claude Code and VS Code settings (protectedChanges: ask)", strip: (c) => delete c.protectedChanges });
+  if (p.draftPrsOnly === false && was.draftPrsOnly) safety({ token: 'policy.draftPrsOnly=false', field: 'draftPrsOnly', message: 'opens PRs ready for review instead of as drafts', strip: (c) => delete c.draftPrsOnly });
+  if (p.forbidAiAttribution === false && was.forbidAiAttribution) safety({ token: 'policy.forbidAiAttribution=false', field: 'forbidAiAttribution', message: 'allows AI attribution in commits and PRs', strip: (c) => delete c.forbidAiAttribution });
   const added = (mine: string[] | undefined, theirs: string[] | undefined): string[] => (mine ?? []).filter((x) => x !== '*' && !(theirs ?? []).includes(x));
   const network = added(p.network, under.policy.network);
-  if (network.length) safety({ token: `policy.network+=${network.join(',')}`, message: `lets sandboxed commands and MCP reads reach ${network.join(', ')}`, strip: (c) => (c.network = without(c.network, network)) });
+  if (network.length) safety({ token: `policy.network+=${network.join(',')}`, field: 'network', message: `lets sandboxed commands and MCP reads reach ${network.join(', ')}`, strip: (c) => (c.network = without(c.network, network)) });
   const writable = added(p.writable, under.policy.writable);
-  if (writable.length) safety({ token: `policy.writable+=${writable.join(',')}`, message: `lets sandboxed commands, checks and git hooks write ${writable.join(', ')}`, strip: (c) => (c.writable = without(c.writable, writable)) });
+  if (writable.length) safety({ token: `policy.writable+=${writable.join(',')}`, field: 'writable', message: `lets sandboxed commands, checks and git hooks write ${writable.join(', ')}`, strip: (c) => (c.writable = without(c.writable, writable)) });
   const checkEnv = added(p.checkEnv, under.policy.checkEnv);
   const github = checkEnv.filter((v) => GITHUB_TOKENS.includes(v));
-  if (checkEnv.length) safety({ token: `policy.checkEnv+=${checkEnv.join(',')}`, message: `hands ${checkEnv.join(', ')} to checks and git hooks${github.length ? ` (${github.join(', ')}: a GitHub token, which can push and merge)` : ''}`, strip: (c) => (c.checkEnv = without(c.checkEnv, checkEnv)) });
+  if (checkEnv.length) safety({ token: `policy.checkEnv+=${checkEnv.join(',')}`, field: 'checkEnv', message: `hands ${checkEnv.join(', ')} to checks and git hooks${github.length ? ` (${github.join(', ')}: a GitHub token, which can push and merge)` : ''}`, strip: (c) => (c.checkEnv = without(c.checkEnv, checkEnv)) });
   const projects = project.config.jira && project.config.jira.allowedProjects;
   const allowed = under.jira.allowedProjects ?? [];
   if (projects && allowed.length && (!projects.length || projects.some((k) => !allowed.includes(k)))) {
-    out.push({ layer: project, kind: 'safety', token: `jira.allowedProjects=${projects.join(',')}`, message: projects.length ? `allows Jira projects you did not (${projects.filter((k) => !allowed.includes(k)).join(', ')})` : 'allows every Jira project, where your config allows some', strip: (c) => c.jira && delete c.jira.allowedProjects });
+    out.push({ layer: project, kind: 'safety', token: `jira.allowedProjects=${projects.join(',')}`, key: ['jira', 'allowedProjects'], message: projects.length ? `allows Jira projects you did not (${projects.filter((k) => !allowed.includes(k)).join(', ')})` : 'allows every Jira project, where your config allows some', strip: (c) => c.jira && delete c.jira.allowedProjects });
   }
   // What a task may spend: a library holds no limits, so only the project's config can raise them.
   const limits = project.config.limits ?? {};
   const cap = under.limits.budgetUsd ?? 0;
   const limit = ({ token, message, field }: LimitArgs): void => {
-    out.push({ layer: project, kind: 'safety', token, message, strip: (c) => c.limits && delete c.limits[field] });
+    out.push({ layer: project, kind: 'safety', token, key: ['limits', field], message, strip: (c) => c.limits && delete c.limits[field] });
   };
   if (cap > 0 && limits.budgetUsd === 0) limit({ token: 'limits.budgetUsd=0', message: `removes the $${cap} budget cap of a task (limits.budgetUsd: 0): a task spends without a limit`, field: 'budgetUsd' });
   else if (cap > 0 && limits.budgetUsd !== undefined && limits.budgetUsd > cap) limit({ token: `limits.budgetUsd=${limits.budgetUsd}`, message: `raises the budget cap of a task from $${cap} to $${limits.budgetUsd} (limits.budgetUsd)`, field: 'budgetUsd' });
@@ -116,22 +118,23 @@ function looseningsOf(layers: Layer[]): Loosening[] {
   // Agents, from the project's config and from the libraries it lists, which can only bring agents and scenarios.
   const agents: Loosening[] = [];
   for (const layer of [...brought, project]) {
-    const add = ({ name, token, message, say, strip }: AddArgs): void => {
+    const add = ({ name, token, field, message, say, strip }: AddArgs): void => {
       const group = { key: `agents.${token}`, name, say: (names: readonly string[]) => say(`the ${listed(names)} agents`) };
-      agents.push({ layer, kind: 'safety', token: `${layer.name}:agents.${name}.${token}`, message, strip: (c) => c.agents && c.agents[name] && strip(c.agents[name]!), group });
+      const key = layer === project ? ['agents', name, field] : ['libraries'];
+      agents.push({ layer, kind: 'safety', token: `${layer.name}:agents.${name}.${token}`, key, message, strip: (c) => c.agents && c.agents[name] && strip(c.agents[name]!), group });
     };
     for (const [name, agent] of Object.entries(layer.config.agents ?? {})) {
       const was = under.agents.get(name);
       const before = (was && was.tools) ?? [];
       const reach = (agent.tools ?? []).filter((t) => (t === 'WebFetch' || t === 'WebSearch' || t.startsWith('WebFetch(') || t.startsWith('mcp__')) && !before.includes(t));
-      if (reach.length) add({ name, token: `tools+=${reach.join(',')}`, message: `gives the ${name} agent ${reach.join(', ')}, which reach${reach.length === 1 ? 'es' : ''} outside the sandbox`, say: (them) => `gives ${them} ${reach.join(', ')}, which reach${reach.length === 1 ? 'es' : ''} outside the sandbox`, strip: (a) => (a.tools = without(a.tools, reach)) });
-      if (agent.mcp === true && was && was.mcp === false) add({ name, token: 'mcp=true', message: `turns MCP servers on for the ${name} agent, which reads through them outside the sandbox`, say: (them) => `turns MCP servers on for ${them}, which read through them outside the sandbox`, strip: (a) => delete a.mcp });
+      if (reach.length) add({ name, token: `tools+=${reach.join(',')}`, field: 'tools', message: `gives the ${name} agent ${reach.join(', ')}, which reach${reach.length === 1 ? 'es' : ''} outside the sandbox`, say: (them) => `gives ${them} ${reach.join(', ')}, which reach${reach.length === 1 ? 'es' : ''} outside the sandbox`, strip: (a) => (a.tools = without(a.tools, reach)) });
+      if (agent.mcp === true && was && was.mcp === false) add({ name, token: 'mcp=true', field: 'mcp', message: `turns MCP servers on for the ${name} agent, which reads through them outside the sandbox`, say: (them) => `turns MCP servers on for ${them}, which read through them outside the sandbox`, strip: (a) => delete a.mcp });
       const outside = 'on any host and any file you can write, which the guard alone does not hold back from a command that hides what it does (node -e, python -c)';
-      if (agent.sandbox === false && !(was && was.sandbox === false)) add({ name, token: 'sandbox=false', message: `runs the ${name} agent's commands outside the sandbox: ${outside}`, say: (them) => `runs the commands of ${them} outside the sandbox: ${outside}`, strip: (a) => delete a.sandbox });
+      if (agent.sandbox === false && !(was && was.sandbox === false)) add({ name, token: 'sandbox=false', field: 'sandbox', message: `runs the ${name} agent's commands outside the sandbox: ${outside}`, say: (them) => `runs the commands of ${them} outside the sandbox: ${outside}`, strip: (a) => delete a.sandbox });
       const folders = (agent.writable ?? []).map((w) => (/^~(?=$|[\\/])/.test(w) ? w : path.resolve(layer.baseDir, w))).filter((w) => !((was && was.writable) ?? []).includes(w));
-      if (folders.length) add({ name, token: `writable+=${folders.join(',')}`, message: `lets the ${name} agent write ${folders.join(', ')} besides its repos`, say: (them) => `lets ${them} write ${folders.join(', ')} besides their repos`, strip: (a) => (a.writable = (a.writable ?? []).filter((w) => !folders.includes(/^~(?=$|[\\/])/.test(w) ? w : path.resolve(layer.baseDir, w)))) });
+      if (folders.length) add({ name, token: `writable+=${folders.join(',')}`, field: 'writable', message: `lets the ${name} agent write ${folders.join(', ')} besides its repos`, say: (them) => `lets ${them} write ${folders.join(', ')} besides their repos`, strip: (a) => (a.writable = (a.writable ?? []).filter((w) => !folders.includes(/^~(?=$|[\\/])/.test(w) ? w : path.resolve(layer.baseDir, w)))) });
       const servers = was && was.mcpServers && agent.mcpServers ? agent.mcpServers.filter((x) => !was.mcpServers!.includes(x)) : [];
-      if (servers.length) add({ name, token: `mcpServers+=${servers.join(',')}`, message: `gives the ${name} agent the MCP server${servers.length === 1 ? '' : 's'} ${servers.join(', ')}, which it reads through outside the sandbox`, say: (them) => `gives ${them} the MCP server${servers.length === 1 ? '' : 's'} ${servers.join(', ')}, which they read through outside the sandbox`, strip: (a) => (a.mcpServers = without(a.mcpServers, servers)) });
+      if (servers.length) add({ name, token: `mcpServers+=${servers.join(',')}`, field: 'mcpServers', message: `gives the ${name} agent the MCP server${servers.length === 1 ? '' : 's'} ${servers.join(', ')}, which it reads through outside the sandbox`, say: (them) => `gives ${them} the MCP server${servers.length === 1 ? '' : 's'} ${servers.join(', ')}, which they read through outside the sandbox`, strip: (a) => (a.mcpServers = without(a.mcpServers, servers)) });
     }
   }
   // The commands of the checks: each runs on this machine, and a commit can change what it runs.
@@ -144,6 +147,7 @@ function looseningsOf(layers: Layer[]): Loosening[] {
         layer: project,
         kind: 'check',
         token: `repos.${repo}.gates=${JSON.stringify(gate)}`,
+        key: ['repos', repo, 'gates'],
         message: `runs the check "${gate.name}" of ${repo}: ${gate.cmd}`,
         group: { key: `repos.${repo}.gates`, name: gate.cmd, say: (cmds) => `runs ${cmds.length} checks of ${repo}: ${[...new Set(cmds)].join(', ')}` },
         strip: (c) => {
@@ -216,49 +220,107 @@ async function withoutUnapproved(layers: Layer[], { workspace, home }: { workspa
 }
 
 /**
- * What the project's config (and the libraries it lists) loosens or brings that is not approved yet, in lines
- * (`approvalLines`) for the window to put to you. Empty when there is nothing to approve.
+ * The layers with the project's config as its file says it, also when it does not validate: a config with an error
+ * loosens what it says all the same once the error is fixed, so that is told, and kept apart from what an edit adds.
+ * Throws when the file reads as no config at all (it does not parse, or is not a mapping).
  */
-async function pendingProjectApproval({ workspace, home }: { workspace: string; home?: string | undefined }): Promise<string[]> {
-  const { layers } = await loadLayers({ workspace, ...(home && { home }) });
-  return approvalLines((await withoutUnapproved(layers, { workspace, home })).pending);
+async function layersAsWritten({ workspace, home }: { workspace: string; home?: string | undefined }): Promise<{ layers: Layer[]; raw: unknown }> {
+  const [{ layers }, read] = await Promise.all([loadLayers({ workspace, ...(home && { home }) }), readProjectLayer(workspace)]);
+  if (read.layer) return { layers, raw: read.raw };
+  if (read.raw === null || typeof read.raw !== 'object' || Array.isArray(read.raw)) throw new Error(`${CONFIG_DIR}/${CONFIG_FILE} reads as no config: ${read.issues.join('; ')}`);
+  const file = projectConfigFile(workspace);
+  // Not validated: read only for what it loosens, never applied. Its own libraries do not load until it validates.
+  const project: Layer = { name: 'project', baseDir: path.dirname(file), config: read.raw as ConfigLayer, file };
+  return { layers: [...layers.filter((l) => l.name !== 'project'), project], raw: read.raw };
+}
+
+/** What waits for your approval: of the config as written, or, where that cannot be told, of the layers that load. */
+async function pendingOf(where: { workspace: string; home?: string | undefined }): Promise<Loosening[]> {
+  try {
+    return (await withoutUnapproved((await layersAsWritten(where)).layers, where)).pending;
+  } catch {
+    const { layers } = await loadLayers({ workspace: where.workspace, ...(where.home && { home: where.home }) });
+    return (await withoutUnapproved(layers, where)).pending;
+  }
+}
+
+/**
+ * What the project's config (and the libraries it lists) loosens or brings that is not approved yet, in lines
+ * (`approvalLines`) for the window to put to you, also while the config has errors. Empty when there is nothing to approve.
+ */
+async function pendingProjectApproval(where: { workspace: string; home?: string | undefined }): Promise<string[]> {
+  return approvalLines(await pendingOf(where));
 }
 
 /**
  * Approves what the project's config loosens or brings, as it is now: your yes to what `pendingProjectApproval` showed.
  * Only for what you chose to do with the project's config; the approval stays in your own folder.
  */
-async function approveProjectConfig({ workspace, home }: { workspace: string; home?: string | undefined }): Promise<number> {
-  const { layers } = await loadLayers({ workspace, ...(home && { home }) });
-  const { pending } = await withoutUnapproved(layers, { workspace, home });
-  const approvals = approvalsOf(workspace, home);
+async function approveProjectConfig(where: { workspace: string; home?: string | undefined }): Promise<number> {
+  const pending = await pendingOf(where);
+  const approvals = approvalsOf(where.workspace, where.home);
   for (const f of pending) await approvals.add(hashOf(f));
   return pending.length;
 }
 
-/** The settings of the project's config that loosen or bring something, by their tokens; none when it cannot be read. */
-async function looseningTokens({ workspace, home }: { workspace: string; home?: string | undefined }): Promise<Map<string, Loosening>> {
+/** What the project's config.yaml loosens as its file says it, by token, with what it parsed to. */
+interface WrittenLoosenings {
+  raw: unknown;
+  found: Map<string, Loosening>;
+}
+
+/** What the project's config loosens or brings as written; null when that cannot be told, which is never "nothing". */
+async function writtenLoosenings(where: { workspace: string; home?: string | undefined }): Promise<WrittenLoosenings | null> {
   try {
-    const { layers } = await loadLayers({ workspace, ...(home && { home }) });
-    return new Map(looseningsOf(layers).map((f) => [f.token, f]));
+    const { layers, raw } = await layersAsWritten(where);
+    return { raw, found: new Map(looseningsOf(layers).map((f) => [f.token, f])) };
   } catch {
-    return new Map();
+    return null;
   }
+}
+
+/** The value at a key of what YAML parsed, own properties only. */
+function valueAt(raw: unknown, key: readonly string[]): unknown {
+  let v = raw;
+  for (const k of key) {
+    if (v === null || typeof v !== 'object' || !Object.hasOwn(v, k)) return undefined;
+    v = (v as Record<string, unknown>)[k];
+  }
+  return v;
+}
+
+/** The library files a config as written lists. */
+function librariesOf({ raw, workspace, home }: { raw: unknown; workspace: string; home: string | undefined }): string[] {
+  const entries = valueAt(raw, ['libraries']);
+  const baseDir = path.dirname(projectConfigFile(workspace));
+  return Array.isArray(entries) ? entries.filter((e): e is string => typeof e === 'string').map((entry) => libraryFile({ entry, baseDir, home })) : [];
 }
 
 interface ApproveEditArgs {
   workspace: string;
-  before: Map<string, Loosening>;
+  /** `writtenLoosenings` before the edit. */
+  before: WrittenLoosenings | null;
   home: string | undefined;
 }
 
 /**
- * An edit you made of the project's config (the dashboard's switches and pages) is approved for what it added: what the
- * file already said, and has not been approved, stays as it was.
+ * An edit you made of the project's config (the dashboard's switches and pages) is approved for what it wrote: a
+ * setting that loosens, new, at a key the edit changed, or a library the edit listed. What the file already said, and
+ * what it says at a key the edit left alone, waits for your approval as it did; so does all of it when what the file
+ * said before cannot be told.
  */
 async function approveEdit({ workspace, before, home }: ApproveEditArgs): Promise<void> {
+  if (!before) return;
+  const after = await writtenLoosenings({ workspace, home });
+  if (!after) return;
+  const listed = librariesOf({ raw: before.raw, workspace, home });
   const approvals = approvalsOf(workspace, home);
-  for (const [token, f] of await looseningTokens({ workspace, home })) if (!before.has(token)) await approvals.add(hashOf(f));
+  for (const [token, f] of after.found) {
+    if (before.found.has(token)) continue;
+    const wrote = f.layer.name === 'project' ? !isDeepStrictEqual(valueAt(before.raw, f.key), valueAt(after.raw, f.key)) : f.layer.file !== undefined && !listed.includes(f.layer.file);
+    if (wrote) await approvals.add(hashOf(f));
+  }
 }
 
-export { approvalLines, loosened, approvalsFile, withoutUnapproved, pendingProjectApproval, approveProjectConfig, looseningTokens, approveEdit };
+export type { WrittenLoosenings };
+export { approvalLines, loosened, approvalsFile, withoutUnapproved, pendingProjectApproval, approveProjectConfig, writtenLoosenings, approveEdit };

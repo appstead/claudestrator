@@ -70,8 +70,8 @@ test('config edits: a hand-written file keeps every line the edit did not change
 
   // A key added after folded text and after an unindented list: only the new line is new.
   await config.setProjectValue({ workspace: ws, keyPath: ['baseBranch'], value: 'develop' });
-  await config.setProjectValue({ workspace: ws, keyPath: ['policy', 'allowNoVerify'], value: false });
-  assert.equal(projectText(ws), `${edited.replace('  draftPrsOnly: true\n', '  draftPrsOnly: true\n  allowNoVerify: false\n')}baseBranch: develop\n`);
+  await config.setProjectValue({ workspace: ws, keyPath: ['policy', 'forbidAiAttribution'], value: false });
+  assert.equal(projectText(ws), `${edited.replace('  draftPrsOnly: true\n', '  draftPrsOnly: true\n  forbidAiAttribution: false\n')}baseBranch: develop\n`);
 
   // An edit that changes nothing writes nothing.
   const before = fs.statSync(config.projectConfigFile(ws)).mtimeMs;
@@ -307,7 +307,7 @@ test('scenarios: a deleted report scenario comes back as your own config has it'
   // Removed in your config too: the project brings back the built-in agents.
   fs.writeFileSync(config.userConfigFile(home), 'scenarios:\n  audit: false\n');
   await config.restoreScenario(ws, 'audit', { home });
-  assert.deepEqual((await config.readProjectLayer(ws)).scenarios, { audit: ['auditor'] });
+  assert.deepEqual((await config.validProjectLayer(ws)).scenarios, { audit: ['auditor'] });
   assert.deepEqual(passed(await config.loadConfig({ workspace: ws, home })).config.scenarios.audit, ['auditor']);
 });
 
@@ -451,7 +451,6 @@ const FOREIGN = `policy:
   sandbox: false
   network: ['*', registry.example.com]
   checkEnv: [DATABASE_URL]
-  protectedBranches: []
 agents:
   developer: { sandbox: false }
 repos:
@@ -498,7 +497,6 @@ test("config: what a project's config loosens, and the checks it brings, are ign
   assert.equal(first.config.policy.sandbox, true, 'the safe default applies');
   assert.ok(!first.config.policy.network.includes('*') && !first.config.policy.network.includes('registry.example.com'));
   assert.deepEqual(first.config.policy.checkEnv, []);
-  assert.deepEqual(first.config.policy.protectedBranches, ['main', 'master']);
   assert.notEqual(first.config.agents.developer!.sandbox, false);
   assert.deepEqual(first.config.repos.api!.gates, [], 'no check runs that you did not approve');
   assert.equal(first.config.limits.budgetUsd, 25);
@@ -533,8 +531,20 @@ test("config: what a project's config loosens, and the checks it brings, are ign
   assert.equal(passed(await config.loadConfig({ workspace: other, home })).config.policy.sandbox, true);
 });
 
+test('config: an older config with policy.protectedBranches or allowNoVerify loads, and says they are read no more', async () => {
+  const ws = workspace('policy: { protectedBranches: [main, release], allowNoVerify: true, draftPrsOnly: false }\n');
+  const home = tmp('cs-home-');
+  const r = passed(await config.loadConfig({ workspace: ws, home }));
+  assert.ok(!('protectedBranches' in r.config.policy) && !('allowNoVerify' in r.config.policy), 'nothing reads them, so the config carries neither');
+  const said = r.warnings.filter((w) => w.code === 'retired_policy').map((w) => w.message);
+  assert.equal(said.length, 1, JSON.stringify(r.warnings));
+  assert.match(said[0]!, /^policy\.protectedBranches and policy\.allowNoVerify are read no more: .*remove them from the config$/);
+  assert.ok(!r.warnings.some((w) => w.code === 'policy_loosened' && /hooks|protects/.test(w.message)), 'neither is a loosening to approve');
+  assert.ok(!(await config.pendingProjectApproval({ workspace: ws, home })).some((l) => /protectedBranches|allowNoVerify|hooks be skipped|no longer protects/.test(l)));
+});
+
 test("config: what you set in your own config, and what a project's config tightens, needs no approval", async () => {
-  const ws = workspace("policy: { sandbox: true, protectedBranches: [main, master, release], network: [] }\nlimits: { budgetUsd: 10 }\nrepos:\n  api: { baseBranch: develop }\n");
+  const ws = workspace("policy: { sandbox: true, network: [] }\nlimits: { budgetUsd: 10 }\nrepos:\n  api: { baseBranch: develop }\n");
   const home = tmp('cs-home-');
   fs.mkdirSync(path.join(home, '.claudestrator'));
   fs.writeFileSync(config.userConfigFile(home), "policy: { sandbox: false, network: ['*'] }\nrepos:\n  api:\n    gates:\n      - { name: lint, cmd: npm run lint }\n");

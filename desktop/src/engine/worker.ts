@@ -7,12 +7,14 @@ import * as path from 'node:path';
 import * as shim from '../../../core/src/vscode-shim';
 import * as view from '../../../core/src/view';
 import { Orchestrator } from '../../../vscode/src/orchestrator';
-import { DashboardPanel, openConfig } from '../../../vscode/src/panel';
+import { openConfig } from '../../../vscode/src/panel';
+import { DashboardPanel } from '../../../vscode/src/webview-panel';
 import type { Route } from '../../../core/src/wire';
 import manifest from '../../../vscode/package.json';
 import { LOG_FILE, type Command, type FromEngine, type MainRequest, type ToEngine } from '../shared/protocol';
 import { createShimHost, keychain } from './host';
 import { noticeFor, noticeLevel } from './notices';
+import { reportUncaught } from './uncaught';
 import { defaultsFrom, openSettings } from './settings';
 import { createTerminals, type Terminals } from './terminal';
 import { openMachines } from './machines';
@@ -22,6 +24,8 @@ import { installLauncher, refreshLauncher } from '../../../vscode/src/cli-instal
 declare const self: Worker;
 
 const send = (msg: FromEngine): void => self.postMessage(msg);
+/** The log, once open: an uncaught error is written there too. */
+let engineLog: ((data: { level: string; message: string }) => void) | null = null;
 
 // ---------- to the page: what is posted in one turn of the loop crosses to the main thread at once ----------
 
@@ -83,16 +87,11 @@ async function start(msg: Extract<ToEngine, { type: 'init' }>): Promise<Started>
 
   // What VS Code's output channel shows, in a file (Help → Show Log), and what it shows as notifications.
   const log = await openLog(path.join(msg.storageDir, LOG_FILE));
+  engineLog = log;
   orch.onEngine((e) => {
     if (e.name === 'log') log(e.data);
     const notice = noticeFor(e, noticeLevel(settings.all()['claudestrator.notifications']));
     if (notice) send({ type: 'notify', notice });
-  });
-  // As extension.ts does: a new directory is a new engine, a new CLI is checked again.
-  shim.workspace.onDidChangeConfiguration((e) => {
-    if (e.affectsConfiguration('claudestrator.workspaceFolder')) void orch.rebuild();
-    if (e.affectsConfiguration('claudestrator.claudePath')) void orch.refreshHealth();
-    else if (e.affectsConfiguration('claudestrator.settingSources')) void orch.refreshDefaults(true);
   });
   // How many tasks run here, for the main thread: a closed window or a quit then asks before stopping them.
   let running = 0;
@@ -111,7 +110,7 @@ async function start(msg: Extract<ToEngine, { type: 'init' }>): Promise<Started>
     void socket
       .sync()
       .then(async () => {
-        const launcher = orch.cliLauncher();
+        const launcher = orch.background.cliLauncher();
         if (launcher) await refreshLauncher(launcher);
       })
       .catch((e: Error) => log({ level: 'warn', message: `the command line was not updated: ${e.message}` }));
@@ -147,7 +146,7 @@ function dashboard({ s, route, reveal }: DashboardArgs): DashboardPanel {
 async function command(s: Started, c: Command): Promise<void> {
   switch (c) {
     case 'pickRoot':
-      await dashboard({ s, route: { name: 'settings', section: 'workspace' }, reveal: true }).$pickWorkspace();
+      await dashboard({ s, route: { name: 'settings', section: 'workspace' }, reveal: true }).rpc.$pickWorkspace();
       return;
     case 'revealRoot':
       if (s.orch.root) await main({ method: 'reveal', path: s.orch.root });
@@ -156,7 +155,7 @@ async function command(s: Started, c: Command): Promise<void> {
       if (s.orch.root) await openConfig(s.orch.root, 'project');
       return;
     case 'installCli': {
-      const launcher = s.orch.cliLauncher();
+      const launcher = s.orch.background.cliLauncher();
       if (!launcher) return;
       const { file, onPath } = await installLauncher(launcher);
       post({ type: 'toast', kind: 'ok', text: `Installed ${file}. ${onPath ? 'Try `claudestrator tasks` in a terminal.' : `Add ${path.dirname(file)} to your PATH in your shell's profile, then try \`claudestrator tasks\`.`}` });
@@ -182,10 +181,13 @@ async function handle(s: Started, msg: Exclude<ToEngine, { type: 'init' | 'res' 
       return command(s, msg.command).catch((e: Error) => post({ type: 'toast', kind: 'error', text: e.message }));
     case 'shutdown':
       // Agents stopped cleanly resume from the same step next time. Terminals are the user's: they stay open.
-      await s.orch.stopAll('the app quit').catch((e: Error) => console.error('[engine] stopping failed', e.message));
+      // The phone's tunnel ends with it too.
+      await s.orch.shutdown('the app quit').catch((e: Error) => console.error('[engine] stopping failed', e.message));
       // The ssh links to other machines end with the app; their tasks go on there.
       s.orch.machines?.dispose();
       await s.socket.dispose();
+      // What else it holds (its hook and bridge servers, watchers, timers) goes with it.
+      s.orch.dispose();
       flush();
       return send({ type: 'stopped' });
     default: {
@@ -221,4 +223,5 @@ self.onmessage = (event: MessageEvent<ToEngine>) => {
   void handle(started, msg).catch((e: Error) => console.error('[engine]', msg.type, e.stack || e.message));
 };
 
-process.on('unhandledRejection', (e) => console.error('[engine] unhandled rejection', e));
+process.on('uncaughtException', (error) => reportUncaught({ error, log: engineLog, send }));
+process.on('unhandledRejection', (error) => reportUncaught({ error, log: engineLog, send }));

@@ -134,8 +134,15 @@ export class DaemonClient implements TaskLauncher {
     const token = await readToken(paths);
     if (!token) throw fail('no_token', 'the background engine has no token');
     const host = a.snapshot ? await a.snapshot() : undefined;
-    const conn = await openConnection({ socket: info.socket, token, client: this.#kind(), host, onPush: a.onPush });
+    // A client replaced by another (the settings changed) says nothing more: what it would clear is the new one's.
+    const conn = await openConnection({ socket: info.socket, token, client: this.#kind(), host, onPush: (msg) => void (this.#disposed || a.onPush(msg)) });
+    if (this.#disposed) {
+      // Opened after the window let it go: closed at once, not left to the engine.
+      conn.close();
+      throw fail('disposed', 'this window no longer uses the background engine');
+    }
     conn.onClose(() => {
+      if (this.#disposed) return;
       this.#conn = null;
       a.onPid(null);
       this.#later();

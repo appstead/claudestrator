@@ -224,7 +224,7 @@ class Engine extends EventEmitter {
   launcher: TaskLauncher = { launch: (taskId) => this.runHere(taskId) };
   prepared: Set<string>;
   /** The confirm-push question's context per task, with the checkpoint it was made for (`at`). */
-  pushContext = new Map<string, { at: string; value: CheckpointContext }>();
+  questionContext = new Map<string, { id: string; at: string; value: CheckpointContext }>();
   errors: Map<string, { code: string; message: string; blocked?: BlockedRepo[]; at: string }>;
   permissions: Map<string, PendingPermission>;
   /** Each account's latest 5-hour and weekly limits, as agents last saw them, by its config folder. */
