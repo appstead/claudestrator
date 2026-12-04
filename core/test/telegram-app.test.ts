@@ -41,6 +41,9 @@ test('mini app: a launch Telegram signed for this bot names its person; anything
   assert.ok(checkInitData({ initData: launch({ authDate: NOW / 1000 - 14 * 60 }), botToken: TOKEN, now: NOW }), 'fourteen minutes old');
   assert.equal(checkInitData({ initData: launch({ authDate: NOW / 1000 + 3600 }), botToken: TOKEN, now: NOW }), null, 'from the future');
   assert.equal(checkInitData({ initData: `${launch()}&user=x`, botToken: TOKEN, now: NOW }), null, 'a field twice');
+  assert.equal(checkInitData({ initData: `${launch()}&auth_date=${NOW / 1000}`, botToken: TOKEN, now: NOW }), null, 'a field twice, the same both times');
+  assert.ok(checkInitData({ initData: launch({ extra: { pad: 'x'.repeat(7500) } }), botToken: TOKEN, now: NOW }), 'long, under the limit');
+  assert.equal(checkInitData({ initData: launch({ extra: { pad: 'x'.repeat(8200) } }), botToken: TOKEN, now: NOW }), null, 'signed, but longer than any launch');
   assert.equal(checkInitData({ initData: '', botToken: TOKEN, now: NOW }), null);
   assert.equal(checkInitData({ initData: 'hash=zz', botToken: TOKEN, now: NOW }), null);
 });
