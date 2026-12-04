@@ -284,7 +284,6 @@ repos:
     forge: gitlab                # MRs with glab: origin is a self-managed GitLab whose host does not say so (git.acme.com)
 jira: { allowedProjects: [PROJ] }
 policy:
-  protectedBranches: [main, master]
   draftPrsOnly: true
   forbidAiAttribution: true
   sandbox: true                  # agents' commands, checks and git hooks in the sandbox
