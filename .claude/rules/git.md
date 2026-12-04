@@ -22,7 +22,7 @@ also has a work account, `yuriib-dev`, which must not appear in this repository.
   non-interactive shells, so run what it stands for:
   `gh auth switch --user yurii-bondar && gh auth status`.
 - The switch is global for `gh`. When done, tell the user; `gh-w` returns to the work account.
-- `git push` goes over SSH (`git@github.com:appstead/kilodrop.git`); `ssh -T git@github.com` must greet
+- `git push` goes over SSH (`git@github.com:yurii-bondar/claudestrator.git`); `ssh -T git@github.com` must greet
   `yurii-bondar`. Never use the `github.com-yuriib-dev` SSH host here.
 
 ## Releases follow semantic-release
