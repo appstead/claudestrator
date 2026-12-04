@@ -509,7 +509,10 @@ test('remote: another tunnel replaces the one there is; the bot and the page ser
   assert.equal(procs[0]!.proc.killed, true, 'the old tunnel ends');
   assert.equal(remote.app, null, 'no address until the new one has one');
   assert.equal(remote.state, 'polling', 'the bot went on');
-  remote.dispose();
+  const ending = remote.shutdown();
+  assert.equal(procs[1]!.proc.killed, true, 'the tunnel program ends at once, before the host waits for anything');
+  await ending;
+  assert.equal(remote.state, 'stopped', 'the bot stopped, the hub closed');
 });
 
 // ---------- the bot opens it ----------
