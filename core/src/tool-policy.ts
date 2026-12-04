@@ -14,7 +14,12 @@ import type { Config, Step } from './types';
 
 /** Claude Code's file tools that write. */
 const WRITE_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
-/** Tools that only read (or plan, or hand work to a subagent the guard sees too): never refused, never asked about. */
+/**
+ * Tools that only read (or plan, or hand work to a subagent the guard sees too): never refused, never asked about.
+ * What they may not read (credentials, dotenv files, other projects) is Claude Code's `Read(…)` deny rules
+ * (sessionSettings), which hold for a link to such a file too since Claude Code 2.1.7 (CVE-2026-25724), older than
+ * MIN_CLAUDE_VERSION.
+ */
 const READ_TOOLS = new Set(['Read', 'Grep', 'Glob', 'LS', 'TodoWrite', 'Task', 'BashOutput', 'ToolSearch', 'Skill']);
 /** Tools that reach any host from Claude Code itself, outside the sandbox's network rules: only for an agent whose tools name them. */
 const WEB_TOOLS = new Set(['WebFetch', 'WebSearch']);
