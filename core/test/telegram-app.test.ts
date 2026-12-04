@@ -549,3 +549,32 @@ test('bot: with the app reachable, the chat’s menu opens it, and a question ha
   await bot.idle;
   assert.deepEqual(calls.at(-1)!.params.menu_button, { type: 'default' }, 'the tunnel is down: the menu is the plain one again');
 });
+
+test('mini app: a session no page listens to ends after a quarter of an hour; a task of a folder not open is no route; a big sign-in is refused', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const s = await served();
+  try {
+    const signIn = async (args: { task?: string; workspace?: string } = {}): Promise<string> => ((await (await s.auth({ initData: launch({ authDate: s.clock.now / 1000 }), ...args })).json()) as { token: string }).token;
+    const quiet = await signIn();
+    assert.equal((await s.rpc(quiet, { type: 'req', id: 1, method: 'overview' })).status, 204);
+    s.clock.now += 14 * 60_000;
+    t.mock.timers.tick(60_000);
+    assert.equal(s.server.sessions, 1, 'fourteen minutes: it stays');
+    s.clock.now += 2 * 60_000;
+    t.mock.timers.tick(60_000);
+    assert.equal(s.server.sessions, 0, 'sixteen: it is ended');
+    assert.equal((await s.rpc(quiet, { type: 'req', id: 2, method: 'overview' })).status, 401);
+    assert.equal(s.opened[0]!.disposed, true);
+
+    // From a task's button of a folder that is not open here: the folder this process has, at its start.
+    await signIn({ task: 'T-1', workspace: 'cccccccccccc' });
+    assert.deepEqual([s.opened[1]!.ws, s.opened[1]!.route], [SHOP.id, null]);
+    await signIn({ task: 'T-1', workspace: BLOG.id });
+    assert.deepEqual([s.opened[2]!.ws, s.opened[2]!.route], [BLOG.id, { name: 'task', taskId: 'T-1' }], 'of a folder that is: there, on the task');
+
+    const big = await fetch(`${s.base}/auth`, { method: 'POST', body: JSON.stringify({ initData: launch({ authDate: s.clock.now / 1000 }), pad: 'x'.repeat(17 * 1024) }) });
+    assert.equal(big.status, 413);
+  } finally {
+    s.server.close();
+  }
+});
