@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
-import { Orchestrator, settings } from './src/orchestrator';
+import { Orchestrator } from './src/orchestrator';
+import { settings } from './src/settings';
 import { SectionColors, TaskTree, escapeMd } from './src/tree';
 import { DashboardPanel, deleteTask, openConfig } from './src/panel';
 import * as view from '../core/src/view';

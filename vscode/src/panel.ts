@@ -28,7 +28,8 @@ import { parsePageRequest, openable, SESSION_ID } from '../../core/src/requests'
 import { fixProblem, fixableCheckpoint, fixDirs, fixPrompt, fixArgs, reviewFindings, reviewFixPrompt, refinePlanPrompt } from '../../core/src/fix';
 import { settingSourcesFor } from '../../core/src/claude-cli';
 import { conflictPrompt, deleteMerged, syncRepo } from '../../core/src/sync';
-import { settings, type Orchestrator } from './orchestrator';
+import type { Orchestrator } from './orchestrator';
+import { settings } from './settings';
 import type { Engine } from '../../core/src/engine';
 import type { BlockedRepo, ComposerArgs, ConfigData, HostMessage, ConfigSummary, HealthSummary, NewAgentParams, PipelineEdit, Preview, ReposData, Route, Rpc, RpcHandlers, SaveGroupParams, SaveInstructionParams, SaveScenarioParams, SettingsData, SetupParams, SkillScope, SyncRun, TaskScreen, Deleted } from '../../core/src/wire';
 import type { Agent, Effort, ScenarioStep, Gate, TaskState } from '../../core/src/types';
@@ -307,10 +308,10 @@ class PageSession implements RpcHandlers {
       gh: { ok: h.gh.ok, version: h.gh.version, account: h.gh.account, error: h.gh.error, installed: Boolean(h.gh.path) },
       glab: { ok: h.glab.ok, version: h.glab.version, account: h.glab.account, error: h.glab.error, installed: Boolean(h.glab.path) },
       account,
-      atlassian: Boolean(this.orch.atlassianAuth()),
+      atlassian: Boolean(this.orch.credentials.atlassianAuth()),
       atlassianMcp: ((await this.orch.mcpIntakeServer('atlassian')) || ({} as { server?: string })).server || null,
       linearMcp: ((await this.orch.mcpIntakeServer('linear')) || ({} as { server?: string })).server || null,
-      bitbucket: Boolean(this.orch.bitbucketAuth()),
+      bitbucket: Boolean(this.orch.credentials.bitbucketAuth()),
     };
   }
 
@@ -1263,7 +1264,8 @@ class PageSession implements RpcHandlers {
 
   async $settings(): Promise<SettingsData> {
     const s = settings();
-    const auth = this.orch.atlassianAuth();
+    const credentials = this.orch.credentials;
+    const auth = credentials.atlassianAuth();
     return {
       claudePath: s.get<string>('claudePath'),
       claudeConfigDir: s.get<string>('claudeConfigDir'),
@@ -1277,8 +1279,8 @@ class PageSession implements RpcHandlers {
       state: await this.stateSummary(),
       accounts: await this.orch.accounts(),
       account: await this.orch.account(),
-      atlassian: { site: s.get('atlassian.site') || '', email: s.get('atlassian.email') || '', hasToken: Boolean(this.orch.token), fromEnv: !this.orch.token && Boolean(process.env.ATLASSIAN_API_TOKEN), connected: Boolean(auth), mcp: await this.orch.mcpIntakeServer() },
-      bitbucket: { email: s.get('bitbucket.email') || '', hasToken: Boolean(this.orch.bitbucketToken), fromEnv: !this.orch.bitbucketToken && Boolean(process.env.BITBUCKET_API_TOKEN), connected: Boolean(this.orch.bitbucketAuth()) },
+      atlassian: { site: s.get('atlassian.site') || '', email: s.get('atlassian.email') || '', hasToken: credentials.hasAtlassianToken, fromEnv: !credentials.hasAtlassianToken && Boolean(process.env.ATLASSIAN_API_TOKEN), connected: Boolean(auth), mcp: await this.orch.mcpIntakeServer() },
+      bitbucket: { email: s.get('bitbucket.email') || '', hasToken: credentials.hasBitbucketToken, fromEnv: !credentials.hasBitbucketToken && Boolean(process.env.BITBUCKET_API_TOKEN), connected: Boolean(credentials.bitbucketAuth()) },
       telegram: await this.orch.telegramSettings(),
       health: await this.healthSummary(),
     };
@@ -1312,21 +1314,21 @@ class PageSession implements RpcHandlers {
   }
 
   async $saveAtlassian({ site, email, token }: { site?: string; email?: string; token?: string }) {
-    await this.orch.saveAtlassian({ site: (site || '').trim().replace(/^https?:\/\//, '').replace(/\/+$/, ''), email: (email || '').trim(), token });
+    await this.orch.credentials.saveAtlassian({ site: (site || '').trim().replace(/^https?:\/\//, '').replace(/\/+$/, ''), email: (email || '').trim(), token });
   }
 
   async $testAtlassian() {
-    const client = this.orch.atlassian();
+    const client = this.orch.credentials.atlassian();
     if (!client) throw new Error('Fill in the site, email and API token first');
     return client.myself();
   }
 
   async $saveBitbucket({ email, token }: { email?: string; token?: string }) {
-    await this.orch.saveBitbucket({ email: (email || '').trim(), token });
+    await this.orch.credentials.saveBitbucket({ email: (email || '').trim(), token });
   }
 
   async $testBitbucket() {
-    const client = this.orch.bitbucket();
+    const client = this.orch.credentials.bitbucket();
     if (!client) throw new Error('Fill in the email and API token first');
     return client.myself();
   }

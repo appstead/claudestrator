@@ -605,17 +605,14 @@ test("panel: a deleted task's screen hears so, and goes home", async () => {
 function integrationsPanel(orch: Record<string, unknown>) {
   const base = {
     health: null,
-    token: undefined,
-    bitbucketToken: undefined,
-    atlassianAuth: () => null,
-    bitbucketAuth: () => null,
     accounts: async () => [],
     account: async () => null,
     mcpIntakeServer: async () => null,
     telegramSettings: async () => ({ hasToken: false, bot: null, paired: null, code: null, state: null, app: null, tunnel: 'cloudflared', server: { host: '', url: '', port: 8787 } }),
     ensureReady: async () => {},
   };
-  return Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { ...base, root: '/ws', ...orch } });
+  const credentials = { hasAtlassianToken: false, hasBitbucketToken: false, atlassianAuth: () => null, bitbucketAuth: () => null, ...(orch.credentials as object | undefined) };
+  return Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { ...base, root: '/ws', ...orch, credentials } });
 }
 
 test('panel: only an account the host found is chosen (a folder with settings.json runs hooks); none picks the default', async () => {
@@ -641,12 +638,12 @@ test('panel: Settings say whether Bitbucket has a token, from storage or the env
     assert.deepEqual(none.bitbucket, { email: '', hasToken: false, fromEnv: false, connected: false });
 
     settingValues.set('bitbucket.email', 'ci@acme.com');
-    const saved = (await integrationsPanel({ bitbucketToken: 'bb-secret', bitbucketAuth: () => ({ email: 'ci@acme.com', token: 'bb-secret' }) }).$settings()) as SettingsData;
+    const saved = (await integrationsPanel({ credentials: { hasBitbucketToken: true, bitbucketAuth: () => ({ email: 'ci@acme.com', token: 'bb-secret' }) } }).$settings()) as SettingsData;
     assert.deepEqual(saved.bitbucket, { email: 'ci@acme.com', hasToken: true, fromEnv: false, connected: true });
     assert.ok(!JSON.stringify(saved).includes('bb-secret'), 'the page never gets the token');
 
     process.env.BITBUCKET_API_TOKEN = 'from-env';
-    const fromEnv = (await integrationsPanel({ bitbucketAuth: () => ({ email: 'ci@acme.com', token: 'from-env' }) }).$settings()) as SettingsData;
+    const fromEnv = (await integrationsPanel({ credentials: { bitbucketAuth: () => ({ email: 'ci@acme.com', token: 'from-env' }) } }).$settings()) as SettingsData;
     assert.deepEqual(fromEnv.bitbucket, { email: 'ci@acme.com', hasToken: false, fromEnv: true, connected: true });
   } finally {
     if (env === undefined) delete process.env.BITBUCKET_API_TOKEN;
@@ -756,14 +753,14 @@ test("panel: Open shows a skill's SKILL.md beside the dashboard, once it is adde
 
 test('panel: Bitbucket is saved trimmed, and tested only once it can be', async () => {
   const saves: unknown[] = [];
-  const p = integrationsPanel({ saveBitbucket: async (x: unknown) => void saves.push(x), bitbucket: () => null });
+  const p = integrationsPanel({ credentials: { saveBitbucket: async (x: unknown) => void saves.push(x), bitbucket: () => null } });
   await p.$saveBitbucket({ email: '  ci@acme.com ', token: 'tok' });
   await p.$saveBitbucket({ email: 'ci@acme.com' });
   assert.deepEqual(saves, [{ email: 'ci@acme.com', token: 'tok' }, { email: 'ci@acme.com', token: undefined }], 'no token given: the saved one stays');
   await assert.rejects(p.$testBitbucket(), /Fill in the email and API token first/);
 
   const fetch = (async () => new Response(JSON.stringify({ display_name: 'CI Bot' }), { status: 200 })) as unknown as typeof globalThis.fetch;
-  const ready = integrationsPanel({ bitbucket: () => new BitbucketClient({ email: 'ci@acme.com', token: 'tok-123456789' }, { fetch }) });
+  const ready = integrationsPanel({ credentials: { bitbucket: () => new BitbucketClient({ email: 'ci@acme.com', token: 'tok-123456789' }, { fetch }) } });
   assert.deepEqual(await ready.$testBitbucket(), { name: 'CI Bot', email: 'ci@acme.com' });
 });
 

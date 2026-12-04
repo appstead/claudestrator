@@ -21,8 +21,8 @@ import { setChildEnv, getChildEnv } from '../../core/src/git';
 import { resolveDefaults } from '../../core/src/defaults';
 import * as mcp from '../../core/src/mcp';
 import { exec } from '../../core/src/git';
-import { AtlassianClient } from '../../core/src/intake';
-import { BitbucketClient } from '../../core/src/bitbucket';
+import { Credentials, CREDENTIAL_KEYS } from './credentials';
+import { settings } from './settings';
 import { TelegramRemote } from '../../core/src/remote/remote';
 import { tunnelKind } from '../../core/src/remote/tunnel';
 import { workspaceOf, type WorkspaceProvider } from '../../core/src/remote/hub';
@@ -51,7 +51,6 @@ const PERMISSION_REPLY_MS = 10_000;
 /** Which account the agents use and why: from settings and the environment, without reading a file. */
 type AccountChoice = Pick<Account, 'dir' | 'shownDir' | 'label' | 'source' | 'sourceText'>;
 
-const SECRET_KEY = 'claudestrator.atlassianToken';
 /** The accounts' folders you removed (signed out of): left off the lists, though they stay on disk (globalState). */
 const HIDDEN_ACCOUNTS = 'claudestrator.hiddenAccounts';
 /** The port this window's terminals post their hooks to (workspaceState): listened on again after a reload. */
@@ -59,7 +58,6 @@ const TERMINAL_PORT = 'claudestrator.terminalHookPort';
 /** Where this window's Claude terminals reach the bridge, and with which token, while one is open: a reload keeps them. */
 const BRIDGE_PORT = 'claudestrator.terminalBridgePort';
 const BRIDGE_SECRET_KEY = 'claudestrator.terminalBridgeToken';
-const BITBUCKET_SECRET_KEY = 'claudestrator.bitbucketToken';
 /** The Telegram bot's token, from @BotFather: whoever has it can sign in to the bot's Mini App, so it is a secret. */
 const TELEGRAM_SECRET_KEY = 'claudestrator.telegramToken';
 
@@ -110,7 +108,6 @@ type ConfigResult = Extract<ResolveResult, { ok: true }> | { ok: false; errors: 
 // What a current Claude Code accepts; used until the real `claude --help` has been read.
 const DEFAULT_FLAGS = ['--include-partial-messages', '--tools', '--setting-sources', '--max-budget-usd', '--max-turns', '--json-schema', '--name', '--effort', '--mcp-config', '--strict-mcp-config'];
 
-const settings = (): vscode.WorkspaceConfiguration => vscode.workspace.getConfiguration('claudestrator');
 
 async function workspaceRoot(): Promise<string | null> {
   const folders = (vscode.workspace.workspaceFolders || []).map((f) => f.uri.fsPath);
@@ -142,9 +139,8 @@ class Orchestrator {
   /** Engines replaced while their tasks ran (the workspace folder changed): kept until those end, so closing the window stops them too. */
   retired: Engine[] = [];
   root: string | null;
-  token: string | undefined;
+  readonly credentials: Credentials;
   /** Bitbucket Cloud's API token, from VS Code's secret storage. */
-  bitbucketToken: string | undefined;
   /** The Telegram bot's token, and the bot it runs (remote.ts): one per process with a token, one of which polls. */
   telegramToken: string | undefined;
   telegram: TelegramRemote | null = null;
@@ -199,8 +195,7 @@ class Orchestrator {
     this.health = null;
     this.engine = null;
     this.root = null;
-    this.token = undefined;
-    this.bitbucketToken = undefined;
+    this.credentials = new Credentials({ secrets: context.secrets, changed: () => this.background?.pushSettings() });
     this.telegramToken = undefined;
     this.watchers = [];
     this._onDidChange = new vscode.EventEmitter();
@@ -259,8 +254,7 @@ class Orchestrator {
 
   /** Reads the Atlassian, Bitbucket and Telegram tokens from the secret storage again (the background engine's changed). */
   async reloadSecrets(): Promise<void> {
-    this.token = await this.context.secrets.get(SECRET_KEY);
-    this.bitbucketToken = await this.context.secrets.get(BITBUCKET_SECRET_KEY);
+    await this.credentials.reload();
     this.telegramToken = await this.context.secrets.get(TELEGRAM_SECRET_KEY);
     this.syncTelegram();
   }
@@ -523,8 +517,8 @@ class Orchestrator {
       seen,
       // The account its sessions start under, as the runner's env names it.
       account: () => this.accountChoice().dir || '',
-      atlassian: () => this.atlassian(),
-      bitbucket: () => this.bitbucket(),
+      atlassian: () => this.credentials.atlassian(),
+      bitbucket: () => this.credentials.bitbucket(),
       mcpIntake: (tracker) => this.mcpIntakeServer(tracker),
       askPermissions: () => settings().get('askPermissions') === true,
       secretFiles: () => this.secretFiles(),
@@ -682,7 +676,7 @@ class Orchestrator {
       if (value !== undefined) settings[key] = value;
     }
     const secrets: Secrets = {};
-    for (const key of [SECRET_KEY, BITBUCKET_SECRET_KEY, TELEGRAM_SECRET_KEY]) {
+    for (const key of [...CREDENTIAL_KEYS, TELEGRAM_SECRET_KEY]) {
       const value = await this.context.secrets.get(key);
       if (value) secrets[key] = value;
     }
@@ -1290,54 +1284,6 @@ class Orchestrator {
     return mcp.redactMcpDetails((r.stdout || r.stderr).trim());
   }
 
-  atlassianAuth() {
-    const s = settings();
-    const site = s.get<string>('atlassian.site') || process.env.ATLASSIAN_SITE;
-    const email = s.get<string>('atlassian.email') || process.env.ATLASSIAN_EMAIL;
-    const token = this.token || process.env.ATLASSIAN_API_TOKEN;
-    return site && email && token ? { site, email, token } : null;
-  }
-
-  atlassian() {
-    const auth = this.atlassianAuth();
-    return auth ? new AtlassianClient(auth) : null;
-  }
-
-  async saveAtlassian({ site, email, token }: { site?: string; email?: string; token?: string | undefined }): Promise<void> {
-    const s = settings();
-    await s.update('atlassian.site', site || '', vscode.ConfigurationTarget.Global);
-    await s.update('atlassian.email', email || '', vscode.ConfigurationTarget.Global);
-    if (token !== undefined) {
-      if (token) await this.context.secrets.store(SECRET_KEY, token);
-      else await this.context.secrets.delete(SECRET_KEY);
-      this.token = token || undefined;
-      this.background?.pushSettings();
-    }
-  }
-
-  /** Bitbucket Cloud's credentials: its email (else the Atlassian one) and the API token; null until both are there. */
-  bitbucketAuth() {
-    const s = settings();
-    const email = s.get<string>('bitbucket.email') || process.env.BITBUCKET_EMAIL || s.get<string>('atlassian.email') || process.env.ATLASSIAN_EMAIL;
-    const token = this.bitbucketToken || process.env.BITBUCKET_API_TOKEN;
-    return email && token ? { email, token } : null;
-  }
-
-  bitbucket() {
-    const auth = this.bitbucketAuth();
-    return auth ? new BitbucketClient(auth) : null;
-  }
-
-  async saveBitbucket({ email, token }: { email?: string; token?: string | undefined }): Promise<void> {
-    await settings().update('bitbucket.email', email || '', vscode.ConfigurationTarget.Global);
-    if (token !== undefined) {
-      if (token) await this.context.secrets.store(BITBUCKET_SECRET_KEY, token);
-      else await this.context.secrets.delete(BITBUCKET_SECRET_KEY);
-      this.bitbucketToken = token || undefined;
-      this.background?.pushSettings();
-    }
-  }
-
   /** The resolved config, or `{ ok: false, errors }`; never throws. */
   async config(): Promise<ConfigResult> {
     if (!this.root) return { ok: false, errors: [{ message: 'Open a folder first' }], warnings: [] };
@@ -1433,4 +1379,4 @@ class Orchestrator {
 }
 
 export type { Account, ConfigResult, Health, StoredLimits };
-export { Orchestrator, workspaceRoot, settings };
+export { Orchestrator, workspaceRoot };
