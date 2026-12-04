@@ -823,7 +823,9 @@ class PageSession implements RpcHandlers {
 
   async $config(): Promise<ConfigData> {
     const r = await this.orch.config();
-    const layer: ConfigLayer = this.root ? cfg.layerWithoutServiceEnv(await cfg.readProjectLayer(this.root)) : {};
+    // Only a layer that validates: one with errors (a repo of null) is said through r.errors, not read as a layer.
+    const project = this.root ? (await cfg.readProjectLayer(this.root)).layer : null;
+    const layer: ConfigLayer = project ? cfg.layerWithoutServiceEnv(project) : {};
     const base = { root: this.root, hasConfig: await this.orch.hasProjectConfig(), files: { project: this.root && cfg.projectConfigFile(this.root), user: cfg.userConfigFile() }, layer, colors: AGENT_COLORS, outputs: OUTPUTS, efforts: EFFORTS, builtins: cfg.builtinAgentNames(), languages: LANGUAGES, libraries: this.root ? await libraries.listLibraries({ workspace: this.root }) : [] };
     if (!r.ok) return { ...base, ok: false, errors: r.errors.map((e) => e.message), warnings: (r.warnings || []).map((w) => w.message) };
     const pipeline = buildPipeline(r.config);
