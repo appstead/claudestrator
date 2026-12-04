@@ -160,13 +160,21 @@ const filterAsync = async <T>(xs: T[], test: (x: T) => Promise<boolean>): Promis
   return xs.filter((_, i) => keep[i]);
 };
 
+/**
+ * A field of a tool call's input that the policy reads (a command, a path, an address), when it is text. Claude Code
+ * checks its own tools' inputs, but what reaches the hook is read for what it is: `String()` of a list would be a
+ * command or a path other than the one the tool gets.
+ */
+const text = (v: unknown): string | null => (typeof v === 'string' ? v : null);
+
 /** A tool call's input as a question about it or a refusal shows it: what is cut says so. */
 function summarizeInput(tool: string, input: Record<string, unknown>): unknown {
   if (!input || typeof input !== 'object') return input;
   // What is cut says so: a question about a command you see only part of must not read as the whole of it.
   const cut = (text: string): string => (text.length > 2000 ? `${text.slice(0, 2000)}…+${text.length - 2000} chars` : text);
-  if (tool === 'Bash') return { command: cut(String(input.command || '')), ...((input.description as string | undefined) && { description: input.description }) };
-  if (WRITE_TOOLS.has(tool)) return { file_path: input.file_path || input.notebook_path || input.path };
+  const description = text(input.description);
+  if (tool === 'Bash') return { command: cut(text(input.command) ?? ''), ...(description && { description }) };
+  if (WRITE_TOOLS.has(tool)) return { file_path: filePath(input) };
   const json = JSON.stringify(input);
   return json.length > 2000 ? { preview: cut(json) } : input;
 }
@@ -205,10 +213,11 @@ async function checkToolCall({ workspace, layout, home, step, config, call, writ
   const protect = [...protectedPaths({ workspace, layout, config }), ownTempRoot()];
   // Commands the guard cannot read are not run: PowerShell's own syntax, and a Monitor that watches anything but a command.
   if (tool === 'PowerShell') return refuse('PowerShell commands are not read by the guard, and native Windows has no sandbox; agents run commands with Bash');
-  if (tool === 'Monitor' && typeof input.command !== 'string') return refuse('Monitor watches a command here, nothing else');
   if (GIT_TOOLS.has(tool)) return refuse(`${tool} makes branches and worktrees outside the sandbox; Claudestrator owns git`);
   if (tool === 'Bash' || tool === 'Monitor') {
-    const d = await guardBash(String(input.command || ''), {
+    const command = text(input.command);
+    if (command === null) return refuse(tool === 'Monitor' ? 'Monitor watches a command here, nothing else' : 'Bash runs a command given as text, nothing else');
+    const d = await guardBash(command, {
       policy: config.policy,
       cwd: call.cwd && (await exists(call.cwd)) ? call.cwd : cwd,
       workspace,
@@ -235,7 +244,7 @@ async function checkToolCall({ workspace, layout, home, step, config, call, writ
   // since the guard's allow answers for it.
   if (tool === 'WebFetch' && agent.tools && !agent.tools.includes('WebFetch')) {
     const domains = agent.tools.flatMap((t) => (t.match(/^WebFetch\(domain:([^)]+)\)$/) || []).slice(1)).map((d) => d.toLowerCase());
-    const host = addressHost(String(input.url || ''));
+    const host = addressHost(text(input.url) ?? '');
     if (!domains.some((d) => host === d || host.endsWith(`.${d}`))) return refuse(`WebFetch of ${host || 'that address'}: the ${step.agent} agent fetches only from ${domains.join(', ') || 'the domains its tools name'}`);
   }
   if (MCP_RESOURCE_TOOLS.has(tool)) {
@@ -257,9 +266,12 @@ async function checkToolCall({ workspace, layout, home, step, config, call, writ
   return { allow: true, ask: true };
 }
 
+/** The file a file tool writes: its `file_path`, `notebook_path` or `path`, the first that is text; '' for none. */
+const filePath = (input: Record<string, unknown>): string => text(input.file_path) || text(input.notebook_path) || text(input.path) || '';
+
 /** Why a file tool's write is refused, or null: only inside the stage's repos, never git metadata, settings or a link out. */
 async function checkWrite({ tool, input, cwd, writeRoots, runsOutside, protect, step, propose }: { tool: string; input: Record<string, unknown>; cwd: string; writeRoots: string[]; runsOutside: string[]; protect: string[]; step: Step; propose?: Propose | undefined }): Promise<string | null> {
-  const target = String(input.file_path || input.notebook_path || input.path || '');
+  const target = filePath(input);
   if (!writeRoots.length) return `the ${step.agent} stage does not change files`;
   // Claude Code's file tools take an absolute path. Anything else (` /Users/me/.zshenv`, `~/.config/git/config`, a
   // relative one, none) could be read otherwise here than where Claude Code writes it.

@@ -473,3 +473,12 @@ test('policy: an agent that lists them still may not make worktrees, run PowerSh
     assert.equal(await may('wide', tool, input), false, `${tool} ${JSON.stringify(input)}`);
   }
 });
+
+test('policy: a command, a path or an address that is no text is refused, not read as the text of a list', async () => {
+  const may = await policy('repos:\n  api: {}\nagents:\n  dev: { description: Codes, output: code, instructions: { mode: replace, text: Code. }, tools: [Read, Edit, Write, Bash, "WebFetch(domain:docs.acme.com)"] }\n');
+  assert.equal(await may('dev', 'Bash', { command: 'ls' }), true);
+  assert.equal(await may('dev', 'Bash', { command: ['git', 'push'] }), false, 'a list');
+  assert.equal(await may('dev', 'Bash', {}), false, 'none');
+  assert.equal(await may('dev', 'WebFetch', { url: ['https://docs.acme.com/x'] }), false, 'an address in a list');
+  assert.equal(await may('dev', 'WebFetch', { url: 'https://docs.acme.com/x' }), true);
+});
