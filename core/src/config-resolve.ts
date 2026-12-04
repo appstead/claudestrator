@@ -466,12 +466,23 @@ async function realOrSame(p: string): Promise<string> {
 /** Folders whose files are the system's, not text: `/proc/self/environ` reads as a file of your environment. */
 const SYSTEM_DIRS = ['/proc', '/sys', '/dev'];
 
-/** Whether a path is one of SECRET_PATHS (`~/.ssh`, `~/.claude*\/.credentials.json`) or inside one. */
-function secretPath(abs: string, home: string): boolean {
+interface SecretPathArgs {
+  abs: string;
+  home: string;
+  /** The paths of the platform (`path.win32` in a test of Windows). */
+  paths?: path.PlatformPath;
+}
+
+/**
+ * Whether a path is one of SECRET_PATHS (`~/.ssh`, `~/.claude*\/.credentials.json`) or inside one: both with `/`
+ * (`C:\Users\me` too), and in any case, as the file systems of Windows and macOS find them.
+ */
+function secretPath({ abs, home, paths = path }: SecretPathArgs): boolean {
+  const slashed = (p: string): string => p.split(paths.sep).join('/');
   return SECRET_PATHS.some((p) => {
-    const parts = p.replace(/^~(?=\/)/, home).split('/');
-    const re = new RegExp(`^${parts.map((part) => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*')).join('/')}(/|$)`);
-    return re.test(abs.split(path.sep).join('/'));
+    const parts = p.replace(/^~(?=\/)/, () => slashed(home)).split('/');
+    const re = new RegExp(`^${parts.map((part) => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*')).join('/')}(/|$)`, 'i');
+    return re.test(slashed(abs));
   });
 }
 
@@ -490,7 +501,7 @@ async function instructionFileProblem({ op, workspace, home }: InstructionFilePr
   const file = op.file!;
   const real = await realOrSame(file);
   if (SYSTEM_DIRS.some((d) => within(real, d))) return `${file} is a system file, not instructions`;
-  if (secretPath(real, await realOrSame(home)) || secretPath(path.resolve(file), home)) return `${file} holds credentials, not instructions`;
+  if (secretPath({ abs: real, home: await realOrSame(home) }) || secretPath({ abs: path.resolve(file), home })) return `${file} holds credentials, not instructions`;
   // A dotenv file anywhere: the agents may not read it (Claude Code's deny rules), so no config puts it into their prompt.
   if (ENV_FILE.test(path.basename(real)) || ENV_FILE.test(path.basename(file))) return `${file} is a dotenv file, which holds credentials, not instructions`;
   const root = op.layer === 'project' ? workspace : isLibraryLayer(op.layer) ? op.dir : null;
@@ -621,4 +632,4 @@ function layerWithoutServiceEnv(layer: ConfigLayer): ConfigLayer {
   return { ...layer, repos };
 }
 
-export { resolveConfig, loadConfig, projectInstructionsProblem, serviceWarnings, protectedPaths, withoutServiceEnv, layerWithoutServiceEnv };
+export { resolveConfig, loadConfig, projectInstructionsProblem, secretPath, serviceWarnings, protectedPaths, withoutServiceEnv, layerWithoutServiceEnv };
