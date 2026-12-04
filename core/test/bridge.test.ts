@@ -94,6 +94,7 @@ test('bridge: only a session with its token reaches it, over the loopback, and n
     const auth = { Authorization: `Bearer ${token}` };
     assert.equal((await post({})).status, 401, 'no token');
     assert.equal((await post({ Authorization: 'Bearer nope' })).status, 401, 'another token');
+    assert.equal((await post({ Authorization: `Bearer ${'f'.repeat(token.length)}` })).status, 401, 'another token as long as it');
     assert.equal((await post({ ...auth, Origin: 'https://evil.example' })).status, 401, 'a page in a browser');
     const ok = await post(auth);
     assert.equal(ok.status, 200);
