@@ -7,7 +7,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 
 import * as shim from '../../core/src/vscode-shim';
-import { daemonPaths, newToken, prepareDirs, removeInfo, takeLock, writeInfo } from '../../core/src/daemon/discovery';
+import { daemonPaths, lockHolder, newToken, prepareDirs, removeInfo, takeLock, writeInfo } from '../../core/src/daemon/discovery';
 import { shouldExit } from '../../core/src/daemon/lifecycle';
 import { DAEMON_PROTOCOL } from '../../core/src/daemon/protocol';
 import { DaemonServer } from './server';
@@ -42,10 +42,14 @@ async function main(): Promise<void> {
   const extensionDir = arg('extension-dir');
   const paths = daemonPaths({ home: os.homedir(), workspace, host, version });
   await prepareDirs(paths);
-  // Another window started this folder's engine a moment ago: that one serves.
-  if (!(await takeLock(paths))) return;
-
+  // Opened first: a start that goes no further says why there, where a window's "did not start" points.
   const log = new EngineLog(paths.log);
+  // Another window started this folder's engine a moment ago: that one serves.
+  if (!(await takeLock(paths))) {
+    log.write({ level: 'info', message: `not started (pid ${process.pid}): the engine of process ${(await lockHolder(paths)) ?? '?'} holds this folder` });
+    await log.flushed();
+    return;
+  }
   log.write({ level: 'info', message: `started (pid ${process.pid}, build ${version}, Node ${process.versions.node})` });
   process.on('unhandledRejection', (e) => log.write({ level: 'error', message: `unhandled rejection: ${e instanceof Error ? e.stack || e.message : String(e)}` }));
   try {
