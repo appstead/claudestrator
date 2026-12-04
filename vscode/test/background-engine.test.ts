@@ -1,0 +1,43 @@
+// The background engine's own process logic, without a process: how it sets up the orchestrator it runs.
+import test from 'node:test';
+import * as assert from 'node:assert/strict';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import Module from 'module';
+
+import * as shim from '../../core/src/vscode-shim';
+import { daemonPaths } from '../../core/src/daemon/discovery';
+
+/* eslint-disable @typescript-eslint/no-require-imports */
+// As main.ts does: the extension's code loads `vscode`, and gets the shim; what loads it is required after.
+const loader = Module as unknown as { _load: (request: string, ...rest: unknown[]) => unknown };
+const load = loader._load;
+loader._load = (request: string, ...rest: unknown[]) => (request === 'vscode' ? shim : load(request, ...rest));
+const { BackgroundEngine } = require('../daemon/engine') as typeof import('../daemon/engine');
+const { Orchestrator } = require('../src/orchestrator') as typeof import('../src/orchestrator');
+
+test('background engine: a setup that failed is tried again on the next call, and what it opened goes', async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-bg-engine-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const workspace = path.join(home, 'ws');
+  fs.mkdirSync(workspace);
+  const paths = daemonPaths({ home, workspace, host: 'vscode', version: '1.0.0' });
+  fs.mkdirSync(paths.dir, { recursive: true });
+  let inits = 0;
+  t.mock.method(Orchestrator.prototype, 'init', async () => {
+    if (++inits === 1) throw new Error('the config is being written');
+  });
+  const disposed = t.mock.method(Orchestrator.prototype, 'dispose', () => undefined);
+  const sent: string[] = [];
+  t.mock.method(Orchestrator.prototype, 'engineOf', () => ({ sendMessage: (taskId: string, text: string) => void sent.push(`${taskId}: ${text}`) }));
+  const logged: string[] = [];
+  const engine = new BackgroundEngine({ workspace, paths, host: 'vscode', version: '1.0.0', extensionDir: home, log: (_level, message) => void logged.push(message), notify: () => undefined, push: () => undefined, clients: () => 0, changed: () => undefined });
+
+  await assert.rejects(engine.call('message', { taskId: 'T-1', text: 'hi' }), /the config is being written/);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(disposed.mock.callCount(), 1, 'the orchestrator that did not start is let go of');
+  await engine.call('message', { taskId: 'T-1', text: 'hi' });
+  assert.deepEqual(sent, ['T-1: hi'], 'set up again, it runs');
+  assert.ok(logged.some((m) => m.startsWith('the engine did not start')));
+});

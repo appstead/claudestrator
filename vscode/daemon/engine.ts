@@ -136,13 +136,20 @@ export class BackgroundEngine implements DaemonTarget {
     const orch = new Orchestrator(toVscodeContext(context));
     orch.onEngine((e) => this.#onEngine(e));
     orch.onDidChange(() => this.#args.changed());
-    this.#orch = (this.#heard ? Promise.resolve() : this.#loadCached()).then(() => orch.init()).then(() => {
+    const run = (this.#heard ? Promise.resolve() : this.#loadCached()).then(() => orch.init()).then(() => {
       this.#started = orch;
       this.#args.log('info', `the engine runs for ${this.#args.workspace}`);
       return orch;
     });
-    this.#orch.catch((e: Error) => this.#args.log('error', `the engine did not start: ${e.stack || e.message}`));
-    return this.#orch;
+    this.#orch = run;
+    run.catch((e: Error) => {
+      this.#args.log('error', `the engine did not start: ${e.stack || e.message}`);
+      // Set up again on the next call: a failure (a config being written, a folder not there yet) is not for good,
+      // and what this one opened (its hook server, its settings listener) goes.
+      if (this.#orch === run) this.#orch = null;
+      orch.dispose();
+    });
+    return run;
   }
 
   #onEngine(e: EngineEvent): void {
