@@ -65,6 +65,29 @@ test('secrets: credentials on the lines a diff adds are found with their file an
   assert.deepEqual(scanDiff('+++ b/.env\n@@ -0,0 +1 @@\n+X=1\n').secrets.map((f) => f.file), ['.env']);
 });
 
+test('secrets: an added line that reads "++ …" is the file\'s, not the header of another', () => {
+  // `++ /dev/null` added to a file shows as `+++ /dev/null`: taken for a file's header, it hid the lines after it.
+  const diff = [
+    'diff --git a/notes.md b/notes.md',
+    '--- a/notes.md',
+    '+++ b/notes.md',
+    '@@ -1,1 +1,4 @@',
+    ' # Notes',
+    '+++ /dev/null',
+    '+++ b/README.md',
+    `+key: ${AWS}`,
+    'diff --git a/src/a.ts b/src/a.ts',
+    '--- a/src/a.ts',
+    '+++ b/src/a.ts',
+    '@@ -3 +3 @@',
+    '-old',
+    `+const t = '${GH}';`,
+  ].join('\n');
+  assert.deepEqual(scanDiff(diff).secrets.map((f) => [f.file, f.line, f.what]), [['notes.md', 4, 'an AWS access key'], ['src/a.ts', 3, 'a GitHub token']]);
+  // `++ b/.husky/pre-commit` in a file is no change to a hook.
+  assert.deepEqual(scanDiff('--- a/notes.md\n+++ b/notes.md\n@@ -0,0 +1 @@\n+++ b/.husky/pre-commit\n').hooks, []);
+});
+
 test('secrets: the question about the push names a credential and a hook the agents added', async () => {
   const ws = workspace(['api'], 'pipeline: [planner, developer]\nrepos:\n  api: {}\n');
   const h = await harness(ws, { FAKE_REPOS: 'api', FAKE_DEV_FILES: JSON.stringify({ 'src/aws.ts': `export const key = '${AWS}';\n`, '.husky/pre-commit': 'npx lint-staged\n' }) });
