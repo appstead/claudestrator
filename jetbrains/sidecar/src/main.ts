@@ -6,7 +6,7 @@ import type { Incoming } from './protocol';
 import { Orchestrator } from '../../../vscode/src/orchestrator';
 import { DashboardPanel } from '../../../vscode/src/panel';
 import * as view from '../../../core/src/view';
-import { CHECKPOINT_TITLE } from '../../../core/src/describe';
+import { engineMessage } from './events';
 import type { Route } from '../../../core/src/wire';
 import { installLauncher, refreshLauncher } from '../../../vscode/src/cli-install';
 
@@ -49,15 +49,6 @@ async function pushState({ force = false }: { force?: boolean } = {}): Promise<v
 function showDashboard(route?: Route): DashboardPanel {
   if (!orch || !context) throw new Error('Claudestrator is not started');
   return DashboardPanel.show({ context: toVscodeContext(context), orch, route });
-}
-
-/** What the plugin shows for an engine event; a checkpoint gets its title from the engine's table (describe.ts). */
-function forEvent(name: string, data: unknown): unknown {
-  if (name !== 'checkpoint' || typeof data !== 'object' || data === null) return data;
-  const checkpoint = (data as { checkpoint?: { id?: unknown } }).checkpoint;
-  const id = checkpoint && typeof checkpoint.id === 'string' ? checkpoint.id : undefined;
-  const title = id ? (CHECKPOINT_TITLE as Readonly<Record<string, string | undefined>>)[id] : undefined;
-  return title ? { ...data, checkpointTitle: title } : data;
 }
 
 /** Agents are children of this process; stopped cleanly, their tasks resume from the same step. */
@@ -118,8 +109,9 @@ async function start(msg: Extract<Incoming, { type: 'init' }>): Promise<void> {
   context = shim.createContext({ storageDir: msg.storageDir, extensionDir: msg.extensionDir, version: msg.version, host: 'jetbrains' });
   orch = new Orchestrator(toVscodeContext(context));
   orch.onDidChange(() => void pushState());
-  orch.onEngine(({ name, data }) => {
-    if (['checkpoint', 'finished', 'log', 'permission', 'permissionDone'].includes(name)) send({ type: 'engine', name, data: forEvent(name, data) });
+  orch.onEngine((e) => {
+    const message = engineMessage(e, shim.workspace.getConfiguration('claudestrator').get('notifications'));
+    if (message) send(message);
   });
   await orch.init();
   // A `claudestrator` launcher installed from here before runs this build from now on.

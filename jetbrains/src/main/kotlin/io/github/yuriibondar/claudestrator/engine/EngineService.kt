@@ -304,7 +304,7 @@ class EngineService(private val project: Project) : Disposable {
             }
             "engine" -> {
                 val name = msg.str("name") ?: return
-                ApplicationManager.getApplication().invokeLater({ notifier.onEngineEvent(name, msg.get("data")) }, project.disposed)
+                ApplicationManager.getApplication().invokeLater({ notifier.onEngineEvent(name, msg.get("data"), msg.obj("notice")) }, project.disposed)
             }
             "req" -> {
                 val id = msg.int("id") ?: return

@@ -1,6 +1,7 @@
 // The wire between the IDE plugin (Kotlin) and this process: one JSON object per line on stdin/stdout.
 // stdout carries only this protocol; anything the engine prints goes to stderr (see transport.ts).
 // The Kotlin side of it is `Protocol.kt`; change both together.
+import type { Notice } from '../../../core/src/notices';
 
 /** Plugin → sidecar. */
 export type Incoming =
@@ -21,7 +22,8 @@ export type Outgoing =
   | { type: 'post'; msg: unknown }
   | { type: 'revealDashboard' }
   | { type: 'state'; root: string | null; cards: unknown[]; limits: unknown }
-  | { type: 'engine'; name: string; data: unknown }
+  /** An engine event, with what to show for it outside the dashboard (null: nothing). */
+  | { type: 'engine'; name: string; data: unknown; notice: Notice | null }
   | { type: 'req'; id: number; method: string; params: unknown }
   | { type: 'res'; id: number; ok: boolean; data?: unknown; error?: string };
 

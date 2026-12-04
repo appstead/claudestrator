@@ -1,5 +1,5 @@
 {
   "extends": "./tsconfig.json",
-  "compilerOptions": { "noEmit": false, "outDir": "dist/test-build", "rootDir": "." },
-  "include": ["src/incoming.ts", "src/protocol.ts", "test/**/*.ts"]
+  "compilerOptions": { "noEmit": false, "outDir": "dist/test-build", "rootDir": "../.." },
+  "include": ["src/incoming.ts", "src/protocol.ts", "src/events.ts", "test/**/*.ts"]
 }
