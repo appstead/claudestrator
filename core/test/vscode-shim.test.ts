@@ -222,11 +222,20 @@ test("a file watcher: a single file, or a pattern of one segment, is watched in 
   const seen: string[] = [];
   single.onDidChange((u) => void seen.push(path.relative(root, u.fsPath)));
   const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 400));
+  const watched = async (): Promise<void> => {
+    for (const deadline = Date.now() + 5000; !recursive.size; ) {
+      if (Date.now() > deadline) throw new Error('never watched');
+      await new Promise((r) => setTimeout(r, 10));
+    }
+  };
   try {
+    await watched();
     assert.deepEqual([...recursive], [['.', false]], 'the folder of the file, alone');
     for (const [glob, deep] of [['*', false], ['*/events.ndjson', true], ['projects/**', true]] as const) {
       recursive.clear();
-      shim.workspace.createFileSystemWatcher(new shim.RelativePattern(shim.Uri.file(root), glob)).dispose();
+      const w = shim.workspace.createFileSystemWatcher(new shim.RelativePattern(shim.Uri.file(root), glob));
+      await watched();
+      w.dispose();
       assert.deepEqual([...recursive.values()], [deep], glob);
     }
     await settle();
@@ -236,5 +245,35 @@ test("a file watcher: a single file, or a pattern of one segment, is watched in 
     assert.deepEqual([...new Set(seen)], ['config.yaml'], 'a change of the file is heard; one in the tree under it is not');
   } finally {
     single.dispose();
+  }
+});
+
+test('a file watcher: a folder that is not there yet is watched once it appears, and not after its watcher is gone', async (t) => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-shim-late-')));
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const later = shim.workspace.createFileSystemWatcher(new shim.RelativePattern(shim.Uri.file(root), 'tasks/*'));
+  const gone = shim.workspace.createFileSystemWatcher(new shim.RelativePattern(shim.Uri.file(root), 'gone/*'));
+  const seen: string[] = [];
+  later.onDidChange((u) => void seen.push(path.relative(root, u.fsPath)));
+  gone.onDidChange((u) => void seen.push(path.relative(root, u.fsPath)));
+  const tick = async (): Promise<void> => {
+    t.mock.timers.tick(2000);
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+  };
+  try {
+    gone.dispose();
+    fs.mkdirSync(path.join(root, 'tasks'));
+    fs.mkdirSync(path.join(root, 'gone'));
+    await tick();
+    t.mock.timers.reset();
+    await new Promise((r) => setTimeout(r, 300));
+    fs.writeFileSync(path.join(root, 'tasks', 'T-1'), '');
+    fs.writeFileSync(path.join(root, 'gone', 'T-1'), '');
+    for (const deadline = Date.now() + 5000; !seen.length && Date.now() < deadline; ) await new Promise((r) => setTimeout(r, 20));
+    await new Promise((r) => setTimeout(r, 300));
+    assert.deepEqual([...new Set(seen)], [path.join('tasks', 'T-1')]);
+  } finally {
+    later.dispose();
   }
 });

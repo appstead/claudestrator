@@ -202,21 +202,28 @@ function watchFiles(pattern: RelativePattern): FileSystemWatcher {
       console.error('[claudestrator] cannot watch', dir, (e as Error).message);
     }
   };
-  if (fs.existsSync(dir)) start();
-  else {
-    poll = setInterval(() => {
-      if (!fs.existsSync(dir)) return;
-      clearInterval(poll);
-      poll = undefined;
-      start();
-    }, APPEAR_POLL_MS);
-    poll.unref();
-  }
+  let disposed = false;
+  // Looked for without blocking: the engine's thread is the page's and the agents' too.
+  const appear = (): void => {
+    fs.promises.access(dir).then(
+      () => {
+        if (disposed || watcher) return;
+        clearInterval(poll);
+        poll = undefined;
+        start();
+      },
+      () => undefined
+    );
+  };
+  poll = setInterval(appear, APPEAR_POLL_MS);
+  poll.unref();
+  appear();
   return {
     onDidChange: changed.event,
     onDidCreate: created.event,
     onDidDelete: deleted.event,
     dispose: () => {
+      disposed = true;
       if (poll) clearInterval(poll);
       watcher?.close();
       [changed, created, deleted].forEach((e) => e.dispose());
