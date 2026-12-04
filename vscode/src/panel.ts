@@ -717,7 +717,7 @@ class PageSession implements RpcHandlers {
   }
 
   async $claudeTerminal() {
-    await this.orch.openClaudeTerminal();
+    await this.orch.claudeTerminals.open();
   }
 
   async $openExternal({ url }: { url: string }) {

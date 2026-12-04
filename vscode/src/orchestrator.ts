@@ -4,7 +4,7 @@ import * as vscode from 'vscode';
 import * as fs from 'fs';
 import * as path from 'path';
 import { Engine } from '../../core/src/engine';
-import { exists, writeAtomic } from '../../core/src/files';
+import { exists } from '../../core/src/files';
 import { ClaudeRunner, sameWindows } from '../../core/src/runner';
 import { HookServer } from '../../core/src/hookserver';
 import { SeenTasks } from '../../core/src/seen';
@@ -14,13 +14,13 @@ import type { Machines } from '../../core/src/machines';
 import { daemonPaths, readInfo } from '../../core/src/daemon/discovery';
 import type { EngineHost } from '../../core/src/daemon/discovery';
 import type { LauncherArgs } from './cli-install';
-import { BridgeServer, engineOps } from '../../core/src/bridge';
-import { bridgeMcpConfig, terminalAgents, terminalArgs, terminalPrompt } from '../../core/src/terminal';
+import { engineOps } from '../../core/src/bridge';
 import * as mcp from '../../core/src/mcp';
 import { Credentials, CREDENTIAL_KEYS } from './credentials';
 import { McpService } from './mcp-service';
 import { HealthChecks } from './health';
 import { Accounts } from './accounts';
+import { ClaudeTerminals } from './claude-terminals';
 import { settings } from './settings';
 import { TelegramRemote } from '../../core/src/remote/remote';
 import { tunnelKind } from '../../core/src/remote/tunnel';
@@ -45,9 +45,6 @@ const PERMISSION_REPLY_MS = 10_000;
 
 /** The port this window's terminals post their hooks to (workspaceState): listened on again after a reload. */
 const TERMINAL_PORT = 'claudestrator.terminalHookPort';
-/** Where this window's Claude terminals reach the bridge, and with which token, while one is open: a reload keeps them. */
-const BRIDGE_PORT = 'claudestrator.terminalBridgePort';
-const BRIDGE_SECRET_KEY = 'claudestrator.terminalBridgeToken';
 /** The Telegram bot's token, from @BotFather: whoever has it can sign in to the bot's Mini App, so it is a secret. */
 const TELEGRAM_SECRET_KEY = 'claudestrator.telegramToken';
 
@@ -99,6 +96,7 @@ class Orchestrator {
   root: string | null;
   readonly health: HealthChecks;
   readonly accounts: Accounts;
+  readonly claudeTerminals: ClaudeTerminals;
   readonly credentials: Credentials;
   /** Bitbucket Cloud's API token, from VS Code's secret storage. */
   /** The Telegram bot's token, and the bot it runs (remote.ts): one per process with a token, one of which polls. */
@@ -118,7 +116,6 @@ class Orchestrator {
   /** Your other machines, where the host reaches them over ssh (the desktop app); null elsewhere. */
   machines: Machines | null = null;
   /** The MCP server a terminal session started from here reaches Claudestrator through; started with the first one. */
-  bridge: BridgeServer | null = null;
   configSub: vscode.Disposable | undefined;
   /** The health probe running now, and the defaults asked of the CLI now (by their key): one of each at a time. */
   fireTimer: NodeJS.Timeout | null | undefined;
@@ -129,7 +126,6 @@ class Orchestrator {
     this.hooks = new HookServer();
     this.terminals = new TerminalSessions(this.hooks, { get: () => context.workspaceState.get(TERMINAL_PORT), set: (port) => context.workspaceState.update(TERMINAL_PORT, port) });
     this.terminals.onDidChange(() => this.fire());
-    this.terminals.onDidEmpty((kind) => void (kind === 'claude' && this.forgetBridge().catch(() => undefined)));
     this.health = new HealthChecks({
       root: () => this.root,
       config: () => this.config(),
@@ -183,6 +179,19 @@ class Orchestrator {
       emit: (e) => this._onEngine.fire(e),
       untilEnded: (terminal, ended) => this.untilEnded(terminal, ended),
     });
+    this.claudeTerminals = new ClaudeTerminals({
+      sessions: this.terminals,
+      workspaceState: context.workspaceState,
+      secrets: context.secrets,
+      storage: () => context.globalStorageUri.fsPath,
+      mcpDir: () => this.mcpDir(),
+      engine: () => this.engine,
+      root: () => this.root,
+      config: () => this.config(),
+      health: this.health,
+      accounts: this.accounts,
+      mcp: this.mcp,
+    });
   }
 
   /**
@@ -213,7 +222,7 @@ class Orchestrator {
     // this window opened before a reload still post to it.
     // Before anything else listens: a port the system picks must not take the one they post to.
     await this.terminals.resume().catch(() => undefined);
-    await this.resumeBridge().catch(() => undefined);
+    await this.claudeTerminals.resume().catch(() => undefined);
     await this.reloadSecrets();
     // No processes at activation: the health checks (and the model, sign-in and MCP checks after them) start the
     // first time something needs them, see ensureReady.
@@ -759,67 +768,6 @@ class Orchestrator {
     return [this.mcpDir()];
   }
 
-  /** A Claude terminal's MCP config: the bridge's address and token, by the bridge's port (one per window). */
-  terminalMcpFile(port: number): string {
-    return path.join(this.mcpDir(), `terminal-${port}.json`);
-  }
-
-  /** After a reload: the bridge where this window's Claude terminals still reach it, while one is open. */
-  async resumeBridge(): Promise<void> {
-    // What a version before the folder wrote, outside it: agents could read it.
-    for (const old of ['agent-mcp.json', 'terminal-mcp.json']) await fs.promises.rm(path.join(this.context.globalStorageUri.fsPath, old), { force: true });
-    if (!this.terminals.alive('claude')) return this.forgetBridge();
-    const port = this.context.workspaceState.get(BRIDGE_PORT);
-    const token = await this.context.secrets.get(BRIDGE_SECRET_KEY);
-    if (typeof port !== 'number' || !token) return;
-    this.bridge = this.bridge || new BridgeServer(engineOps(() => this.engine));
-    await this.bridge.listen({ port, token });
-  }
-
-  /** No Claude terminal is open: where they reached the bridge is no longer kept, nor their config. */
-  async forgetBridge(): Promise<void> {
-    const port = this.context.workspaceState.get(BRIDGE_PORT);
-    if (typeof port === 'number') await fs.promises.rm(this.terminalMcpFile(port), { force: true });
-    await this.context.workspaceState.update(BRIDGE_PORT, undefined);
-    await this.context.secrets.delete(BRIDGE_SECRET_KEY);
-  }
-
-  /**
-   * Claude Code in a terminal, with Claudestrator in context: told of the workspace's repos, agents, scenarios and
-   * tasks, with its agents as subagents, and the bridge to start and follow tasks. In the workspace folder, under the
-   * agents' account.
-   */
-  async openClaudeTerminal(): Promise<void> {
-    const root = this.root;
-    if (!root || !this.engine) throw new Error('Open a workspace folder first');
-    await this.health.ensureReady();
-    const r = await this.config();
-    if (!r.ok) throw new Error(`The config has errors: ${r.errors.map((e) => e.message).join('; ')}`);
-    const ops = engineOps(() => this.engine);
-    this.bridge = this.bridge || new BridgeServer(ops);
-    const remembered = this.context.workspaceState.get(BRIDGE_PORT);
-    const reach = await this.bridge.listen({ port: typeof remembered === 'number' ? remembered : undefined, token: await this.context.secrets.get(BRIDGE_SECRET_KEY) });
-    const port = this.bridge.port()!;
-    const file = this.terminalMcpFile(port);
-    await writeAtomic(file, JSON.stringify(bridgeMcpConfig(reach)), { mode: 0o600 });
-    await this.context.workspaceState.update(BRIDGE_PORT, port);
-    await this.context.secrets.store(BRIDGE_SECRET_KEY, reach.token);
-    const configFile = projectConfigFile(root);
-    const prompt = terminalPrompt({ workspace: root, tasksDir: this.engine.layout.tasks, config: r.config, configFile: (await exists(configFile)) ? configFile : null, tasks: await ops.tasks().catch(() => []) });
-    const agents = terminalAgents(r.config, await this.mcp.serverNames());
-    const inside = (dir: string): boolean => !path.relative(root, dir).startsWith('..') && !path.isAbsolute(path.relative(root, dir));
-    const addDirs = Object.values(r.config.repos).map((x) => path.resolve(root, x.path)).filter((dir) => !inside(dir));
-    await this.terminals.open({
-      kind: 'claude',
-      title: 'Claude · Claudestrator',
-      command: this.health.claudeCommand(),
-      args: (settings) => terminalArgs({ prompt, agents, mcpConfig: file, addDirs, settings }),
-      cwd: root,
-      env: this.accounts.terminalEnv(),
-      icon: 'sparkle',
-    });
-  }
-
   // ---------- MCP ----------
 
   /** The resolved config, or `{ ok: false, errors }`; never throws. */
@@ -902,7 +850,7 @@ class Orchestrator {
     this.telegram?.dispose();
     if (this.background) this.background.dispose();
     this.health.dispose();
-    if (this.bridge) this.bridge.dispose();
+    this.claudeTerminals.dispose();
     if (this.configSub) this.configSub.dispose();
     this.disposeWatchers();
     for (const owner of [...this.#owned]) owner.dispose();

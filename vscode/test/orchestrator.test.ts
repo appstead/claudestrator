@@ -80,6 +80,7 @@ loader._load = function (this: unknown, request: string, ...rest: unknown[]) {
 const { Orchestrator } = require('../src/orchestrator') as typeof import('../src/orchestrator');
 const { McpService } = require('../src/mcp-service') as typeof import('../src/mcp-service');
 const { Accounts } = require('../src/accounts') as typeof import('../src/accounts');
+const { ClaudeTerminals } = require('../src/claude-terminals') as typeof import('../src/claude-terminals');
 const { TerminalSessions } = require('../src/terminals') as typeof import('../src/terminals');
 const { HookServer, TERMINAL_TOKEN_ENV } = require('../../core/src/hookserver') as typeof import('../../core/src/hookserver');
 loader._load = load;
@@ -454,7 +455,7 @@ test('orchestrator: the MCP servers an agent could be denied are the ones the la
   assert.deepEqual(await service.serverNames(), ['claude.ai Slack', 'Grafana', 'sentry'], 'each once');
 });
 
-test('orchestrator: Claude Code with Claudestrator opens in the workspace, told of it, with its agents, the bridge and the repos outside it', async () => {
+test('claude terminals: Claude Code with Claudestrator opens in the workspace, told of it, with its agents, the bridge and the repos outside it', async () => {
   const { loadConfig } = require('../../core/src/config') as typeof import('../../core/src/config');
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-orch-term-')));
   const ws = path.join(root, 'ws');
@@ -473,20 +474,29 @@ test('orchestrator: Claude Code with Claudestrator opens in the workspace, told 
     workspaceState: { get: (k: string) => state.get(k), update: async (k: string, v: unknown) => void state.set(k, v) },
     secrets: { get: async (k: string) => secrets.get(k), store: async (k: string, v: string) => void secrets.set(k, v), delete: async (k: string) => void secrets.delete(k) },
   };
-  const orch = Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, {
-    root: ws,
-    terminals: new TerminalSessions(hooks, { get: () => undefined, set: async () => {} }),
-    engine: { layout: workspaceLayout(ws), svc: { list: async () => [] } },
-    context,
-    health: { ensureReady: async () => {}, claudeCommand: () => '/opt/bin/claude' },
-    config: async () => loadConfig({ workspace: ws, home }),
-    accounts: { agentEnv: () => ({ CLAUDE_CONFIG_DIR: home }), choice: () => ({ dir: '/home/me/.claude-work' }), terminalEnv: (dir: string | null = '/home/me/.claude-work') => ({ PATH: process.env.PATH ?? null, CLAUDE_CONFIG_DIR: dir || null }) },
-  });
-  const mcp = mcpService({ root: ws, account: home, dir: () => orch.mcpDir() });
+  const mcpDir = path.join(storage, 'mcp');
+  const mcp = mcpService({ root: ws, account: home, dir: () => mcpDir });
   mcp.state = { servers: [{ name: 'Grafana', scope: 'user', state: 'connected' }], checking: false, checkedAt: 'now', error: null };
-  Object.assign(orch, { mcp });
+  const engine = { layout: workspaceLayout(ws), svc: { list: async () => [] } } as unknown as Engine;
+  /** A window's Claude terminals, as the orchestrator makes them, over the sessions it reports to. */
+  const claudeTerminals = (sessions: InstanceType<typeof TerminalSessions>) =>
+    new ClaudeTerminals({
+      sessions,
+      workspaceState: context.workspaceState as unknown as import('vscode').Memento,
+      secrets: context.secrets as unknown as import('vscode').SecretStorage,
+      storage: () => storage,
+      mcpDir: () => mcpDir,
+      engine: () => engine,
+      root: () => ws,
+      config: async () => loadConfig({ workspace: ws, home }) as Promise<import('../src/orchestrator').ConfigResult>,
+      health: { ensureReady: async () => {}, claudeCommand: () => '/opt/bin/claude' },
+      accounts: { terminalEnv: (dir: string | null | undefined = '/home/me/.claude-work') => ({ PATH: process.env.PATH ?? null, CLAUDE_CONFIG_DIR: dir || null }) },
+      mcp,
+    });
+  const orch = { terminals: new TerminalSessions(hooks, { get: () => undefined, set: async () => {} }) } as { terminals: InstanceType<typeof TerminalSessions>; claude: InstanceType<typeof ClaudeTerminals> };
+  orch.claude = claudeTerminals(orch.terminals);
   try {
-    await orch.openClaudeTerminal();
+    await orch.claude.open();
     const [t] = terminals;
     assert.equal(t!.name, 'Claude · Claudestrator');
     assert.equal(t!.shown, true);
@@ -505,27 +515,29 @@ test('orchestrator: Claude Code with Claudestrator opens in the workspace, told 
     assert.deepEqual(o.shellArgs.slice(o.shellArgs.indexOf('--add-dir') + 1), [path.join(root, 'ext')], 'only the repo outside the workspace');
 
     const file = arg('--mcp-config');
-    assert.equal(file, orch.terminalMcpFile(orch.bridge!.port()!));
+    assert.equal(file, orch.claude.mcpFile(orch.claude.bridge!.port()!));
     assert.equal(fs.statSync(file).mode & 0o777, 0o600, 'the token is only yours to read');
-    assert.ok(orch.secretFiles().some((dir) => file.startsWith(dir + path.sep)), 'and no agent reads it');
-    assert.ok(orch.mcp.agentFile().startsWith(orch.mcpDir() + path.sep), "nor the agents' own");
+    const secretFiles = Orchestrator.prototype.secretFiles.call({ mcpDir: () => mcpDir } as unknown as InstanceType<typeof Orchestrator>);
+    assert.ok(secretFiles.some((dir) => file.startsWith(dir + path.sep)), 'and no agent reads it');
+    assert.ok(mcp.agentFile().startsWith(mcpDir + path.sep), "nor the agents' own");
     const server = (JSON.parse(fs.readFileSync(file, 'utf8')) as { mcpServers: { claudestrator: { url: string; headers: { Authorization: string } } } }).mcpServers.claudestrator;
-    assert.equal(server.url, orch.bridge!.url);
+    assert.equal(server.url, orch.claude.bridge!.url);
     const tools = await fetch(server.url, { method: 'POST', headers: { Authorization: server.headers.Authorization, 'Content-Type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) });
     assert.equal(tools.status, 200, 'the bridge answers the session with that token');
 
-    await orch.openClaudeTerminal();
+    await orch.claude.open();
     assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).mcpServers.claudestrator.url, server.url, 'a second terminal reaches the same bridge');
 
     // The window reloads: its bridge goes, its terminals stay, and the new window listens where they reach it.
-    orch.bridge!.dispose();
-    const reloaded = Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, { root: ws, terminals: new TerminalSessions(new HookServer(), { get: () => undefined, set: async () => {} }), engine: orch.engine, context, accounts: orch.accounts });
+    orch.claude.dispose();
+    const reloadedSessions = new TerminalSessions(new HookServer(), { get: () => undefined, set: async () => {} });
     try {
-      // As the constructor wires it.
       let forgot: Promise<void> | null = null;
-      reloaded.terminals.onDidEmpty((kind) => void (kind === 'claude' && (forgot = reloaded.forgetBridge())));
-      await reloaded.terminals.resume();
-      await reloaded.resumeBridge();
+      const reloaded = claudeTerminals(reloadedSessions);
+      const forget = reloaded.forget.bind(reloaded);
+      reloaded.forget = () => (forgot = forget());
+      await reloadedSessions.resume();
+      await reloaded.resume();
       assert.equal(reloaded.bridge!.url, server.url);
       const again = await fetch(server.url, { method: 'POST', headers: { Authorization: server.headers.Authorization }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) });
       assert.equal(again.status, 200, "the terminal's token from before the reload");
@@ -536,15 +548,14 @@ test('orchestrator: Claude Code with Claudestrator opens in the workspace, told 
       assert.equal(secrets.size, 0);
       assert.ok(!fs.existsSync(file), 'nor its config');
     } finally {
-      reloaded.bridge?.dispose();
-      reloaded.terminals.dispose();
+      reloadedSessions.dispose();
     }
 
     fs.writeFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'repos: [oops]\n');
-    await assert.rejects(() => orch.openClaudeTerminal(), /The config has errors/);
+    await assert.rejects(() => orch.claude.open(), /The config has errors/);
     assert.equal(terminals.length, 2);
   } finally {
-    if (orch.bridge) orch.bridge.dispose();
+    orch.claude.dispose();
     orch.terminals.dispose();
     hooks.dispose();
   }
@@ -653,12 +664,13 @@ test('orchestrator: a window takes back its terminals before anything else of it
   const orch = Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, {
     accounts: { remember: () => {}, follow: () => {} },
     terminals: { resume: async () => void calls.push('terminals') },
+    claudeTerminals: { resume: async () => void calls.push('bridge') },
     reloadSecrets: async () => void calls.push('secrets'),
     rebuild: async () => void calls.push('engine'),
   });
   await orch.init();
   orch.configSub?.dispose();
-  assert.deepEqual(calls, ['terminals', 'secrets', 'engine']);
+  assert.deepEqual(calls, ['terminals', 'bridge', 'secrets', 'engine']);
 });
 
 test('orchestrator: a changed setting is heard in every host: the folder, the Claude Code path, the setting sources', async () => {
