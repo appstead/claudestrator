@@ -179,11 +179,39 @@ class EventStore {
 
   /** The events, read without blocking; none when there is no log yet. */
   async read(): Promise<OrchEvent[]> {
+    return (await this.readAll()).events;
+  }
+
+  /** The events, and the bytes of the log's whole lines they were read from: where reading what follows starts. */
+  async readAll(): Promise<{ events: OrchEvent[]; bytes: number }> {
+    let buf: Buffer;
     try {
-      return this.parse(await fs.promises.readFile(this.file, 'utf8'));
+      buf = await fs.promises.readFile(this.file);
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return { events: [], bytes: 0 };
       throw e;
+    }
+    const bytes = buf.lastIndexOf(0x0a) + 1;
+    return { events: this.parse(buf.toString('utf8', 0, bytes)), bytes };
+  }
+
+  /**
+   * The events of the whole lines after byte `from`, where an earlier reading ended, and where this one ends. Null when
+   * the byte before `from` is no line's end, or the log is shorter: it was rewritten, not appended to.
+   */
+  async readFrom(from: number): Promise<{ events: OrchEvent[]; bytes: number } | null> {
+    if (from <= 0) return null;
+    const handle = await fs.promises.open(this.file, 'r');
+    try {
+      const { size } = await handle.stat();
+      if (size < from) return null;
+      const buf = Buffer.alloc(size - from + 1);
+      const { bytesRead } = await handle.read(buf, 0, buf.length, from - 1);
+      if (bytesRead !== buf.length || buf[0] !== 0x0a) return null;
+      const end = buf.lastIndexOf(0x0a);
+      return { events: this.parse(buf.toString('utf8', 1, end + 1)), bytes: from + end };
+    } finally {
+      await handle.close();
     }
   }
 
@@ -335,7 +363,7 @@ class TaskService {
    * Each task's state, with the signature of the log it was read from, and its events while the task is among the
    * EVENT_TASKS asked for last: the list reads every task's state, and a long history's events stay on disk.
    */
-  cache: Map<string, { sig: string; state: TaskState; events?: OrchEvent[] | undefined }>;
+  cache: Map<string, CacheEntry>;
   /** The tasks whose events the cache holds, the one asked for longest ago first. */
   readonly #withEvents = new Set<string>();
   /** The events file's signature right after this process's last append to it, per task. */
@@ -405,19 +433,51 @@ class TaskService {
     if (!sig) return null;
     const hit = this.cache.get(taskId);
     if (hit && hit.sig === sig) return hit.state;
-    const events = await this.store(taskId).read();
+    // Another process appended (a window, the background engine, the CLI): what it added, on what was read before.
+    const grown = hit && (await this.#grown(taskId, hit));
+    if (grown) {
+      this.#remember(taskId, { sig, ...grown });
+      return grown.state;
+    }
+    const { events, bytes } = await this.store(taskId).readAll();
     const state = this.#replay(taskId, events);
-    this.#remember(taskId, { sig, state, events });
+    this.#remember(taskId, { sig, state, events, bytes });
     return state;
+  }
+
+  /**
+   * The cached state and events with what was appended to the log since they were read, or null when that cannot be:
+   * the events left the cache, or the log was rewritten (it is shorter, or does not go on from the last event).
+   */
+  async #grown(taskId: string, hit: CacheEntry): Promise<Required<Omit<CacheEntry, 'sig'>> | null> {
+    const { events, bytes } = hit;
+    if (!events || bytes === undefined) return null;
+    const added = await this.store(taskId)
+      .readFrom(bytes)
+      .catch(() => null);
+    if (!added || (added.events[0] && added.events[0].seq !== lastSeq(events) + 1)) return null;
+    let state = hit.state;
+    for (const event of added.events) {
+      const r = transition(state, event);
+      if (r.ok) state = r.state;
+      else this.#skipped(taskId, event, r.error.message);
+    }
+    // Grown in place, as an append here grows it: a long log is not copied for each event.
+    events.push(...added.events);
+    return { state, events, bytes: added.bytes };
   }
 
   /** Replays a log; an event recorded under rules since tightened is skipped and said so, not made a corrupt task. */
   #replay(taskId: string, events: OrchEvent[]): TaskState {
-    return replay(events, (event, message) => this.#log('warn', `${event.type} #${event.seq} no longer applies and is skipped: ${message}`, taskId));
+    return replay(events, (event, message) => this.#skipped(taskId, event, message));
+  }
+
+  #skipped(taskId: string, event: OrchEvent, message: string): void {
+    this.#log('warn', `${event.type} #${event.seq} no longer applies and is skipped: ${message}`, taskId);
   }
 
   /** Caches a task's state, and its events among the last EVENT_TASKS: the oldest other task's events go. */
-  #remember(taskId: string, entry: { sig: string; state: TaskState; events?: OrchEvent[] | undefined }): void {
+  #remember(taskId: string, entry: CacheEntry): void {
     this.cache.set(taskId, entry);
     this.#withEvents.delete(taskId);
     if (!entry.events) return;
@@ -451,7 +511,9 @@ class TaskService {
     // it. The events array is the same one, grown in place: copying a long log for each event made a run quadratic.
     if (hit && events && stored.seq === lastSeq(events) + 1) {
       events.push(stored);
-      this.#remember(taskId, { sig, state: next ?? { ...hit.state }, events });
+      // Read to its end before (no torn line), it is read to its end after this line too.
+      const bytes = hit.bytes !== undefined && hit.bytes === sizeOf(hit.sig) ? sizeOf(sig) : undefined;
+      this.#remember(taskId, { sig, state: next ?? { ...hit.state }, events, bytes });
     } else this.#forget(taskId);
     // The event is written: a listener that throws is no reason to tell the caller it was not.
     try {
@@ -562,8 +624,8 @@ class TaskService {
     // Its events had gone from the cache: read again, with the state they replay to.
     const file = path.join(this.dir(taskId), TASK_FILES.events);
     const sig = await signatureAsync(file);
-    const events = await this.store(taskId).read();
-    this.#remember(taskId, { sig, state: hit && hit.sig === sig ? hit.state : this.#replay(taskId, events), events });
+    const { events, bytes } = await this.store(taskId).readAll();
+    this.#remember(taskId, { sig, state: hit && hit.sig === sig ? hit.state : this.#replay(taskId, events), events, bytes });
     return events;
   }
 
@@ -899,6 +961,17 @@ async function readTail(file: string, lines: number): Promise<string> {
 const TAIL_CHUNK = 256 * 1024;
 
 /** Size and mtime of a file, or '' when it is gone: enough to tell whether it changed since. */
+/** A task's state as read from its log, by the log's signature; its events, and the bytes they were read from, while they are kept. */
+interface CacheEntry {
+  sig: string;
+  state: TaskState;
+  events?: OrchEvent[] | undefined;
+  bytes?: number | undefined;
+}
+
+/** The log's size, from its signature. */
+const sizeOf = (sig: string): number => Number(sig.split(':')[0]);
+
 const signatureAsync = (file: string): Promise<string> =>
   fs.promises.stat(file).then(
     (st) => `${st.size}:${st.mtimeMs}`,

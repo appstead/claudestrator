@@ -389,3 +389,30 @@ test("store: a run whose lease another process took over is told, and does not r
   if (held.ok) await held.release();
   assert.equal(fs.readFileSync(file, 'utf8'), `${process.ppid} theirs\n`, "the other holder's lease stays");
 });
+
+test("store: what another process appended to a task's log is read alone, on what was read before; a rewritten log is read whole", async (t) => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-grown-'));
+  const writer = new TaskService({ layout: workspaceLayout(ws) });
+  const reader = new TaskService({ layout: workspaceLayout(ws) });
+  const { taskId } = await writer.start(TASK);
+  const file = writer.store(taskId).file;
+  await writer.record(taskId, { type: 'note', message: 'one' });
+  assert.equal((await reader.events(taskId)).length, 2);
+
+  await writer.record(taskId, { type: 'note', message: 'two' });
+  const readFile = t.mock.method(fs.promises, 'readFile');
+  const readsOfLog = (): number => readFile.mock.calls.filter((c) => c.arguments[0] === file).length;
+  // Half a line, as a write in progress leaves it: nothing of it yet, and all of it once it is whole.
+  fs.appendFileSync(file, '{"seq":4,"type":"no');
+  assert.deepEqual((await reader.events(taskId)).map((e) => e.seq), [1, 2, 3]);
+  fs.appendFileSync(file, `te","message":"three","at":"${new Date().toISOString()}"}\n`);
+  const state = await reader.state(taskId);
+  assert.deepEqual((await reader.events(taskId)).map((e) => e.seq), [1, 2, 3, 4]);
+  assert.equal(readsOfLog(), 0, 'the reader read only what was added');
+  assert.deepEqual(state, await new TaskService({ layout: workspaceLayout(ws) }).state(taskId), 'and has the state a whole reading has');
+
+  // Rewritten, longer than before: what was read no longer holds.
+  const lines = fs.readFileSync(file, 'utf8').split('\n').slice(0, 2);
+  fs.writeFileSync(file, `${lines.join('\n')}\n${JSON.stringify({ seq: 3, type: 'note', message: 'a much longer note than any before it, so that the log is longer than it was', at: new Date().toISOString() })}\n`);
+  assert.deepEqual((await reader.events(taskId)).map((e) => (e.type === 'note' ? e.message : e.type)), ['task_created', 'one', 'a much longer note than any before it, so that the log is longer than it was']);
+});
