@@ -25,7 +25,6 @@ export {
   configSnapshots,
   restoreConfigSnapshot,
   userSnapshotsDir,
-  readProjectLayer,
   validProjectLayer,
   updateAgentConfig,
   resetAgentConfig,
@@ -54,6 +53,7 @@ export {
   writeIn,
 } from './config-edit';
 export {
+  readProjectLayer,
   loadLayerFile,
   loadLayers,
   mergeLayers,

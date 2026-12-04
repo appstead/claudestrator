@@ -5,7 +5,7 @@ import * as YAML from 'yaml';
 import { validateConfigLayer, validateLibraryLayer } from './protocol';
 import type { Diagnostic } from './types';
 import type { ConfigLayer, Draft, Flags, InstructionOp, InstructionsInput, Layer, Merged } from './config-types';
-import { clone, defined, missing, projectConfigFile, readBounded, userConfigFile } from './config-util';
+import { clone, defined, missing, projectConfigFile, readBounded, readIfThere, userConfigFile } from './config-util';
 import { builtinLayer } from './config-builtin';
 
 /** A missing file is not an error: that layer simply does not exist. */
@@ -20,6 +20,26 @@ async function loadLayerFile(file: string, name: string): Promise<{ layer?: Laye
   const issues = validateConfigLayer(raw);
   if (issues.length) return { diagnostics: issues.map((m) => ({ level: 'error', code: 'config_invalid', source: file, message: `${name} config: ${m}` })) };
   return { layer: { name, baseDir: path.dirname(file), config: raw, file }, diagnostics: [] };
+}
+
+/** The project's config.yaml as it is: parsed (`raw`, null when it does not parse), and the layer once it validates. */
+interface ProjectLayerRead {
+  raw: unknown;
+  /** The layer, only when it validates: null with `issues`. A file that is not there is the empty layer. */
+  layer: ConfigLayer | null;
+  issues: string[];
+}
+
+/** Reads the project layer once, checked: what does not validate is never handed on as a `ConfigLayer`. */
+async function readProjectLayer(workspace: string): Promise<ProjectLayerRead> {
+  let raw: unknown;
+  try {
+    raw = YAML.parse((await readIfThere(projectConfigFile(workspace))) ?? '') ?? {};
+  } catch (e) {
+    return { raw: null, layer: null, issues: [(e as Error).message] };
+  }
+  const issues = validateConfigLayer(raw);
+  return { raw, layer: issues.length ? null : (raw as ConfigLayer), issues };
 }
 
 /**
@@ -171,4 +191,5 @@ function applyFlags({ merged, flags, diagnostics }: ApplyFlagsArgs): void {
   }
 }
 
-export { loadLayerFile, loadLayers, LIBRARY_FILE, LIBRARY_PREFIX, isLibraryLayer, libraryFile, libraryLabel, expandHome, mergeLayers, applyFlags };
+export type { ProjectLayerRead };
+export { readProjectLayer, loadLayerFile, loadLayers, LIBRARY_FILE, LIBRARY_PREFIX, isLibraryLayer, libraryFile, libraryLabel, expandHome, mergeLayers, applyFlags };

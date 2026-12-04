@@ -17,9 +17,9 @@ import type { AgentStepLayer, FlatStep } from './steps';
 import type { AgentLayer, ConfigLayer, CustomScenarioLayer, GroupLayer, InstructionLayer, IntakeLayer, RepoLayer } from './config-types';
 import { CONFIG_DIR, CONFIG_FILE, PROMPTS_DIR, clone, defined, projectConfigFile, readIfThere, userConfigFile, within } from './config-util';
 import { BUILTIN, builtinScenarioIds } from './config-builtin';
-import { loadLayers, mergeLayers } from './config-layers';
+import { loadLayers, mergeLayers, readProjectLayer } from './config-layers';
 import { loadConfig, projectInstructionsProblem } from './config-resolve';
-import { approveEdit, looseningTokens } from './config-approval';
+import { approveEdit, approveProjectConfig, writtenLoosenings } from './config-approval';
 
 /**
  * In a change `withConfigRollback` runs: the files it edits or writes, each with the text it last wrote there
@@ -49,26 +49,6 @@ function serialized<T>(fn: () => Promise<T>): Promise<T> {
   return run;
 }
 
-/** The project's config.yaml as it is: parsed (`raw`, null when it does not parse), and the layer once it validates. */
-interface ProjectLayerRead {
-  raw: unknown;
-  /** The layer, only when it validates: null with `issues`. A file that is not there is the empty layer. */
-  layer: ConfigLayer | null;
-  issues: string[];
-}
-
-/** Reads the project layer once, checked: what does not validate is never handed on as a `ConfigLayer`. */
-async function readProjectLayer(workspace: string): Promise<ProjectLayerRead> {
-  let raw: unknown;
-  try {
-    raw = YAML.parse((await readIfThere(projectConfigFile(workspace))) ?? '') ?? {};
-  } catch (e) {
-    return { raw: null, layer: null, issues: [(e as Error).message] };
-  }
-  const issues = validateConfigLayer(raw);
-  return { raw, layer: issues.length ? null : (raw as ConfigLayer), issues };
-}
-
 /** The project layer for a change that builds on it; a file with errors stops the change, saying them. */
 async function validProjectLayer(workspace: string): Promise<ConfigLayer> {
   const { layer, issues } = await readProjectLayer(workspace);
@@ -80,11 +60,14 @@ async function validProjectLayer(workspace: string): Promise<ConfigLayer> {
  * Edits the project layer in place, keeping comments and formatting, and refuses a result
  * that no longer validates. Returns the file path.
  */
-async function editProjectConfig(workspace: string, mutate: (doc: YAML.Document) => unknown, { home }: { home?: string | undefined } = {}): Promise<string> {
-  const before = await looseningTokens({ workspace, home });
-  const file = await editYamlFile(projectConfigFile(workspace), mutate, { validate: validateConfigLayer, what: `${CONFIG_DIR}/${CONFIG_FILE}`, snapshots: await projectSnapshotsDir({ workspace, home }) });
-  await approveEdit({ workspace, before, home });
-  return file;
+function editProjectConfig(workspace: string, mutate: (doc: YAML.Document) => unknown, { home }: { home?: string | undefined } = {}): Promise<string> {
+  // The file before and after, read in the same turn as the edit: another edit's writes are not taken for this one's.
+  return serialized(async () => {
+    const before = await writtenLoosenings({ workspace, home });
+    const file = await editYamlFile(projectConfigFile(workspace), mutate, { validate: validateConfigLayer, what: `${CONFIG_DIR}/${CONFIG_FILE}`, snapshots: await projectSnapshotsDir({ workspace, home }) });
+    await approveEdit({ workspace, before, home });
+    return file;
+  });
 }
 
 /** Where earlier versions of the project's config.yaml are kept: with the task state, never in a commit. */
@@ -544,7 +527,7 @@ function createProjectConfig({ workspace, layer, header }: CreateProjectConfigAr
     if (header) doc.commentBefore = header;
     await writeMaking(file, doc.toString(YAML_OUT));
     // You made it: whatever it says is approved.
-    await approveEdit({ workspace, before: new Map(), home: undefined });
+    await approveProjectConfig({ workspace });
     return file;
   });
 }
