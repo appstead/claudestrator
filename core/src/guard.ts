@@ -51,10 +51,15 @@ interface GuardContext {
 }
 
 /**
- * Whether a path is in git metadata: a `.git` folder in any case (macOS and Windows file systems ignore it) and with
- * the trailing dots or spaces Windows drops.
+ * Whether a path is in git metadata: a `.git` folder in any case (macOS and Windows file systems ignore it), with the
+ * trailing dots or spaces Windows drops, by the stream name Windows also opens it by (`.git::$INDEX_ALLOCATION`), and
+ * by its short name (`GIT~1`).
  */
-const inGitMetadata = (p: string): boolean => p.split(/[\\/]/).some((s) => s.replace(/[. ]+$/, '').toLowerCase() === '.git');
+const inGitMetadata = (p: string): boolean =>
+  p.split(/[\\/]/).some((s) => {
+    const name = s.replace(/:.*$/s, '').replace(/[. ]+$/, '').toLowerCase();
+    return name === '.git' || /^git~\d+$/.test(name);
+  });
 
 
 /**

@@ -2,7 +2,7 @@
 import test from 'node:test';
 import * as assert from 'node:assert/strict';
 
-import { guardBash, type GuardContext } from '../src/guard';
+import { guardBash, inGitMetadata, type GuardContext } from '../src/guard';
 
 const policy = { protectedBranches: ['main'], draftPrsOnly: true, forbidAiAttribution: false, allowNoVerify: false, sandbox: true, localPorts: false, network: [], writable: [], checkEnv: [], protectedChanges: 'ask' as const };
 const agent: GuardContext = { policy, cwd: '/ws/api', workspace: '/ws', home: '/home/u', agent: true, task: { taskId: 'T', canPush: false }, branchOf: async () => 'feat/x', isRepoRoot: async (d) => d === '/ws/api' || d === '/ws/web', readFile: async () => null, writeRoots: ['/ws/api'] };
@@ -67,4 +67,9 @@ test('guard: git apply writes from the folder it runs in, never into .git; git i
   const reviewer = { ...agent, writeRoots: [] };
   assert.equal((await guardBash('git apply --check x.patch', reviewer)).allow, true, 'a check writes nothing');
   assert.equal((await guardBash('git apply x.patch', reviewer)).allow, false, 'a stage that writes nothing applies nothing');
+});
+
+test('guard: git metadata is found by its short and stream names, as Windows opens it', () => {
+  for (const p of ['C:\\ws\\api\\GIT~1\\hooks\\pre-push', 'C:\\ws\\api\\.git::$INDEX_ALLOCATION\\hooks\\x', '/ws/api/.git:$DATA', 'C:\\ws\\api\\.GIT. \\config', '/ws/api/.git/hooks']) assert.equal(inGitMetadata(p), true, p);
+  for (const p of ['C:\\ws\\api\\src\\git.ts', '/ws/api/.github/workflows/ci.yml', '/ws/api/.gitignore', 'C:\\ws\\api']) assert.equal(inGitMetadata(p), false, p);
 });
