@@ -7,6 +7,7 @@ import { Orchestrator } from '../../../vscode/src/orchestrator';
 import { DashboardPanel } from '../../../vscode/src/panel';
 import * as view from '../../../core/src/view';
 import { engineMessage } from './events';
+import { stopAgents } from './stop';
 import type { Route } from '../../../core/src/wire';
 import { installLauncher, refreshLauncher } from '../../../vscode/src/cli-install';
 
@@ -49,11 +50,6 @@ async function pushState({ force = false }: { force?: boolean } = {}): Promise<v
 function showDashboard(route?: Route): DashboardPanel {
   if (!orch || !context) throw new Error('Claudestrator is not started');
   return DashboardPanel.show({ context: toVscodeContext(context), orch, route });
-}
-
-/** Agents are children of this process; stopped cleanly, their tasks resume from the same step. */
-async function stopAgents(): Promise<void> {
-  await orch?.engine?.stopAll();
 }
 
 type CallParams = Record<string, unknown>;
@@ -169,7 +165,7 @@ if (major < MIN_NODE_MAJOR) {
 
 // What the engine asks of an editor goes to the plugin over stdio.
 shim.setHost({ request, post: (msg) => send({ type: 'post', msg }), revealDashboard: () => send({ type: 'revealDashboard' }) });
-onBeforeExit(stopAgents);
+onBeforeExit(() => stopAgents(orch));
 
 onMessage((msg) => {
   handle(msg).catch((e: Error) => {
