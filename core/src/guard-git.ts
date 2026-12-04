@@ -276,16 +276,48 @@ async function checkGlab({ all, dir, ctx }: CheckGlabArgs): Promise<Verdict> {
 }
 
 /** Whether a `gh api` call changes something: a method other than GET, or fields / input (which make it a POST). */
+/** gh api's and glab api's short flags that take a value: the rest of their cluster (`-XDELETE`, `-X=DELETE`) or the next argument. */
+const API_SHORT_VALUE = new Set(['X', 'f', 'F', 'H', 'p', 'q', 't']);
+/** Their long flags that take a value, as the next argument when it is not after `=`. */
+const API_LONG_VALUE = new Set(['--method', '--field', '--raw-field', '--input', '--header', '--hostname', '--jq', '--template', '--preview', '--cache']);
+const API_FIELDS = new Set(['f', 'F', '--field', '--raw-field', '--input']);
+
+/**
+ * Whether `gh api` (or `glab api`) writes, read as their flag parser (pflag) reads it: short flags cluster (`-iXDELETE`,
+ * `-if title=x`), a value may follow `=` (`-X=DELETE`). An explicit method decides; without one, a field or an input
+ * makes it a POST. A GraphQL call with a field is a write whatever the method: the query can be a mutation.
+ */
 function ghApiWrites(all: string[]): boolean {
   let method: string | undefined;
-  for (let i = 0; i < all.length; i++) {
+  let fields = false;
+  const positional: string[] = [];
+  const set = (flag: string, value: string | undefined): void => {
+    if (flag === 'X' || flag === '--method') method = value ?? '';
+    else if (API_FIELDS.has(flag)) fields = true;
+  };
+  for (let i = 1; i < all.length; i++) {
     const a = all[i]!;
-    if (a === '-X' || a === '--method') method = all[i + 1];
-    else if (a.startsWith('--method=')) method = a.slice('--method='.length);
-    else if (/^-X[A-Za-z]+$/.test(a)) method = a.slice(2);
+    if (a === '--') {
+      positional.push(...all.slice(i + 1));
+      break;
+    }
+    if (a.startsWith('--')) {
+      const eq = a.indexOf('=');
+      const flag = eq < 0 ? a : a.slice(0, eq);
+      set(flag, eq < 0 ? (API_LONG_VALUE.has(flag) ? all[++i] : undefined) : a.slice(eq + 1));
+    } else if (a.startsWith('-') && a.length > 1) {
+      for (let j = 1; j < a.length; j++) {
+        const c = a[j]!;
+        if (!API_SHORT_VALUE.has(c)) continue;
+        const rest = a.slice(j + 1);
+        set(c, rest ? rest.replace(/^=/, '') : all[++i]);
+        break;
+      }
+    } else positional.push(a);
   }
+  if (positional[0] === 'graphql' && fields) return true;
   if (method !== undefined) return method.toUpperCase() !== 'GET';
-  return all.some((a) => /^(-f|-F|--field|--raw-field|--input)(=|$)/.test(a) || /^-[fF].+/.test(a));
+  return fields;
 }
 
 const AI_CREDIT = /co-authored-by:[^\n]*(claude|anthropic|copilot|cursor|openai|codex|gemini)|generated (with|by)[^\n]*(claude|\bai\b)|claude\.com\/claude-code|🤖/i;
