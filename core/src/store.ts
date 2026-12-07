@@ -3,7 +3,7 @@
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
-import { INFO_EVENTS, STATE_EVENTS } from './protocol';
+import { INFO_EVENTS, STATE_EVENTS, TASK_ID } from './protocol';
 import { replay, transition, nextAction, TASK_FILES } from './machine';
 import { deriveTaskId } from './intake';
 import type { TaskEntry } from './view';
@@ -15,7 +15,6 @@ import { EngineError } from './errors';
 
 /** How many tasks' events the cache holds: the running ones and the ones on screen are always among them. */
 const EVENT_TASKS = 40;
-const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 
 /**

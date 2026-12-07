@@ -38,6 +38,8 @@ const AGENT_NAME = /^[a-z][a-z0-9-]*$/;
  * no `..`, which would put that folder (and its removal) somewhere else.
  */
 const REPO_NAME = /^(?![.-])(?!.*\.\.)[A-Za-z0-9._-]+$/;
+/** A task's id: also the name of its folder (`tasks/<id>`), so no separator and nothing that starts with a dot or a dash. */
+const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const PLAN_TYPES = ['feat', 'fix', 'chore', 'refactor'];
 /** A plan's slug: the end of the branch name. */
 const SLUG_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
@@ -571,6 +573,7 @@ export {
   EFFORTS,
   AGENT_NAME,
   REPO_NAME,
+  TASK_ID,
   PLAN_TYPES,
   GROUP_TYPES,
   JIRA_KEY,
