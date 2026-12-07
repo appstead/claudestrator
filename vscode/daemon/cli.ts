@@ -11,6 +11,7 @@ import { daemonPaths, readInfo, readToken } from '../../core/src/daemon/discover
 import { loadConfig } from '../../core/src/config';
 import { loginShellPath, which } from '../../core/src/env';
 import { claudeSignedIn } from '../../core/src/claude-auth';
+import { applyEnvFile, envFile } from '../../core/src/env-file';
 import { importTask, settleImport } from '../../core/src/handoff-import';
 import { reconcileHandoff } from '../../core/src/handoff-send';
 import { handOverTask, sendFailure } from '../../core/src/handoff-task';
@@ -296,6 +297,8 @@ async function main(argv: readonly string[]): Promise<number> {
     out(SKILLS.find((s) => s.name === 'claudestrator-cli')!.files['SKILL.md']!.trimEnd());
     return 0;
   }
+  // The keys of a machine nobody sits at: before anything starts or reaches the engine, which then has them too.
+  for (const note of (await applyEnvFile({ file: envFile(os.homedir()), env: process.env })).skipped) err(`claudestrator: ${envFile(os.homedir())}: ${note}`);
   const json = 'json' in p.command && p.command.json;
   const fail = (code: string, message: string): number => {
     err(json ? JSON.stringify({ error: { code, message } }) : `claudestrator: ${message}`);
