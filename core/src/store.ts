@@ -1,5 +1,6 @@
 // Task storage: `tasks/<id>/events.ndjson` of the project's state folder (state.ts) is the source of truth and the
 // state is rebuilt from it. Same layout as the claudestrator CLI and plugin, so either can pick a task up.
+import { readIntent } from './handoff-intent';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -313,7 +314,7 @@ interface StartRequest {
 }
 
 /** Why a dispatch was refused: the state machine's reason, or an event that is not one to dispatch. */
-type DispatchErrorCode = TransitionErrorCode | 'invalid_event' | 'use_start';
+type DispatchErrorCode = TransitionErrorCode | 'handoff_pending' | 'invalid_event' | 'use_start';
 
 type DispatchResult =
   | { ok: true; event: OrchEvent; state: TaskState; next: NextAction }
@@ -662,6 +663,11 @@ class TaskService {
       return this.reject({ taskId, state, body, error: { code: 'invalid_event', message: `unknown event type ${body && (body as { type?: string }).type}` } });
     }
     if (body.type === 'task_created') return this.reject({ taskId, state, body, error: { code: 'use_start', message: 'tasks are created with start()' } });
+    // A handoff not settled: the other machine may have the task already, and a run here would make two.
+    if (body.type === 'resumed') {
+      const intent = await readIntent(this.dir(taskId));
+      if (intent) return this.reject({ taskId, state, body, error: { code: 'handoff_pending', message: `task ${taskId} is being handed to ${intent.to}, and it is not known yet whether it arrived: open it again to settle that` } });
+    }
     const event = { ...body, at: this.now().toISOString() } as NewEvent;
     const r = transition(state, event as OrchEvent);
     if (!r.ok) return this.reject({ taskId, state, body, error: r.error });

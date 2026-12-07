@@ -238,6 +238,8 @@ function baseStatus(state: TaskState | null, { running, elsewhere, error, corrup
   if (running) return { key: 'running', label: 'Running', tone: 'accent', group: 'running' };
   if (elsewhere && state!.status === 'active') return { key: 'elsewhere', label: elsewhere === 'background' ? 'Running in the background' : 'Running in another window', tone: 'accent', group: 'running' };
   if (state!.status === 'waiting') return { key: 'waiting', label: checkpointTitle(state!.checkpoint!), tone: 'warn', group: 'attention' };
+  // It goes on at the machine it was handed to; this one only shows where.
+  if (state!.handedOff) return { key: 'handed', label: `Handed to ${state!.handedOff.to}`, tone: 'muted', group: 'done' };
   if (state!.status === 'done') {
     const r = resultOf(state!);
     if (r && r.kind === 'readiness') return { key: 'done', label: VERDICT_LABEL[r.verdict]!, tone: r.verdict === 'ready' ? 'ok' : 'warn', group: 'done' };

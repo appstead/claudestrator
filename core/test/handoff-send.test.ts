@@ -10,6 +10,7 @@ import { importTask, settleImport, type ImportArgs } from '../src/handoff-import
 import { INTENT_FILE } from '../src/handoff-intent';
 import { reconcileHandoff, sendTask, type Receiver, type SendArgs, type SendingStore } from '../src/handoff-send';
 import { TaskService } from '../src/store';
+import { statusOf } from '../src/view';
 import { workspaceLayout } from '../src/state';
 import { git, workspace } from './helpers/e2e';
 import { BRANCH, commit, plannedJournal, reposOf, task, taskFolder } from './helpers/handoff';
@@ -123,6 +124,9 @@ test('handoff send: when nothing can be asked, the handoff stays pending, and re
   assert.equal(fs.existsSync(intentFile(a)), true);
   assert.equal((await a.store.current('T-1'))?.handedOff, undefined);
   assert.equal((await reconcileHandoff({ taskId: 'T-1', store: a.store, receiver: lost })).status, 'pending');
+  // Until it is settled the task is not run here: the other machine may have it.
+  const refusedRun = await a.store.dispatch('T-1', { type: 'resumed' });
+  assert.ok(!refusedRun.ok && refusedRun.error.code === 'handoff_pending', JSON.stringify(refusedRun));
   const done = await reconcileHandoff({ taskId: 'T-1', store: a.store, receiver: a.receiver });
   assert.equal(done.status, 'handed_off', JSON.stringify(done));
   assert.equal(fs.existsSync(intentFile(a)), false);
@@ -136,6 +140,7 @@ test('handoff send: when nothing can be asked, the handoff stays pending, and re
   assert.equal(fs.existsSync(intentFile(b)), false);
   assert.equal((await b.store.current('T-1'))?.status, 'stopped');
   assert.equal(arrived(b), false);
+  assert.ok((await b.store.dispatch('T-1', { type: 'resumed' })).ok, 'and once it is given up the task runs here again');
 });
 
 test('handoff send: a log that cannot be marked after the receiver took the task is pending, and reconcile marks it', async () => {
@@ -154,4 +159,13 @@ test('handoff send: a log that cannot be marked after the receiver took the task
   fail = false;
   assert.equal((await reconcileHandoff({ taskId: 'T-1', store, receiver: s.receiver })).status, 'handed_off');
   assert.ok((await s.store.current('T-1'))?.handedOff);
+});
+
+test('handoff send: a task handed over shows as handed to its machine, and is not one to resume', async () => {
+  const s = scene();
+  const before = statusOf(await s.store.current('T-1'), {} as never);
+  assert.equal(before.resumable, true);
+  assert.equal((await sendTask({ ...s.args, receiver: s.receiver })).status, 'handed_off');
+  const after = statusOf(await s.store.current('T-1'), {} as never);
+  assert.deepEqual([after.key, after.label, after.resumable, after.group], ['handed', 'Handed to droplet', false, 'done']);
 });
