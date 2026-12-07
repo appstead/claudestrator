@@ -10,6 +10,7 @@ import { AGENT_ENV } from '../../core/src/settings';
 import { daemonPaths, readInfo, readToken } from '../../core/src/daemon/discovery';
 import { loadConfig } from '../../core/src/config';
 import { loginShellPath, which } from '../../core/src/env';
+import { claudeSignedIn } from '../../core/src/claude-auth';
 import { importTask, settleImport } from '../../core/src/handoff-import';
 import { resolveLayout } from '../../core/src/state';
 import { DaemonClient } from '../src/daemon-client';
@@ -232,7 +233,7 @@ async function run({ command, client, ws, b }: RunArgs): Promise<number> {
         archive: path.resolve(command.folder),
         layout: await resolveLayout({ workspace: ws }),
         workspace: ws,
-        here: { config: loaded.config, claude: (await which('claude', await loginShellPath())) !== null },
+        here: { config: loaded.config, ...(await claudeHere()) },
       });
       if (json) out(JSON.stringify(r));
       else if (r.ok) out(`${r.taskId} ${r.already ? 'was received already' : 'received, stopped'}; resume it to go on: claudestrator resume ${r.taskId}`);
@@ -244,6 +245,13 @@ async function run({ command, client, ws, b }: RunArgs): Promise<number> {
       throw new CliError('usage', `unknown command ${JSON.stringify(unknown)}`);
     }
   }
+}
+
+/** Whether Claude Code is found here, and if so whether it is signed in: what a task handed over needs to run. */
+async function claudeHere(): Promise<{ claude: boolean; signedIn?: boolean }> {
+  // The PATH of the shell this runs in first, as `claude` there means; then a login shell's, for an ssh command that has only the bare one.
+  const found = await which('claude', `${process.env.PATH ?? ''}${path.delimiter}${await loginShellPath()}`);
+  return found === null ? { claude: false } : { claude: true, signedIn: await claudeSignedIn(found) };
 }
 
 async function main(argv: readonly string[]): Promise<number> {

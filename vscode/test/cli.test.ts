@@ -237,6 +237,11 @@ test('cli: handoff receive takes in a task another machine handed over, says aga
   assert.match(refused.stderr, /claudestrator: api in .* does not have commit [0-9a-f]{10}/);
   assert.equal(git(path.join(other, 'api'), 'branch', '--list', BRANCH), '');
 
+  // Claude Code there but signed out: said, and nothing is received.
+  const signedOut = spawnSync(process.execPath, [CLI, 'handoff', 'receive', archive, '--workspace', other, '--json'], { cwd: home, env: { ...env, FAKE_LOGGED_OUT: '1' }, encoding: 'utf8' });
+  assert.equal(signedOut.status, 1);
+  assert.ok(JSON.parse(signedOut.stdout).blocks.some((b: { code: string }) => b.code === 'claude_signed_out'));
+
   // The sender that lost the link asks: it came in here, and it did not come in on the machine that has none.
   assert.deepEqual(JSON.parse(cli(['handoff', 'settle', 'T-1', 'c'.repeat(32), '--workspace', dst, '--json']).stdout), { received: true });
   const late = cli(['handoff', 'settle', 'T-1', 'e'.repeat(32), '--workspace', other, '--json']);
