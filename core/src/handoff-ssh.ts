@@ -21,7 +21,8 @@ export interface Tarred {
 }
 
 export function tarOf(dir: string): Tarred {
-  const child = spawn('tar', ['-c', '-C', dir, '.'], { stdio: ['ignore', 'pipe', 'pipe'] });
+  // macOS's tar writes `._name` files for extended attributes: files the manifest does not list, which the other side refuses.
+  const child = spawn('tar', ['-c', '-C', dir, '.'], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, COPYFILE_DISABLE: '1' } });
   let stderr = '';
   child.stderr.on('data', (d) => (stderr = (stderr + d).slice(-2000)));
   const done = new Promise<void>((resolve, reject) => {
