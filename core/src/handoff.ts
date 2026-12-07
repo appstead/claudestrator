@@ -3,6 +3,7 @@
 // path that leaves the task's folder, a repo or branch name git or the file system would take differently, a hash that
 // is not one) and the rest of the handoff works with what passed.
 import * as crypto from 'crypto';
+import * as fs from 'fs';
 import { BRANCH_PATTERN, REPO_NAME, TASK_ID } from './protocol';
 import { TASK_FILES } from './machine';
 import type { PathMove } from './types';
@@ -188,4 +189,16 @@ export function mapPath(p: string, moves: readonly PathMove[]): string {
     if (out === from || (out.startsWith(from) && (next === '/' || next === '\\'))) out = move.to.replace(SEPARATOR_END, '') + out.slice(from.length);
   }
   return out;
+}
+
+/** A file's size and the SHA-256 of its bytes, read as a stream. */
+export async function describeFile(abs: string): Promise<{ size: number; sha256: string }> {
+  const hash = crypto.createHash('sha256');
+  let size = 0;
+  for await (const chunk of fs.createReadStream(abs)) {
+    const bytes = chunk as Buffer;
+    hash.update(bytes);
+    size += bytes.length;
+  }
+  return { size, sha256: hash.digest('hex') };
 }

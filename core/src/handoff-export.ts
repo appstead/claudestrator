@@ -2,13 +2,12 @@
 // folder that did not exist. The task's folder as it is under its lock, a bundle of each repo's branch (the work not
 // committed yet saved first as a commit of its own), and the manifest that says what is in it and the SHA-256 of each
 // file. Nothing leaves this machine here, and no repo is published to: the folder is sent as it is, by the next step.
-import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { GitRepo, SLOW_GIT_MS, type TaskRepo } from './git';
 import { exists } from './files';
 import { checkSource, type HandoffBlock } from './handoff-check';
-import { HANDOFF_VERSION, MANIFEST_FILE, formatManifest, parseManifest, type HandoffFile, type HandoffManifest, type HandoffRepo } from './handoff';
+import { HANDOFF_VERSION, MANIFEST_FILE, describeFile, formatManifest, parseManifest, type HandoffFile, type HandoffManifest, type HandoffRepo } from './handoff';
 import { LEASE_FILE, LOCK_FILE } from './store';
 import type { StateLayout } from './state';
 import type { TaskState } from './types';
@@ -63,17 +62,6 @@ async function copyTask({ from, to }: { from: string; to: string }): Promise<str
   };
   await walk('');
   return copied;
-}
-
-async function describeFile(abs: string): Promise<{ size: number; sha256: string }> {
-  const hash = crypto.createHash('sha256');
-  let size = 0;
-  for await (const chunk of fs.createReadStream(abs)) {
-    const bytes = chunk as Buffer;
-    hash.update(bytes);
-    size += bytes.length;
-  }
-  return { size, sha256: hash.digest('hex') };
 }
 
 /** Commits what the task's branch has not committed, as it stands: no hook of the repo runs, and no signature is asked for. True when something was committed. */
