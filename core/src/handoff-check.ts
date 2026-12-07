@@ -11,7 +11,7 @@ import type { Config, TaskState } from './types';
 /** Every reason a handoff is held up: also what a machine that answers over ssh may say, which is checked against this list. */
 export const HANDOFF_BLOCK_CODES = [
   'task_done', 'not_stopped', 'handed_off', 'not_repo', 'no_base', 'secrets',
-  'task_exists', 'agent_missing', 'claude_missing', 'base_missing',
+  'task_exists', 'agent_missing', 'claude_missing', 'claude_signed_out', 'base_missing',
   'bad_archive', 'branch_checked_out', 'branch_diverged', 'journal_differs', 'cancelled',
 ] as const;
 
@@ -118,11 +118,14 @@ export interface DestinationHere {
   existing: TaskState | null;
   /** Whether Claude Code is installed and found. */
   claude: boolean;
+  /** Whether it is signed in there; left out when that was not looked at. */
+  signedIn?: boolean;
 }
 
 export async function checkDestination({ request, here }: { request: DestinationRequest; here: DestinationHere }): Promise<HandoffBlock[]> {
   const blocks: HandoffBlock[] = [];
   if (!here.claude) blocks.push({ code: 'claude_missing', message: 'Claude Code is not installed on this machine, or not found' });
+  else if (here.signedIn === false) blocks.push({ code: 'claude_signed_out', message: 'Claude Code is not signed in on this machine: run `claude auth login` there (or set an API key for it), and hand the task over again' });
   if (here.existing && !here.existing.handedOff) blocks.push({ code: 'task_exists', message: `this machine has a task ${request.taskId} already` });
   for (const agent of request.agents) {
     if (!here.config.agents[agent]) blocks.push({ code: 'agent_missing', message: `this machine's config has no agent ${agent}, which the task's pipeline runs` });

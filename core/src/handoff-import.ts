@@ -20,7 +20,7 @@ export interface ImportArgs {
   layout: StateLayout;
   workspace: string;
   /** What this machine's checks read: its config's agents and repos, whether Claude Code is found. */
-  here: Pick<DestinationHere, 'config' | 'claude'>;
+  here: Pick<DestinationHere, 'config' | 'claude' | 'signedIn'>;
   now?: () => Date;
 }
 
@@ -188,7 +188,7 @@ export async function importTask({ archive: root, layout, workspace, here, now =
 
   const blocks = await checkDestination({
     request: { taskId, agents: [...new Set(state.pipeline.stages.map((s) => s.agent))], repos: manifest.repos.map((r) => ({ name: r.name, baseCommit: r.base })) },
-    here: { workspace, config: here.config, claude: here.claude, existing },
+    here: { workspace, config: here.config, claude: here.claude, ...(here.signedIn !== undefined && { signedIn: here.signedIn }), existing },
   });
   if (existing?.handedOff && !continuesOurs({ ours, incoming: archive.lines, handoffId: existing.handedOff.handoffId })) {
     blocks.push({ code: 'journal_differs', message: `task ${taskId} here went on after it was handed away, and the log that comes back does not start with it: neither is dropped for the other` });

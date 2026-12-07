@@ -116,3 +116,13 @@ test('handoff check: a machine that lacks what the task needs says each thing', 
   assert.match(blocks.find((b) => b.code === 'base_missing')!.message, /does not have commit 1111111111/);
   assert.match(blocks.find((b) => b.code === 'not_repo')!.message, /clone web there/);
 });
+
+test('handoff check: Claude Code that is there but signed out is said, and one whose sign-in was not looked at is not blamed', async () => {
+  const request = { taskId: 'T-1', agents: [], repos: [] };
+  const out = await checkDestination({ request, here: here({ signedIn: false }) });
+  assert.deepEqual(out.map((b) => b.code), ['claude_signed_out']);
+  assert.match(out[0]!.message, /claude auth login/);
+  assert.deepEqual(await checkDestination({ request, here: here({ signedIn: true }) }), []);
+  assert.deepEqual(await checkDestination({ request, here: here() }), []);
+  assert.deepEqual((await checkDestination({ request, here: here({ claude: false, signedIn: false }) })).map((b) => b.code), ['claude_missing'], 'not found is the one thing said');
+});
