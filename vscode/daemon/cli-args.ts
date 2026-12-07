@@ -19,6 +19,8 @@ export type CliCommand =
   | { cmd: 'handoff'; action: 'settle'; taskId: string; handoffId: string; json: boolean }
   /** Hands a stopped task to a machine of ~/.claudestrator/machines.yaml, over ssh. */
   | { cmd: 'handoff'; action: 'send'; taskId: string; to: string; json: boolean }
+  /** The Telegram bot of this machine: a code to pair it with you (send it to the bot), and whom it answers. */
+  | { cmd: 'telegram'; action: 'pair' | 'status'; json: boolean }
   /** Starts the engine if none runs; with --print, prints how to reach it (its socket and token), for the desktop's ssh. */
   | { cmd: 'daemon'; action: 'ensure'; print: boolean; json: boolean };
 
@@ -39,6 +41,7 @@ export const USAGE = `claudestrator: start, follow, answer and stop Claudestrato
   claudestrator handoff receive <folder> [--json]   takes in a task another machine handed over (its archive, unpacked in <folder>)
   claudestrator handoff send <task> --to <machine> [--json]   hands a stopped task to a machine of ~/.claudestrator/machines.yaml
   claudestrator handoff settle <task> <handoff> [--json]   says whether that task came in, and stops an import of it still on its way
+  claudestrator telegram pair | telegram status [--json]   pairs this machine's Telegram bot (TELEGRAM_BOT_TOKEN) with you
   claudestrator --skill        what a Claude Code session needs to know to use it (its claudestrator-cli skill)
 
   --workspace <dir>  the folder with .claudestrator/; else the nearest one up from here
@@ -64,6 +67,7 @@ const TAKES: Record<string, readonly string[]> = {
   log: ['--follow', '--lines'],
   daemon: ['--when-idle', '--print', '--json'],
   handoff: ['--json', '--to'],
+  telegram: ['--json'],
 };
 
 export function parseArgs(argv: readonly string[]): Parsed {
@@ -174,6 +178,11 @@ export function parseArgs(argv: readonly string[]): Parsed {
       }
       if (action === 'settle' && rest.length === 3 && first && second) return { ok: true, command: { cmd, action, taskId: first, handoffId: second, json }, workspace };
       return { ok: false, error: 'handoff takes receive and the folder the archive was unpacked in, send and a task, or settle, a task and a handoff id' };
+    }
+    case 'telegram': {
+      const [action] = rest;
+      if (rest.length !== 1 || (action !== 'pair' && action !== 'status')) return { ok: false, error: 'telegram takes pair or status' };
+      return { ok: true, command: { cmd, action, json }, workspace };
     }
     default:
       return { ok: false, error: `unknown command ${cmd}` };

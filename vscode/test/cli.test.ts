@@ -37,6 +37,7 @@ test('cli: the arguments say the command; a mistake in them is why, for exit cod
   assert.deepEqual(ok(['answer', 'T-1', 'change', '--feedback', 'Use the cache', '--workspace', '/w']), { ok: true, command: { cmd: 'answer', taskId: 'T-1', option: 'change', feedback: 'Use the cache', yes: false, json: false }, workspace: '/w' });
   assert.deepEqual(ok(['log', 'T-1', '--follow']).command, { cmd: 'log', taskId: 'T-1', follow: true, lines: 40 });
   assert.deepEqual(ok(['daemon', 'stop', '--when-idle']).command, { cmd: 'daemon', action: 'stop', whenIdle: true, json: false });
+  assert.deepEqual(ok(['telegram', 'pair', '--json']), { ok: true, command: { cmd: 'telegram', action: 'pair', json: true }, workspace: null });
   assert.deepEqual(ok(['handoff', 'send', 'T-1', '--to', 'droplet', '--json']), { ok: true, command: { cmd: 'handoff', action: 'send', taskId: 'T-1', to: 'droplet', json: true }, workspace: null });
   assert.deepEqual(ok(['handoff', 'settle', 'T-1', 'a'.repeat(32)]), { ok: true, command: { cmd: 'handoff', action: 'settle', taskId: 'T-1', handoffId: 'a'.repeat(32), json: false }, workspace: null });
   assert.deepEqual(ok(['handoff', 'receive', '/tmp/archive', '--json', '--workspace', '/w']), { ok: true, command: { cmd: 'handoff', action: 'receive', folder: '/tmp/archive', json: true }, workspace: '/w' });
@@ -56,6 +57,8 @@ test('cli: the arguments say the command; a mistake in them is why, for exit cod
     [['daemon', 'status', '--print'], '--print goes with daemon ensure'],
     [['handoff'], HANDOFF_USAGE],
     [['handoff', 'settle', 'T-1'], HANDOFF_USAGE],
+    [['telegram'], 'telegram takes pair or status'],
+    [['telegram', 'unpair'], 'telegram takes pair or status'],
     [['handoff', 'send', 'T-1'], 'handoff send needs --to <machine>'],
     [['handoff', 'receive', '/x', '--to', 'box'], '--to goes with handoff send'],
     [['handoff', 'ship', '/x'], HANDOFF_USAGE],
@@ -250,4 +253,30 @@ test('cli: handoff receive takes in a task another machine handed over, says aga
   const late = cli(['handoff', 'settle', 'T-1', 'e'.repeat(32), '--workspace', other, '--json']);
   assert.deepEqual([late.code, JSON.parse(late.stdout)], [0, { received: false }]);
   assert.equal(cli(['handoff', 'settle', 'T-1', 'x', '--workspace', other]).code, 1, 'a handoff id that is none is refused');
+});
+
+test('cli: telegram pair makes a code for the bot of the environment, and status says whom it answers', () => {
+  const home = tmp('cs-cli-tg-');
+  fs.mkdirSync(path.join(home, '.claudestrator'));
+  const env: NodeJS.ProcessEnv = { ...process.env, HOME: home };
+  delete env.TELEGRAM_BOT_TOKEN;
+  const cli = (args: string[], extra: NodeJS.ProcessEnv = {}): Run => {
+    const r = spawnSync(process.execPath, [CLI, ...args], { cwd: home, env: { ...env, ...extra }, encoding: 'utf8' });
+    return { code: r.status, stdout: r.stdout, stderr: r.stderr };
+  };
+  const none = cli(['telegram', 'pair']);
+  assert.equal(none.code, 1);
+  assert.match(none.stderr, /TELEGRAM_BOT_TOKEN=<token from @BotFather> in .*\.claudestrator.env/);
+
+  // The token is in the env file of the machine, as a droplet has it.
+  fs.writeFileSync(path.join(home, '.claudestrator', 'env'), 'TELEGRAM_BOT_TOKEN=123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw0\n', { mode: 0o600 });
+  const pair = cli(['telegram', 'pair', '--json']);
+  assert.equal(pair.code, 0, pair.stderr);
+  const made = JSON.parse(pair.stdout) as { code: string; expiresAt: number };
+  assert.match(made.code, /^\d{6}$/);
+  assert.equal((fs.statSync(path.join(home, '.claudestrator', 'telegram.json')).mode & 0o777), 0o600);
+  assert.equal(JSON.parse(cli(['telegram', 'status', '--json']).stdout).pendingCode, true);
+
+  fs.writeFileSync(path.join(home, '.claudestrator', 'telegram.json'), JSON.stringify({ paired: { botId: 123456789, userId: 42, chatId: 42, name: 'Ada' }, pending: null }));
+  assert.equal(JSON.parse(cli(['telegram', 'status', '--json']).stdout).paired, 'Ada');
 });

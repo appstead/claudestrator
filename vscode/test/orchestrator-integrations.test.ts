@@ -23,6 +23,7 @@ loader._load = function (this: unknown, request: string, ...rest: unknown[]) {
 const { Credentials } = require('../src/credentials') as typeof import('../src/credentials');
 const { McpService } = require('../src/mcp-service') as typeof import('../src/mcp-service');
 const { TelegramHost } = require('../src/telegram-host') as typeof import('../src/telegram-host');
+const { botTokenFrom } = require('../../core/src/remote/telegram') as typeof import('../../core/src/remote/telegram');
 loader._load = load;
 
 interface ServerArgs {
@@ -145,4 +146,11 @@ test('telegram: a Telegram token is checked before it is kept; pairing makes a c
   } finally {
     process.env.HOME = saved;
   }
+});
+
+test('telegram: a machine with no window gets its bot token from the environment, and a saved one wins', () => {
+  assert.equal(botTokenFrom({ stored: undefined, env: { TELEGRAM_BOT_TOKEN: ' 123:AAH ' } }), '123:AAH');
+  assert.equal(botTokenFrom({ stored: '1:saved', env: { TELEGRAM_BOT_TOKEN: '2:env' } }), '1:saved');
+  assert.equal(botTokenFrom({ stored: undefined, env: {} }), undefined);
+  assert.equal(botTokenFrom({ stored: '', env: { TELEGRAM_BOT_TOKEN: '  ' } }), undefined);
 });

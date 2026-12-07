@@ -12,6 +12,8 @@ import { loadConfig } from '../../core/src/config';
 import { loginShellPath, which } from '../../core/src/env';
 import { claudeSignedIn } from '../../core/src/claude-auth';
 import { applyEnvFile, envFile } from '../../core/src/env-file';
+import { PairingFile, newCode, pairedWith } from '../../core/src/remote/pairing';
+import { botIdOf, botTokenFrom, httpTelegram, parseMe } from '../../core/src/remote/telegram';
 import { importTask, settleImport } from '../../core/src/handoff-import';
 import { reconcileHandoff } from '../../core/src/handoff-send';
 import { handOverTask, sendFailure } from '../../core/src/handoff-task';
@@ -151,8 +153,29 @@ async function log({ client, taskId, follow, lines }: LogArgs): Promise<number> 
   }
 }
 
+/** The bot of this machine, which needs no workspace and no engine: its token is the environment's, its pairing a file of the user's. */
+async function telegramCommand(command: Extract<CliCommand, { cmd: 'telegram' }>): Promise<number> {
+  const shown = (value: unknown, human: () => string): number => (out(command.json ? JSON.stringify(value) : human()), 0);
+  const token = botTokenFrom({ stored: undefined, env: process.env });
+  const botId = token ? botIdOf(token) : null;
+  if (!token || botId === null) throw new CliError('no_token', `no bot token: put TELEGRAM_BOT_TOKEN=<token from @BotFather> in ${envFile(os.homedir())}`);
+  // The bot's name, for the user to find it: not worth waiting long for, or failing for.
+  const bot = await Promise.race([httpTelegram(token).call('getMe', {}).then((v) => parseMe(v).username, () => null), new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000).unref())]);
+  const file = new PairingFile(os.homedir());
+  if (command.action === 'pair') {
+    const pending = newCode({ botId, now: Date.now() });
+    await file.write({ paired: null, pending });
+    const result = { bot, code: pending.code, expiresAt: pending.expiresAt };
+    return shown(result, () => `Send the bot${bot ? ` @${bot}` : ''} this within 10 minutes:\n/start ${pending.code}\nThe bot answers once the engine of this machine is running (claudestrator daemon ensure).`);
+  }
+  const state = await file.read();
+  const paired = pairedWith(state, botId);
+  const result = { bot, paired: paired ? paired.name : null, pendingCode: state.pending && state.pending.botId === botId && state.pending.expiresAt > Date.now() };
+  return shown(result, () => `${bot ? `@${bot}` : 'the bot'}: ${paired ? `answers ${paired.name}` : 'paired with no one'}${result.pendingCode ? '; a code is waiting to be sent' : ''}`);
+}
+
 interface RunArgs {
-  command: Exclude<CliCommand, { cmd: 'help' | 'skill' }>;
+  command: Exclude<CliCommand, { cmd: 'help' | 'skill' | 'telegram' }>;
   client: DaemonClient;
   ws: string;
   b: Awaited<ReturnType<typeof build>>;
@@ -308,6 +331,7 @@ async function main(argv: readonly string[]): Promise<number> {
   if (process.env[AGENT_ENV]) return fail('agent', 'an agent of a Claudestrator task cannot drive Claudestrator: tasks, answers and pushes are for the person it works for');
   let client: DaemonClient | null = null;
   try {
+    if (p.command.cmd === 'telegram') return await telegramCommand(p.command);
     const ws = await findWorkspace(p.workspace);
     const b = await build();
     client = new DaemonClient({
