@@ -7,7 +7,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { GitRepo, SLOW_GIT_MS, repoCheckout } from './git';
 import { checkDestination, type DestinationHere, type HandoffBlock } from './handoff-check';
-import { MANIFEST_FILE, describeFile, parseManifest, type HandoffManifest } from './handoff';
+import { HANDOFF_ID, MANIFEST_FILE, describeFile, parseManifest, type HandoffManifest } from './handoff';
+import { TASK_ID } from './protocol';
 import { replay, transition, TASK_FILES } from './machine';
 import { EventStore, TaskService } from './store';
 import type { StateLayout } from './state';
@@ -214,14 +215,73 @@ export async function importTask({ archive: root, layout, workspace, here, now =
   }
   await new EventStore(path.join(staging, TASK_FILES.events)).append(received);
 
-  if (existing) {
-    const replaced = path.join(layout.tasks, `.replaced-${manifest.handoffId}`);
-    await fs.promises.rm(replaced, { recursive: true, force: true });
-    await fs.promises.rename(dest, replaced);
-    await fs.promises.rename(staging, dest);
-    await fs.promises.rm(replaced, { recursive: true, force: true });
-  } else {
-    await fs.promises.rename(staging, dest);
+  // The one place the sender's giving up and this import meet: whoever claims the handoff first decides it.
+  const decided = decidedFile(layout, manifest.handoffId);
+  if (!(await claim(decided, 'import'))) {
+    await fs.promises.rm(staging, { recursive: true, force: true });
+    return refuse('cancelled', 'this handoff was given up (by the sender, or an earlier try of it died at its last step): nothing was received, and the task is to be handed over again');
+  }
+  try {
+    if (existing) {
+      const replaced = path.join(layout.tasks, `.replaced-${manifest.handoffId}`);
+      await fs.promises.rm(replaced, { recursive: true, force: true });
+      await fs.promises.rename(dest, replaced);
+      await fs.promises.rename(staging, dest);
+      await fs.promises.rm(replaced, { recursive: true, force: true });
+    } else {
+      await fs.promises.rename(staging, dest);
+    }
+  } finally {
+    await fs.promises.rm(decided, { force: true });
   }
   return { ok: true, taskId, handoffId: manifest.handoffId, already: false };
+}
+
+const decidedFile = (layout: StateLayout, handoffId: string): string => path.join(layout.tasks, `.decided-${handoffId}`);
+
+/** Claims a handoff for `who`: true for the first to ask, false for any after (the file is made only if it is not there). */
+async function claim(file: string, who: 'import' | 'cancel'): Promise<boolean> {
+  try {
+    await fs.promises.writeFile(file, who, { flag: 'wx' });
+    return true;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'EEXIST') return false;
+    throw e;
+  }
+}
+
+export interface SettleArgs {
+  layout: StateLayout;
+  taskId: string;
+  handoffId: string;
+  /** How long an import that has claimed the handoff is given to put the task in place, which takes it a rename. */
+  commitWaitMs?: number;
+}
+
+/**
+ * The sender never heard how an import ended (the link dropped) and has to know: whether the task came in, with any
+ * import of it that has not got that far stopped for good. The task is in, or the sender's claim keeps it out, or an
+ * import that claimed it first is given a moment to finish; one that does not has died, and its leavings go.
+ */
+export async function settleImport({ layout, taskId, handoffId, commitWaitMs = 3000 }: SettleArgs): Promise<{ received: boolean }> {
+  if (!TASK_ID.test(taskId) || !HANDOFF_ID.test(handoffId)) throw new Error('a task id and a handoff id are what settle takes');
+  const staging = path.join(layout.tasks, `.incoming-${handoffId}`);
+  const came = async (): Promise<boolean> => receivedIn(logLines(await fs.promises.readFile(path.join(layout.tasks, taskId, TASK_FILES.events), 'utf8').catch(() => '')), handoffId);
+  if (await came()) return { received: true };
+  await fs.promises.mkdir(layout.tasks, { recursive: true });
+  const decided = decidedFile(layout, handoffId);
+  if (await claim(decided, 'cancel')) {
+    await fs.promises.rm(staging, { recursive: true, force: true });
+    return { received: false };
+  }
+  if ((await fs.promises.readFile(decided, 'utf8').catch(() => '')).trim() === 'import') {
+    for (const until = Date.now() + commitWaitMs; Date.now() < until; await new Promise((r) => setTimeout(r, 50))) {
+      if (await came()) return { received: true };
+    }
+    // It claimed the handoff and never put the task in place: it died there.
+    await fs.promises.rm(decided, { force: true });
+    await claim(decided, 'cancel');
+  }
+  await fs.promises.rm(staging, { recursive: true, force: true });
+  return { received: await came() };
 }

@@ -11,7 +11,7 @@ import type { Config, TaskState } from './types';
 export type HandoffBlockCode =
   | 'task_done' | 'not_stopped' | 'handed_off' | 'not_repo' | 'no_base' | 'secrets'
   | 'task_exists' | 'agent_missing' | 'claude_missing' | 'base_missing'
-  | 'bad_archive' | 'branch_checked_out' | 'branch_diverged' | 'journal_differs';
+  | 'bad_archive' | 'branch_checked_out' | 'branch_diverged' | 'journal_differs' | 'cancelled';
 
 /** One thing that must change before the handoff goes on. */
 export interface HandoffBlock {

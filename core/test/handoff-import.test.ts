@@ -6,7 +6,7 @@ import * as os from 'os';
 import * as path from 'path';
 
 import { exportTask, type ExportArgs } from '../src/handoff-export';
-import { importTask, type ImportArgs } from '../src/handoff-import';
+import { importTask, settleImport, type ImportArgs } from '../src/handoff-import';
 import { MANIFEST_FILE, mapPath } from '../src/handoff';
 import { EventStore, TaskService } from '../src/store';
 import { workspaceLayout } from '../src/state';
@@ -199,4 +199,50 @@ test('handoff import: a task handed away comes back, with the work done meanwhil
   assert.equal(git(s.srcApi, 'rev-parse', BRANCH), git(s.dstApi, 'rev-parse', BRANCH), 'with the commit made on the droplet');
   assert.equal(mapPath(path.join(s.src, 'api'), got!.pathMoves!), path.join(s.src, 'api'), 'a path goes there and back as it was');
   assert.deepEqual(fs.readdirSync(srcLayout.tasks), ['T-1']);
+});
+
+test('handoff settle: an import the sender gave up on is stopped for good, and one that came in is said to have', async () => {
+  const s = await scene();
+  const layout = workspaceLayout(s.dst);
+  const id = HANDOFF_ID;
+  const staging = path.join(layout.tasks, `.incoming-${id}`);
+
+  // Nothing came in: the sender's claim keeps the late import out.
+  assert.deepEqual(await settleImport({ layout, taskId: 'T-1', handoffId: id }), { received: false });
+  const late = await importTask(intake(s));
+  assert.ok(!late.ok);
+  assert.deepEqual(late.blocks.map((b) => b.code), ['cancelled']);
+  assert.deepEqual([fs.existsSync(taskDir(s.dst)), fs.existsSync(staging)], [false, false], 'and nothing is left of it');
+
+  // One that came in is said to have, and leaves no claim behind.
+  const done = await scene();
+  assert.ok((await importTask(intake(done))).ok);
+  const doneLayout = workspaceLayout(done.dst);
+  assert.deepEqual(await settleImport({ layout: doneLayout, taskId: 'T-1', handoffId: id }), { received: true });
+  assert.deepEqual(fs.readdirSync(doneLayout.tasks), ['T-1']);
+});
+
+test('handoff settle: an import that claimed the handoff gets a moment to finish; one that never does has died, and goes', async () => {
+  const finishing = await scene();
+  const layout = workspaceLayout(finishing.dst);
+  fs.mkdirSync(layout.tasks, { recursive: true });
+  fs.writeFileSync(path.join(layout.tasks, `.decided-${HANDOFF_ID}`), 'import');
+  // Its rename lands a little later: the task's log, with the event.
+  setTimeout(() => {
+    fs.mkdirSync(taskDir(finishing.dst), { recursive: true });
+    fs.writeFileSync(path.join(taskDir(finishing.dst), 'events.ndjson'), `${JSON.stringify({ seq: 3, type: 'received', handoffId: HANDOFF_ID, from: 'laptop', moves: [], at: NOW().toISOString() })}\n`);
+  }, 150);
+  assert.deepEqual(await settleImport({ layout, taskId: 'T-1', handoffId: HANDOFF_ID, commitWaitMs: 3000 }), { received: true });
+
+  const died = await scene();
+  const diedLayout = workspaceLayout(died.dst);
+  fs.mkdirSync(path.join(diedLayout.tasks, `.incoming-${HANDOFF_ID}`), { recursive: true });
+  fs.writeFileSync(path.join(diedLayout.tasks, `.decided-${HANDOFF_ID}`), 'import');
+  assert.deepEqual(await settleImport({ layout: diedLayout, taskId: 'T-1', handoffId: HANDOFF_ID, commitWaitMs: 100 }), { received: false });
+  assert.equal(fs.existsSync(path.join(diedLayout.tasks, `.incoming-${HANDOFF_ID}`)), false);
+  const retry = await importTask(intake(died));
+  assert.ok(!retry.ok && retry.blocks[0]!.code === 'cancelled', 'it is not let in after');
+
+  await assert.rejects(settleImport({ layout, taskId: '../T-1', handoffId: HANDOFF_ID }));
+  await assert.rejects(settleImport({ layout, taskId: 'T-1', handoffId: '../x' }));
 });

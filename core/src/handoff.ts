@@ -57,7 +57,7 @@ export interface HandoffManifest {
 
 export type ManifestParse = { ok: true; manifest: HandoffManifest } | { ok: false; error: string };
 
-const HANDOFF_ID = /^[0-9a-f]{32}$/;
+export const HANDOFF_ID = /^[0-9a-f]{32}$/;
 const SHA256 = /^[0-9a-f]{64}$/;
 /** A git object name: SHA-1, or SHA-256 in a repo that uses it. */
 const COMMIT = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
