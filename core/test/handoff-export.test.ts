@@ -10,26 +10,10 @@ import { exportTask, type ExportArgs } from '../src/handoff-export';
 import { MANIFEST_FILE, parseManifest } from '../src/handoff';
 import { workspaceLayout } from '../src/state';
 import { git } from './helpers/e2e';
-import { AWS_KEY, BRANCH, commit, onBranch, reposOf, task } from './helpers/handoff';
+import { AWS_KEY, BRANCH, commit, onBranch, reposOf, task, taskFolder } from './helpers/handoff';
 
 const HANDOFF_ID = 'a'.repeat(32);
 const sha256 = (file: string): string => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
-
-/** The task's folder in the workspace, with what a stopped task leaves in it, and a store over it. */
-function taskFolder(ws: string): { dir: string; tasks: ExportArgs['tasks'] } {
-  const layout = workspaceLayout(ws);
-  const dir = path.join(layout.tasks, 'T-1');
-  fs.mkdirSync(path.join(dir, 'plan'), { recursive: true });
-  fs.mkdirSync(path.join(dir, 'transcripts'), { recursive: true });
-  fs.writeFileSync(path.join(dir, 'events.ndjson'), '{"type":"task_created"}\n');
-  fs.writeFileSync(path.join(dir, 'ticket.md'), '# ticket\n');
-  fs.writeFileSync(path.join(dir, 'plan', 'planner.md'), 'the plan\n');
-  fs.writeFileSync(path.join(dir, 'transcripts', 'developer.ndjson'), '{"line":1}\n');
-  fs.writeFileSync(path.join(dir, '.lock'), '1 x\n');
-  fs.writeFileSync(path.join(dir, 'run.lease'), '1 y\n');
-  if (!fs.readdirSync(dir).includes('hosts-link')) fs.symlinkSync('/etc/hosts', path.join(dir, 'hosts-link'));
-  return { dir, tasks: { dir: () => dir, locked: (_id, fn) => fn() } };
-}
 
 const args = (ws: string, patch: Partial<ExportArgs> = {}): ExportArgs => {
   const state = task();

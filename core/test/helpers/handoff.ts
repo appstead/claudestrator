@@ -2,6 +2,8 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
+import type { TaskFolder } from '../../src/handoff-export';
+
 import { taskRepos } from '../../src/git';
 import { workspaceLayout } from '../../src/state';
 import { git, workspace } from './e2e';
@@ -36,4 +38,30 @@ export function onBranch(): { ws: string; dir: string } {
   git(dir, 'add', '.');
   commit(dir, 'cap bets');
   return { ws, dir };
+}
+
+const PIPELINE = { mode: 'full', stages: [{ agent: 'planner', output: 'plan', scope: 'task', approval: true }, { agent: 'developer', output: 'code', scope: 'repo', approval: false }], reviewLoop: null };
+
+/** The log of a task that was created and stopped: one that replays. */
+export const journal = (): string =>
+  [
+    { seq: 1, type: 'task_created', taskId: 'T-1', input: 'x', source: { kind: 'text', text: 'x' }, auto: false, pipeline: PIPELINE, limits: { reviewRounds: 2, gateAttempts: 3 }, knownRepos: ['api'], at: '2026-12-07T09:00:00.000Z' },
+    { seq: 2, type: 'stopped', at: '2026-12-07T09:30:00.000Z' },
+  ]
+    .map((e) => `${JSON.stringify(e)}\n`)
+    .join('');
+
+/** The task's folder in the workspace, with what a stopped task leaves in it (and a lock, a lease and a link that must stay), and a store over it. Made again as it was when called again. */
+export function taskFolder(ws: string): { dir: string; tasks: TaskFolder } {
+  const dir = path.join(workspaceLayout(ws).tasks, 'T-1');
+  fs.mkdirSync(path.join(dir, 'plan'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'transcripts'), { recursive: true });
+  if (!fs.existsSync(path.join(dir, 'events.ndjson'))) fs.writeFileSync(path.join(dir, 'events.ndjson'), journal());
+  fs.writeFileSync(path.join(dir, 'ticket.md'), '# ticket\n');
+  fs.writeFileSync(path.join(dir, 'plan', 'planner.md'), 'the plan\n');
+  fs.writeFileSync(path.join(dir, 'transcripts', 'developer.ndjson'), '{"line":1}\n');
+  fs.writeFileSync(path.join(dir, '.lock'), '1 x\n');
+  fs.writeFileSync(path.join(dir, 'run.lease'), '1 y\n');
+  if (!fs.readdirSync(dir).includes('hosts-link')) fs.symlinkSync('/etc/hosts', path.join(dir, 'hosts-link'));
+  return { dir, tasks: { dir: () => dir, locked: (_id, fn) => fn() } };
 }
