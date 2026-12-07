@@ -71,6 +71,9 @@ test("phone page: a menu left with nothing the phone may do is not shown, nor wh
   // What is left of the task's More on the phone: no control in the menu, only the button that opens it.
   const more = '<div class="menu-wrap"><button data-action="task-menu">…</button><div class="menu"><button data-action="open-diff">Diff</button><button data-action="reveal">Reveal</button><button data-action="delete-task">Delete</button></div></div>';
   assert.doesNotMatch(gate('telegram', [...REMOTE_METHODS]).allowed(more), /data-action="(open-diff|reveal|delete-task)"/);
+  // Handing a task to another machine sends it away with its code: whoever holds the phone is not at the computer.
+  assert.equal(REMOTE_METHODS.has('handoffTask'), false);
+  assert.doesNotMatch(gate('telegram', [...REMOTE_METHODS]).allowed('<div class="menu"><button data-action="handoff" data-machine="droplet">Hand</button></div>'), /data-action="handoff"/);
 });
 
 test('phone page: no control is tied to a request the phone may ask, so none of them is wrongly left out', () => {

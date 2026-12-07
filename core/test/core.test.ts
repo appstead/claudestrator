@@ -410,6 +410,51 @@ test('prompt: the report a code or tests stage hands over in its status is its r
   assert.equal(workTurn('code', old), old, 'a CLI without --json-schema: as it was');
 });
 
+test('machine: a stopped task is handed to another machine; what is received there goes on from where it stopped', () => {
+  const { pipeline } = defaultPipeline();
+  const base: EventBody[] = [
+    createdEvent(pipeline, { knownRepos: [] }),
+    { type: 'intake_completed', spec },
+    { type: 'stage_started', agent: 'planner' },
+    { type: 'stage_completed', agent: 'planner', artifact: 'plan/planner.md', plan: PLAN },
+  ];
+  const stamp = (e: EventBody): OrchEvent => ({ ...e, at: at(50) }) as OrchEvent;
+  const refused = (s: TaskState, e: EventBody): string => {
+    const r = tr(s, stamp(e));
+    assert.equal(r.ok, false, `${e.type} was taken`);
+    return r.ok ? '' : r.error.code;
+  };
+  const accepted = (s: TaskState, e: EventBody): TaskState => {
+    const r = tr(s, stamp(e));
+    if (!r.ok) assert.fail(`${e.type}: ${r.error.message}`);
+    return r.state;
+  };
+
+  const waiting = rpl(timed(base));
+  assert.equal(waiting.checkpoint?.id, 'approve-plan');
+  assert.equal(refused(waiting, { type: 'handed_off', handoffId: 'h1', to: 'droplet' }), 'not_stopped', 'a task that runs or waits is stopped first');
+
+  const stopped = accepted(waiting, { type: 'stopped' });
+  const gone = accepted(stopped, { type: 'handed_off', handoffId: 'h1', to: 'droplet' });
+  assert.deepEqual([gone.status, gone.handedOff, gone.checkpoint?.id], ['stopped', { handoffId: 'h1', to: 'droplet' }, 'approve-plan']);
+  for (const e of [{ type: 'resumed' }, { type: 'stopped' }, { type: 'handed_off', handoffId: 'h2', to: 'other' }, { type: 'received', handoffId: 'h2', from: 'other', moves: [] }, { type: 'checkpoint_answered', id: 'approve-plan', option: 'approve' }] as EventBody[]) {
+    assert.equal(refused(gone, e), 'handed_off', e.type);
+  }
+  assert.equal(accepted(gone, { type: 'note', message: 'still readable' }).handedOff?.to, 'droplet', 'what only records is still written');
+  assert.equal(rpl(timed([...base, { type: 'stopped' }, { type: 'handed_off', handoffId: 'h1', to: 'droplet' }])).handedOff?.to, 'droplet', 'and a log that ends so replays');
+
+  assert.equal(refused(waiting, { type: 'received', handoffId: 'h1', from: 'laptop', moves: [] }), 'not_stopped', 'it arrives stopped');
+  const there = accepted(stopped, { type: 'received', handoffId: 'h1', from: 'laptop', moves: [{ from: '/Users/me/p', to: '/home/bot/p' }] });
+  assert.deepEqual(there.pathMoves, [{ from: '/Users/me/p', to: '/home/bot/p' }]);
+  assert.equal(there.handedOff, undefined);
+  const resumed = accepted(there, { type: 'resumed' });
+  assert.deepEqual([resumed.status, resumed.checkpoint?.id], ['waiting', 'approve-plan'], 'it asks what it asked');
+
+  // On to a third machine: the moves add up, oldest first.
+  const third = accepted(accepted(resumed, { type: 'stopped' }), { type: 'received', handoffId: 'h3', from: 'droplet', moves: [{ from: '/home/bot/p', to: '/srv/p' }] });
+  assert.deepEqual(third.pathMoves, [{ from: '/Users/me/p', to: '/home/bot/p' }, { from: '/home/bot/p', to: '/srv/p' }]);
+});
+
 test('machine: two review rounds in a row with an empty diff stop the loop before the round limit', async () => {
   // The limit would allow five rounds; the agents changed nothing twice, so a third fix round is not started.
   const s = reviewedRounds([true, true], 5);

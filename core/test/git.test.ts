@@ -267,3 +267,23 @@ test("git: Claude Code's empty staging folders go before checks and a commit, an
 
   assert.deepEqual(writeStagingDirs(['src/', 'src/.claude/', 'src/.claude/.cc-writes/', 'node_modules/', 'x.cc-writes/']), ['src/.claude/.cc-writes']);
 });
+
+test('git: unsaved is the work not committed yet, new files included, and nothing already committed', async () => {
+  const ws = workspace(['api'], '');
+  const dir = path.join(ws, 'api');
+  const repo = new GitRepo(dir);
+  assert.equal(await repo.unsaved(), '', 'a clean checkout has none');
+
+  fs.writeFileSync(path.join(dir, 'committed.txt'), 'already saved\n');
+  git(dir, 'add', '.');
+  git(dir, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'saved');
+  fs.appendFileSync(path.join(dir, 'README.md'), 'edited\n');
+  fs.writeFileSync(path.join(dir, 'new.txt'), 'brand new\n');
+  const diff = await repo.unsaved();
+  assert.match(diff, /README\.md/);
+  assert.match(diff, /\+edited/);
+  assert.match(diff, /new\.txt/);
+  assert.match(diff, /\+brand new/);
+  assert.doesNotMatch(diff, /committed\.txt|already saved/);
+  assert.equal(git(dir, 'diff', '--cached', '--name-only'), '', 'and the index is as it was');
+});

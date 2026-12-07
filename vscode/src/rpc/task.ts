@@ -2,6 +2,7 @@
 // and the tasks of other machines.
 import * as vscode from 'vscode';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import * as view from '../../../core/src/view';
 import { exists } from '../../../core/src/files';
@@ -11,6 +12,10 @@ import { taskRepos, taskDiff } from '../../../core/src/git';
 import { publishes } from '../../../core/src/protocol';
 import { openable } from '../../../core/src/requests';
 import { fixProblem } from '../../../core/src/fix';
+import { readIntent } from '../../../core/src/handoff-intent';
+import { reconcileHandoff, type Receiver } from '../../../core/src/handoff-send';
+import { handOverTask, sendFailure } from '../../../core/src/handoff-task';
+import { sshPipe, sshReceiver } from '../../../core/src/handoff-ssh';
 import type { Engine } from '../../../core/src/engine';
 import type { ComposerArgs, Preview, Rpc, RpcHandlers, TaskScreen } from '../../../core/src/wire';
 import { type RpcContext, type Question, askModal } from './context';
@@ -22,6 +27,28 @@ function taskRpc(ctx: RpcContext) {
   const machines = () => {
     if (!ctx.orch.machines) throw new Error('This app reaches no other machine');
     return ctx.orch.machines;
+  };
+
+  /** The other machine as ssh reaches it, for a handoff. */
+  const receiverOf = (name: string): Receiver => {
+    const m = machines();
+    return sshReceiver({ machine: m.config(name), ssh: m.ssh, pipe: sshPipe() });
+  };
+
+  /**
+   * A handoff left half done (the link dropped before the other machine's answer was known) is asked about again: the
+   * machine says whether the task came in, and the task is handed over or kept. Returns the machine still not heard from, or null.
+   */
+  const settleHandoff = async (taskId: string): Promise<string | null> => {
+    const dir = ctx.engine.svc.dir(taskId);
+    const intent = await readIntent(dir);
+    if (!intent) return null;
+    try {
+      await reconcileHandoff({ taskId, store: ctx.engine.svc, receiver: receiverOf(intent.to) });
+    } catch {
+      // That machine is not configured now, or not reachable: still pending.
+    }
+    return (await readIntent(dir))?.to ?? null;
   };
 
   /** Where a path the page sends may lead: the workspace, the configured repos, and the files the config comes from. */
@@ -77,12 +104,27 @@ function taskRpc(ctx: RpcContext) {
       await machines().resume(machine, taskId);
     },
 
+    async $handoffTask({ taskId, machine }: Rpc['handoffTask']['params']) {
+      const receiver = receiverOf(machine);
+      const go = await ctx.confirm({
+        message: `Hand ${taskId} to ${machine}?`,
+        detail: 'The task goes there with its history and its branches, the work not committed yet saved as a commit. It goes on there; it can no longer be run from this machine.',
+        action: 'Hand Over',
+      });
+      if (!go) throw Object.assign(new Error('cancelled'), { code: 'cancelled' });
+      const engine = ctx.engine;
+      const result = await handOverTask({ taskId, store: engine.svc, config: await engine.config(), layout: engine.layout, workspace: engine.workspace, machine: os.hostname(), to: machine, receiver });
+      const failed = sendFailure({ result, to: machine });
+      if (failed) throw new Error(failed);
+    },
+
     async $setAwake({ taskId, awake }: Rpc['setAwake']['params']) {
       ctx.orch.setAwake(taskId, awake ?? null);
     },
 
     async $task({ taskId }: { taskId: string }): Promise<TaskScreen> {
       const engine = ctx.engine;
+      const handoffPending = ctx.orch.machines ? await settleHandoff(taskId) : null;
       // Deleted from the sidebar, another window or the CLI while its screen was open: the page goes home.
       if (!(await engine.svc.exists(taskId))) throw Object.assign(new Error(`${taskId} was deleted`), { code: 'no_task' });
       const state = await engine.svc.state(taskId);
@@ -101,6 +143,7 @@ function taskRpc(ctx: RpcContext) {
         flow: flowOf(state),
         awake: ctx.orch.health.keepAwake.of(taskId),
         terminals: ctx.orch.terminals.list(taskId),
+        handoffPending,
         // Also those of the background engine's agents.
         permissions: ctx.orch.pendingPermissions().filter((p) => p.taskId === taskId),
       };

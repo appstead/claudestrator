@@ -70,6 +70,10 @@ function describeEvent(e: OrchEvent): Described | null {
       return { tone: 'warn', icon: 'debug-stop', text: `Stopped${e.reason ? `: ${e.reason}` : ''}` };
     case 'resumed':
       return { tone: 'normal', icon: 'debug-continue', text: 'Resumed' };
+    case 'handed_off':
+      return { tone: 'strong', icon: 'send', text: `Handed to ${e.to}` };
+    case 'received':
+      return { tone: 'strong', icon: 'inbox', text: `Received from ${e.from}` };
     case 'pipeline_changed':
       return { tone: 'strong', icon: 'edit', text: `Pipeline changed · ${e.pipeline.stages.map((s) => s.agent).join(' → ') || 'no agents'}` };
     case 'agent_stopped': {

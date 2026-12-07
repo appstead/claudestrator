@@ -129,6 +129,7 @@ const PARAMS: { [M in keyof Rpc]: Check } = {
   machineAnswer: obj({ machine: id, taskId: id, option: id }),
   machineStop: obj({ machine: id, taskId: id }),
   machineResume: obj({ machine: id, taskId: id }),
+  handoffTask: obj({ taskId: id, machine: id }),
   checkAwake: none,
   skills: none,
   addSkill: obj({ name: id, scope: T.oneOf(['user', 'project']) }),
