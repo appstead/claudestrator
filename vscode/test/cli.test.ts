@@ -23,6 +23,8 @@ fs.chmodSync(FAKE, 0o755);
 const GIT_ENV = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
 const tmp = (prefix: string): string => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
 
+const HANDOFF_USAGE = 'handoff takes receive and the folder the archive was unpacked in, or settle, a task and a handoff id';
+
 test('cli: the arguments say the command; a mistake in them is why, for exit code 2', () => {
   const ok = (argv: string[]) => {
     const p = parseArgs(argv);
@@ -35,6 +37,7 @@ test('cli: the arguments say the command; a mistake in them is why, for exit cod
   assert.deepEqual(ok(['answer', 'T-1', 'change', '--feedback', 'Use the cache', '--workspace', '/w']), { ok: true, command: { cmd: 'answer', taskId: 'T-1', option: 'change', feedback: 'Use the cache', yes: false, json: false }, workspace: '/w' });
   assert.deepEqual(ok(['log', 'T-1', '--follow']).command, { cmd: 'log', taskId: 'T-1', follow: true, lines: 40 });
   assert.deepEqual(ok(['daemon', 'stop', '--when-idle']).command, { cmd: 'daemon', action: 'stop', whenIdle: true, json: false });
+  assert.deepEqual(ok(['handoff', 'settle', 'T-1', 'a'.repeat(32)]), { ok: true, command: { cmd: 'handoff', action: 'settle', taskId: 'T-1', handoffId: 'a'.repeat(32), json: false }, workspace: null });
   assert.deepEqual(ok(['handoff', 'receive', '/tmp/archive', '--json', '--workspace', '/w']), { ok: true, command: { cmd: 'handoff', action: 'receive', folder: '/tmp/archive', json: true }, workspace: '/w' });
   assert.deepEqual(ok([]).command, { cmd: 'help' });
   assert.deepEqual(ok(['--skill']).command, { cmd: 'skill' });
@@ -50,9 +53,10 @@ test('cli: the arguments say the command; a mistake in them is why, for exit cod
     [['start', 'x', '--scenario'], '--scenario needs a value'],
     [['daemon', 'restart'], 'daemon takes status, stop or ensure'],
     [['daemon', 'status', '--print'], '--print goes with daemon ensure'],
-    [['handoff'], 'handoff takes receive and the folder the archive was unpacked in'],
-    [['handoff', 'send', '/x'], 'handoff takes receive and the folder the archive was unpacked in'],
-    [['handoff', 'receive'], 'handoff takes receive and the folder the archive was unpacked in'],
+    [['handoff'], HANDOFF_USAGE],
+    [['handoff', 'settle', 'T-1'], HANDOFF_USAGE],
+    [['handoff', 'send', '/x'], HANDOFF_USAGE],
+    [['handoff', 'receive'], HANDOFF_USAGE],
     [['handoff', 'receive', '/x', '--wait'], 'handoff takes no --wait'],
   ] as const) {
     assert.deepEqual(parseArgs(argv), { ok: false, error }, argv.join(' '));
@@ -232,4 +236,10 @@ test('cli: handoff receive takes in a task another machine handed over, says aga
   assert.equal(refused.code, 1);
   assert.match(refused.stderr, /claudestrator: api in .* does not have commit [0-9a-f]{10}/);
   assert.equal(git(path.join(other, 'api'), 'branch', '--list', BRANCH), '');
+
+  // The sender that lost the link asks: it came in here, and it did not come in on the machine that has none.
+  assert.deepEqual(JSON.parse(cli(['handoff', 'settle', 'T-1', 'c'.repeat(32), '--workspace', dst, '--json']).stdout), { received: true });
+  const late = cli(['handoff', 'settle', 'T-1', 'e'.repeat(32), '--workspace', other, '--json']);
+  assert.deepEqual([late.code, JSON.parse(late.stdout)], [0, { received: false }]);
+  assert.equal(cli(['handoff', 'settle', 'T-1', 'x', '--workspace', other]).code, 1, 'a handoff id that is none is refused');
 });

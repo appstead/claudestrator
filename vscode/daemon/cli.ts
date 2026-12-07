@@ -10,7 +10,7 @@ import { AGENT_ENV } from '../../core/src/settings';
 import { daemonPaths, readInfo, readToken } from '../../core/src/daemon/discovery';
 import { loadConfig } from '../../core/src/config';
 import { loginShellPath, which } from '../../core/src/env';
-import { importTask } from '../../core/src/handoff-import';
+import { importTask, settleImport } from '../../core/src/handoff-import';
 import { resolveLayout } from '../../core/src/state';
 import { DaemonClient } from '../src/daemon-client';
 import { USAGE, parseArgs, type CliCommand } from './cli-args';
@@ -222,6 +222,10 @@ async function run({ command, client, ws, b }: RunArgs): Promise<number> {
       return show({ stopped: true, pid: info.pid }, () => `The background engine (process ${info.pid}) stops; its tasks resume from the same step.`);
     }
     case 'handoff': {
+      if (command.action === 'settle') {
+        const settled = await settleImport({ layout: await resolveLayout({ workspace: ws }), taskId: command.taskId, handoffId: command.handoffId });
+        return show(settled, () => (settled.received ? `${command.taskId} came in` : `${command.taskId} did not come in, and this handoff of it will not`));
+      }
       const loaded = await loadConfig({ workspace: ws });
       if (!loaded.ok) throw new CliError('config', `the config of ${ws} has errors: ${loaded.errors.map((d) => d.message).join('; ')}`);
       const r = await importTask({
