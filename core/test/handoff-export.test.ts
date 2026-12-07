@@ -39,6 +39,7 @@ test('handoff export: the archive holds the task, a bundle of its branch with th
   fs.appendFileSync(path.join(dir, 'bets.txt'), 'more\n');
   fs.writeFileSync(path.join(dir, 'notes.txt'), 'wip\n');
   fs.writeFileSync(path.join(dir, '.env'), 'TOKEN=1\n');
+  fs.writeFileSync(path.join(taskFolder(ws).dir, 'handoff.intent'), '{}\n'); // the sender's own: it does not go
   const b = args(ws);
   const second = await exportTask(b);
   assert.ok(second.ok, JSON.stringify(second));

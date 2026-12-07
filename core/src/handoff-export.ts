@@ -9,6 +9,7 @@ import { exists } from './files';
 import { checkSource, type HandoffBlock } from './handoff-check';
 import { HANDOFF_VERSION, MANIFEST_FILE, describeFile, formatManifest, parseManifest, type HandoffFile, type HandoffManifest, type HandoffRepo } from './handoff';
 import { LEASE_FILE, LOCK_FILE } from './store';
+import { INTENT_FILE } from './handoff-intent';
 import type { StateLayout } from './state';
 import type { TaskState } from './types';
 
@@ -39,7 +40,7 @@ export type ExportResult =
   | { ok: false; blocks: HandoffBlock[] };
 
 /** The task folder's files that stay: a lock or a lease belongs to the machine that holds it. */
-const STAYS = new Set([LOCK_FILE, LEASE_FILE]);
+const STAYS = new Set([LOCK_FILE, LEASE_FILE, INTENT_FILE]);
 
 /**
  * Copies the task's folder into `to`, as relative paths. Only regular files: a link in it could lead the copy anywhere,
