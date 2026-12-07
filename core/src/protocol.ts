@@ -84,7 +84,7 @@ const isInfoEvent = (e: OrchEvent): e is InfoEvent => INFO_EVENTS.has(e.type);
 
 const STATE_EVENTS = new Set<string>([
   'task_created', 'intake_completed', 'stage_started', 'stage_completed', 'stage_failed',
-  'checkpoint_answered', 'committed', 'commit_failed', 'published', 'review_posted', 'stopped', 'resumed', 'pipeline_changed',
+  'checkpoint_answered', 'committed', 'commit_failed', 'published', 'review_posted', 'stopped', 'resumed', 'handed_off', 'received', 'pipeline_changed',
 ]);
 
 const isBlocking = (f: { severity: string }): boolean => f.severity !== 'minor';

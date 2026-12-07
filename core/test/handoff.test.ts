@@ -2,7 +2,8 @@
 import test from 'node:test';
 import * as assert from 'node:assert/strict';
 
-import { HANDOFF_VERSION, formatManifest, insideArchive, parseManifest, type HandoffManifest } from '../src/handoff';
+import { HANDOFF_VERSION, formatManifest, insideArchive, mapPath, parseManifest, type HandoffManifest } from '../src/handoff';
+import { STATE_EVENTS } from '../src/protocol';
 
 const H = (c: string, n = 64): string => c.repeat(n);
 
@@ -94,4 +95,21 @@ test('handoff manifest: ignored files are listed by name for repos of the task o
   assert.equal(refusal(changed((m) => { (m.ignored as Record<string, unknown>[])[0]!.repo = 'web'; })), 'ignored[0]: web is not a repo of the task');
   assert.equal(refusal(changed((m) => { (m.ignored as Record<string, unknown>[])[0]!.paths = ['.env', 3]; })), 'ignored[0]: a path is not text');
   assert.equal(refusal(changed((m) => { (m.ignored as Record<string, unknown>[])[0]!.paths = '.env'; })), 'ignored[0].paths is not a list');
+});
+
+test('handoff paths: what an event names from before is read where it is now, through every machine the task went by', () => {
+  const laptop = [{ from: '/Users/me/.claudestrator/projects/app', to: '/home/bot/.claudestrator/projects/app' }];
+  assert.equal(mapPath('/Users/me/.claudestrator/projects/app/worktrees/T-1/api', laptop), '/home/bot/.claudestrator/projects/app/worktrees/T-1/api');
+  assert.equal(mapPath('/Users/me/.claudestrator/projects/app', laptop), '/home/bot/.claudestrator/projects/app', 'the folder itself');
+  assert.equal(mapPath('/Users/me/.claudestrator/projects/application/x', laptop), '/Users/me/.claudestrator/projects/application/x', 'a folder that only begins with the same letters is another');
+  assert.equal(mapPath('/home/bot/.claudestrator/projects/app/tasks/T-1', laptop), '/home/bot/.claudestrator/projects/app/tasks/T-1', 'a path of this machine stays');
+  assert.equal(mapPath('C:\\work\\app\\x', [{ from: 'C:\\work\\app\\', to: '/srv/app/' }]), '/srv/app\\x', 'a trailing separator on either side does not matter');
+  const twice = [...laptop, { from: '/home/bot/.claudestrator/projects/app', to: '/srv/cs/app' }];
+  assert.equal(mapPath('/Users/me/.claudestrator/projects/app/tasks/T-1/transcripts/dev.ndjson', twice), '/srv/cs/app/tasks/T-1/transcripts/dev.ndjson');
+  assert.equal(mapPath('/anything', []), '/anything');
+});
+
+test('handoff events: a handoff is a state event, so the log refuses it where the task cannot take it', () => {
+  assert.equal(STATE_EVENTS.has('handed_off'), true);
+  assert.equal(STATE_EVENTS.has('received'), true);
 });

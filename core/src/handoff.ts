@@ -4,6 +4,7 @@
 // is not one) and the rest of the handoff works with what passed.
 import { BRANCH_PATTERN, REPO_NAME, TASK_ID } from './protocol';
 import { TASK_FILES } from './machine';
+import type { PathMove } from './types';
 
 /** The manifest this build writes and reads. A reader of another version refuses, it does not guess. */
 export const HANDOFF_VERSION = 1;
@@ -167,4 +168,20 @@ export function parseManifest(source: string): ManifestParse {
     if (e instanceof Bad) return { ok: false, error: e.message };
     throw e;
   }
+}
+
+const SEPARATOR_END = /[\\/]+$/;
+
+/**
+ * A path an event names (an agent's `cwd`, its transcript), as it is on this machine: each move in turn takes a path
+ * below its `from` to the same place below its `to`, so a task that went through several machines reads right on each.
+ */
+export function mapPath(p: string, moves: readonly PathMove[]): string {
+  let out = p;
+  for (const move of moves) {
+    const from = move.from.replace(SEPARATOR_END, '');
+    const next = out[from.length];
+    if (out === from || (out.startsWith(from) && (next === '/' || next === '\\'))) out = move.to.replace(SEPARATOR_END, '') + out.slice(from.length);
+  }
+  return out;
 }
