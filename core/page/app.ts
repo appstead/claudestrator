@@ -459,7 +459,7 @@ interface ToolArgs {
     'resume-terminal': 'resumeTerminal', 'fix-in-chat': 'fixInChat', 'fix-review-terminal': 'fixReview', 'refine-plan': 'refinePlan', cleanup: 'cleanup', 'open-artifact': 'openFile', 'open-path': 'openFile', 'lib-open': 'openFile',
     'open-config': 'openConfig', 'open-user-config': 'openConfig', 'reveal-state': 'revealState', 'move-state': 'moveState', 'claude-login': 'claudeLogin', 'awake-install': 'installAwake',
     'delete-task': 'deleteTask', 'approve-services': 'approveServices', 'repo-approve-services': 'approveServices',
-    'machine-answer': 'machineAnswer', 'machine-stop': 'machineStop', 'machine-resume': 'machineResume',
+    'machine-answer': 'machineAnswer', 'machine-stop': 'machineStop', 'machine-resume': 'machineResume', handoff: 'handoffTask',
     'agent-instructions': 'editInstructions', 'agent-reset': 'resetAgent', 'dg-open-editor': 'editStepInstructions',
     'agent-up': 'setPipeline', 'agent-down': 'setPipeline', 'agent-add': 'setPipeline', 'agent-remove': 'setPipeline',
     'agent-add-scenario': 'setScenario', 'agent-remove-scenario': 'setScenario',

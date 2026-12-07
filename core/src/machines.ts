@@ -312,6 +312,16 @@ export class Machines {
     return [...this.#machines.values()].map((m) => m.view);
   }
 
+  /** How a machine is reached, as the config has it. */
+  config(name: string): MachineConfig {
+    return this.#machine(name).config;
+  }
+
+  /** The ssh the machines are reached with. */
+  get ssh(): Ssh {
+    return this.#args.ssh;
+  }
+
   #machine(name: string): Machine {
     const m = this.#machines.get(name);
     if (!m) throw new Error(`no machine named ${name}`);

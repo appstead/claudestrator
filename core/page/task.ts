@@ -540,6 +540,11 @@ interface FixReviewTextArgs {
       'open-diff': () => attempt('openDiff', { taskId: T.taskId }),
       'open-repo': (el) => attempt('openRepo', { taskId: T.taskId, repo: el.dataset.repo }),
       reveal: () => attempt('revealTask', { taskId: T.taskId }),
+      handoff: async (el) => {
+        el.closest('.menu-wrap')?.classList.remove('open');
+        const machine = el.dataset.machine!;
+        if ((await attempt('handoffTask', { taskId: T.taskId, machine }, `${T.taskId} handed to ${machine}`)) !== undefined) views.task.refresh();
+      },
       'delete-task': async () => {
         const r = await attempt('deleteTask', { taskId: T.taskId });
         if (r && r.deleted) {
@@ -781,6 +786,7 @@ interface FixReviewTextArgs {
             ${d.files.some((f) => f.path === 'report.md') ? `<button data-action="open-artifact" data-file="report.md" data-preview="1">${icon('doc')}Open report</button>` : ''}
             <button data-action="open-artifact" data-file="ticket.md" data-preview="1">${icon('doc')}Open ticket</button>
             <button data-action="reveal">${icon('folder')}Reveal task folder</button>
+            ${k === 'stopped' && !d.handoffPending ? ((S.overview && S.overview.machines) || []).map((m) => `<button data-action="handoff" data-machine="${esc(m.name)}"${m.state === 'connected' ? '' : ' disabled title="This machine is not reachable now"'}>${icon('send')}Hand to ${esc(m.name)}…</button>`).join('') : ''}
             ${(d.gitMode === 'worktree' || (d.source && d.source.kind === 'pr')) && d.repos.length && k !== 'running' ? `<button data-action="cleanup">${icon('trash')}Remove worktrees</button>` : ''}
             ${k !== 'running' ? `<button class="danger" data-action="delete-task">${icon('trash')}Delete task…</button>` : ''}
           </div>
@@ -861,6 +867,9 @@ interface FixReviewTextArgs {
           ? `<div class="banner muted">${icon('info')}<div class="grow"><b>This task runs in the background engine</b>, which goes on when every window is closed. Its steps, decisions and output show up here as they are recorded; Stop here stops it there too.</div></div>`
           : `<div class="banner muted">${icon('info')}<div class="grow"><b>This task runs in another VS Code window</b> on this workspace. Its steps, decisions and output show up here as they are recorded; Stop here stops it there too.</div></div>`
       );
+    }
+    if (d.handoffPending) {
+      parts.push(`<div class="banner warn">${icon('alert')}<div class="grow"><b>This task was being handed to ${esc(d.handoffPending)}, and the link dropped before the answer.</b> It is not known whether it arrived. ${esc(d.handoffPending)} is asked again each time this task is opened; until it answers, the task cannot be run here.</div></div>`);
     }
     if (d.status.key === 'interrupted') {
       parts.push(`<div class="banner warn">${icon('alert')}<div class="grow"><b>This step was interrupted.</b> VS Code closed while it ran, or it runs in another tool (the claudestrator CLI or plugin). Resume here to start the step again.</div><div class="banner-actions"><button class="btn sm primary" data-action="run">${icon('play')}Resume here</button></div></div>`);

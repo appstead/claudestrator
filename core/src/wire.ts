@@ -515,6 +515,8 @@ export type TaskScreen = TaskDetail & {
   awake: { until: number | null } | null;
   /** Claude Code sessions in terminals opened for it (Fix in chat, Continue in terminal) and still open, oldest first. */
   terminals: TermSession[];
+  /** The machine this task was being handed to when the link dropped, and whether it arrived is not known yet; else null. */
+  handoffPending: string | null;
 };
 
 // ---------- skills ----------
@@ -1215,6 +1217,8 @@ export interface Rpc {
   machineAnswer: { params: { machine: string; taskId: string; option: string }; result: Void };
   machineStop: { params: { machine: string; taskId: string }; result: Void };
   machineResume: { params: { machine: string; taskId: string }; result: Void };
+  /** Hands a stopped task, with its branches and history, to another machine (after your yes); it goes on there and no longer runs here. */
+  handoffTask: { params: { taskId: string; machine: string }; result: Void };
   setAwake: { params: { taskId: string; awake: AwakeChoice | null }; result: Void };
   skills: { params: void; result: SkillView[] };
   /** Writes the skill into the scope's skills folder, over an older version. */
