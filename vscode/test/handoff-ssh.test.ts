@@ -127,3 +127,47 @@ test('handoff over ssh: the command line hands a task to a machine of machines.y
   assert.equal(again.status, 1);
   assert.match(again.stderr, /was handed to droplet already/);
 });
+
+test('handoff over ssh: a task handed to the droplet comes back with the work done there, by the droplet\'s own command line', async () => {
+  const s = await scene({ dst: 'clone' });
+  // Both machines are this one process's, so they share one home (the layout of the state follows it): its machines.yaml
+  // names the other for each side, and each side's command line asks for its own workspace.
+  fs.mkdirSync(path.join(s.home, '.claudestrator'), { recursive: true });
+  fs.writeFileSync(path.join(s.home, '.claudestrator', 'machines.yaml'), `machines:\n  - { name: droplet, ssh: box, workspace: ${s.dst}, cli: ${s.machine.cli} }\n  - { name: laptop, ssh: box, workspace: ${s.src}, cli: ${s.machine.cli} }\n`);
+  const cli = (workspaceDir: string, args: string[]) => spawnSync(process.execPath, [CLI, ...args, '--workspace', workspaceDir], { cwd: s.home, env: process.env, encoding: 'utf8' });
+
+  // There.
+  const there = cli(s.src, ['handoff', 'send', 'T-1', '--to', 'droplet', '--json']);
+  assert.equal(there.status, 0, there.stderr);
+  assert.equal(JSON.parse(there.stdout).status, 'handed_off');
+  assert.equal((await s.store.current('T-1'))?.handedOff?.to, 'droplet');
+
+  // The droplet works on: one more commit on the task's branch.
+  const dstApi = path.join(s.dst, 'api');
+  git(dstApi, 'checkout', '-q', BRANCH);
+  fs.writeFileSync(path.join(dstApi, 'more.txt'), 'done on the droplet\n');
+  git(dstApi, 'add', '.');
+  commit(dstApi, 'more');
+
+  // The branch is still checked out on the laptop, where it would move under the work: it says so, and the task stays on the droplet.
+  const laptopApi = path.join(s.src, 'api');
+  const refused = cli(s.dst, ['handoff', 'send', 'T-1', '--to', 'laptop', '--json']);
+  assert.equal(refused.status, 1, refused.stderr + refused.stdout);
+  assert.match(refused.stdout + refused.stderr, /branch_checked_out|checked out here/);
+  assert.equal((await new TaskService({ layout: await resolveLayout({ workspace: s.dst }) }).current('T-1'))?.handedOff, undefined);
+  assert.equal(git(laptopApi, 'rev-parse', BRANCH), git(dstApi, 'rev-parse', `${BRANCH}~1`), 'and the branch did not move');
+
+  // Switched away, as it says: the droplet hands it back.
+  git(laptopApi, 'switch', '-q', 'main');
+  const back = cli(s.dst, ['handoff', 'send', 'T-1', '--to', 'laptop', '--json']);
+  assert.equal(back.status, 0, back.stderr + back.stdout);
+  assert.equal(JSON.parse(back.stdout).status, 'handed_off');
+
+  // Back: the laptop's again, with the droplet's commit, and the droplet's is the one that says it is handed away.
+  const mine = await s.store.current('T-1');
+  assert.deepEqual([mine?.status, mine?.handedOff], ['stopped', undefined]);
+  assert.equal(git(path.join(s.src, 'api'), 'rev-parse', BRANCH), git(dstApi, 'rev-parse', BRANCH));
+  assert.equal(git(path.join(s.src, 'api'), 'show', `${BRANCH}:more.txt`), 'done on the droplet');
+  const theirs = await new TaskService({ layout: await resolveLayout({ workspace: s.dst }) }).current('T-1');
+  assert.equal(theirs?.handedOff?.to, 'laptop');
+});
