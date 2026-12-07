@@ -12,7 +12,7 @@ import { reconcileHandoff, sendTask, type Receiver, type SendArgs, type SendingS
 import { TaskService } from '../src/store';
 import { workspaceLayout } from '../src/state';
 import { git, workspace } from './helpers/e2e';
-import { BRANCH, commit, reposOf, task, taskFolder } from './helpers/handoff';
+import { BRANCH, commit, plannedJournal, reposOf, task, taskFolder } from './helpers/handoff';
 
 const CONFIG = { agents: { planner: {}, developer: {} }, repos: {}, baseBranch: 'main' } as unknown as ImportArgs['here']['config'];
 
@@ -40,6 +40,7 @@ function scene(config: ImportArgs['here']['config'] = CONFIG): Scene {
   // What taskFolder leaves for the export tests to skip is not what a real store holds here.
   fs.rmSync(path.join(dir, '.lock'));
   fs.rmSync(path.join(dir, 'run.lease'));
+  fs.writeFileSync(path.join(dir, 'events.ndjson'), plannedJournal());
   const layout = workspaceLayout(dst);
   const receiver: Receiver = {
     send: (archive) => importTask({ archive, layout, workspace: dst, here: { config, claude: true } }),
@@ -61,6 +62,7 @@ test('handoff send: the receiver takes the task, this log says it was handed ove
   const state = await s.store.current('T-1');
   assert.deepEqual(state?.handedOff && { to: state.handedOff.to }, { to: 'droplet' });
   assert.equal(arrived(s), true);
+  assert.equal(git(path.join(s.dst, 'api'), 'rev-parse', BRANCH), git(path.join(s.src, 'api'), 'rev-parse', BRANCH), 'with its branch');
   assert.equal(fs.existsSync(intentFile(s)), false);
   const again = await s.store.takeLease('T-1');
   assert.ok(again.ok, 'the lease was let go');

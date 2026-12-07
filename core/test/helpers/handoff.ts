@@ -51,6 +51,13 @@ export const journal = (): string =>
     .map((e) => `${JSON.stringify(e)}\n`)
     .join('');
 
+/** The same task with the plan its branch is named from: a log that replays to a state with a branch, as one made by a planner does. */
+export const plannedJournal = (): string => {
+  const lines = journal().split('\n').filter(Boolean).map((l) => JSON.parse(l) as { seq: number });
+  const plan = { seq: 2, type: 'intake_completed', plan: { type: 'feat', slug: 'cap-bets', title: 'Cap bets', repos: [{ name: 'api', mode: 'full' }], openQuestions: [] }, at: '2026-12-07T09:10:00.000Z' };
+  return [lines[0], plan, { ...lines[1], seq: 3 }].map((e) => `${JSON.stringify(e)}\n`).join('');
+};
+
 /** The task's folder in the workspace, with what a stopped task leaves in it (and a lock, a lease and a link that must stay), and a store over it. Made again as it was when called again. */
 export function taskFolder(ws: string): { dir: string; tasks: TaskFolder } {
   const dir = path.join(workspaceLayout(ws).tasks, 'T-1');
