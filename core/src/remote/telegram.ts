@@ -123,4 +123,12 @@ function parseSent(v: unknown): number {
 }
 
 export type { TelegramApi, Update, From };
-export { TelegramError, httpTelegram, botIdOf, parseUpdate, parseMe, parseSent };
+/**
+ * The token the bot runs with: the one saved in the secret storage, else `TELEGRAM_BOT_TOKEN` of the environment, which is
+ * how a machine nobody sits at (a droplet, see ~/.claudestrator/env) has it, with no window to hand it one.
+ */
+function botTokenFrom({ stored, env }: { stored: string | undefined; env: NodeJS.ProcessEnv }): string | undefined {
+  return stored || env.TELEGRAM_BOT_TOKEN?.trim() || undefined;
+}
+
+export { TelegramError, httpTelegram, botIdOf, botTokenFrom, parseUpdate, parseMe, parseSent };
