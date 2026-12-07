@@ -6,13 +6,13 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-import { sendTask } from '../../core/src/handoff-send';
+import { handOverTask } from '../../core/src/handoff-task';
 import { sshPipe, sshReceiver } from '../../core/src/handoff-ssh';
 import { sshProcess, type MachineConfig } from '../../core/src/machines';
 import { resolveLayout, workspaceLayout } from '../../core/src/state';
 import { TaskService } from '../../core/src/store';
 import { git, workspace } from '../../core/test/helpers/e2e';
-import { BRANCH, commit, plannedJournal, reposOf, task, taskFolder } from '../../core/test/helpers/handoff';
+import { BRANCH, commit, plannedJournal, taskFolder } from '../../core/test/helpers/handoff';
 
 const CLI = path.join(__dirname, '..', 'daemon', 'cli.js');
 const FAKE = path.join(__dirname, '..', '..', 'core', 'test', 'fixtures', 'fake-claude.js');
@@ -35,7 +35,7 @@ interface Scene {
   dst: string;
   store: TaskService;
   machine: MachineConfig;
-  send: (to: MachineConfig) => ReturnType<typeof sendTask>;
+  send: (to: MachineConfig) => ReturnType<typeof handOverTask>;
 }
 
 async function scene({ dst: how }: { dst: 'clone' | 'unrelated' }): Promise<Scene> {
@@ -72,10 +72,9 @@ async function scene({ dst: how }: { dst: 'clone' | 'unrelated' }): Promise<Scen
   fs.writeFileSync(path.join(dir, 'events.ndjson'), plannedJournal());
 
   const store = new TaskService({ layout: workspaceLayout(src) });
-  const state = task();
   const machine: MachineConfig = { name: 'droplet', ssh: 'box', workspace: dst, cli };
   const send = (to: MachineConfig) =>
-    sendTask({ taskId: 'T-1', store, repos: reposOf(src, state), layout: workspaceLayout(src), workspace: src, machine: 'laptop', to: to.name, receiver: sshReceiver({ machine: to, ssh: sshProcess(), pipe: sshPipe() }) });
+    handOverTask({ taskId: 'T-1', store, config: { repos: {}, baseBranch: 'main' }, layout: workspaceLayout(src), workspace: src, machine: 'laptop', to: to.name, receiver: sshReceiver({ machine: to, ssh: sshProcess(), pipe: sshPipe() }) });
   return { src, dst, store, machine, send };
 }
 

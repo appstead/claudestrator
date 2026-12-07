@@ -13,7 +13,8 @@ import { publishes } from '../../../core/src/protocol';
 import { openable } from '../../../core/src/requests';
 import { fixProblem } from '../../../core/src/fix';
 import { readIntent } from '../../../core/src/handoff-intent';
-import { reconcileHandoff, sendTask, type Receiver } from '../../../core/src/handoff-send';
+import { reconcileHandoff, type Receiver } from '../../../core/src/handoff-send';
+import { handOverTask, sendFailure } from '../../../core/src/handoff-task';
 import { sshPipe, sshReceiver } from '../../../core/src/handoff-ssh';
 import type { Engine } from '../../../core/src/engine';
 import type { ComposerArgs, Preview, Rpc, RpcHandlers, TaskScreen } from '../../../core/src/wire';
@@ -112,24 +113,9 @@ function taskRpc(ctx: RpcContext) {
       });
       if (!go) throw Object.assign(new Error('cancelled'), { code: 'cancelled' });
       const engine = ctx.engine;
-      const state = await engine.svc.state(taskId);
-      const config = await engine.config();
-      const repos = taskRepos({ workspace: engine.workspace, layout: engine.layout, state, config, names: state.repos.map((r) => r.name) });
-      const r = await sendTask({ taskId, store: engine.svc, repos, layout: engine.layout, workspace: engine.workspace, machine: os.hostname(), to: machine, receiver });
-      switch (r.status) {
-        case 'handed_off':
-          return;
-        case 'refused':
-          throw new Error(r.blocks.map((b) => b.message).join('\n'));
-        case 'abandoned':
-          throw new Error(`${machine} did not take the task (${r.reason}); it is here, as it was`);
-        case 'pending':
-          throw new Error(`The link to ${machine} dropped, and it is not known whether the task arrived (${r.reason}). Open the task again to find out.`);
-        default: {
-          const unknown: never = r;
-          throw new Error(`unexpected ${JSON.stringify(unknown)}`);
-        }
-      }
+      const result = await handOverTask({ taskId, store: engine.svc, config: await engine.config(), layout: engine.layout, workspace: engine.workspace, machine: os.hostname(), to: machine, receiver });
+      const failed = sendFailure({ result, to: machine });
+      if (failed) throw new Error(failed);
     },
 
     async $setAwake({ taskId, awake }: Rpc['setAwake']['params']) {
