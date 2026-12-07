@@ -13,6 +13,8 @@ export type CliCommand =
   | { cmd: 'answer'; taskId: string; option: string; feedback: string | null; yes: boolean; json: boolean }
   | { cmd: 'log'; taskId: string; follow: boolean; lines: number }
   | { cmd: 'daemon'; action: 'status' | 'stop'; whenIdle: boolean; json: boolean }
+  /** Takes in a task another machine handed over: its archive, unpacked in `folder`. */
+  | { cmd: 'handoff'; action: 'receive'; folder: string; json: boolean }
   /** Starts the engine if none runs; with --print, prints how to reach it (its socket and token), for the desktop's ssh. */
   | { cmd: 'daemon'; action: 'ensure'; print: boolean; json: boolean };
 
@@ -30,6 +32,7 @@ export const USAGE = `claudestrator: start, follow, answer and stop Claudestrato
   claudestrator stop <task> | resume <task>
   claudestrator log <task> [--follow] [--lines <n>]
   claudestrator daemon status [--json] | daemon stop [--when-idle] | daemon ensure [--print]
+  claudestrator handoff receive <folder> [--json]   takes in a task another machine handed over (its archive, unpacked in <folder>)
   claudestrator --skill        what a Claude Code session needs to know to use it (its claudestrator-cli skill)
 
   --workspace <dir>  the folder with .claudestrator/; else the nearest one up from here
@@ -54,6 +57,7 @@ const TAKES: Record<string, readonly string[]> = {
   answer: ['--feedback', '--yes', '--json'],
   log: ['--follow', '--lines'],
   daemon: ['--when-idle', '--print', '--json'],
+  handoff: ['--json'],
 };
 
 export function parseArgs(argv: readonly string[]): Parsed {
@@ -153,6 +157,11 @@ export function parseArgs(argv: readonly string[]): Parsed {
       if (has('--print') && action !== 'ensure') return { ok: false, error: '--print goes with daemon ensure' };
       if (action === 'ensure') return { ok: true, command: { cmd, action, print: has('--print'), json }, workspace };
       return { ok: true, command: { cmd, action, whenIdle: has('--when-idle'), json }, workspace };
+    }
+    case 'handoff': {
+      const [action, folder] = rest;
+      if (rest.length !== 2 || action !== 'receive' || !folder) return { ok: false, error: 'handoff takes receive and the folder the archive was unpacked in' };
+      return { ok: true, command: { cmd, action, folder, json }, workspace };
     }
     default:
       return { ok: false, error: `unknown command ${cmd}` };

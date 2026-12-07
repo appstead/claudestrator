@@ -2,7 +2,7 @@
 // fake Claude CLI: a task started and waited for, answered, refused a push without --yes, and refused to an agent.
 import test from 'node:test';
 import * as assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'child_process';
+import { execFileSync, spawn, spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -11,6 +11,11 @@ import { parseArgs } from '../daemon/cli-args';
 import { formatTranscriptLine } from '../daemon/cli-format';
 import { installLauncher, launcherPath, launcherText, onPath, refreshLauncher } from '../src/cli-install';
 import { alive, daemonPaths, prepareDirs, readInfo } from '../../core/src/daemon/discovery';
+import { exportTask } from '../../core/src/handoff-export';
+import { resolveLayout, workspaceLayout } from '../../core/src/state';
+import { TaskService } from '../../core/src/store';
+import { git, workspace } from '../../core/test/helpers/e2e';
+import { BRANCH, commit, reposOf, task, taskFolder } from '../../core/test/helpers/handoff';
 
 const CLI = path.join(__dirname, '..', 'daemon', 'cli.js');
 const FAKE = path.join(__dirname, '..', '..', 'core', 'test', 'fixtures', 'fake-claude.js');
@@ -30,6 +35,7 @@ test('cli: the arguments say the command; a mistake in them is why, for exit cod
   assert.deepEqual(ok(['answer', 'T-1', 'change', '--feedback', 'Use the cache', '--workspace', '/w']), { ok: true, command: { cmd: 'answer', taskId: 'T-1', option: 'change', feedback: 'Use the cache', yes: false, json: false }, workspace: '/w' });
   assert.deepEqual(ok(['log', 'T-1', '--follow']).command, { cmd: 'log', taskId: 'T-1', follow: true, lines: 40 });
   assert.deepEqual(ok(['daemon', 'stop', '--when-idle']).command, { cmd: 'daemon', action: 'stop', whenIdle: true, json: false });
+  assert.deepEqual(ok(['handoff', 'receive', '/tmp/archive', '--json', '--workspace', '/w']), { ok: true, command: { cmd: 'handoff', action: 'receive', folder: '/tmp/archive', json: true }, workspace: '/w' });
   assert.deepEqual(ok([]).command, { cmd: 'help' });
   assert.deepEqual(ok(['--skill']).command, { cmd: 'skill' });
   for (const [argv, error] of [
@@ -44,6 +50,10 @@ test('cli: the arguments say the command; a mistake in them is why, for exit cod
     [['start', 'x', '--scenario'], '--scenario needs a value'],
     [['daemon', 'restart'], 'daemon takes status, stop or ensure'],
     [['daemon', 'status', '--print'], '--print goes with daemon ensure'],
+    [['handoff'], 'handoff takes receive and the folder the archive was unpacked in'],
+    [['handoff', 'send', '/x'], 'handoff takes receive and the folder the archive was unpacked in'],
+    [['handoff', 'receive'], 'handoff takes receive and the folder the archive was unpacked in'],
+    [['handoff', 'receive', '/x', '--wait'], 'handoff takes no --wait'],
   ] as const) {
     assert.deepEqual(parseArgs(argv), { ok: false, error }, argv.join(' '));
   }
@@ -167,4 +177,59 @@ test('cli: a task started and waited for at its plan, answered, followed to its 
     const info = await readInfo(paths).catch(() => null);
     if (info) process.kill(info.pid, 'SIGKILL');
   }
+});
+
+test('cli: handoff receive takes in a task another machine handed over, says again that it did, and refuses one it cannot take', async () => {
+  const home = tmp('cs-cli-home-');
+  const bin = tmp('cs-cli-bin-');
+  fs.symlinkSync(FAKE, path.join(bin, 'claude'));
+  const config = 'pipeline: [planner, developer]\nrepos:\n  api: {}\n';
+  // The laptop and the droplet: each a workspace with a clone of api at main; the task's branch only on the laptop.
+  const src = workspace(['api'], config);
+  const dst = tmp('cs-cli-dst-');
+  git(dst, 'clone', '-q', path.join(src, 'api'), 'api');
+  fs.mkdirSync(path.join(dst, '.claudestrator'));
+  fs.writeFileSync(path.join(dst, '.claudestrator', 'config.yaml'), config);
+  const srcApi = path.join(src, 'api');
+  git(srcApi, 'checkout', '-q', '-b', BRANCH);
+  fs.writeFileSync(path.join(srcApi, 'bets.txt'), 'cap\n');
+  git(srcApi, 'add', '.');
+  commit(srcApi, 'cap bets');
+  const state = task();
+  const archive = path.join(tmp('cs-cli-archive-'), 'archive');
+  const made = await exportTask({ state, repos: reposOf(src, state), tasks: taskFolder(src).tasks, layout: workspaceLayout(src), workspace: src, machine: 'laptop', handoffId: 'c'.repeat(32), out: archive });
+  assert.ok(made.ok, JSON.stringify(made));
+
+  const env: NodeJS.ProcessEnv = { ...process.env, ...GIT_ENV, HOME: home, PATH: `${bin}${path.delimiter}${process.env.PATH ?? ''}`, CLAUDESTRATOR_CLI_VERSION: `cli-test-${process.pid}` };
+  delete env.CLAUDESTRATOR_AGENT;
+  const cli = (args: string[]): Run => {
+    const r = spawnSync(process.execPath, [CLI, ...args], { cwd: home, env, encoding: 'utf8' });
+    return { code: r.status, stdout: r.stdout, stderr: r.stderr };
+  };
+
+  const first = cli(['handoff', 'receive', archive, '--workspace', dst, '--json']);
+  assert.equal(first.code, 0, first.stderr);
+  assert.deepEqual(JSON.parse(first.stdout), { ok: true, taskId: 'T-1', handoffId: 'c'.repeat(32), already: false });
+  assert.equal(git(path.join(dst, 'api'), 'rev-parse', BRANCH), git(srcApi, 'rev-parse', BRANCH), 'the branch is there');
+  const layout = await resolveLayout({ workspace: dst, home });
+  const got = await new TaskService({ layout }).current('T-1');
+  assert.deepEqual([got?.status, got?.pathMoves?.length], ['stopped', 2], 'the task, stopped, with where it came from');
+
+  const again = cli(['handoff', 'receive', archive, '--workspace', dst]);
+  assert.equal(again.code, 0, again.stderr);
+  assert.match(again.stdout, /^T-1 was received already; resume it to go on: claudestrator resume T-1/);
+
+  // A droplet whose api is another repository does not have the commit the branch starts from.
+  const other = tmp('cs-cli-other-');
+  fs.mkdirSync(path.join(other, 'api'));
+  git(path.join(other, 'api'), 'init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(other, 'api', 'README.md'), 'another\n');
+  git(path.join(other, 'api'), 'add', '.');
+  commit(path.join(other, 'api'), 'other init');
+  fs.mkdirSync(path.join(other, '.claudestrator'));
+  fs.writeFileSync(path.join(other, '.claudestrator', 'config.yaml'), config);
+  const refused = cli(['handoff', 'receive', archive, '--workspace', other]);
+  assert.equal(refused.code, 1);
+  assert.match(refused.stderr, /claudestrator: api in .* does not have commit [0-9a-f]{10}/);
+  assert.equal(git(path.join(other, 'api'), 'branch', '--list', BRANCH), '');
 });

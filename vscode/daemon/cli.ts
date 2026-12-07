@@ -8,6 +8,10 @@ import * as path from 'path';
 
 import { AGENT_ENV } from '../../core/src/settings';
 import { daemonPaths, readInfo, readToken } from '../../core/src/daemon/discovery';
+import { loadConfig } from '../../core/src/config';
+import { loginShellPath, which } from '../../core/src/env';
+import { importTask } from '../../core/src/handoff-import';
+import { resolveLayout } from '../../core/src/state';
 import { DaemonClient } from '../src/daemon-client';
 import { USAGE, parseArgs, type CliCommand } from './cli-args';
 import { publishes } from '../../core/src/protocol';
@@ -216,6 +220,20 @@ async function run({ command, client, ws, b }: RunArgs): Promise<number> {
       if (b.host === 'desktop') throw new CliError('desktop', `the engine is Claudestrator, the desktop app (process ${info.pid}): quit it there`);
       process.kill(info.pid, 'SIGTERM');
       return show({ stopped: true, pid: info.pid }, () => `The background engine (process ${info.pid}) stops; its tasks resume from the same step.`);
+    }
+    case 'handoff': {
+      const loaded = await loadConfig({ workspace: ws });
+      if (!loaded.ok) throw new CliError('config', `the config of ${ws} has errors: ${loaded.errors.map((d) => d.message).join('; ')}`);
+      const r = await importTask({
+        archive: path.resolve(command.folder),
+        layout: await resolveLayout({ workspace: ws }),
+        workspace: ws,
+        here: { config: loaded.config, claude: (await which('claude', await loginShellPath())) !== null },
+      });
+      if (json) out(JSON.stringify(r));
+      else if (r.ok) out(`${r.taskId} ${r.already ? 'was received already' : 'received, stopped'}; resume it to go on: claudestrator resume ${r.taskId}`);
+      else for (const b of r.blocks) err(`claudestrator: ${b.message}`);
+      return r.ok ? 0 : 1;
     }
     default: {
       const unknown: never = command;
