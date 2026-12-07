@@ -2,9 +2,16 @@
 // reads before it trusts anything in it: the manifest. It comes from another machine, so it is narrowed here once (a
 // path that leaves the task's folder, a repo or branch name git or the file system would take differently, a hash that
 // is not one) and the rest of the handoff works with what passed.
+import * as crypto from 'crypto';
 import { BRANCH_PATTERN, REPO_NAME, TASK_ID } from './protocol';
 import { TASK_FILES } from './machine';
 import type { PathMove } from './types';
+
+/** Where the manifest is in the archive. */
+export const MANIFEST_FILE = 'manifest.json';
+
+/** A handoff's id: random, and not guessed from anything. */
+export const newHandoffId = (): string => crypto.randomBytes(16).toString('hex');
 
 /** The manifest this build writes and reads. A reader of another version refuses, it does not guess. */
 export const HANDOFF_VERSION = 1;
@@ -16,7 +23,7 @@ export interface HandoffFile {
   sha256: string;
 }
 
-/** One repo of the task: its branch as a bundle (`base..head` of `branch`), a file of the archive. */
+/** One repo of the task: its branch as a bundle (the commits from `base`, the commit it started from, to `head`), a file of the archive. */
 export interface HandoffRepo {
   name: string;
   branch: string;
@@ -42,7 +49,7 @@ export interface HandoffManifest {
   /** Every file of the archive but the manifest, the task's event log among them. */
   files: HandoffFile[];
   repos: HandoffRepo[];
-  /** Per repo, the names (never the contents) of the ignored files the worktree holds, so you know what to set up there. */
+  /** Per repo (also one with no work to carry), the names (never the contents) of the ignored files its checkout holds, so you know what to set up there. */
   ignored: { repo: string; paths: string[] }[];
 }
 
@@ -142,8 +149,7 @@ function narrow(raw: unknown): HandoffManifest {
   const ignored = list(o.ignored, 'ignored').map((x, i) => {
     const where = `ignored[${i}]`;
     const e = object(x, where);
-    const repo = str(e, 'repo', { where });
-    if (!names.has(repo)) bad(`${where}: ${repo} is not a repo of the task`);
+    const repo = str(e, 'repo', { where, re: REPO_NAME, hint: 'a repo name' });
     const listed = list(e.paths, `${where}.paths`).map((p) => (typeof p === 'string' && p !== '' && !p.includes('\0') ? p : bad(`${where}: a path is not text`)));
     return { repo, paths: listed };
   });

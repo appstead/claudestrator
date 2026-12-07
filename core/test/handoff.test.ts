@@ -2,7 +2,7 @@
 import test from 'node:test';
 import * as assert from 'node:assert/strict';
 
-import { HANDOFF_VERSION, formatManifest, insideArchive, mapPath, parseManifest, type HandoffManifest } from '../src/handoff';
+import { HANDOFF_VERSION, formatManifest, insideArchive, mapPath, newHandoffId, parseManifest, type HandoffManifest } from '../src/handoff';
 import { STATE_EVENTS } from '../src/protocol';
 
 const H = (c: string, n = 64): string => c.repeat(n);
@@ -89,8 +89,9 @@ test('handoff manifest: a repo is a name, a branch and two commits git would tak
   assert.equal(sha256.ok, true, 'a repo that uses SHA-256 object names');
 });
 
-test('handoff manifest: ignored files are listed by name for repos of the task only', () => {
-  assert.equal(refusal(changed((m) => { (m.ignored as Record<string, unknown>[])[0]!.repo = 'web'; })), 'ignored[0]: web is not a repo of the task');
+test('handoff manifest: ignored files are listed by name, for a repo that is a repo name', () => {
+  assert.equal(refusal(changed((m) => { (m.ignored as Record<string, unknown>[])[0]!.repo = '../web'; })), 'ignored[0]: repo is not a repo name');
+  assert.equal(parseManifest(changed((m) => { (m.ignored as Record<string, unknown>[])[0]!.repo = 'web'; })).ok, true, 'a repo with no work to carry has its checkout too');
   assert.equal(refusal(changed((m) => { (m.ignored as Record<string, unknown>[])[0]!.paths = ['.env', 3]; })), 'ignored[0]: a path is not text');
   assert.equal(refusal(changed((m) => { (m.ignored as Record<string, unknown>[])[0]!.paths = '.env'; })), 'ignored[0].paths is not a list');
 });
@@ -110,4 +111,10 @@ test('handoff paths: what an event names from before is read where it is now, th
 test('handoff events: a handoff is a state event, so the log refuses it where the task cannot take it', () => {
   assert.equal(STATE_EVENTS.has('handed_off'), true);
   assert.equal(STATE_EVENTS.has('received'), true);
+});
+
+test('handoff id: 32 hex digits, a new one each time', () => {
+  const [a, b] = [newHandoffId(), newHandoffId()];
+  assert.match(a, /^[0-9a-f]{32}$/);
+  assert.notEqual(a, b);
 });
