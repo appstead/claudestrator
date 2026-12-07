@@ -5,41 +5,9 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 import { checkDestination, checkSource, destinationRequest, type DestinationHere } from '../src/handoff-check';
-import { taskRepos } from '../src/git';
-import { workspaceLayout } from '../src/state';
 import { git, workspace } from './helpers/e2e';
-import type { Config, TaskState } from '../src/types';
-
-const lookup = { repos: {}, baseBranch: 'main' } as unknown as Pick<Config, 'repos' | 'baseBranch'>;
-const BRANCH = 'feat/cap-bets';
-const AWS_KEY = 'AKIAABCDEFGHIJKLMNOP';
-
-/** A task of these repos on `feat/cap-bets`, in this state. */
-const task = (patch: Partial<TaskState> = {}): TaskState =>
-  ({
-    taskId: 'T-1',
-    source: { kind: 'text', text: 'x' },
-    gitMode: 'branch',
-    status: 'stopped',
-    plan: { type: 'feat', slug: 'cap-bets', title: 'Cap bets', repos: [] },
-    repos: [{ name: 'api', mode: 'full' }],
-    pipeline: { stages: [{ agent: 'planner' }, { agent: 'developer' }, { agent: 'developer' }] },
-    ...patch,
-  }) as unknown as TaskState;
-
-const reposOf = (ws: string, state: TaskState) => taskRepos({ workspace: ws, layout: workspaceLayout(ws), state, config: lookup, names: state.repos.map((r) => r.name) });
-const commit = (dir: string, message: string): void => void git(dir, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-am', message);
-
-/** A workspace with `api` on the task's branch, a commit ahead of main, and a clean tree. */
-function onBranch(): { ws: string; dir: string } {
-  const ws = workspace(['api'], '');
-  const dir = path.join(ws, 'api');
-  git(dir, 'checkout', '-q', '-b', BRANCH);
-  fs.writeFileSync(path.join(dir, 'bets.txt'), 'cap\n');
-  git(dir, 'add', '.');
-  commit(dir, 'cap bets');
-  return { ws, dir };
-}
+import { AWS_KEY, BRANCH, commit, onBranch, reposOf, task } from './helpers/handoff';
+import type { TaskState } from '../src/types';
 
 test('handoff check: a stopped task with its work committed has nothing in the way, and says what it holds back', async () => {
   const { ws, dir } = onBranch();
