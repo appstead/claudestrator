@@ -369,7 +369,15 @@ class GitRepo {
    * size says so, so a reviewer never takes it for whole.
    */
   async diff(base: string): Promise<string> {
-    const ref = await this.baseRef(base);
+    return this.diffAgainst(await this.baseRef(base));
+  }
+
+  /** What is not committed: the changes to tracked files and the new ones, as a stat and a patch (what a save would commit). */
+  async unsaved(): Promise<string> {
+    return this.diffAgainst('HEAD');
+  }
+
+  private async diffAgainst(ref: string): Promise<string> {
     const untracked = await this.untracked();
     // Untracked files are marked intent-to-add in a copy of the index, which the checkout's own never sees: one
     // `git diff` then shows them as new files, where a `git diff --no-index` per file took a process each.
