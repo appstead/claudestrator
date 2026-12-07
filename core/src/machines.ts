@@ -62,8 +62,8 @@ export function parseMachines(text: string): { machines: MachineConfig[]; errors
 }
 
 /** A path for the machine's shell: `~/` stays its home, the rest is quoted. */
-const remotePath = (p: string): string => (p.startsWith('~/') ? `"$HOME"/${shq(p.slice(2))}` : shq(p));
-const shq = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
+export const remotePath = (p: string): string => (p.startsWith('~/') ? `"$HOME"/${shq(p.slice(2))}` : shq(p));
+export const shq = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
 
 /** The command that starts the machine's engine and prints how to reach it. */
 export const ensureCommand = (m: MachineConfig): string => `${remotePath(m.cli)} daemon ensure --print --workspace ${remotePath(m.workspace)}`;
@@ -101,7 +101,7 @@ export const realClock: Clock = {
 /** What a machine says when its connection closes: the ssh link dropped, or its engine stopped. */
 const CONNECTION_CLOSED = 'the connection to its engine closed: the ssh link dropped, or the engine stopped';
 
-const SSH_OPTIONS = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3'];
+export const SSH_OPTIONS = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3'];
 
 export function sshProcess(): Ssh {
   return {
