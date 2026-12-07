@@ -8,10 +8,14 @@ import { scanDiff } from './secrets';
 import { exists } from './files';
 import type { Config, TaskState } from './types';
 
-export type HandoffBlockCode =
-  | 'task_done' | 'not_stopped' | 'handed_off' | 'not_repo' | 'no_base' | 'secrets'
-  | 'task_exists' | 'agent_missing' | 'claude_missing' | 'base_missing'
-  | 'bad_archive' | 'branch_checked_out' | 'branch_diverged' | 'journal_differs' | 'cancelled';
+/** Every reason a handoff is held up: also what a machine that answers over ssh may say, which is checked against this list. */
+export const HANDOFF_BLOCK_CODES = [
+  'task_done', 'not_stopped', 'handed_off', 'not_repo', 'no_base', 'secrets',
+  'task_exists', 'agent_missing', 'claude_missing', 'base_missing',
+  'bad_archive', 'branch_checked_out', 'branch_diverged', 'journal_differs', 'cancelled',
+] as const;
+
+export type HandoffBlockCode = (typeof HANDOFF_BLOCK_CODES)[number];
 
 /** One thing that must change before the handoff goes on. */
 export interface HandoffBlock {
