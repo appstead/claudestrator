@@ -42,8 +42,6 @@ export interface HandoffManifest {
   /** Every file of the archive but the manifest, the task's event log among them. */
   files: HandoffFile[];
   repos: HandoffRepo[];
-  /** The SHA-256 of the project's config the task ran under: a receiver with another one says so before it starts. */
-  configDigest: string;
   /** Per repo, the names (never the contents) of the ignored files the worktree holds, so you know what to set up there. */
   ignored: { repo: string; paths: string[] }[];
 }
@@ -100,7 +98,6 @@ function narrow(raw: unknown): HandoffManifest {
   const taskId = str(o, 'taskId', { where: 'manifest', re: TASK_ID, hint: 'a task id' });
   const createdAt = str(o, 'createdAt', { where: 'manifest' });
   if (Number.isNaN(Date.parse(createdAt))) bad('manifest: createdAt is not a time');
-  const configDigest = str(o, 'configDigest', { where: 'manifest', re: SHA256, hint: 'a SHA-256' });
 
   const from = object(o.from, 'from');
   const origin: HandoffOrigin = {
@@ -151,7 +148,7 @@ function narrow(raw: unknown): HandoffManifest {
     return { repo, paths: listed };
   });
 
-  return { version: HANDOFF_VERSION, handoffId, taskId, createdAt, from: origin, files, repos, configDigest, ignored };
+  return { version: HANDOFF_VERSION, handoffId, taskId, createdAt, from: origin, files, repos, ignored };
 }
 
 /** The manifest from its text: narrowed, with what is wrong with it said when it is not right. Fields it does not know are dropped. */

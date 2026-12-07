@@ -20,7 +20,6 @@ const manifest = (): HandoffManifest => ({
     { path: 'repos/api.bundle', size: 4096, sha256: H('4') },
   ],
   repos: [{ name: 'api', branch: 'feat/checkout', base: H('b', 40), head: H('c', 40), bundle: 'repos/api.bundle' }],
-  configDigest: H('d'),
   ignored: [{ repo: 'api', paths: ['.env', 'node_modules'] }],
 });
 
@@ -56,7 +55,6 @@ test('handoff manifest: text that is not a manifest says why', () => {
   assert.equal(refusal(changed((m) => { m.handoffId = 'abc'; })), 'manifest: handoffId is not 32 hex digits');
   assert.equal(refusal(changed((m) => { m.taskId = '../T-1'; })), 'manifest: taskId is not a task id');
   assert.equal(refusal(changed((m) => { m.createdAt = 'yesterday'; })), 'manifest: createdAt is not a time');
-  assert.equal(refusal(changed((m) => { m.configDigest = 'x'; })), 'manifest: configDigest is not a SHA-256');
   assert.equal(refusal(changed((m) => { m.files = {}; })), 'files is not a list');
   assert.equal(refusal(changed((m) => { m.from = 'laptop'; })), 'from is not an object');
   assert.equal(refusal(changed((m) => { (m.from as Record<string, unknown>).machine = 'a/b'; })), 'from: machine is not a machine name');
