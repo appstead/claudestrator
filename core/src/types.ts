@@ -574,6 +574,12 @@ export interface Answer {
   at: string;
 }
 
+/** A folder the task's files were in, and where they are now: a path its events name from before is read as the second. */
+export interface PathMove {
+  from: string;
+  to: string;
+}
+
 export interface TaskState {
   taskId: string;
   input: string;
@@ -646,6 +652,10 @@ export interface TaskState {
   lastFailure?: { id: CheckpointId; step?: Step; reason: string };
   /** Changes agents made to the repos' settings, waiting for you since their step ended. */
   proposed?: ProtectedChange[];
+  /** Set once the task was handed to another machine (`to`): it goes on there, and nothing more is done to it here. */
+  handedOff?: { handoffId: string; to: string };
+  /** Where the task's folders were before each machine it came from, oldest first (see `mapPath`). */
+  pathMoves?: PathMove[];
 }
 
 // ---------- events ----------
@@ -734,6 +744,10 @@ export type OrchEvent = EventBase &
     | { type: 'review_posted'; url: string; inline: number }
     | { type: 'stopped'; reason?: string }
     | { type: 'resumed' }
+    /** The task, stopped, went to another machine (`to`, as the dashboard names it) in the handoff `handoffId`. */
+    | { type: 'handed_off'; handoffId: string; to: string }
+    /** The task came from another machine (`from`) in the handoff `handoffId`; `moves` says where its folders were. */
+    | { type: 'received'; handoffId: string; from: string; moves: PathMove[] }
     | { type: 'pipeline_changed'; pipeline: StoredPipeline }
     | { type: 'agent_stopped'; agent: string; payload?: AgentStoppedPayload }
     /** A session's running totals as it goes (its id once it starts, its cost after each turn): what a session that never ends spent still counts. */
@@ -769,5 +783,5 @@ export type EventBody = DistributiveOmit<OrchEvent, 'at' | 'seq'>;
 export type NewEvent = DistributiveOmit<OrchEvent, 'seq'>;
 
 /** Why the state machine refuses an event. */
-export type TransitionErrorCode = 'already_created' | 'already_running' | 'already_stopped' | 'audit_required' | 'awaiting_checkpoint' | 'intake_done' | 'invalid_option' | 'no_checkpoint' | 'no_task' | 'not_committing' | 'not_in_stages' | 'not_running' | 'not_stopped' | 'nothing_next' | 'pipeline_duplicate' | 'pipeline_locked' | 'plan_meta_required' | 'post_not_confirmed' | 'push_not_confirmed' | 'readiness_required' | 'repos_required' | 'task_done' | 'task_stopped' | 'unknown_event' | 'unknown_output' | 'unknown_repo' | 'verdict_required' | 'wrong_checkpoint' | 'wrong_stage';
+export type TransitionErrorCode = 'already_created' | 'already_running' | 'already_stopped' | 'audit_required' | 'awaiting_checkpoint' | 'handed_off' | 'intake_done' | 'invalid_option' | 'no_checkpoint' | 'no_task' | 'not_committing' | 'not_in_stages' | 'not_running' | 'not_stopped' | 'nothing_next' | 'pipeline_duplicate' | 'pipeline_locked' | 'plan_meta_required' | 'post_not_confirmed' | 'push_not_confirmed' | 'readiness_required' | 'repos_required' | 'task_done' | 'task_stopped' | 'unknown_event' | 'unknown_output' | 'unknown_repo' | 'verdict_required' | 'wrong_checkpoint' | 'wrong_stage';
 export type Transition = { ok: true; state: TaskState } | { ok: false; error: { code: TransitionErrorCode; message: string } };

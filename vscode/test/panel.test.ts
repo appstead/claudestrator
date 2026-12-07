@@ -857,6 +857,25 @@ test("panel: a task of another machine is answered there; an answer that sends s
   }
 });
 
+test('panel: handing a task to a machine needs machines, a machine that is configured, and your yes; without it nothing is sent', async () => {
+  await assert.rejects(integrationsPanel({ machines: null }).rpc.$handoffTask({ machine: 'box', taskId: 'T-2' }), /reaches no other machine/);
+
+  const machines = { config: (name: string) => { if (name !== 'box') throw new Error(`no machine named ${name}`); return { name: 'box', ssh: 'box', workspace: '/srv/app', cli: '/bin/true' }; }, ssh: { run: async () => { throw new Error('ssh must not be reached'); } } };
+  const p = integrationsPanel({ machines });
+  await assert.rejects(p.rpc.$handoffTask({ machine: 'nowhere', taskId: 'T-2' }), /no machine named nowhere/);
+
+  const asked: { text: string; detail: string }[] = [];
+  vscodeStub.window.showWarningMessage = async (text: string, o: { detail: string }) => (asked.push({ text, detail: o.detail }), undefined);
+  try {
+    await assert.rejects(p.rpc.$handoffTask({ machine: 'box', taskId: 'T-2' }), /cancelled/);
+    assert.equal(asked.length, 1);
+    assert.equal(asked[0]!.text, 'Hand T-2 to box?');
+    assert.match(asked[0]!.detail, /can no longer be run from this machine/);
+  } finally {
+    delete vscodeStub.window.showWarningMessage;
+  }
+});
+
 test("panel: an answer from the page reaches the engine as the person's own, so a push is not refused there", async () => {
   const calls: unknown[] = [];
   const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, {

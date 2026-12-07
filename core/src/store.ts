@@ -1,9 +1,10 @@
 // Task storage: `tasks/<id>/events.ndjson` of the project's state folder (state.ts) is the source of truth and the
 // state is rebuilt from it. Same layout as the claudestrator CLI and plugin, so either can pick a task up.
+import { readIntent } from './handoff-intent';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
-import { INFO_EVENTS, STATE_EVENTS } from './protocol';
+import { INFO_EVENTS, STATE_EVENTS, TASK_ID } from './protocol';
 import { replay, transition, nextAction, TASK_FILES } from './machine';
 import { deriveTaskId } from './intake';
 import type { TaskEntry } from './view';
@@ -15,7 +16,6 @@ import { EngineError } from './errors';
 
 /** How many tasks' events the cache holds: the running ones and the ones on screen are always among them. */
 const EVENT_TASKS = 40;
-const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 
 /**
@@ -66,6 +66,8 @@ const LEASE_RENEW_MS = 10000;
  */
 const LEASE_STALE_MS = 10 * 60 * 1000;
 const LEASE_FILE = 'run.lease';
+/** In a task's folder while something writes its log: `locked` holds it. */
+const LOCK_FILE = '.lock';
 
 /** In a workspace's `.orch` while its tasks move to the work directory (state-move.ts): no task starts there meanwhile. */
 const MOVING_FILE = 'moving';
@@ -312,7 +314,7 @@ interface StartRequest {
 }
 
 /** Why a dispatch was refused: the state machine's reason, or an event that is not one to dispatch. */
-type DispatchErrorCode = TransitionErrorCode | 'invalid_event' | 'use_start';
+type DispatchErrorCode = TransitionErrorCode | 'handoff_pending' | 'invalid_event' | 'use_start';
 
 type DispatchResult =
   | { ok: true; event: OrchEvent; state: TaskState; next: NextAction }
@@ -416,7 +418,7 @@ class TaskService {
 
   /** Runs `fn` with the task's log to itself: after this process's earlier writes to it, and under its lock file. */
   locked<T>(taskId: string, fn: () => Promise<T>): Promise<T> {
-    const lock = path.join(this.dir(taskId), '.lock');
+    const lock = path.join(this.dir(taskId), LOCK_FILE);
     const run = (this.queues.get(taskId) ?? Promise.resolve()).then(() => withLock(lock, fn));
     const tail = run.catch(() => undefined);
     this.queues.set(taskId, tail);
@@ -661,6 +663,11 @@ class TaskService {
       return this.reject({ taskId, state, body, error: { code: 'invalid_event', message: `unknown event type ${body && (body as { type?: string }).type}` } });
     }
     if (body.type === 'task_created') return this.reject({ taskId, state, body, error: { code: 'use_start', message: 'tasks are created with start()' } });
+    // A handoff not settled: the other machine may have the task already, and a run here would make two.
+    if (body.type === 'resumed') {
+      const intent = await readIntent(this.dir(taskId));
+      if (intent) return this.reject({ taskId, state, body, error: { code: 'handoff_pending', message: `task ${taskId} is being handed to ${intent.to}, and it is not known yet whether it arrived: open it again to settle that` } });
+    }
     const event = { ...body, at: this.now().toISOString() } as NewEvent;
     const r = transition(state, event as OrchEvent);
     if (!r.ok) return this.reject({ taskId, state, body, error: r.error });
@@ -824,7 +831,7 @@ class TaskService {
         const abs = path.join(d, e.name);
         if (e.isDirectory()) {
           if (e.name !== 'transcripts') await walk(abs);
-        } else if (!['.lock', LEASE_FILE, TASK_FILES.events].includes(e.name)) {
+        } else if (![LOCK_FILE, LEASE_FILE, TASK_FILES.events].includes(e.name)) {
           const st = await fs.promises.stat(abs).catch(() => null);
           if (st) out.push({ path: path.relative(dir, abs).split(path.sep).join('/'), size: st.size, mtime: st.mtimeMs });
         }
@@ -1017,4 +1024,4 @@ const signatureAsync = (file: string): Promise<string> =>
     () => ''
   );
 
-export { withLock, startMoving, EventStore, TaskService };
+export { withLock, startMoving, EventStore, TaskService, LEASE_FILE, LOCK_FILE };

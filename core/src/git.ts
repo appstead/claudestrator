@@ -369,7 +369,15 @@ class GitRepo {
    * size says so, so a reviewer never takes it for whole.
    */
   async diff(base: string): Promise<string> {
-    const ref = await this.baseRef(base);
+    return this.diffAgainst(await this.baseRef(base));
+  }
+
+  /** What is not committed: the changes to tracked files and the new ones, as a stat and a patch (what a save would commit). */
+  async unsaved(): Promise<string> {
+    return this.diffAgainst('HEAD');
+  }
+
+  private async diffAgainst(ref: string): Promise<string> {
     const untracked = await this.untracked();
     // Untracked files are marked intent-to-add in a copy of the index, which the checkout's own never sees: one
     // `git diff` then shows them as new files, where a `git diff --no-index` per file took a process each.
@@ -497,6 +505,12 @@ interface TaskReposArgs {
   names: string[];
 }
 
+/** Where a repo's own checkout is: its configured path, else `<workspace>/<name>`. */
+function repoCheckout({ workspace, config, name }: { workspace: string; config: RepoLookup | null | undefined; name: string }): string {
+  const r = config && config.repos[name];
+  return path.resolve(workspace, (r && r.path) || name);
+}
+
 /**
  * Where each repo of a task lives, and the base its branch starts from: the plan's for that repo, else the config's.
  * Repos missing from the config sit at `<workspace>/<name>` on the default base.
@@ -505,7 +519,7 @@ function taskRepos({ workspace, layout, state, config, names }: TaskReposArgs): 
   return names.map((name) => {
     const r = config && config.repos[name];
     const planned = state.repos.find((x) => x.name === name);
-    const checkout = path.resolve(workspace, (r && r.path) || name);
+    const checkout = repoCheckout({ workspace, config, name });
     // A pull request under review is read in a worktree at its head, whatever the git mode: your checkout stays as it is.
     const dir = state.gitMode === 'worktree' || state.source.kind === 'pr' ? layout.worktree(state.taskId, name) : checkout;
     return { name, checkout, dir, base: (planned && planned.baseBranch) || (r && r.baseBranch) || (config && config.baseBranch) || 'main', git: new GitRepo(dir) };
@@ -666,4 +680,4 @@ async function removeWorktrees({ workspace, layout, state, config, force = false
 }
 
 export type { ExecResult, ExecOptions, TaskRepo, Prepared, PrepareErrorCode, PrepareResult, StartPoint };
-export { nonInteractiveGit, AS_TEXT, OWNER_KEY, writeStagingDirs, exec, launch, setShim, setChildEnv, getChildEnv, GitRepo, branchAt, taskRepos, prepareRepos, taskDiff, removeWorktrees, isOwn, atStart, SLOW_GIT_MS };
+export { nonInteractiveGit, AS_TEXT, OWNER_KEY, writeStagingDirs, exec, launch, setShim, setChildEnv, getChildEnv, GitRepo, branchAt, taskRepos, repoCheckout, prepareRepos, taskDiff, removeWorktrees, isOwn, atStart, SLOW_GIT_MS };

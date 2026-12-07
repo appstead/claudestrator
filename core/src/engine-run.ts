@@ -85,8 +85,8 @@ export class Runs {
   /** What a run that threw leaves: nothing for a Stop or another window's run, else the error on the task screen and in its log. */
   async runFailed(taskId: string, e: { code?: string; message?: string; blocked?: BlockedRepo[] }): Promise<void> {
     this.ctx.runAgain.delete(taskId);
-    // Stopped mid-step: what the step did next was refused, which is the point of stopping.
-    if (e.code === 'stopped' || e.code === 'task_stopped') return;
+    // Stopped mid-step (or handed to another machine after): what the step did next was refused, which is the point of stopping.
+    if (e.code === 'stopped' || e.code === 'task_stopped' || e.code === 'handed_off') return;
     // Another window runs it: the task screen says so, and nothing failed.
     if (e.code === 'running_elsewhere') {
       this.ctx.log('info', e.message ?? '', taskId);

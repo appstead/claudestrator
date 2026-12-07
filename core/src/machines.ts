@@ -27,6 +27,9 @@ export interface MachineConfig {
 }
 
 export const DEFAULT_CLI = '~/.local/bin/claudestrator';
+
+/** Where the machines are listed. */
+export const machinesFile = (home: string): string => path.join(home, '.claudestrator', 'machines.yaml');
 const NAME = /^[\w .-]{1,40}$/;
 /** What ssh takes as a host and never as an option. */
 const HOST = /^[A-Za-z0-9_][\w.@:-]*$/;
@@ -62,8 +65,8 @@ export function parseMachines(text: string): { machines: MachineConfig[]; errors
 }
 
 /** A path for the machine's shell: `~/` stays its home, the rest is quoted. */
-const remotePath = (p: string): string => (p.startsWith('~/') ? `"$HOME"/${shq(p.slice(2))}` : shq(p));
-const shq = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
+export const remotePath = (p: string): string => (p.startsWith('~/') ? `"$HOME"/${shq(p.slice(2))}` : shq(p));
+export const shq = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
 
 /** The command that starts the machine's engine and prints how to reach it. */
 export const ensureCommand = (m: MachineConfig): string => `${remotePath(m.cli)} daemon ensure --print --workspace ${remotePath(m.workspace)}`;
@@ -101,7 +104,7 @@ export const realClock: Clock = {
 /** What a machine says when its connection closes: the ssh link dropped, or its engine stopped. */
 const CONNECTION_CLOSED = 'the connection to its engine closed: the ssh link dropped, or the engine stopped';
 
-const SSH_OPTIONS = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3'];
+export const SSH_OPTIONS = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3'];
 
 export function sshProcess(): Ssh {
   return {
@@ -310,6 +313,16 @@ export class Machines {
 
   list(): MachineView[] {
     return [...this.#machines.values()].map((m) => m.view);
+  }
+
+  /** How a machine is reached, as the config has it. */
+  config(name: string): MachineConfig {
+    return this.#machine(name).config;
+  }
+
+  /** The ssh the machines are reached with. */
+  get ssh(): Ssh {
+    return this.#args.ssh;
   }
 
   #machine(name: string): Machine {

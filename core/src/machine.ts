@@ -23,6 +23,7 @@ function transition(state: TaskState | null, event: OrchEvent): Transition {
   }
   if (!state) return fail('no_task', 'the first event must be task_created');
   if (state.status === 'done') return fail('task_done', `task ${state.taskId} is finished`);
+  if (state.handedOff) return fail('handed_off', `task ${state.taskId} was handed to ${state.handedOff.to}; it goes on there`);
 
   const s = clone(state);
   s.updatedAt = event.at;
@@ -37,6 +38,16 @@ function transition(state: TaskState | null, event: OrchEvent): Transition {
   if (event.type === 'resumed') {
     if (s.status !== 'stopped') return fail('not_stopped', 'only a stopped task can be resumed');
     s.status = s.checkpoint ? 'waiting' : 'active';
+    return ok(s);
+  }
+  if (event.type === 'handed_off') {
+    if (s.status !== 'stopped') return fail('not_stopped', 'only a stopped task can be handed to another machine; stop it first');
+    s.handedOff = { handoffId: event.handoffId, to: event.to };
+    return ok(s);
+  }
+  if (event.type === 'received') {
+    if (s.status !== 'stopped') return fail('not_stopped', 'a task is received stopped; it is resumed after');
+    s.pathMoves = [...(s.pathMoves ?? []), ...event.moves];
     return ok(s);
   }
   if (s.status === 'stopped') return fail('task_stopped', 'task is stopped; send resumed first');

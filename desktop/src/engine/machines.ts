@@ -3,7 +3,7 @@
 import { promises as fs, watch, type FSWatcher } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { Machines, parseMachines, realClock, sshProcess, type Ssh } from '../../../core/src/machines';
+import { Machines, machinesFile, parseMachines, realClock, sshProcess, type Ssh } from '../../../core/src/machines';
 import { ownTempRoot } from '../../../core/src/files';
 
 interface MachinesArgs {
@@ -14,7 +14,7 @@ interface MachinesArgs {
   log: (level: 'info' | 'warn', message: string) => void;
 }
 
-export const machinesFile = (home = os.homedir()): string => path.join(home, '.claudestrator', 'machines.yaml');
+export { machinesFile };
 
 export function openMachines({ home = os.homedir(), ssh = sshProcess(), onChange, log }: MachinesArgs): { machines: Machines; reload: () => Promise<void>; dispose: () => void } {
   // The forwarded sockets: a folder of yours in the temp folder, whose path stays short enough for a socket.

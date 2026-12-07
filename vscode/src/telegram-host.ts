@@ -7,7 +7,7 @@ import { engineOps } from '../../core/src/bridge';
 import { TelegramRemote, type RemoteArgs } from '../../core/src/remote/remote';
 import { tunnelKind } from '../../core/src/remote/tunnel';
 import { workspaceOf, type PageOpener, type WorkspaceProvider } from '../../core/src/remote/hub';
-import { TelegramError, botIdOf, httpTelegram, parseMe } from '../../core/src/remote/telegram';
+import { TelegramError, botIdOf, botTokenFrom, httpTelegram, parseMe } from '../../core/src/remote/telegram';
 import { PairingFile, newCode, pairedWith } from '../../core/src/remote/pairing';
 import type { BotEngine } from '../../core/src/remote/bot';
 import { which } from '../../core/src/env';
@@ -56,7 +56,7 @@ class TelegramHost {
 
   /** Reads the token from the secret storage again (the background engine's changed), and runs the bot for it. */
   async reload(): Promise<void> {
-    this.token = await this.#args.secrets.get(TELEGRAM_SECRET_KEY);
+    this.token = botTokenFrom({ stored: await this.#args.secrets.get(TELEGRAM_SECRET_KEY), env: process.env });
     this.#sync();
   }
 

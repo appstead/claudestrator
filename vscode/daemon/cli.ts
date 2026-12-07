@@ -8,6 +8,19 @@ import * as path from 'path';
 
 import { AGENT_ENV } from '../../core/src/settings';
 import { daemonPaths, readInfo, readToken } from '../../core/src/daemon/discovery';
+import { loadConfig } from '../../core/src/config';
+import { loginShellPath, which } from '../../core/src/env';
+import { claudeSignedIn } from '../../core/src/claude-auth';
+import { applyEnvFile, envFile } from '../../core/src/env-file';
+import { PairingFile, newCode, pairedWith } from '../../core/src/remote/pairing';
+import { botIdOf, botTokenFrom, httpTelegram, parseMe } from '../../core/src/remote/telegram';
+import { importTask, settleImport } from '../../core/src/handoff-import';
+import { reconcileHandoff } from '../../core/src/handoff-send';
+import { handOverTask, sendFailure } from '../../core/src/handoff-task';
+import { sshPipe, sshReceiver } from '../../core/src/handoff-ssh';
+import { machinesFile, parseMachines, sshProcess } from '../../core/src/machines';
+import { TaskService } from '../../core/src/store';
+import { resolveLayout } from '../../core/src/state';
 import { DaemonClient } from '../src/daemon-client';
 import { USAGE, parseArgs, type CliCommand } from './cli-args';
 import { publishes } from '../../core/src/protocol';
@@ -140,8 +153,29 @@ async function log({ client, taskId, follow, lines }: LogArgs): Promise<number> 
   }
 }
 
+/** The bot of this machine, which needs no workspace and no engine: its token is the environment's, its pairing a file of the user's. */
+async function telegramCommand(command: Extract<CliCommand, { cmd: 'telegram' }>): Promise<number> {
+  const shown = (value: unknown, human: () => string): number => (out(command.json ? JSON.stringify(value) : human()), 0);
+  const token = botTokenFrom({ stored: undefined, env: process.env });
+  const botId = token ? botIdOf(token) : null;
+  if (!token || botId === null) throw new CliError('no_token', `no bot token: put TELEGRAM_BOT_TOKEN=<token from @BotFather> in ${envFile(os.homedir())}`);
+  // The bot's name, for the user to find it: not worth waiting long for, or failing for.
+  const bot = await Promise.race([httpTelegram(token).call('getMe', {}).then((v) => parseMe(v).username, () => null), new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000).unref())]);
+  const file = new PairingFile(os.homedir());
+  if (command.action === 'pair') {
+    const pending = newCode({ botId, now: Date.now() });
+    await file.write({ paired: null, pending });
+    const result = { bot, code: pending.code, expiresAt: pending.expiresAt };
+    return shown(result, () => `Send the bot${bot ? ` @${bot}` : ''} this within 10 minutes:\n/start ${pending.code}\nThe bot answers once the engine of this machine is running (claudestrator daemon ensure).`);
+  }
+  const state = await file.read();
+  const paired = pairedWith(state, botId);
+  const result = { bot, paired: paired ? paired.name : null, pendingCode: state.pending && state.pending.botId === botId && state.pending.expiresAt > Date.now() };
+  return shown(result, () => `${bot ? `@${bot}` : 'the bot'}: ${paired ? `answers ${paired.name}` : 'paired with no one'}${result.pendingCode ? '; a code is waiting to be sent' : ''}`);
+}
+
 interface RunArgs {
-  command: Exclude<CliCommand, { cmd: 'help' | 'skill' }>;
+  command: Exclude<CliCommand, { cmd: 'help' | 'skill' | 'telegram' }>;
   client: DaemonClient;
   ws: string;
   b: Awaited<ReturnType<typeof build>>;
@@ -217,11 +251,59 @@ async function run({ command, client, ws, b }: RunArgs): Promise<number> {
       process.kill(info.pid, 'SIGTERM');
       return show({ stopped: true, pid: info.pid }, () => `The background engine (process ${info.pid}) stops; its tasks resume from the same step.`);
     }
+    case 'handoff': {
+      if (command.action === 'send') {
+        const file = machinesFile(os.homedir());
+        const listed = parseMachines(await fs.promises.readFile(file, 'utf8').catch(() => ''));
+        const machine = listed.machines.find((m) => m.name === command.to);
+        if (!machine) throw new CliError('no_machine', `${file} has no machine named ${command.to}${listed.machines.length ? ` (it has: ${listed.machines.map((m) => m.name).join(', ')})` : ''}${listed.errors.length ? `; ${listed.errors.join('; ')}` : ''}`);
+        const loaded = await loadConfig({ workspace: ws });
+        if (!loaded.ok) throw new CliError('config', `the config of ${ws} has errors: ${loaded.errors.map((d) => d.message).join('; ')}`);
+        const layout = await resolveLayout({ workspace: ws });
+        const store = new TaskService({ layout });
+        const receiver = sshReceiver({ machine, ssh: sshProcess(), pipe: sshPipe() });
+        // A try left half done is finished first: the machine says whether the task came in.
+        const earlier = await reconcileHandoff({ taskId: command.taskId, store, receiver });
+        if (earlier.status === 'handed_off') return show({ status: 'handed_off', to: earlier.to }, () => `${command.taskId} is on ${earlier.to}: an earlier handoff of it was settled now`);
+        if (earlier.status === 'pending' || earlier.status === 'busy') throw new CliError('pending', earlier.status === 'busy' ? `${command.taskId} is being run or handed over by another process` : `an earlier handoff of ${command.taskId} is not settled: ${earlier.reason}`);
+        const result = await handOverTask({ taskId: command.taskId, store, config: loaded.config, layout, workspace: ws, machine: os.hostname(), to: machine.name, receiver });
+        const failed = sendFailure({ result, to: machine.name });
+        if (failed) {
+          if (json) out(JSON.stringify(result));
+          else err(`claudestrator: ${failed}`);
+          return 1;
+        }
+        return show(result, () => `${command.taskId} is on ${machine.name}, stopped; resume it there: ssh ${machine.ssh} then claudestrator resume ${command.taskId}`);
+      }
+      if (command.action === 'settle') {
+        const settled = await settleImport({ layout: await resolveLayout({ workspace: ws }), taskId: command.taskId, handoffId: command.handoffId });
+        return show(settled, () => (settled.received ? `${command.taskId} came in` : `${command.taskId} did not come in, and this handoff of it will not`));
+      }
+      const loaded = await loadConfig({ workspace: ws });
+      if (!loaded.ok) throw new CliError('config', `the config of ${ws} has errors: ${loaded.errors.map((d) => d.message).join('; ')}`);
+      const r = await importTask({
+        archive: path.resolve(command.folder),
+        layout: await resolveLayout({ workspace: ws }),
+        workspace: ws,
+        here: { config: loaded.config, ...(await claudeHere()) },
+      });
+      if (json) out(JSON.stringify(r));
+      else if (r.ok) out(`${r.taskId} ${r.already ? 'was received already' : 'received, stopped'}; resume it to go on: claudestrator resume ${r.taskId}`);
+      else for (const b of r.blocks) err(`claudestrator: ${b.message}`);
+      return r.ok ? 0 : 1;
+    }
     default: {
       const unknown: never = command;
       throw new CliError('usage', `unknown command ${JSON.stringify(unknown)}`);
     }
   }
+}
+
+/** Whether Claude Code is found here, and if so whether it is signed in: what a task handed over needs to run. */
+async function claudeHere(): Promise<{ claude: boolean; signedIn?: boolean }> {
+  // The PATH of the shell this runs in first, as `claude` there means; then a login shell's, for an ssh command that has only the bare one.
+  const found = await which('claude', `${process.env.PATH ?? ''}${path.delimiter}${await loginShellPath()}`);
+  return found === null ? { claude: false } : { claude: true, signedIn: await claudeSignedIn(found) };
 }
 
 async function main(argv: readonly string[]): Promise<number> {
@@ -238,6 +320,8 @@ async function main(argv: readonly string[]): Promise<number> {
     out(SKILLS.find((s) => s.name === 'claudestrator-cli')!.files['SKILL.md']!.trimEnd());
     return 0;
   }
+  // The keys of a machine nobody sits at: before anything starts or reaches the engine, which then has them too.
+  for (const note of (await applyEnvFile({ file: envFile(os.homedir()), env: process.env })).skipped) err(`claudestrator: ${envFile(os.homedir())}: ${note}`);
   const json = 'json' in p.command && p.command.json;
   const fail = (code: string, message: string): number => {
     err(json ? JSON.stringify({ error: { code, message } }) : `claudestrator: ${message}`);
@@ -247,6 +331,7 @@ async function main(argv: readonly string[]): Promise<number> {
   if (process.env[AGENT_ENV]) return fail('agent', 'an agent of a Claudestrator task cannot drive Claudestrator: tasks, answers and pushes are for the person it works for');
   let client: DaemonClient | null = null;
   try {
+    if (p.command.cmd === 'telegram') return await telegramCommand(p.command);
     const ws = await findWorkspace(p.workspace);
     const b = await build();
     client = new DaemonClient({

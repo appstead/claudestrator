@@ -54,6 +54,7 @@ type OwnErrorCode =
   | 'stopped'
   | 'unknown_agent'
   | 'unknown_repo'
+  | 'handoff_pending'
   | 'use_start'
   | 'wrong_branch'
   | 'wrong_scenario';
