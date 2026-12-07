@@ -12,6 +12,11 @@ import { loadConfig } from '../../core/src/config';
 import { loginShellPath, which } from '../../core/src/env';
 import { claudeSignedIn } from '../../core/src/claude-auth';
 import { importTask, settleImport } from '../../core/src/handoff-import';
+import { reconcileHandoff } from '../../core/src/handoff-send';
+import { handOverTask, sendFailure } from '../../core/src/handoff-task';
+import { sshPipe, sshReceiver } from '../../core/src/handoff-ssh';
+import { machinesFile, parseMachines, sshProcess } from '../../core/src/machines';
+import { TaskService } from '../../core/src/store';
 import { resolveLayout } from '../../core/src/state';
 import { DaemonClient } from '../src/daemon-client';
 import { USAGE, parseArgs, type CliCommand } from './cli-args';
@@ -223,6 +228,29 @@ async function run({ command, client, ws, b }: RunArgs): Promise<number> {
       return show({ stopped: true, pid: info.pid }, () => `The background engine (process ${info.pid}) stops; its tasks resume from the same step.`);
     }
     case 'handoff': {
+      if (command.action === 'send') {
+        const file = machinesFile(os.homedir());
+        const listed = parseMachines(await fs.promises.readFile(file, 'utf8').catch(() => ''));
+        const machine = listed.machines.find((m) => m.name === command.to);
+        if (!machine) throw new CliError('no_machine', `${file} has no machine named ${command.to}${listed.machines.length ? ` (it has: ${listed.machines.map((m) => m.name).join(', ')})` : ''}${listed.errors.length ? `; ${listed.errors.join('; ')}` : ''}`);
+        const loaded = await loadConfig({ workspace: ws });
+        if (!loaded.ok) throw new CliError('config', `the config of ${ws} has errors: ${loaded.errors.map((d) => d.message).join('; ')}`);
+        const layout = await resolveLayout({ workspace: ws });
+        const store = new TaskService({ layout });
+        const receiver = sshReceiver({ machine, ssh: sshProcess(), pipe: sshPipe() });
+        // A try left half done is finished first: the machine says whether the task came in.
+        const earlier = await reconcileHandoff({ taskId: command.taskId, store, receiver });
+        if (earlier.status === 'handed_off') return show({ status: 'handed_off', to: earlier.to }, () => `${command.taskId} is on ${earlier.to}: an earlier handoff of it was settled now`);
+        if (earlier.status === 'pending' || earlier.status === 'busy') throw new CliError('pending', earlier.status === 'busy' ? `${command.taskId} is being run or handed over by another process` : `an earlier handoff of ${command.taskId} is not settled: ${earlier.reason}`);
+        const result = await handOverTask({ taskId: command.taskId, store, config: loaded.config, layout, workspace: ws, machine: os.hostname(), to: machine.name, receiver });
+        const failed = sendFailure({ result, to: machine.name });
+        if (failed) {
+          if (json) out(JSON.stringify(result));
+          else err(`claudestrator: ${failed}`);
+          return 1;
+        }
+        return show(result, () => `${command.taskId} is on ${machine.name}, stopped; resume it there: ssh ${machine.ssh} then claudestrator resume ${command.taskId}`);
+      }
       if (command.action === 'settle') {
         const settled = await settleImport({ layout: await resolveLayout({ workspace: ws }), taskId: command.taskId, handoffId: command.handoffId });
         return show(settled, () => (settled.received ? `${command.taskId} came in` : `${command.taskId} did not come in, and this handoff of it will not`));

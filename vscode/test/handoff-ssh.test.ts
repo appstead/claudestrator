@@ -2,6 +2,7 @@
 // the droplet is a second workspace whose `claudestrator` is the real CLI, and a host ssh cannot reach is a dropped link.
 import test from 'node:test';
 import * as assert from 'node:assert/strict';
+import { spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -36,6 +37,7 @@ interface Scene {
   store: TaskService;
   machine: MachineConfig;
   send: (to: MachineConfig) => ReturnType<typeof handOverTask>;
+  home: string;
 }
 
 async function scene({ dst: how }: { dst: 'clone' | 'unrelated' }): Promise<Scene> {
@@ -75,7 +77,7 @@ async function scene({ dst: how }: { dst: 'clone' | 'unrelated' }): Promise<Scen
   const machine: MachineConfig = { name: 'droplet', ssh: 'box', workspace: dst, cli };
   const send = (to: MachineConfig) =>
     handOverTask({ taskId: 'T-1', store, config: { repos: {}, baseBranch: 'main' }, layout: workspaceLayout(src), workspace: src, machine: 'laptop', to: to.name, receiver: sshReceiver({ machine: to, ssh: sshProcess(), pipe: sshPipe() }) });
-  return { src, dst, store, machine, send };
+  return { src, dst, store, machine, send, home };
 }
 
 test('handoff over ssh: the task goes to the other machine, and this one says it is there', async () => {
@@ -103,4 +105,25 @@ test('handoff over ssh: a machine that cannot be reached leaves the handoff pend
   assert.match(r.status === 'pending' ? r.reason : '', /Could not resolve hostname/);
   assert.equal(fs.existsSync(path.join(s.store.dir('T-1'), 'handoff.intent')), true);
   assert.equal((await s.store.current('T-1'))?.handedOff, undefined);
+});
+
+test('handoff over ssh: the command line hands a task to a machine of machines.yaml, and says what stands in the way', async () => {
+  const s = await scene({ dst: 'clone' });
+  fs.mkdirSync(path.join(s.home, '.claudestrator'), { recursive: true });
+  fs.writeFileSync(path.join(s.home, '.claudestrator', 'machines.yaml'), `machines:\n  - { name: droplet, ssh: box, workspace: ${s.machine.workspace}, cli: ${s.machine.cli} }\n`);
+  const cli = (args: string[]) => spawnSync(process.execPath, [CLI, ...args, '--workspace', s.src], { cwd: s.home, env: process.env, encoding: 'utf8' });
+
+  const unknown = cli(['handoff', 'send', 'T-1', '--to', 'nowhere']);
+  assert.equal(unknown.status, 1);
+  assert.match(unknown.stderr, /has no machine named nowhere \(it has: droplet\)/);
+
+  const sent = cli(['handoff', 'send', 'T-1', '--to', 'droplet', '--json']);
+  assert.equal(sent.status, 0, sent.stderr);
+  assert.equal(JSON.parse(sent.stdout).status, 'handed_off');
+  assert.equal((await s.store.current('T-1'))?.handedOff?.to, 'droplet');
+  assert.equal(git(path.join(s.dst, 'api'), 'rev-parse', BRANCH), git(path.join(s.src, 'api'), 'rev-parse', BRANCH));
+
+  const again = cli(['handoff', 'send', 'T-1', '--to', 'droplet']);
+  assert.equal(again.status, 1);
+  assert.match(again.stderr, /was handed to droplet already/);
 });
