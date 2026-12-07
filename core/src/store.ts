@@ -65,6 +65,8 @@ const LEASE_RENEW_MS = 10000;
  */
 const LEASE_STALE_MS = 10 * 60 * 1000;
 const LEASE_FILE = 'run.lease';
+/** In a task's folder while something writes its log: `locked` holds it. */
+const LOCK_FILE = '.lock';
 
 /** In a workspace's `.orch` while its tasks move to the work directory (state-move.ts): no task starts there meanwhile. */
 const MOVING_FILE = 'moving';
@@ -415,7 +417,7 @@ class TaskService {
 
   /** Runs `fn` with the task's log to itself: after this process's earlier writes to it, and under its lock file. */
   locked<T>(taskId: string, fn: () => Promise<T>): Promise<T> {
-    const lock = path.join(this.dir(taskId), '.lock');
+    const lock = path.join(this.dir(taskId), LOCK_FILE);
     const run = (this.queues.get(taskId) ?? Promise.resolve()).then(() => withLock(lock, fn));
     const tail = run.catch(() => undefined);
     this.queues.set(taskId, tail);
@@ -823,7 +825,7 @@ class TaskService {
         const abs = path.join(d, e.name);
         if (e.isDirectory()) {
           if (e.name !== 'transcripts') await walk(abs);
-        } else if (!['.lock', LEASE_FILE, TASK_FILES.events].includes(e.name)) {
+        } else if (![LOCK_FILE, LEASE_FILE, TASK_FILES.events].includes(e.name)) {
           const st = await fs.promises.stat(abs).catch(() => null);
           if (st) out.push({ path: path.relative(dir, abs).split(path.sep).join('/'), size: st.size, mtime: st.mtimeMs });
         }
@@ -1016,4 +1018,4 @@ const signatureAsync = (file: string): Promise<string> =>
     () => ''
   );
 
-export { withLock, startMoving, EventStore, TaskService };
+export { withLock, startMoving, EventStore, TaskService, LEASE_FILE, LOCK_FILE };
