@@ -12,7 +12,7 @@ const manifest = (): HandoffManifest => ({
   handoffId: H('a', 32),
   taskId: 'T-1',
   createdAt: '2026-12-07T10:00:00.000Z',
-  from: { machine: 'laptop', root: '/Users/me/.claudestrator/projects/app-1a2b', worktrees: '/Users/me/.claudestrator/projects/app-1a2b/worktrees' },
+  from: { machine: 'laptop', root: '/Users/me/.claudestrator/projects/app-1a2b', workspace: '/Users/me/work' },
   files: [
     { path: 'events.ndjson', size: 120, sha256: H('1') },
     { path: 'ticket.md', size: 10, sha256: H('2') },

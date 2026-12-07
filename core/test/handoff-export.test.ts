@@ -33,7 +33,7 @@ function taskFolder(ws: string): { dir: string; tasks: ExportArgs['tasks'] } {
 
 const args = (ws: string, patch: Partial<ExportArgs> = {}): ExportArgs => {
   const state = task();
-  return { state, repos: reposOf(ws, state), tasks: taskFolder(ws).tasks, layout: workspaceLayout(ws), machine: 'laptop', handoffId: HANDOFF_ID, out: path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-out-')), 'archive'), now: () => new Date('2026-12-07T10:00:00.000Z'), ...patch };
+  return { state, repos: reposOf(ws, state), tasks: taskFolder(ws).tasks, layout: workspaceLayout(ws), workspace: ws, machine: 'laptop', handoffId: HANDOFF_ID, out: path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-out-')), 'archive'), now: () => new Date('2026-12-07T10:00:00.000Z'), ...patch };
 };
 
 test('handoff export: the archive holds the task, a bundle of its branch with the unsaved work committed, and a manifest that says it all', async () => {
@@ -69,6 +69,7 @@ test('handoff export: the archive holds the task, a bundle of its branch with th
   assert.ok(read.ok, JSON.stringify(read));
   assert.deepEqual(read.manifest, second.manifest);
   assert.deepEqual([m.handoffId, m.taskId, m.createdAt, m.from.machine], [HANDOFF_ID, 'T-1', '2026-12-07T10:00:00.000Z', 'laptop']);
+  assert.deepEqual(m.from, { machine: 'laptop', root: workspaceLayout(ws).root, workspace: ws }, 'where the task\'s folders were');
   assert.deepEqual(second.manifest.repos, [{ name: 'api', branch: BRANCH, base: git(dir, 'rev-parse', 'main'), head: git(dir, 'rev-parse', BRANCH), bundle: 'repos/api.bundle' }]);
   assert.deepEqual(second.manifest.ignored, [{ repo: 'api', paths: ['.env'] }]);
 

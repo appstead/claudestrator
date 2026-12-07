@@ -32,11 +32,12 @@ export interface HandoffRepo {
   bundle: string;
 }
 
-/** What the task's folders were on the sending machine: the receiving one maps the paths its events name to its own. */
+/** Where the task's folders were on the sending machine (its state folder, whose `worktrees` hold the worktrees, and the workspace): the receiving one maps the paths its events name to its own. */
 export interface HandoffOrigin {
   machine: string;
   root: string;
-  worktrees: string;
+  /** The workspace folder: where a task in branch mode works, and an agent's `cwd` is. */
+  workspace: string;
 }
 
 export interface HandoffManifest {
@@ -110,7 +111,7 @@ function narrow(raw: unknown): HandoffManifest {
   const origin: HandoffOrigin = {
     machine: str(from, 'machine', { where: 'from', re: MACHINE, hint: 'a machine name' }),
     root: str(from, 'root', { where: 'from' }),
-    worktrees: str(from, 'worktrees', { where: 'from' }),
+    workspace: str(from, 'workspace', { where: 'from' }),
   };
 
   const files: HandoffFile[] = list(o.files, 'files').map((f, i) => {

@@ -24,7 +24,9 @@ export interface ExportArgs {
   /** The task's repos as `taskRepos` places them. */
   repos: readonly TaskRepo[];
   tasks: TaskFolder;
-  layout: Pick<StateLayout, 'root' | 'worktrees'>;
+  layout: Pick<StateLayout, 'root'>;
+  /** The workspace folder of the project. */
+  workspace: string;
   /** This machine as the dashboard names it: where the task came from. */
   machine: string;
   handoffId: string;
@@ -87,7 +89,7 @@ async function saveUnsaved({ git, repo, taskId }: { git: GitRepo; repo: string; 
 }
 
 /** Writes the archive of a stopped task into `out`, or says what stands in the way and writes nothing. */
-export async function exportTask({ state, repos, tasks, layout, machine, handoffId, out, now = () => new Date() }: ExportArgs): Promise<ExportResult> {
+export async function exportTask({ state, repos, tasks, layout, workspace, machine, handoffId, out, now = () => new Date() }: ExportArgs): Promise<ExportResult> {
   const source = await checkSource({ state, repos });
   if (source.blocks.length) return { ok: false, blocks: source.blocks };
   if (await exists(out)) throw new Error(`${out} is there already`);
@@ -116,7 +118,7 @@ export async function exportTask({ state, repos, tasks, layout, machine, handoff
       handoffId,
       taskId: state.taskId,
       createdAt: now().toISOString(),
-      from: { machine, root: layout.root, worktrees: layout.worktrees },
+      from: { machine, root: layout.root, workspace },
       files,
       repos: carried,
       ignored: source.repos.filter((r) => r.ignored.length).map((r) => ({ repo: r.repo, paths: r.ignored })),
