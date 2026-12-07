@@ -10,6 +10,7 @@ import { importTask, settleImport, type ImportArgs } from '../src/handoff-import
 import { INTENT_FILE } from '../src/handoff-intent';
 import { reconcileHandoff, sendTask, type Receiver, type SendArgs, type SendingStore } from '../src/handoff-send';
 import { TaskService } from '../src/store';
+import { sendFailure } from '../src/handoff-task';
 import { statusOf } from '../src/view';
 import { workspaceLayout } from '../src/state';
 import { git, workspace } from './helpers/e2e';
@@ -168,4 +169,11 @@ test('handoff send: a task handed over shows as handed to its machine, and is no
   assert.equal((await sendTask({ ...s.args, receiver: s.receiver })).status, 'handed_off');
   const after = statusOf(await s.store.current('T-1'), {} as never);
   assert.deepEqual([after.key, after.label, after.resumable, after.group], ['handed', 'Handed to droplet', false, 'done']);
+});
+
+test('handoff send: each way a try can end is told in a sentence, and a task that is over there needs none', () => {
+  assert.equal(sendFailure({ result: { status: 'handed_off', handoffId: 'x', to: 'droplet' }, to: 'droplet' }), null);
+  assert.equal(sendFailure({ result: { status: 'refused', blocks: [{ code: 'secrets', message: 'one' }, { code: 'not_repo', message: 'two' }] }, to: 'droplet' }), 'one\ntwo');
+  assert.match(sendFailure({ result: { status: 'abandoned', reason: 'ssh: reset' }, to: 'droplet' })!, /droplet did not take the task \(ssh: reset\); it is here, as it was/);
+  assert.match(sendFailure({ result: { status: 'pending', handoffId: 'x', reason: 'ssh: reset' }, to: 'droplet' })!, /not known whether the task arrived/);
 });

@@ -27,6 +27,9 @@ export interface MachineConfig {
 }
 
 export const DEFAULT_CLI = '~/.local/bin/claudestrator';
+
+/** Where the machines are listed. */
+export const machinesFile = (home: string): string => path.join(home, '.claudestrator', 'machines.yaml');
 const NAME = /^[\w .-]{1,40}$/;
 /** What ssh takes as a host and never as an option. */
 const HOST = /^[A-Za-z0-9_][\w.@:-]*$/;
