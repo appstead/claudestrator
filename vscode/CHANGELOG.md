@@ -1,3 +1,31 @@
+## [0.29.0](https://github.com/yurii-bondar/claudestrator/compare/claudestrator-v0.28.2...claudestrator-v0.29.0) (2026-12-07)
+
+### Features
+
+* **core:** a machine that takes a task, reached over ssh ([ec1389a](https://github.com/yurii-bondar/claudestrator/commit/ec1389ac4a4f700f7e9817a3c05c01802a8ea03e))
+* **core:** a machine where Claude Code is signed out does not take a task ([9d4b39b](https://github.com/yurii-bondar/claudestrator/commit/9d4b39bfed395b87c247424698e434c432a49999))
+* **core:** a task received from another machine ([75341c5](https://github.com/yurii-bondar/claudestrator/commit/75341c52cb6f2e1f98d074410f820ce77761e33f))
+* **core:** a task with an unsettled handoff is not resumed, and one handed over shows where it went ([0311f67](https://github.com/yurii-bondar/claudestrator/commit/0311f67620b2cd15c8d138a016bbf7ce4b297d83))
+* **core:** an env file holds the keys of a machine nobody sits at ([aa2946d](https://github.com/yurii-bondar/claudestrator/commit/aa2946d7ea9ea0f488bf03c9591a9171382172ea))
+* **core:** checks before a task is handed to another machine, on both sides ([2072738](https://github.com/yurii-bondar/claudestrator/commit/207273827af7541bb5a4a504635c02284f76f3b5))
+* **core:** handed_off and received events, and the path moves a received task reads its old paths through ([a71e5b3](https://github.com/yurii-bondar/claudestrator/commit/a71e5b388b35011b5764f3d4ffc3425d9032b006))
+* **core:** handing a task over in two phases, and finishing one that was left half done ([0a9d397](https://github.com/yurii-bondar/claudestrator/commit/0a9d397278c0eaffc4b81bcd0c468a305b6862ec))
+* **core:** settling an import that is still in flight ([be0068f](https://github.com/yurii-bondar/claudestrator/commit/be0068faac259e9b353a03bf397276ae36a0590e))
+* **core:** the archive of a task handed to another machine ([df6053e](https://github.com/yurii-bondar/claudestrator/commit/df6053eb5d25c5e082e5f7eb6258610d68754424))
+* **core:** the manifest of a task handed to another machine ([4fd0c61](https://github.com/yurii-bondar/claudestrator/commit/4fd0c6102ec8375240e32e0ad7fd36b62b6203ab))
+* **core:** the task screen offers to hand a stopped task to another machine, and says when a handoff is not settled ([135199a](https://github.com/yurii-bondar/claudestrator/commit/135199ac94b58c9580cc52044905865400238378))
+* **vscode:** a machine with no window runs its Telegram bot from TELEGRAM_BOT_TOKEN, and claudestrator telegram pairs it ([1496920](https://github.com/yurii-bondar/claudestrator/commit/1496920b1594eb464827b8260dec33500a602223))
+* **vscode:** claudestrator handoff receive takes in a task another machine handed over ([d818cbe](https://github.com/yurii-bondar/claudestrator/commit/d818cbec220b0dc57c1cbd8373e9b3427adab269))
+* **vscode:** claudestrator handoff send hands a stopped task to a machine of machines.yaml ([8dc93d4](https://github.com/yurii-bondar/claudestrator/commit/8dc93d417a225506f8369edd59445d72bd49d252))
+* **vscode:** claudestrator handoff settle tells a sender whether its task came in ([bd9e910](https://github.com/yurii-bondar/claudestrator/commit/bd9e910ab6b631f1b2a9f7d90793d1e3a49b0f33))
+* **vscode:** handoff receive looks at whether Claude Code is signed in, from the PATH of the shell it runs in ([72aba51](https://github.com/yurii-bondar/claudestrator/commit/72aba514d21b00565cf4d003e0997c853a543795))
+* **vscode:** the command line reads ~/.claudestrator/env before it starts or reaches the engine ([9fad816](https://github.com/yurii-bondar/claudestrator/commit/9fad816ac1bee944981b5b703c8bf004d267fadd))
+* **vscode:** the dashboard's handoff request sends a task over ssh and settles one left half done when its task is opened ([3351c2f](https://github.com/yurii-bondar/claudestrator/commit/3351c2fb11000581881b3181d27af95406c8c750))
+
+### Bug Fixes
+
+* **core:** the tar of a handed-over archive carries no macOS ._ files, which the receiver refused as unlisted ([81fad0f](https://github.com/yurii-bondar/claudestrator/commit/81fad0febad9985f9f0ab123070aac7c46f7ab8d))
+
 ## [0.28.2](https://github.com/yurii-bondar/claudestrator/compare/claudestrator-v0.28.1...claudestrator-v0.28.2) (2026-12-04)
 
 ### Bug Fixes
