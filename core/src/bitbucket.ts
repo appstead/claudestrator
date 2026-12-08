@@ -219,10 +219,13 @@ async function readBitbucketPullRequest({ client, project, n }: ReadBitbucketPul
   const base = `${repoPath(project)}/pullrequests/${n}`;
   const pr = obj(await client.request({ method: 'GET', pathAndQuery: base }));
   // Comments are a ticket's context, not the ticket: a pull request whose comments cannot be read is still read.
-  const comments = await client.request({ method: 'GET', pathAndQuery: `${base}/comments?pagelen=100` }).then(
-    (d) => list(obj(d).values).map(obj),
-    () => []
-  );
+  const [comments, notYours] = await Promise.all([
+    client.request({ method: 'GET', pathAndQuery: `${base}/comments?pagelen=100` }).then(
+      (d) => list(obj(d).values).map(obj),
+      () => []
+    ),
+    notYoursOn({ client, base, author: obj(pr.author) }),
+  ]);
   return {
     title: str(pr.title),
     url: pageOf(pr) || `https://bitbucket.org/${project}/pull-requests/${n}`,
@@ -232,8 +235,26 @@ async function readBitbucketPullRequest({ client, project, n }: ReadBitbucketPul
     base: str(obj(obj(pr.destination).branch).name),
     head: str(obj(obj(pr.source).branch).name),
     headSha: str(obj(obj(pr.source).commit).hash),
+    ...(notYours && { notYours }),
     ...(str(obj(obj(pr.source).repository).full_name).toLowerCase() !== str(obj(obj(pr.destination).repository).full_name).toLowerCase() && { fork: true as const }),
   };
+}
+
+/**
+ * Why a pull request is not yours on Bitbucket, by account: you (the token's) did not open it, or one of its commits
+ * is not linked to your account. Undefined: it is yours.
+ */
+async function notYoursOn({ client, base, author }: { client: BitbucketClient; base: string; author: Record<string, unknown> }): Promise<string | undefined> {
+  try {
+    const [me, commits] = await Promise.all([client.request({ method: 'GET', pathAndQuery: '/user' }), client.request({ method: 'GET', pathAndQuery: `${base}/commits?pagelen=100` })]);
+    const id = str(obj(me).account_id);
+    if (!id) return 'who you are on Bitbucket could not be read';
+    if (str(author.account_id) !== id) return `${str(author.display_name) || 'someone else'} opened it`;
+    const others = list(obj(commits).values).map((c) => obj(obj(c).author)).filter((a) => str(obj(a.user).account_id) !== id).map((a) => str(obj(a.user).display_name) || str(a.raw) || 'unknown');
+    return others.length ? `it has commits by ${[...new Set(others)].join(', ')}` : undefined;
+  } catch {
+    return 'who you are on Bitbucket, or who made its commits, could not be read';
+  }
 }
 
 interface PostBitbucketReviewArgs {

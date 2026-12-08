@@ -141,6 +141,15 @@ interface ParseJsonArgs {
   what: string;
 }
 
+/** JSON a call returned, or null for what is not: a lookup that may fail on its own. */
+function safeJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
 function parseJson({ res, forge, what }: ParseJsonArgs): unknown {
   try {
     return JSON.parse(res.stdout);
@@ -423,6 +432,16 @@ interface ForgePullRequest extends ForgeIssueRead {
   startSha?: string;
   /** Its branch is in another repository than the one it merges into. */
   fork?: true;
+  /** Why it is not yours (`PullRequestInfo.notYours`). */
+  notYours?: string;
+}
+
+/** Why a pull request is not yours: `me` is your account (null: not read), `author` who opened it, `others` the authors of its commits. */
+function notYoursWhy({ forge, me, author, others }: { forge: string; me: string | null; author: string; others: string[] }): string | undefined {
+  if (!me) return `who you are on ${forge} could not be read`;
+  if (author.toLowerCase() !== me.toLowerCase()) return `${author || 'someone else'} opened it`;
+  const theirs = [...new Set(others.filter((o) => o.toLowerCase() !== me.toLowerCase()))];
+  return theirs.length ? `it has commits by ${theirs.join(', ')}` : undefined;
 }
 
 interface ReadPullRequestArgs {
@@ -444,9 +463,16 @@ async function readPullRequest({ src, run, bitbucket }: ReadPullRequestArgs): Pr
   }
   if (src.forge === 'github') {
     const repo = src.host === 'github.com' ? src.project : `${src.host}/${src.project}`;
-    const res = await run('gh', ['pr', 'view', String(src.number), '--repo', repo, '--json', 'title,body,url,baseRefName,headRefName,headRefOid,isCrossRepository,comments'], { timeoutMs: 60000 });
+    const [res, user] = await Promise.all([
+      run('gh', ['pr', 'view', String(src.number), '--repo', repo, '--json', 'title,body,url,baseRefName,headRefName,headRefOid,isCrossRepository,comments,author,commits'], { timeoutMs: 60000 }),
+      run('gh', ['api', '--hostname', src.host, 'user'], { timeoutMs: 60000 }),
+    ]);
     if (res.code !== 0) throw failure({ forge: 'github', res, what });
     const d = obj(parseJson({ res, forge: 'github', what }));
+    const me = user.code === 0 ? str(obj(safeJson(user.stdout)).login) || null : null;
+    // A commit by someone without an account here names no login: someone else's, too.
+    const others = list(d.commits).flatMap((c) => list(obj(c).authors).map((a) => str(obj(a).login) || str(obj(a).name) || 'unknown'));
+    const notYours = notYoursWhy({ forge: 'GitHub', me, author: str(obj(d.author).login), others });
     return {
       title: str(d.title),
       url: str(d.url) || prPage(src),
@@ -459,12 +485,23 @@ async function readPullRequest({ src, run, bitbucket }: ReadPullRequestArgs): Pr
       head: str(d.headRefName),
       headSha: str(d.headRefOid),
       ...(d.isCrossRepository === true && { fork: true as const }),
+      ...(notYours && { notYours }),
     };
   }
   const base = `${gitlabProject(src.project)}/merge_requests/${src.number}`;
-  const [mr, notes] = await Promise.all([glabApi({ run, host: src.host, args: [base] }), glabApi({ run, host: src.host, args: [`${base}/notes?sort=asc&order_by=created_at&per_page=${MAX_COMMENTS}`] })]);
+  const [mr, notes, commits, user] = await Promise.all([
+    glabApi({ run, host: src.host, args: [base] }),
+    glabApi({ run, host: src.host, args: [`${base}/notes?sort=asc&order_by=created_at&per_page=${MAX_COMMENTS}`] }),
+    glabApi({ run, host: src.host, args: [`${base}/commits?per_page=100`] }),
+    glabApi({ run, host: src.host, args: ['user'] }),
+  ]);
   if (mr.code !== 0) throw failure({ forge: 'gitlab', res: mr, what });
   const d = obj(parseJson({ res: mr, forge: 'gitlab', what }));
+  // GitLab names a commit's author by the email in it: yours are the ones your account has.
+  const u = user.code === 0 ? obj(safeJson(user.stdout)) : {};
+  const mine = [u.email, u.commit_email, u.public_email].map(str).filter(Boolean).map((e) => e.toLowerCase());
+  const others = commits.code === 0 ? list(safeJson(commits.stdout)).map(obj).filter((c) => !mine.includes(str(c.author_email).toLowerCase())).map((c) => str(c.author_name) || str(c.author_email) || 'unknown') : ['(its commits could not be read)'];
+  const notYours = notYoursWhy({ forge: 'GitLab', me: str(u.username) || null, author: str(obj(d.author).username), others });
   const refs = obj(d.diff_refs);
   return {
     title: str(d.title),
@@ -481,6 +518,7 @@ async function readPullRequest({ src, run, bitbucket }: ReadPullRequestArgs): Pr
     ...(str(refs.base_sha) && { baseSha: str(refs.base_sha) }),
     ...(str(refs.start_sha) && { startSha: str(refs.start_sha) }),
     ...(d.source_project_id !== undefined && d.source_project_id !== d.target_project_id && { fork: true as const }),
+    ...(notYours && { notYours }),
   };
 }
 

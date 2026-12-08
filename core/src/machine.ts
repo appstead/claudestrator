@@ -83,9 +83,8 @@ function transition(state: TaskState | null, event: OrchEvent): Transition {
       return checkpointAnswered(s, event);
     case 'committed':
       if (s.phase !== 'finish' || s.finishStep !== 'commit') return fail('not_committing', 'nothing to commit at this point');
-      s.finishStep = 'confirm';
       delete s.lastFailure;
-      openCheckpoint(s, 'confirm-push', { at: event.at });
+      afterCommit(s, event.at);
       return ok(s);
     case 'commit_failed':
       if (s.phase !== 'finish' || s.finishStep !== 'commit') return fail('not_committing', 'nothing to commit at this point');
@@ -412,7 +411,8 @@ function pipelineChanged(s: TaskState, e: Ev<'pipeline_changed'>): Transition {
   const names = stages.map((st) => st.agent);
   const twice = names.find((n, i) => names.indexOf(n) !== i);
   if (twice) return fail('pipeline_duplicate', `"${twice}" is in the pipeline twice`);
-  s.pipeline = { mode: e.pipeline.mode, stages, reviewLoop: e.pipeline.reviewLoop };
+  // The scenario's push of a pull request's fixes is its own, not its steps': it stays.
+  s.pipeline = { mode: e.pipeline.mode, stages, reviewLoop: e.pipeline.reviewLoop, ...(s.pipeline.prPush && { prPush: s.pipeline.prPush }) };
   return ok(s);
 }
 
@@ -749,6 +749,24 @@ function enterFinish(s: TaskState): void {
     s.finishStep = 'confirm';
     openCheckpoint(s, 'post-review', { at: s.updatedAt });
   } else finish(s, 'completed');
+}
+
+/**
+ * What follows the commit: the question whether to push. A pull request's review may say otherwise in its scenario
+ * (`pr.push`): keep its fixes local, or push them without asking, which it does only to a pull request that is yours.
+ * One that is not says why at the question.
+ */
+function afterCommit(s: TaskState, at: string): void {
+  const pr = s.spec && s.spec.pr;
+  const push = pr ? s.pipeline.prPush : undefined;
+  if (push === 'local') return finish(s, 'local');
+  const theirs = pr && (pr.fork ? 'it comes from a fork' : pr.notYours);
+  if (push === 'auto' && !theirs) {
+    s.finishStep = 'publish';
+    return;
+  }
+  s.finishStep = 'confirm';
+  openCheckpoint(s, 'confirm-push', { at, ...(theirs && { reason: `${theirs}: its fixes go to it only if you push them` }) });
 }
 
 function finish(s: TaskState, outcome: string): void {

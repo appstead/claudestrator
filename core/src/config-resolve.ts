@@ -386,7 +386,7 @@ function resolveCustomScenarios({ merged, drafts, agents, diags, read }: Resolve
     if (kinds.size > 1) {
       diags.push({ level: 'error', code: 'scenario_mixed', source: entry.source, message: `scenario "${id}" mixes agents that change code with report agents (${[...kinds].join(', ')}); keep one kind per scenario` });
     }
-    out[id] = { id, label: def.label || id, ...(def.description && { description: def.description }), ...(def.intake && Object.keys(def.intake).length && { intake: { ...def.intake } }), kind: kinds.size ? [...kinds][0]! : null, agents: steps, source: entry.source };
+    out[id] = { id, label: def.label || id, ...(def.description && { description: def.description }), ...(def.intake && Object.keys(def.intake).length && { intake: { ...def.intake } }), ...(def.pr && def.pr.push && def.pr.push !== 'confirm' && { pr: { push: def.pr.push } }), kind: kinds.size ? [...kinds][0]! : null, agents: steps, source: entry.source };
   }
   return out;
 }

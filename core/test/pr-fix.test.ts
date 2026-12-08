@@ -4,6 +4,7 @@
 import test from 'node:test';
 import * as assert from 'node:assert/strict';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 
 import * as view from '../src/view';
@@ -124,5 +125,55 @@ test('PR fix: a branch someone pushed to since is not overwritten, and a fork is
     await assert.rejects(h2.engine.answer({ taskId, checkpointId: 'confirm-push', option: 'push', args: { confirmed: true } }), /not an option/);
   } finally {
     h2.hooks.dispose();
+  }
+});
+
+/** The fix scenario with its `pr.push`, and a check of api that leaves a mark when it runs. */
+const pushing = (push: string, mark: string): string => `repos:\n  api:\n    gates:\n      - name: lint\n        cmd: touch ${JSON.stringify(mark)}\nscenarios:\n  pr-fix:\n    label: PR fix\n    pr: { push: ${push} }\n    agents:\n      - loop:\n          rounds: 3\n          steps: [developer, reviewer]\n`;
+
+test('PR fix: pr.push auto pushes the fixes of your own pull request unasked; local keeps them without asking', async () => {
+  for (const push of ['auto', 'local'] as const) {
+    const mark = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-mark-')), 'ran');
+    const w = prWorkspace(pushing(push, mark));
+    git(w.api, 'push', '-q', 'origin', `${w.sha}:refs/heads/feat/cap`);
+    const bare = path.join(w.ws, 'api-remote.git');
+    const h = await harness(w.ws, { FAKE_REPOS: 'api', FAKE_PR_FINDINGS: FINDINGS, FAKE_PR_FIXED: '2' });
+    h.engine.cli = fakeGh(w.sha, []);
+    try {
+      const { taskId } = await h.engine.start({ text: PR, scenario: 'pr-fix' });
+      const s = await runTask(h.engine, taskId);
+      assert.equal(s.spec!.pr!.notYours, undefined, 'you opened it and made its commits');
+      assert.equal(s.checkpoint, null, `${push}: nothing to ask (${JSON.stringify(h.engine.lastError(taskId))})`);
+      assert.ok(fs.existsSync(mark), "its checks ran: it is your own code");
+      if (push === 'auto') {
+        assert.equal(s.outcome, 'pushed');
+        assert.equal(git(bare, 'rev-parse', 'refs/heads/feat/cap~1'), w.sha);
+      } else {
+        assert.equal(s.outcome, 'local');
+        assert.equal(git(bare, 'rev-parse', 'refs/heads/feat/cap'), w.sha, 'nothing pushed');
+        assert.equal(git(w.api, 'rev-parse', `claudestrator/${taskId}~1`), w.sha, "the fixes stay on the task's branch");
+      }
+    } finally {
+      h.hooks.dispose();
+    }
+  }
+});
+
+test("PR fix: someone else's pull request asks before a push, says why, and its checks do not run here", async () => {
+  const mark = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-mark-')), 'ran');
+  const w = prWorkspace(pushing('auto', mark));
+  const h = await harness(w.ws, { FAKE_REPOS: 'api', FAKE_PR_FINDINGS: FINDINGS, FAKE_PR_FIXED: '2' });
+  h.engine.cli = fakeGh(w.sha, [], { commitsBy: ['me', 'mallory'] });
+  try {
+    const { taskId } = await h.engine.start({ text: PR, scenario: 'pr-fix' });
+    const s = await runTask(h.engine, taskId);
+    assert.equal(s.spec!.pr!.notYours, 'it has commits by mallory');
+    assert.equal(s.checkpoint && s.checkpoint.id, 'confirm-push', 'auto does not push what is not yours');
+    assert.equal(s.checkpoint!.reason, 'it has commits by mallory: its fixes go to it only if you push them');
+    assert.deepEqual(s.checkpoint!.options, ['push', 'local']);
+    assert.ok(!fs.existsSync(mark), 'its checks did not run');
+    assert.ok((await h.engine.svc.events(taskId)).some((e) => e.type === 'note' && /The checks of api did not run: the pull request is not yours \(it has commits by mallory\)/.test(e.message)));
+  } finally {
+    h.hooks.dispose();
   }
 });

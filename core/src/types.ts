@@ -98,7 +98,15 @@ export interface Pipeline {
   stages: Stage[];
   reviewLoop: ReviewLoop | null;
   warnings: PipelineWarning[];
+  /** A pull request's review: its fixes pushed without asking, or kept local (`PrPush`); none: you are asked. */
+  prPush?: Exclude<PrPush, 'confirm'>;
 }
+
+/**
+ * What becomes of a pull request's fixes once committed: `confirm` asks you, `auto` pushes them to it when it is yours
+ * (else it asks), `local` keeps them on the task's branch.
+ */
+export type PrPush = 'auto' | 'confirm' | 'local';
 
 /** The part of a pipeline that is persisted in `task_created` and `pipeline_changed` events. */
 export interface StoredPipeline {
@@ -107,6 +115,7 @@ export interface StoredPipeline {
   reviewLoop: ReviewLoop | null;
   scenario?: string;
   warnings?: PipelineWarning[];
+  prPush?: Exclude<PrPush, 'confirm'>;
 }
 
 /** One run of an agent: the stage it belongs to and, for per-repo stages, the repo. */
@@ -333,6 +342,8 @@ export interface CustomScenario {
   description?: string;
   /** What it reads its tickets with, over the config's `intake`. */
   intake?: Partial<IntakeSettings>;
+  /** A pull request's review: what becomes of its fixes, when not asked (`confirm`). */
+  pr?: { push: Exclude<PrPush, 'confirm'> };
   kind: string | null;
   agents: ScenarioStep[];
   /** The layer that defines it: `project`, `user`, or `library:<name>`. */
@@ -489,6 +500,11 @@ export interface PullRequestInfo {
   startSha?: string;
   /** Its branch is in another repository (a fork): a fix is never pushed from here. */
   fork?: true;
+  /**
+   * Why it is not yours, when it is not (someone else opened it, or has commits on it, or who you are could not be
+   * read): a fix of it is pushed only once you say so, and its checks, code of theirs, do not run here.
+   */
+  notYours?: string;
 }
 
 /** A Jira issue's sub-task, or an epic's child issue: a task of its own once its parent splits. */

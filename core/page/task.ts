@@ -735,8 +735,8 @@ interface FixReviewTextArgs {
     if (cp.id === 'confirm-push' && T.d && T.d.source && T.d.source.kind === 'pr') {
       return {
         ...ui,
-        title: 'Push the fixes to the pull request?',
-        lead: "The fix rounds' changes are committed on the task's branch, on top of the commit the review read. Push sends them to the pull request's branch, and only if nobody pushed there since. Nothing leaves your machine until you choose.",
+        title: cp.reason ? 'Push the fixes to a pull request that is not yours?' : 'Push the fixes to the pull request?',
+        lead: `${cp.reason ? `It is not yours: ${cp.reason}. Its checks did not run here. ` : ''}The fix rounds' changes are committed on the task's branch, on top of the commit the review read. Push sends them to the pull request's branch, and only if nobody pushed there since. Nothing leaves your machine until you choose.`,
         options: { push: { label: 'Push to the pull request', kind: 'primary', icon: 'pr' }, local: { label: 'Keep it local', kind: 'secondary', icon: 'commit', hint: "The fixes stay on the task's branch; push them yourself later." } },
       };
     }

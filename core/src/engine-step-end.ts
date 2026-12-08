@@ -59,6 +59,13 @@ export class StepEnd {
     // The repos whose checks run after this step: its own, or every repo a `repos` stage worked in.
     const targets = (stage.scope === 'repo' ? [{ name: step.repo as string, dir: repoDir }] : workRepos).filter((r): r is { name: string; dir: string } => Boolean(r.dir && config.repos[r.name] && config.repos[r.name]!.gates.length));
     if (!targets.length) return 'none';
+    // A pull request that is not yours is someone else's code: its checks (its scripts) do not run on this machine.
+    const pr = state.spec && state.spec.pr;
+    const theirs = pr && (pr.fork ? 'it comes from a fork' : pr.notYours);
+    if (theirs) {
+      await this.ctx.svc.record(taskId, { type: 'note', message: `The checks of ${targets.map((r) => r.name).join(', ')} did not run: the pull request is not yours (${theirs}), and they would run its code here` });
+      return 'none';
+    }
     const where = targets.map((r) => r.name).join(', ');
     const runsOutside = await this.ctx.runsOutside(targets.map((r) => r.dir));
     for (let attempt = 1; ; attempt++) {

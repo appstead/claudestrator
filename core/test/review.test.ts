@@ -152,10 +152,16 @@ test('review: a GitLab merge request is read with its diff refs, and its review 
       return ok({ id: 77 });
     }
     if (endpoint.endsWith('/notes?sort=asc&order_by=created_at&per_page=100')) return ok([{ body: 'merged main', system: true }, { body: 'looks risky', author: { username: 'bob' }, created_at: '2026-11-01' }]);
-    return ok({ title: 'Dark mode', description: 'Adds it', web_url: GL_PR.url, target_branch: 'main', source_branch: 'feat/dark', sha: 'h', diff_refs: { base_sha: 'b', start_sha: 's', head_sha: 'h' } });
+    // You are me, and its commits carry one of your emails; with `bob`, one does not.
+    if (endpoint === 'user') return ok({ username: 'me', email: 'me@acme.com', commit_email: 'me@users.noreply.acme.com' });
+    if (endpoint.endsWith('/commits?per_page=100')) return ok([{ author_email: 'ME@acme.com', author_name: 'Me' }, { author_email: 'me@users.noreply.acme.com', author_name: 'Me' }, ...(byBob ? [{ author_email: 'bob@acme.com', author_name: 'Bob' }] : [])]);
+    return ok({ title: 'Dark mode', description: 'Adds it', web_url: GL_PR.url, target_branch: 'main', source_branch: 'feat/dark', sha: 'h', diff_refs: { base_sha: 'b', start_sha: 's', head_sha: 'h' }, author: { username: 'me' } });
   };
+  let byBob = false;
   const pr = await readPullRequest({ src: GL, run, bitbucket: null });
   assert.deepEqual({ ...pr, comments: pr.comments.length }, { title: 'Dark mode', url: GL_PR.url, body: 'Adds it', labels: [], comments: 1, base: 'main', head: 'feat/dark', headSha: 'h', baseSha: 'b', startSha: 's' });
+  byBob = true;
+  assert.equal((await readPullRequest({ src: GL, run, bitbucket: null })).notYours, 'it has commits by Bob', 'a commit by an email that is not yours');
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-review-'));
   const post = { inline: [{ path: 'src/a.ts', line: 3, oldLine: 2, oldPath: 'src/z.ts', body: 'one' }, { path: 'src/b.ts', line: 9, body: 'two' }], summary: (missed: { path: string }[]) => `summary; missed ${missed.map((m) => m.path).join(',') || 'none'}` };
@@ -173,6 +179,8 @@ test('review: a Bitbucket pull request is read and reviewed over its API; withou
   const fetch = (async (url: string, init: RequestInit) => {
     calls.push({ method: String(init.method), url, body: init.body ? JSON.parse(String(init.body)) : undefined });
     if (url.endsWith('/pullrequests/3')) return new Response(JSON.stringify({ title: 'Promo codes', description: 'Adds them', links: { html: { href: 'https://bitbucket.org/acme/shop/pull-requests/3' } }, source: { branch: { name: 'feat/promo' }, commit: { hash: 'abc123def456' } }, destination: { branch: { name: 'main' } } }), { status: 200 });
+    if (url.endsWith('/user')) return new Response(JSON.stringify({ account_id: 'acc-me' }), { status: 200 });
+    if (url.includes('/commits?pagelen')) return new Response(JSON.stringify({ values: [{ author: { raw: 'Me <me@acme.com>', user: { account_id: 'acc-me' } } }, { author: { raw: 'Eve <eve@x.io>' } }] }), { status: 200 });
     if (url.includes('/comments?pagelen')) return new Response(JSON.stringify({ values: [{ content: { raw: 'gone' }, deleted: true }, { content: { raw: 'ship it' }, user: { display_name: 'Ann' }, created_on: '2026-11-02' }] }), { status: 200 });
     const body = init.body ? (JSON.parse(String(init.body)) as { inline?: { to: number } }) : {};
     if (body.inline && body.inline.to === 9) return new Response(JSON.stringify({ error: { message: 'line not in the diff' } }), { status: 400 });
@@ -180,7 +188,7 @@ test('review: a Bitbucket pull request is read and reviewed over its API; withou
   }) as unknown as typeof globalThis.fetch;
   const client = new BitbucketClient({ email: 'dev@acme.com', token: 'tok-123456789' }, { fetch, sleep: async () => {} });
   const pr = await readPullRequest({ src: BB, run: async () => ({ code: 1, stdout: '', stderr: '' }), bitbucket: client });
-  assert.deepEqual({ ...pr, comments: pr.comments.map((c) => c.body) }, { title: 'Promo codes', url: 'https://bitbucket.org/acme/shop/pull-requests/3', body: 'Adds them', labels: [], comments: ['ship it'], base: 'main', head: 'feat/promo', headSha: 'abc123def456' });
+  assert.deepEqual({ ...pr, comments: pr.comments.map((c) => c.body) }, { title: 'Promo codes', url: 'https://bitbucket.org/acme/shop/pull-requests/3', body: 'Adds them', labels: [], comments: ['ship it'], base: 'main', head: 'feat/promo', headSha: 'abc123def456', notYours: 'someone else opened it' });
 
   const post = { inline: [{ path: 'src/a.ts', line: 3, body: 'one' }, { path: 'src/b.ts', line: 9, body: 'two' }], summary: (missed: { path: string }[]) => `missed ${missed.map((m) => m.path).join(',')}` };
   const posted = await postReview({ src: BB, pr: { url: pr.url, repo: 'shop', base: 'main', head: 'feat/promo', headSha: pr.headSha }, post, run: async () => ({ code: 1, stdout: '', stderr: '' }), bitbucket: client, tmp: os.tmpdir() });

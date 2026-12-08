@@ -36,12 +36,13 @@ function prWorkspace(config = 'repos:\n  api: {}\n') {
 /**
  * gh as GitHub would answer it about #12, recording the reviews posted and the line comments sent on their own.
  * `refuseLine`: a review with line comments is refused (422), and so is a line comment on that line. `fork`: its branch
- * is in another repository.
+ * is in another repository. You are `me` on GitHub; `author` opened it, `commitsBy` made its commits.
  */
-function fakeGh(sha: string, posted: Record<string, unknown>[], { refuseLine, single = [], fork = false }: { refuseLine?: number; single?: Record<string, unknown>[]; fork?: boolean } = {}): Run {
+function fakeGh(sha: string, posted: Record<string, unknown>[], { refuseLine, single = [], fork = false, author = 'me', commitsBy = ['me'] }: { refuseLine?: number; single?: Record<string, unknown>[]; fork?: boolean; author?: string; commitsBy?: string[] } = {}): Run {
   return async (cmd, args) => {
     const line = [cmd, ...args].join(' ');
-    if (/^gh pr view 12 --repo acme\/api --json /.test(line)) return ok({ title: 'Cap bets at 100', body: 'Bets above the cap must be refused.\n\n## Acceptance criteria\n- a bet over 100 is refused', url: 'https://github.com/acme/api/pull/12', baseRefName: 'main', headRefName: 'feat/cap', headRefOid: sha, isCrossRepository: fork, comments: [{ author: { login: 'ann' }, createdAt: '2026-11-08T00:00:00Z', body: 'please check the cap' }] });
+    if (line === 'gh api --hostname github.com user') return ok({ login: 'me' });
+    if (/^gh pr view 12 --repo acme\/api --json /.test(line)) return ok({ title: 'Cap bets at 100', body: 'Bets above the cap must be refused.\n\n## Acceptance criteria\n- a bet over 100 is refused', url: 'https://github.com/acme/api/pull/12', baseRefName: 'main', headRefName: 'feat/cap', headRefOid: sha, isCrossRepository: fork, author: { login: author }, commits: commitsBy.map((login) => ({ authors: [{ login }] })), comments: [{ author: { login: 'ann' }, createdAt: '2026-11-08T00:00:00Z', body: 'please check the cap' }] });
     if (/^gh api --hostname github\.com --method POST .* repos\/acme\/api\/pulls\/12\/reviews$/.test(line)) {
       const body = JSON.parse(fs.readFileSync(args[args.indexOf('--input') + 1]!, 'utf8')) as Record<string, unknown>;
       posted.push(body);

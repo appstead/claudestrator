@@ -45,7 +45,10 @@ function reposBeforePlan(stages: readonly { scope: Scope; output: Output }[]): b
 function buildPipeline(config: Config, opts: { scenario?: string | undefined; auto?: boolean | undefined } = {}): Pipeline {
   const scenario = opts.scenario || 'deliver';
   const custom = config.custom && config.custom[scenario];
-  if (custom) return scenarioPipeline({ config, steps: custom.agents, opts });
+  if (custom) {
+    const p = scenarioPipeline({ config, steps: custom.agents, opts });
+    return custom.pr ? { ...p, prPush: custom.pr.push } : p;
+  }
   if (scenario !== 'deliver') return reportPipeline(config, scenario);
   const enabled = config.pipeline.map((n) => config.agents[n]).filter((a): a is Agent => Boolean(a && a.enabled));
   return routed(reviewersAtOnce(enabled.map(stageOf)), { auto: opts.auto, maxRounds: config.limits.reviewRounds });

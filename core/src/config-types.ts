@@ -1,5 +1,5 @@
 // The shapes of a config layer as config.yaml writes it, and of the layers while they are merged and resolved.
-import type { Config, Diagnostic, Effort, ForgeOverride, Gate, GitMode, Output, Policy, Runs, TaskGroup, TaskInstruction } from './types';
+import type { Config, Diagnostic, Effort, ForgeOverride, Gate, GitMode, Output, Policy, PrPush, Runs, TaskGroup, TaskInstruction } from './types';
 import type { ScenarioStepLayer } from './steps';
 
 /** A `libraries:` entry: its folder (or .yaml file), or that with `enabled: false` to keep it listed and not load it. */
@@ -33,6 +33,8 @@ interface CustomScenarioLayer {
   description?: string;
   /** The model and effort that read its tickets, over the config's `intake`. */
   intake?: IntakeLayer;
+  /** A pull request's review: what becomes of the fixes its Loop makes. */
+  pr?: { push?: PrPush };
   agents: ScenarioStepLayer[];
 }
 

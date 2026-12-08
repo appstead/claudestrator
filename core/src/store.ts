@@ -305,7 +305,7 @@ interface StartRequest {
   baseBranch?: string | undefined;
   instructions?: TaskInstruction[] | undefined;
   auto: boolean;
-  pipeline: Pick<Pipeline, 'mode' | 'stages' | 'reviewLoop'>;
+  pipeline: Pick<Pipeline, 'mode' | 'stages' | 'reviewLoop' | 'prPush'>;
   config: Pick<Config, 'limits' | 'repos' | 'context' | 'git'>;
   effort?: Record<string, Effort> | undefined;
   model?: Record<string, string> | undefined;
@@ -600,7 +600,7 @@ class TaskService {
       ...(req.baseBranch && { baseBranch: req.baseBranch }),
       ...(req.instructions && req.instructions.length && { instructions: req.instructions }),
       auto: req.auto,
-      pipeline: { mode: req.pipeline.mode, stages: req.pipeline.stages, reviewLoop: req.pipeline.reviewLoop },
+      pipeline: { mode: req.pipeline.mode, stages: req.pipeline.stages, reviewLoop: req.pipeline.reviewLoop, ...(req.pipeline.prPush && { prPush: req.pipeline.prPush }) },
       limits: { reviewRounds: req.config.limits.reviewRounds, gateAttempts: req.config.limits.gateAttempts },
       knownRepos: Object.keys(req.config.repos),
       contextFiles: req.config.context ?? [],
