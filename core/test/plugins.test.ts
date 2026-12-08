@@ -85,10 +85,15 @@ interface PageView {
   enter(r: unknown): Promise<void>;
   load(): Promise<void>;
   changes: Record<string, (el: unknown) => Promise<void>>;
+  actions: Record<string, (el: unknown) => void>;
 }
 
-/** `refused`: the computer answers the page's request with an error (the page's `attempt` then gives undefined). */
-async function pluginsPage({ libs, refused = false }: { libs: LibraryView[]; refused?: boolean }) {
+/**
+ * `refused`: the computer answers the page's request with an error (the page's `attempt` then gives undefined).
+ * `open`: the plugins opened by hand, by file; by default every one, to read what an open row shows.
+ */
+async function pluginsPage({ libs, refused = false, open }: { libs: LibraryView[]; refused?: boolean; open?: Record<string, boolean> }) {
+  const S = { ui: { pluginsOpen: open ?? Object.fromEntries(libs.map((l) => [l.file, true])) } };
   const regions: Record<string, string> = {};
   const attempts: [string, unknown][] = [];
   const views: Record<string, PageView> = {};
@@ -110,6 +115,8 @@ async function pluginsPage({ libs, refused = false }: { libs: LibraryView[]; ref
     attempt: async (method: string, params: unknown) => (attempts.push([method, params]), refused ? undefined : { changed: true }),
     toast: () => undefined,
     loadOverview: async () => undefined,
+    S,
+    persist: () => undefined,
     $: () => null,
     $$: () => [],
   };
@@ -117,7 +124,7 @@ async function pluginsPage({ libs, refused = false }: { libs: LibraryView[]; ref
   const script = fs.readFileSync(path.join(__dirname, '..', 'page', 'config.js'), 'utf8');
   vm.runInNewContext(script, { window: { CS }, document: { body: {}, addEventListener() {} }, setTimeout, clearTimeout, console });
   await views.plugins!.load();
-  return { html: () => regions.plugins ?? '', attempts, view: views.plugins! };
+  return { html: () => regions.plugins ?? '', attempts, view: views.plugins!, S };
 }
 
 const LIB: LibraryView = { file: '/ws/plugins/review/library.yaml', label: 'review', scope: 'project', entry: '../plugins/review', enabled: true, exists: true, agents: ['pr-reviewer'], scenarios: ['pr-check'] };
@@ -125,33 +132,50 @@ const LIB: LibraryView = { file: '/ws/plugins/review/library.yaml', label: 'revi
 test('plugins page: each plugin with its switch, where it is listed, its agents and scenarios, and Remove', async () => {
   const { html } = await pluginsPage({ libs: [LIB] });
   assert.match(html(), /data-action="lib-add">.*Add plugin…/);
-  assert.match(html(), /<section class="card plugin-card " data-file="\/ws\/plugins\/review\/library\.yaml">/);
+  assert.match(html(), /<ul class="card plugin-rows"><li class="plugin-row {2}open" data-file="\/ws\/plugins\/review\/library\.yaml">/);
   assert.match(html(), /data-change="plugin-enabled" data-file="\/ws\/plugins\/review\/library\.yaml" data-kind="project" aria-label="review on" checked>/);
   assert.match(html(), /this project<\/span>/);
   assert.match(html(), /data-name="agents" class="mono">pr-reviewer<\/a><span class="chip small">review<\/span><span class="muted small">Reviews a PR\.<\/span>/);
   assert.match(html(), /data-action="sc-view-diagram" data-id="pr-check">PR check<\/a><span class="muted small">One reviewer<\/span>/);
-  assert.match(html(), /data-action="lib-remove" data-file="\/ws\/plugins\/review\/library\.yaml" data-kind="project">/);
+  assert.match(html(), /data-action="lib-remove" data-file="\/ws\/plugins\/review\/library\.yaml" data-kind="project" title="Remove from the list" aria-label="Remove review">/);
 });
 
 test('plugins page: one turned off, one missing and one that does not parse each say so; none at all says how to add one', async () => {
   const { html } = await pluginsPage({ libs: [{ ...LIB, enabled: false }, { ...LIB, label: 'gone', exists: false }, { ...LIB, label: 'bad', error: 'bad indentation' }] });
-  assert.match(html(), /plugin-card off[\s\S]*Off: listed, and none of its agents or scenarios load\./);
+  assert.match(html(), /plugin-row off open[\s\S]*<span class="chip small">off<\/span>[\s\S]*Off: listed, and none of its agents or scenarios load\./);
+  assert.match(html(), /<span class="chip small warn"><i data-icon="alert"><\/i>not found<\/span>/, 'said on its row, folded or not');
+  assert.match(html(), /<span class="chip small warn"><i data-icon="alert"><\/i>does not load<\/span>/);
   assert.match(html(), /<span class="mono">pr-check<\/span>/, "a scenario of one turned off has no diagram to open");
   assert.match(html(), /Not found at \/ws\/plugins\/review\/library\.yaml/);
   assert.match(html(), /bad indentation/);
   assert.match((await pluginsPage({ libs: [] })).html(), /No plugins yet/);
 });
 
+test('plugins page: a plugin is one row, its name, what it holds and its description; opened, its agents and scenarios', async () => {
+  const lib = { ...LIB, plugin: { name: 'review', description: 'Reviews pull requests', requires: [], missing: [], triggers: [], settings: [] } };
+  const { html, view, S } = await pluginsPage({ libs: [lib], open: {} });
+  assert.match(html(), /data-action="plugin-fold" data-file="\/ws\/plugins\/review\/library\.yaml" aria-expanded="false"/);
+  assert.match(html(), /<span class="plugin-name">review<\/span><span class="muted small">1 agent · 1 scenario<\/span>/);
+  assert.match(html(), /<p class="muted small plugin-desc" title="Reviews pull requests">Reviews pull requests<\/p>/);
+  assert.doesNotMatch(html(), /pr-reviewer|plugin-more/, 'folded: no agents or scenarios');
+
+  view.actions['plugin-fold']!({ dataset: { file: LIB.file } });
+  assert.equal(S.ui.pluginsOpen[LIB.file], true, 'remembered');
+  assert.match(html(), /aria-expanded="true"[\s\S]*<div class="plugin-more">[\s\S]*pr-reviewer[\s\S]*PR check/);
+  view.actions['plugin-fold']!({ dataset: { file: LIB.file } });
+  assert.doesNotMatch(html(), /plugin-more/);
+});
+
 test('plugins page: the switch turns a plugin off; one the computer would not turn off goes back as it was', async () => {
   const { view, attempts } = await pluginsPage({ libs: [LIB] });
-  const card = { querySelector: () => ({ textContent: 'review' }) };
-  const el = { checked: false, dataset: { file: LIB.file, kind: 'project' }, closest: () => card };
+  const row = { querySelector: () => ({ textContent: 'review' }) };
+  const el = { checked: false, dataset: { file: LIB.file, kind: 'project' }, closest: () => row };
   await view.changes['plugin-enabled']!(el);
   // Made in the page's own context: compared as data.
   assert.deepEqual(JSON.parse(JSON.stringify(attempts)), [['setLibraryEnabled', { file: LIB.file, scope: 'project', enabled: false }]]);
 
   const refused = await pluginsPage({ libs: [LIB], refused: true });
-  const el2 = { checked: false, dataset: { file: LIB.file, kind: 'project' }, closest: () => card };
+  const el2 = { checked: false, dataset: { file: LIB.file, kind: 'project' }, closest: () => row };
   await refused.view.changes['plugin-enabled']!(el2);
   assert.equal(el2.checked, true);
 });

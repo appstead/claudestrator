@@ -165,6 +165,8 @@ interface UiState {
   treeDone?: Record<string, boolean>;
   /** The cards of the Integrations page opened by hand, by key (atlassian, bitbucket); the rest are folded. */
   integrationsOpen?: Record<string, boolean>;
+  /** The plugins of the Plugins page opened by hand, by their library file; the rest are one row each. */
+  pluginsOpen?: Record<string, boolean>;
   /** The repos Sync picked last. */
   syncRepos?: string[];
   /** The merged branches of the last sync unticked, by id. */
