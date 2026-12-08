@@ -152,6 +152,7 @@ const PARAMS: { [M in keyof Rpc]: Check } = {
   restoreConfigSnapshot: snapshot,
   addLibrary: none,
   removeLibrary: obj({ file: T.str(1), scope: T.oneOf(['user', 'project']) }),
+  setLibraryEnabled: obj({ file: T.str(1), scope: T.oneOf(['user', 'project']), enabled: T.bool() }),
   moveToLibrary: obj({ library: T.str(1), 'agents?': T.arr(T.str(1)), 'scenarios?': T.arr(T.str(1)) }),
   setup: obj({ 'repos?': T.arr(addedRepo), 'language?': T.str(), 'gitMode?': T.oneOf(['branch', 'worktree']), 'map?': T.bool(), 'baseBranch?': T.str() }),
 };

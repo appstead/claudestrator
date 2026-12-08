@@ -820,6 +820,8 @@ export interface LibraryView {
   scope: 'user' | 'project';
   /** As the config writes it. */
   entry: string;
+  /** False: listed, `enabled: false`, and not loaded. */
+  enabled: boolean;
   exists: boolean;
   agents: string[];
   scenarios: string[];
@@ -1248,6 +1250,7 @@ export interface Rpc {
   restoreConfigSnapshot: { params: { scope: 'project' | 'user'; name: string }; result: { restored: boolean } };
   addLibrary: { params: void; result: { added: string | null } };
   removeLibrary: { params: { file: string; scope: 'user' | 'project' }; result: { removed: boolean } };
+  setLibraryEnabled: { params: { file: string; scope: 'user' | 'project'; enabled: boolean }; result: { changed: boolean } };
   moveToLibrary: { params: { library: string; agents?: string[]; scenarios?: string[] }; result: { moved: boolean; agents: string[]; scenarios: string[] } };
   setup: { params: SetupParams; result: { file: string } };
 }

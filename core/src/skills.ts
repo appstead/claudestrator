@@ -34,7 +34,7 @@ my-library/
   README.md         # what it is for and how to use it (optional)
 ~~~
 
-It is listed under \`libraries:\` in \`~/.claudestrator/config.yaml\` (all of the user's projects) or in a project's \`.claudestrator/config.yaml\` (the team's; a folder inside the project by a relative path, so it works in every clone). In the dashboard: Scenarios → Add library… (an empty folder becomes a new library).
+It is listed under \`libraries:\` in \`~/.claudestrator/config.yaml\` (all of the user's projects) or in a project's \`.claudestrator/config.yaml\` (the team's; a folder inside the project by a relative path, so it works in every clone). In the dashboard it is a plugin: Plugins → Add plugin… (an empty folder becomes a new one); there it is turned off (\`{ path, enabled: false }\`: listed, not loaded) and removed.
 
 ## Work in this order
 
@@ -42,7 +42,7 @@ It is listed under \`libraries:\` in \`~/.claudestrator/config.yaml\` (all of th
 2. Read what is there: the library's \`library.yaml\` and \`prompts/\` when it exists, and the project's \`.claudestrator/config.yaml\` for its repos and its own agents.
 3. For each step, reuse a built-in agent, extend one, or write a new one (see below). Reuse beats a new agent.
 4. Write \`library.yaml\`, then each prompt file.
-5. Go through the checklist at the end. Then tell the user to add the library (Scenarios → Add library…) and to read what the Scenarios page warns about.
+5. Go through the checklist at the end. Then tell the user to add the library (Plugins → Add plugin…) and to read what the Scenarios page warns about.
 
 ## library.yaml
 

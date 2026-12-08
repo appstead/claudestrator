@@ -6,9 +6,9 @@ import { isDeepStrictEqual } from 'util';
 import { GITHUB_TOKENS } from './settings';
 import { ServiceApprovals } from './services';
 import type { Diagnostic, Policy } from './types';
-import type { AgentLayer, ConfigLayer, Layer } from './config-types';
+import type { AgentLayer, ConfigLayer, Layer, LibraryEntry } from './config-types';
 import { CONFIG_DIR, CONFIG_FILE, clone, projectConfigFile } from './config-util';
-import { LIBRARY_PREFIX, libraryFile, loadLayers, mergeLayers, readProjectLayer } from './config-layers';
+import { LIBRARY_PREFIX, entryEnabled, entryPath, libraryFile, loadLayers, mergeLayers, readProjectLayer } from './config-layers';
 
 /**
  * One thing the project's config, or a library it lists, sets that the layers under it do not: a looser safety
@@ -289,11 +289,13 @@ function valueAt(raw: unknown, key: readonly string[]): unknown {
   return v;
 }
 
-/** The library files a config as written lists. */
+/** The library files a config as written lists and loads (one turned off is not loaded). */
 function librariesOf({ raw, workspace, home }: { raw: unknown; workspace: string; home: string | undefined }): string[] {
   const entries = valueAt(raw, ['libraries']);
   const baseDir = path.dirname(projectConfigFile(workspace));
-  return Array.isArray(entries) ? entries.filter((e): e is string => typeof e === 'string').map((entry) => libraryFile({ entry, baseDir, home })) : [];
+  if (!Array.isArray(entries)) return [];
+  const loaded = entries.filter((e): e is LibraryEntry => typeof e === 'string' || (e !== null && typeof e === 'object' && typeof (e as { path?: unknown }).path === 'string')).filter(entryEnabled);
+  return loaded.map((e) => libraryFile({ entry: entryPath(e), baseDir, home }));
 }
 
 interface ApproveEditArgs {

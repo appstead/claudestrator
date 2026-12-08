@@ -1357,9 +1357,16 @@ b.err, .lim-pct.err { color: var(--cs-status-err-text); }
 .sc-versions { margin-bottom: var(--cs-space-4); }
 .snap-row { display: flex; align-items: center; gap: var(--cs-space-2); padding: 4px 0; border-top: 1px solid var(--cs-border-default); }
 .snap-when { font-variant-numeric: tabular-nums; }
-.sc-libs { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: var(--cs-space-2); align-items: start; margin-bottom: var(--cs-space-4); }
-.sc-libs > .btn { justify-self: start; }
-.sc-libs .lib-block { margin: 0; padding: var(--cs-space-3); border: 1px solid var(--cs-border-default); border-radius: var(--cs-radius-lg); background: var(--cs-bg-surface); }
+/* Plugins: a card each, on or off, with the agents and scenarios it brings. */
+.plugin-card.off { border-style: dashed; }
+.plugin-card.off :is(h3, .plugin-holds) { color: var(--cs-text-secondary); }
+.plugin-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--cs-space-2); }
+.plugin-head h3 { margin: 0; display: inline-flex; align-items: center; gap: 6px; }
+.plugin-entry { max-width: 40ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plugin-status { margin: var(--cs-space-2) 0 0; display: flex; align-items: center; gap: 6px; }
+.plugin-holds { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: var(--cs-space-3); margin-top: var(--cs-space-3); }
+.plugin-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--cs-space-1); }
+.plugin-list li { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px; }
 .sc-panel { margin-bottom: var(--cs-space-4); }
 .sc-detail { padding: var(--cs-space-5); min-width: 0; }
 .sc-detail .sc-editor { margin-top: var(--cs-space-4); }
@@ -1384,7 +1391,6 @@ b.err, .lim-pct.err { color: var(--cs-status-err-text); }
 .lib-chip { margin-left: 6px; display: inline-flex; align-items: center; gap: 3px; }
 .lib-chip > .ic { width: 12px; height: 12px; }
 .lib-move { display: inline-flex; align-items: center; gap: 6px; }
-.lib-block .sb-head { flex-wrap: wrap; }
 
 /* The composer's group and instructions menus, and the editor of a group or instruction. */
 .composer-extras { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0 2px; }
@@ -1622,7 +1628,7 @@ body.cs-phone :is(
 body.cs-phone .menu-wrap:not(:has(.menu [data-action])) { display: none; }
 /* What edits the config stays on the page for reading, and does nothing. */
 body.cs-phone :is(
-  [data-change^="agent-"], [data-change^="set-"], [data-change="tg-tunnel"],
+  [data-change^="agent-"], [data-change^="set-"], [data-change="tg-tunnel"], [data-change="plugin-enabled"],
   [data-input="gate-field"], [data-input="repo-field"], [data-input="extra-field"], [data-change="extra-type"], .pipe-row[data-pipe^="scenario"]
 ) { pointer-events: none; }
 /* A status that links to a page the phone does not have (Integrations, Settings) stays, but leads nowhere. */

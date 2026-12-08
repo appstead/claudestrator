@@ -2,6 +2,9 @@
 import type { Config, Diagnostic, Effort, ForgeOverride, Gate, GitMode, Output, Policy, Runs, TaskGroup, TaskInstruction } from './types';
 import type { ScenarioStepLayer } from './steps';
 
+/** A `libraries:` entry: its folder (or .yaml file), or that with `enabled: false` to keep it listed and not load it. */
+type LibraryEntry = string | { path: string; enabled?: boolean };
+
 type InstructionsInput = string | { mode?: string; file?: string; text?: string };
 
 interface AgentLayer {
@@ -77,7 +80,7 @@ interface ConfigLayer {
   pipeline?: string[];
   scenarios?: Record<string, string[] | false | CustomScenarioLayer>;
   /** Folders (or files) of agents and scenarios kept apart from this config, merged in before it. */
-  libraries?: string[];
+  libraries?: LibraryEntry[];
   limits?: { reviewRounds?: number; gateAttempts?: number; budgetUsd?: number; parallelTasks?: number };
   language?: string;
   baseBranch?: string;
@@ -183,4 +186,4 @@ interface Inherited {
   output?: Output | undefined;
 }
 
-export type { InstructionsInput, AgentLayer, CustomScenarioLayer, IntakeLayer, GroupLayer, InstructionLayer, RepoLayer, ConfigLayer, RetiredPolicy, Layer, InstructionOp, Draft, ScenarioEntry, Merged, Flags, ReadFile, ResolveResult, Inherited };
+export type { LibraryEntry, InstructionsInput, AgentLayer, CustomScenarioLayer, IntakeLayer, GroupLayer, InstructionLayer, RepoLayer, ConfigLayer, RetiredPolicy, Layer, InstructionOp, Draft, ScenarioEntry, Merged, Flags, ReadFile, ResolveResult, Inherited };

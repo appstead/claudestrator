@@ -77,9 +77,17 @@ interface SyncView extends View {
   results(run: SyncRun): string;
 }
 
+/** The Plugins page: the libraries of agents and scenarios this project and you use, each to turn on or off. */
+interface PluginsView extends View {
+  c: ConfigData | null;
+  load(): Promise<void>;
+  render(): void;
+}
+
 // Merges into `Views` of globals.d.ts, which is where the shell reads these screens.
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 interface Views {
+  plugins: PluginsView;
   agents: AgentsView;
   repos: ReposView;
   sync: SyncView;
@@ -162,6 +170,83 @@ interface IntegrationHeadArgs {
       });
   }
 
+  // ---------- plugins ----------
+
+  /** A plugin as its card shows it: on or off, where it comes from, and the agents and scenarios it brings. */
+  function pluginCard(l: LibraryView, c: ConfigData) {
+    const agents = c.ok ? new Map(c.agents.map((a) => [a.name, a])) : new Map<string, AgentView>();
+    const custom = c.ok ? c.config.custom : {};
+    const status = !l.exists ? `${icon('alert')}Not found at ${esc(l.file)}` : l.error ? `${icon('alert')}${esc(l.error)}` : !l.enabled ? 'Off: listed, and none of its agents or scenarios load.' : '';
+    const agentRows = l.agents.map((n) => {
+      const a = agents.get(n);
+      return `<li><a data-action="nav" data-name="agents" class="mono">${esc(n)}</a>${a ? `<span class="chip small">${esc(OUTPUT_INFO[a.output]?.label ?? a.output)}</span><span class="muted small">${esc(a.description)}</span>` : ''}</li>`;
+    });
+    const scenarioRows = l.scenarios.map((id) => {
+      const sc = custom[id];
+      return `<li>${sc && l.enabled ? `<a data-action="sc-view-diagram" data-id="${esc(id)}">${esc(sc.label)}</a>` : `<span class="mono">${esc(id)}</span>`}${sc && sc.description ? `<span class="muted small">${esc(sc.description)}</span>` : ''}</li>`;
+    });
+    return `<section class="card plugin-card ${l.enabled ? '' : 'off'}" data-file="${esc(l.file)}">
+      <div class="plugin-head">
+        <label class="switch" title="${l.enabled ? 'On: its agents and scenarios load' : 'Off: it stays listed and does not load'}"><input type="checkbox" data-change="plugin-enabled" data-file="${esc(l.file)}" data-kind="${l.scope}" aria-label="${esc(l.label)} on" ${l.enabled ? 'checked' : ''}><span class="track"></span></label>
+        <h3>${icon('puzzle')}${esc(l.label)}</h3>
+        <span class="chip small" title="${l.scope === 'user' ? 'Listed in ~/.claudestrator/config.yaml' : "Listed in this project's .claudestrator/config.yaml: teammates get it too"}">${l.scope === 'user' ? 'all my projects' : 'this project'}</span>
+        <span class="muted small mono plugin-entry" title="${esc(l.file)}">${esc(l.entry)}</span>
+        <span class="grow"></span>
+        <button class="btn ghost sm" data-action="lib-open" data-file="${esc(l.file)}" ${l.exists ? '' : 'disabled'}>${icon('edit')}library.yaml</button>
+        <button class="btn ghost sm danger" data-action="lib-remove" data-file="${esc(l.file)}" data-kind="${l.scope}">${icon('trash')}Remove</button>
+      </div>
+      ${status ? `<p class="muted small plugin-status">${status}</p>` : ''}
+      ${l.exists && !l.error ? `<div class="plugin-holds">
+        <div><h4 class="sc-list-head">${plural(l.agents.length, 'agent')}</h4>${agentRows.length ? `<ul class="plugin-list">${agentRows.join('')}</ul>` : '<p class="muted small">None.</p>'}</div>
+        <div><h4 class="sc-list-head">${plural(l.scenarios.length, 'scenario')}</h4>${scenarioRows.length ? `<ul class="plugin-list">${scenarioRows.join('')}</ul>` : '<p class="muted small">None.</p>'}</div>
+      </div>` : ''}
+    </section>`;
+  }
+
+  views.plugins = {
+    c: null,
+    async enter() {
+      $('#view')!.innerHTML = `<div class="page plugins-page" data-region="plugins"></div>`;
+      await this.load();
+    },
+    async load() {
+      this.c = await call('config');
+      this.render();
+    },
+    onConfig() {
+      void this.load();
+    },
+    refresh() {
+      return Promise.all([window.CS.loadOverview(), this.load()]);
+    },
+    render() {
+      const c = this.c;
+      if (!c) return;
+      if (!c.root) return void patch('plugins', `<div class="empty-state">${icon('folder', 'big')}<h2>Open a folder first</h2></div>`);
+      const libs = c.libraries;
+      patch(
+        'plugins',
+        `<div class="page-head">
+          <div><h1>${icon('puzzle')}Plugins</h1>
+          <p class="lead">Agents and scenarios kept in a folder of their own (<code>library.yaml</code>, with their instructions beside it), for all your projects or for this one. They load before your config, so this project can change their agents without touching the plugin. Turn one off to keep it listed without loading it.</p></div>
+          <div class="row"><button class="btn primary" data-action="lib-add">${icon('plus')}Add plugin…</button></div>
+        </div>
+        ${c.ok ? '' : errorsHtml(c.errors)}
+        ${libs.length ? libs.map((l) => pluginCard(l, c)).join('') : `<div class="empty-state">${icon('puzzle', 'big')}<h2>No plugins yet</h2><p class="muted">Add a folder with a <code>library.yaml</code>, or an empty folder to start one. Agents and scenarios of this project move into a plugin from the Agents and Scenarios pages.</p></div>`}`
+      );
+    },
+    changes: {
+      'plugin-enabled': async (el) => {
+        const scope = el.dataset.kind === 'user' ? 'user' : 'project';
+        const label = el.closest('.plugin-card')?.querySelector('h3')?.textContent ?? 'The plugin';
+        if (await save({ method: 'setLibraryEnabled', params: { file: el.dataset.file ?? '', scope, enabled: el.checked }, ok: `${label} ${el.checked ? 'on' : 'off'}` })) {
+          await window.CS.loadOverview();
+          await views.plugins.load();
+        } else el.checked = !el.checked;
+      },
+    },
+  };
+
   // ---------- agents ----------
 
   views.agents = {
@@ -240,7 +325,7 @@ interface IntegrationHeadArgs {
             <div class="agent-list">${agents.length ? agents.map((a) => agentCard(a, { index: -1, total: 0, open: Boolean(open[a.name]), scenario: sc, defaults, libraries: c.libraries })).join('') : `<div class="muted small">No agent: add one that produces a ${esc(OUTPUT_INFO[sc]!.label)} report.</div>`}</div></div>`;
         }).join('')}
         ${others.length ? `<h3 class="section-title">Not in a pipeline</h3><p class="muted small">Agents that <a data-action="nav" data-name="scenarios">your scenarios</a> run, and agents not used yet.</p><div class="agent-list">${others.map((a) => agentCard(a, { index: -1, total: 0, open: Boolean(open[a.name]), defaults, libraries: c.libraries })).join('')}</div>` : ''}
-        <p class="muted small">Libraries of your own agents and scenarios are added and removed on the <a data-action="nav" data-name="scenarios">Scenarios</a> page.</p>
+        <p class="muted small">Plugins, folders of agents and scenarios of their own, are added, turned off and removed on the <a data-action="nav" data-name="plugins">Plugins</a> page.</p>
         <p class="muted small">Changes are saved to <code>.claudestrator/config.yaml</code> and apply to new tasks; a running task keeps the pipeline it started with, but picks up edited instructions for its next agent.</p>`
       );
     },
@@ -401,7 +486,7 @@ interface IntegrationHeadArgs {
 
   function libraryChip(lib: string | undefined, changedHere: boolean) {
     if (!lib) return '';
-    return `<span class="chip small lib-chip" title="${esc(`From the library ${lib}${changedHere ? '; changed in this project' : ''}`)}">${icon('folder')}${esc(lib)}${changedHere ? ' ·  changed here' : ''}</span>`;
+    return `<span class="chip small lib-chip" title="${esc(`From the plugin ${lib}${changedHere ? '; changed in this project' : ''}`)}">${icon('folder')}${esc(lib)}${changedHere ? ' ·  changed here' : ''}</span>`;
   }
 
   function agentCard(a: AgentView, { index, total, open, scenario, defaults, libraries }: AgentCardOptions) {

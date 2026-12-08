@@ -373,7 +373,7 @@ const CONFIG_LAYER = T.obj({
   'agents?': T.rec(agentName, agentLayer),
   'pipeline?': T.arr(agentName),
   'scenarios?': scenariosLayer,
-  'libraries?': T.arr(T.str(1)),
+  'libraries?': T.arr(T.any(T.str(1), T.obj({ path: T.str(1), 'enabled?': T.bool() }))),
   'limits?': T.obj({ 'reviewRounds?': T.int(0, 20), 'gateAttempts?': T.int(1, 20), 'budgetUsd?': T.nonNegative(), 'parallelTasks?': T.int(1, 20) }),
   'language?': T.str(1),
   'baseBranch?': BRANCH,

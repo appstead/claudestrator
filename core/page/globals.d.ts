@@ -325,7 +325,6 @@ interface CSApi {
   S: AppState;
   views: Views;
   pipeRowHtml(id: string, opts: PipeRowOptions): string;
-  libraryBlock(l: LibraryView): string;
   libraryMove(kind: 'agent' | 'scenario', id: string, libs: LibraryView[]): string;
   pipeEditors: Record<string, PipeEditor | undefined>;
   pipeDragging(): boolean;

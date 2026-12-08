@@ -4,7 +4,7 @@ import * as path from 'path';
 import * as YAML from 'yaml';
 import { validateConfigLayer, validateLibraryLayer } from './protocol';
 import type { Diagnostic } from './types';
-import type { ConfigLayer, Draft, Flags, InstructionOp, InstructionsInput, Layer, Merged } from './config-types';
+import type { ConfigLayer, Draft, Flags, InstructionOp, InstructionsInput, Layer, LibraryEntry, Merged } from './config-types';
 import { clone, defined, missing, projectConfigFile, readBounded, readIfThere, userConfigFile } from './config-util';
 import { builtinLayer } from './config-builtin';
 
@@ -60,8 +60,9 @@ async function loadLayers({ workspace, home = os.homedir() }: { workspace: strin
   const libraries: Layer[] = [];
   const seen = new Set<string>();
   for (const layer of own) {
-    for (const entry of layer.config.libraries ?? []) {
-      const file = libraryFile({ entry, baseDir: layer.baseDir, home });
+    for (const listed of layer.config.libraries ?? []) {
+      if (!entryEnabled(listed)) continue;
+      const file = libraryFile({ entry: entryPath(listed), baseDir: layer.baseDir, home });
       if (seen.has(file)) continue;
       seen.add(file);
       let label = libraryLabel(file);
@@ -76,6 +77,11 @@ async function loadLayers({ workspace, home = os.homedir() }: { workspace: strin
 }
 
 const LIBRARY_FILE = 'library.yaml';
+
+/** The folder (or .yaml file) a `libraries:` entry names. */
+const entryPath = (e: LibraryEntry): string => (typeof e === 'string' ? e : e.path);
+/** Whether a `libraries:` entry loads: one turned off stays listed. */
+const entryEnabled = (e: LibraryEntry): boolean => typeof e === 'string' || e.enabled !== false;
 /** Layer names of libraries: `library:<folder name>`. */
 const LIBRARY_PREFIX = 'library:';
 const isLibraryLayer = (name: string): boolean => name.startsWith(LIBRARY_PREFIX);
@@ -200,4 +206,4 @@ function applyFlags({ merged, flags, diagnostics }: ApplyFlagsArgs): void {
 }
 
 export type { ProjectLayerRead };
-export { readProjectLayer, loadLayerFile, loadLayers, LIBRARY_FILE, LIBRARY_PREFIX, isLibraryLayer, libraryFile, libraryLabel, expandHome, mergeLayers, applyFlags };
+export { readProjectLayer, loadLayerFile, loadLayers, LIBRARY_FILE, entryPath, entryEnabled, LIBRARY_PREFIX, isLibraryLayer, libraryFile, libraryLabel, expandHome, mergeLayers, applyFlags };
