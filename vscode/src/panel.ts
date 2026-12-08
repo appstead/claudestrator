@@ -21,6 +21,7 @@ import { configRpc, openConfig } from './rpc/config';
 import { reposRpc, moveState } from './rpc/repos';
 import { settingsRpc } from './rpc/settings';
 import { skillsRpc } from './rpc/skills';
+import { runsRpc } from './rpc/runs';
 import { settings } from './settings';
 import type { Engine } from '../../core/src/engine';
 import type { BlockedRepo, HostMessage, ConfigSummary, HealthSummary, PipelineEdit, Route, RpcHandlers, SyncRun } from '../../core/src/wire';
@@ -368,6 +369,7 @@ class PageSession implements RpcContext {
         ...reposRpc(this),
         ...settingsRpc(this),
         ...skillsRpc(this),
+        ...runsRpc(),
       };
       HANDLERS.set(this, handlers);
     }
