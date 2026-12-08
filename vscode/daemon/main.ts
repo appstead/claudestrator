@@ -94,6 +94,7 @@ async function serve({ workspace, host, version, extensionDir, paths, log }: Ser
   server = new DaemonServer({ socket: paths.socket, token, version, target: engine, log: (level, message) => log.write({ level, message }) });
   await server.listen();
   await writeInfo(paths, { pid: process.pid, socket: paths.socket, protocol: DAEMON_PROTOCOL, version, startedAt: new Date().toISOString() });
+  engine.startOwnBot(process.env);
 
   let exiting = false;
   const exit = async (why: string, stop: boolean): Promise<void> => {

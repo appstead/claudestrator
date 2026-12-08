@@ -96,3 +96,23 @@ test('background engine: its bot runs only once the orchestrator runs one, and k
   orch.telegram.remote = {} as NonNullable<typeof orch.telegram.remote>;
   assert.equal(engine.botRuns(), true);
 });
+
+test("background engine: a machine's own bot token starts the orchestrator at once, with no window and no call; none starts nothing", async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-bg-own-bot-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const workspace = path.join(home, 'ws');
+  fs.mkdirSync(workspace);
+  const paths = daemonPaths({ home, workspace, host: 'vscode', version: '1.0.0' });
+  fs.mkdirSync(paths.dir, { recursive: true });
+  const init = t.mock.method(Orchestrator.prototype, 'init', async () => undefined);
+  const make = () => new BackgroundEngine({ workspace, paths, host: 'vscode', version: '1.0.0', extensionDir: home, log: () => undefined, notify: () => undefined, push: () => undefined, clients: () => 0, changed: () => undefined });
+
+  make().startOwnBot({ TELEGRAM_BOT_TOKEN: '  ' });
+  make().startOwnBot({});
+  await new Promise((r) => setImmediate(r));
+  assert.equal(init.mock.callCount(), 0, 'no token: nothing starts');
+
+  make().startOwnBot({ TELEGRAM_BOT_TOKEN: '123:AAH' });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(init.mock.callCount(), 1);
+});

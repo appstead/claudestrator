@@ -7,6 +7,7 @@ import * as path from 'path';
 import * as shim from '../../core/src/vscode-shim';
 import { writeAtomic } from '../../core/src/files';
 import { checkpointTitle } from '../../core/src/describe';
+import { botTokenFrom } from '../../core/src/remote/telegram';
 import { engineCalls, pushOf, runningIn } from './calls';
 import { Orchestrator } from '../src/orchestrator';
 import type { DaemonPaths, EngineHost } from '../../core/src/daemon/discovery';
@@ -88,6 +89,11 @@ export class BackgroundEngine implements DaemonTarget {
   /** The tasks it runs now. */
   running(): string[] {
     return runningIn(this.#started);
+  }
+
+  /** A machine's own bot token (TELEGRAM_BOT_TOKEN) starts the orchestrator at once: the bot lives in it, and with no window nothing else would start it. */
+  startOwnBot(env: NodeJS.ProcessEnv): void {
+    if (botTokenFrom({ stored: undefined, env })) void this.#orchestrator();
   }
 
   /** Whether its Telegram bot runs: a token from a window or from the machine's TELEGRAM_BOT_TOKEN. */
