@@ -468,6 +468,7 @@ interface ToolArgs {
     'sc-new': 'saveScenario', 'sc-edit': 'saveScenario', 'dg-save': 'saveScenario', 'sc-delete': 'deleteScenario', 'sc-restore': 'restoreScenario',
     'extra-new': 'saveGroup', 'extra-edit': 'saveGroup', 'extra-save': 'saveGroup', 'extra-delete': 'deleteGroup',
     'to-library': 'moveToLibrary', 'lib-add': 'addLibrary', 'lib-remove': 'removeLibrary',
+    'run-watch': 'pluginRunLog', 'run-stop': 'stopPluginRun', 'run-again': 'runPluginRunAgain', 'run-dismiss': 'dismissPluginRun',
     'backup-save': 'backupConfig', 'backup-restore': 'restoreConfigBackup', 'snap-diff': 'configSnapshotDiff', 'snap-restore': 'restoreConfigSnapshot',
     'sync-set-save': 'setValue', 'sync-set-delete': 'setValue', 'dg-settings': 'saveAtlassian',
   };

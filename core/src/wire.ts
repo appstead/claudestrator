@@ -844,6 +844,29 @@ export interface LibraryView {
   plugin?: PluginView;
 }
 
+/**
+ * A review a plugin runs by itself on this machine (prowl's, ccpr's), outside Claudestrator's tasks: as
+ * core/plugin-runs.ts lists it. `ended`: its process is gone without saying it stopped.
+ */
+export interface PluginRunView {
+  /** Its entry in ~/.claudestrator/runs. */
+  id: string;
+  plugin: string;
+  pr: number;
+  url: string;
+  title: string;
+  /** owner/name. */
+  repo: string;
+  repoRoot: string;
+  scenario: string;
+  startedAt: string;
+  endedAt?: string;
+  state: 'running' | 'stopped' | 'ended';
+  /** The round its log last named, and its log's last line. */
+  round: number | null;
+  last: string;
+}
+
 /** A setting of a plugin's form: a value of its library.yaml, at `path`. */
 export interface PluginSettingView {
   label: string;
@@ -1291,6 +1314,13 @@ export interface Rpc {
   setLibraryEnabled: { params: { file: string; scope: 'user' | 'project'; enabled: boolean }; result: { changed: boolean } };
   setPluginSetting: { params: { file: string; path: string; value: unknown }; result: { changed: boolean } };
   moveToLibrary: { params: { library: string; agents?: string[]; scenarios?: string[] }; result: { moved: boolean; agents: string[]; scenarios: string[] } };
+  /** The reviews plugins run by themselves on this machine. */
+  pluginRuns: { params: void; result: PluginRunView[] };
+  /** A run's log from `from` (the `next` of the last look), or its end without it; `reset`: it started over. */
+  pluginRunLog: { params: { id: string; from: number | null }; result: { text: string; next: number; reset: boolean } };
+  stopPluginRun: { params: { id: string }; result: Void };
+  runPluginRunAgain: { params: { id: string }; result: Void };
+  dismissPluginRun: { params: { id: string }; result: Void };
   setup: { params: SetupParams; result: { file: string } };
 }
 
