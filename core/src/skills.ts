@@ -28,13 +28,13 @@ A library is a folder Claudestrator loads agents and scenarios from:
 
 ~~~
 my-library/
-  library.yaml      # agents: and scenarios:, nothing else
+  library.yaml      # agents: and scenarios:, and plugin: for a plugin; nothing else
   prompts/          # instruction files, their paths relative to library.yaml
     my-agent.md
   README.md         # what it is for and how to use it (optional)
 ~~~
 
-It is listed under \`libraries:\` in \`~/.claudestrator/config.yaml\` (all of the user's projects) or in a project's \`.claudestrator/config.yaml\` (the team's; a folder inside the project by a relative path, so it works in every clone). In the dashboard: Scenarios → Add library… (an empty folder becomes a new library).
+It is listed under \`libraries:\` in \`~/.claudestrator/config.yaml\` (all of the user's projects) or in a project's \`.claudestrator/config.yaml\` (the team's; a folder inside the project by a relative path, so it works in every clone). In the dashboard it is a plugin: Plugins → Add plugin… (an empty folder becomes a new one); there it is turned off (\`{ path, enabled: false }\`: listed, not loaded) and removed.
 
 ## Work in this order
 
@@ -42,7 +42,7 @@ It is listed under \`libraries:\` in \`~/.claudestrator/config.yaml\` (all of th
 2. Read what is there: the library's \`library.yaml\` and \`prompts/\` when it exists, and the project's \`.claudestrator/config.yaml\` for its repos and its own agents.
 3. For each step, reuse a built-in agent, extend one, or write a new one (see below). Reuse beats a new agent.
 4. Write \`library.yaml\`, then each prompt file.
-5. Go through the checklist at the end. Then tell the user to add the library (Scenarios → Add library…) and to read what the Scenarios page warns about.
+5. Go through the checklist at the end. Then tell the user to add the library (Plugins → Add plugin…) and to read what the Scenarios page warns about.
 
 ## library.yaml
 
@@ -64,6 +64,8 @@ agents:
     color: red                  # red | blue | green | yellow | purple | orange | pink | cyan
     instructions: { mode: append, file: ./prompts/contract-reviewer.md }
 ~~~
+
+A Claude Code subagent (\`.claude/agents/<name>.md\`) can be the agent's instructions as it is: \`file: ./agents/<name>.md\` (relative to library.yaml). Its body is the instructions; its frontmatter's \`description\`, \`model\` and \`tools\` count where the agent does not set them, and \`output\` is still needed. \`instructions\` next to a \`file\` add to it (\`mode: append\` or \`prepend\`). Claudestrator adds the json of its report after it (verdict, readiness, audit; code and tests agents get theirs from the prompt), so a subagent written for Claude Code works unchanged.
 
 More fields: \`runs: per-repo | all-repos\` (code and tests agents: once per repo of the plan, or once across all of them), \`maxTurns\` (a cap on each session's turns), \`enabled: false\`, \`disallowedTools\`.
 
@@ -105,7 +107,7 @@ Code and tests agents hand over a status with their report; Claudestrator's prom
 Plan, verdict, readiness and audit agents end with a json Claudestrator checks. An agent that \`extends\` a built-in one with \`append\` or \`prepend\` keeps its hand-over. One whose instructions \`replace\` must describe the json itself, at the end of its instructions, in exactly this shape (the prompt says how to hand it over):
 
 - plan: \`{"type": "feat|fix|chore|refactor", "slug": "<kebab-case>", "title": "<short imperative English description, lowercase: the commit subject>", "repos": [{"name": "<repo>", "mode": "full|tests_only"}], "openQuestions": [{"question": "...", "default": "...", "options": ["..."], "followUp": "...", "blocking": false}]}\`. The plan's text has a section headed \`### <repo>\` for each repo of the json.
-- verdict: \`{"status": "approved|changes_requested", "summary": "...", "findings": [{"severity": "blocker|major|minor", "repo": "...", "file": "...", "line": 1, "problem": "...", "fix": "..."}]}\`; status is changes_requested exactly when there is a blocker or major finding.
+- verdict: \`{"status": "approved|changes_requested", "summary": "...", "findings": [{"severity": "blocker|major|minor", "repo": "...", "file": "...", "line": 1, "problem": "...", "fix": "..."}]}\`; status is changes_requested exactly when there is a blocker or major finding, and may be left out (it follows from the findings).
 - readiness: \`{"summary": "...", "work": [{"repo": "...", "ref": "<branch, commit or PR url>"}], "criteria": [{"criterion": "...", "status": "met|partial|not_met|unverifiable", "evidence": "...", "files": ["<repo>/<path>:<line>"]}], "gaps": [{"severity": "critical|high|medium|low", "problem": "...", "fix": "..."}], "derivedCriteria": false}\`
 - audit: \`{"summary": "...", "scope": ["<repo>"], "findings": [{"severity": "critical|high|medium|low", "category": "bug|performance|reliability|security|maintainability", "repo": "...", "file": "...", "line": 1, "title": "<one line>", "problem": "...", "impact": "...", "fix": "...", "effort": "S|M|L"}]}\`
 
@@ -120,8 +122,10 @@ scenarios:
     agents:
       - planner
       - approve: Check the contracts in the plan       # the task waits for the user after the step before it
-      - loop:                   # runs again until the reviewers at its end approve
+      - loop:                   # runs again while the review at its end has more findings than until allows
           rounds: 3             # optional; else limits.reviewRounds
+          until: { blocker: 0, major: 2 }   # optional; the most findings of each severity it lets past (one not named is not counted); else no blocker or major
+          fix: [blocker, major]             # optional; the severities a fix round fixes; else blocker and major
           steps:
             - developer
             - { agent: tester, effort: medium }
@@ -141,6 +145,23 @@ scenarios:
 
 A step is an agent's name, or \`{ agent, model, effort, instructions }\`: the model and effort it runs with in this scenario, and what it does here after its own instructions (a text, or \`{ file: ./prompts/<scenario>/<agent>.md }\`). The blocks are \`parallel\` (read-only agents at once), \`loop\` (\`steps\` of agents or parallels), \`branch\` (\`on\`, \`if\`, \`then\`, \`else\`; \`if\` is one check or checks joined with \`all\`, \`any\` and \`not\`, each check with its own \`on\` when it reads another step. A check of a step that reported nothing, skipped or turned off, is unknown: \`any\` holds on another check that holds, \`all\` fails on one that fails, and what stays unknown does not hold) and \`approve\` (\`true\`, or what the user should look at).
 
+A scenario for a pull request (its link in the composer) runs reviewers; it may also fix what they find: steps that change code (\`code\` or \`tests\` agents) go in a \`loop\` that ends with the reviewers, run only in its fix rounds (never before the first review: the code is there), and work in the pull request's worktree, on a branch of the task's own from the commit the review read. Their changes are committed there and, once the user answers push at confirm-push, pushed to the pull request's branch as a fast-forward only: a branch someone pushed to since is not overwritten, and one from a fork is never pushed to (keep it local). The scenario's \`pr: { push: auto | confirm | local }\` says what becomes of them (default confirm): auto pushes without asking, but only to a pull request that is the user's (they opened it and made its commits; else it asks, saying why), and local keeps them on the task's branch. Of a pull request that is not the user's, the repo's checks do not run (they would run its code). \`pr.post: inline | summary | none\` says what its review posts (default inline: a comment on each changed line it can, and a summary); summary is one comment that a later review of the user's replaces, and fixes pushed always get that one (their lines moved). \`pr.postWhen: auto\` posts without asking (default confirm). What is posted never carries a value of the repo's \`.env\` files or anything shaped like a credential.
+
+## A plugin's manifest
+
+A library shared as a plugin says so under \`plugin\`: its \`name\` (kebab-case), \`version\`, \`description\`; \`requires\`, what it needs of Claudestrator (one this build lacks keeps the whole plugin from loading, and its page says which): \`subagent-file\`, \`loop-until\`, \`pr-fix\`, \`pr-push\`, \`pr-summary\`, \`pr-once\`, \`plugin\`; \`triggers\`, what starts it (\`{ on: pr-created, scenario: <one of its own>, drafts: false }\`: its hook does, with \`claudestrator start <url> --scenario <id> --once\`; Claudestrator watches nothing itself); and \`settings\`, the values its Plugins page shows as a form, each \`{ label, path, type, help }\` with \`path\` into this file's agents or scenarios (\`scenarios.<id>.agents.0.loop.rounds\`, \`agents.<id>.model\`) and \`type\` one of number, text, boolean, severities, model, effort.
+
+~~~yaml
+plugin:
+  name: api-tools
+  version: 1.0.0
+  description: Contracts first for a change to the public API
+  requires: [loop-until, plugin]
+  settings:
+    - { label: Review rounds, path: scenarios.api-change.agents.2.loop.rounds, type: number }
+    - { label: Contract reviewer's model, path: agents.contract-reviewer.model, type: model }
+~~~
+
 \`readiness\` and \`audit\` are the built-in report scenarios: under them goes a list of agent names. \`<id>: false\` takes a built-in scenario out of the menu.
 
 ## Writing the instructions
@@ -157,7 +178,7 @@ Never tell an agent to commit, push, switch branches, open PRs or post comments:
 
 ## Checklist
 
-- \`library.yaml\` holds only \`agents\` and \`scenarios\`; it parses as YAML.
+- \`library.yaml\` holds only \`agents\`, \`scenarios\` and (a plugin) \`plugin\`; it parses as YAML. A trigger names a scenario of this library; a setting's path is there in it.
 - Every name is lowercase kebab-case; every agent a scenario names is a built-in one, defined in this library, or in the project.
 - Every agent has a \`description\`, an \`output\`, and instructions whose \`file\` exists, relative to \`library.yaml\`.
 - A plan, verdict, readiness or audit agent that replaces its instructions describes its json, as above.
@@ -439,6 +460,7 @@ claudestrator tasks                       # every task: id, status, title
 claudestrator scenarios                   # what a task can run: deliver, readiness, audit, the project's own
 claudestrator start "PROJ-123 add rate limiting" --wait --until checkpoint
 claudestrator start "Fix the login redirect" --scenario hotfix --repos web
+claudestrator start https://github.com/acme/api/pull/12 --scenario prowl-review-fix --once   # a hook's: not twice per commit
 claudestrator status PROJ-123             # where it is, its question and its options, its files
 claudestrator explain PROJ-123            # why it is where it is
 claudestrator wait PROJ-123 --until checkpoint --until done --timeout 1800

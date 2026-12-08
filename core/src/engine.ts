@@ -31,7 +31,7 @@ import { Publisher, type Stoppable } from './publisher';
 import type { AtlassianClient, Classified } from './intake';
 import type { StageSource } from './pipeline';
 import type { StartPoint } from './git';
-import type { BlockedRepo, CheckpointContext, CommentResult, ComposerArgs, Preview, TranscriptItem } from './wire';
+import type { BlockedRepo, CheckpointContext, CommentResult, ComposerArgs, Preview, Started, TranscriptItem } from './wire';
 import type { Checkpoint, Config, EventBody, EventOf, Pipeline, PlanMeta, PlanRepo, ProtectedChange, Source, Spec, Step, StepRef, TaskGroup, TaskInstruction, TaskState } from './types';
 import type { Holds } from './explain';
 import { SeenTasks, memorySeen } from './seen';
@@ -103,7 +103,7 @@ interface ResolveScenarioArgs {
 
 interface PrProblemArgs {
   source: Source;
-  pipeline: Pick<Pipeline, 'stages'>;
+  pipeline: Pick<Pipeline, 'stages' | 'reviewLoop'>;
   scenario: string;
   config: Config;
 }
@@ -431,7 +431,7 @@ class Engine extends EventEmitter {
     return this.#composer.extras({ config, group, instructions });
   }
 
-  start(args: ComposerArgs = {}): Promise<{ taskId: string; created: boolean }> {
+  start(args: ComposerArgs = {}): Promise<Started> {
     return this.#composer.start(args);
   }
 
@@ -606,6 +606,10 @@ class Engine extends EventEmitter {
 
   reviewDiff(s: TaskState, config: Config): Promise<{ path: string; empty: boolean }> {
     return this.#review.reviewDiff(s, config);
+  }
+
+  prWorktree(s: TaskState, config: Config): Promise<void> {
+    return this.#review.prWorktree(s, config);
   }
 
   prDiff(s: TaskState, config: Config): Promise<{ text: string; empty: boolean }> {

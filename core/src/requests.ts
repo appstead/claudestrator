@@ -18,7 +18,7 @@ const nullable = (check: Check): Check => (v, p) => (v === null ? [] : check(v, 
 
 const id = T.str(1);
 /** The blocks a scenario's step is in: its Parallel, its Branch, its Loop. */
-const stepBlocks = { 'parallel?': T.int(1), 'when?': obj({ on: T.str(1), if: CONDITION, 'else?': T.oneOf([true]) }), 'loop?': obj({ 'rounds?': T.int(1, 20) }), 'approve?': obj({ 'text?': T.str() }) };
+const stepBlocks = { 'parallel?': T.int(1), 'when?': obj({ on: T.str(1), if: CONDITION, 'else?': T.oneOf([true]) }), 'loop?': obj({ 'rounds?': T.int(1, 20), 'until?': obj({ 'blocker?': T.int(0, 1000), 'major?': T.int(0, 1000), 'minor?': T.int(0, 1000) }), 'fix?': T.arr(T.oneOf(['blocker', 'major', 'minor']), 1, 3) }), 'approve?': obj({ 'text?': T.str() }) };
 const named = obj({ name: id });
 const byId = obj({ id });
 const task = obj({ taskId: id });
@@ -152,6 +152,9 @@ const PARAMS: { [M in keyof Rpc]: Check } = {
   restoreConfigSnapshot: snapshot,
   addLibrary: none,
   removeLibrary: obj({ file: T.str(1), scope: T.oneOf(['user', 'project']) }),
+  setLibraryEnabled: obj({ file: T.str(1), scope: T.oneOf(['user', 'project']), enabled: T.bool() }),
+  // The value's type is the setting's, checked against its manifest where it is written.
+  setPluginSetting: obj({ file: T.str(1), path: T.str(1) }),
   moveToLibrary: obj({ library: T.str(1), 'agents?': T.arr(T.str(1)), 'scenarios?': T.arr(T.str(1)) }),
   setup: obj({ 'repos?': T.arr(addedRepo), 'language?': T.str(), 'gitMode?': T.oneOf(['branch', 'worktree']), 'map?': T.bool(), 'baseBranch?': T.str() }),
 };

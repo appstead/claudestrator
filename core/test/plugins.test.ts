@@ -1,0 +1,244 @@
+// Plugins: libraries listed in a config, turned off and on again (core/library.ts), and the Plugins page that shows
+// them (page/config.ts), run as the page runs it.
+import test from 'node:test';
+import * as assert from 'node:assert/strict';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import * as vm from 'vm';
+
+import * as config from '../src/config';
+import * as libraries from '../src/library';
+import { validateConfigLayer, validateLibraryLayer } from '../src/protocol';
+import type { LibraryView } from '../src/wire';
+
+const tmp = (prefix: string): string => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+process.env.HOME = tmp('cs-plug-home-');
+
+function passed<T extends { ok: boolean }>(r: T): Extract<T, { ok: true }> {
+  assert.ok(r.ok, JSON.stringify(r));
+  return r as Extract<T, { ok: true }>;
+}
+
+/** A workspace with a plugin in `plugins/review` of it, listed in its config. */
+function project(extra = ''): { ws: string; lib: string } {
+  const ws = tmp('cs-plug-');
+  const lib = path.join(ws, 'plugins', 'review');
+  fs.mkdirSync(path.join(ws, '.claudestrator'), { recursive: true });
+  fs.mkdirSync(lib, { recursive: true });
+  fs.writeFileSync(path.join(lib, 'library.yaml'), "agents:\n  pr-reviewer: { extends: reviewer, description: Reviews a PR. }\nscenarios:\n  pr-check:\n    label: PR check\n    agents: [pr-reviewer]\n");
+  fs.writeFileSync(config.projectConfigFile(ws), `libraries: [../plugins/review] # the team's\n${extra}`);
+  return { ws, lib: path.join(lib, 'library.yaml') };
+}
+
+test('plugins: a library entry is a path, or a path with enabled; anything else is refused', () => {
+  assert.deepEqual(validateConfigLayer({ libraries: ['./a', { path: './b', enabled: false }, { path: './c' }] }), []);
+  assert.notDeepEqual(validateConfigLayer({ libraries: [{ enabled: false }] }), []);
+  assert.notDeepEqual(validateConfigLayer({ libraries: [{ path: './b', enabled: 'no' }] }), []);
+});
+
+test('plugins: one turned off stays listed and loads nothing; turned on again, the config is as it was', async () => {
+  const { ws, lib } = project();
+  const before = fs.readFileSync(config.projectConfigFile(ws), 'utf8');
+  assert.ok(passed(await config.loadConfig({ workspace: ws })).config.agents['pr-reviewer']);
+
+  await libraries.setLibraryEnabled({ workspace: ws, file: lib, scope: 'project', enabled: false });
+  const off = passed(await config.loadConfig({ workspace: ws })).config;
+  assert.equal(off.agents['pr-reviewer'], undefined);
+  assert.equal(off.custom['pr-check'], undefined);
+  const listed = await libraries.listLibraries({ workspace: ws });
+  assert.deepEqual(listed.map((l) => [l.label, l.enabled, l.agents, l.scenarios]), [['review', false, ['pr-reviewer'], ['pr-check']]]);
+  assert.match(fs.readFileSync(config.projectConfigFile(ws), 'utf8'), /path: \.\.\/plugins\/review/);
+
+  await libraries.setLibraryEnabled({ workspace: ws, file: lib, scope: 'project', enabled: true });
+  assert.ok(passed(await config.loadConfig({ workspace: ws })).config.agents['pr-reviewer']);
+  assert.match(before, /^libraries: \[\.\.\/plugins\/review\] # the team's\n$/);
+  assert.match(fs.readFileSync(config.projectConfigFile(ws), 'utf8'), /^libraries: \[ ?\.\.\/plugins\/review ?\] # the team's\n$/, 'back to the path alone, and the comment on the list stays');
+});
+
+test("plugins: one the project's own scenario needs is not turned off, and says why", async () => {
+  const { ws, lib } = project('scenarios:\n  mine:\n    label: Mine\n    agents: [pr-reviewer]\n');
+  const before = fs.readFileSync(config.projectConfigFile(ws), 'utf8');
+  await assert.rejects(() => libraries.setLibraryEnabled({ workspace: ws, file: lib, scope: 'project', enabled: false }), /pr-reviewer/);
+  assert.equal(fs.readFileSync(config.projectConfigFile(ws), 'utf8'), before);
+});
+
+test('plugins: one turned off can be removed, and nothing moves into it', async () => {
+  const { ws, lib } = project('agents:\n  mine: { extends: reviewer, description: Mine. }\n');
+  await libraries.setLibraryEnabled({ workspace: ws, file: lib, scope: 'project', enabled: false });
+  await assert.rejects(() => libraries.moveToLibrary({ workspace: ws, library: lib, agents: ['mine'] }), /turned off/);
+  await libraries.removeLibrary({ workspace: ws, file: lib, scope: 'project' });
+  assert.deepEqual(await libraries.listLibraries({ workspace: ws }), []);
+  await assert.rejects(() => libraries.setLibraryEnabled({ workspace: ws, file: lib, scope: 'project', enabled: true }), /not listed/);
+});
+
+// ---------- the page ----------
+
+const esc = (s: unknown): string => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+/** Anything at all: called, read, iterated or printed, it is nothing. What the page reads that the test does not set. */
+const blank: unknown = new Proxy(function () {}, {
+  get: (_t, k) => (k === Symbol.toPrimitive ? () => '' : k === Symbol.iterator ? function* () {} : k === 'length' ? 0 : k === 'then' ? undefined : blank),
+  apply: () => blank,
+});
+
+interface PageView {
+  enter(r: unknown): Promise<void>;
+  load(): Promise<void>;
+  changes: Record<string, (el: unknown) => Promise<void>>;
+}
+
+/** `refused`: the computer answers the page's request with an error (the page's `attempt` then gives undefined). */
+async function pluginsPage({ libs, refused = false }: { libs: LibraryView[]; refused?: boolean }) {
+  const regions: Record<string, string> = {};
+  const attempts: [string, unknown][] = [];
+  const views: Record<string, PageView> = {};
+  const data = {
+    ok: true,
+    root: '/ws',
+    libraries: libs,
+    agents: [{ name: 'pr-reviewer', output: 'verdict', description: 'Reviews a PR.' }],
+    config: { custom: { 'pr-check': { id: 'pr-check', label: 'PR check', description: 'One reviewer' } } },
+  };
+  const known: Record<string, unknown> = {
+    views,
+    esc,
+    icon: (name: string) => `<i data-icon="${name}"></i>`,
+    plural: (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`,
+    OUTPUT_INFO: { verdict: { label: 'review' } },
+    patch: (region: string, html: string) => ((regions[region] = html), true),
+    call: async (method: string) => (method === 'config' ? data : blank),
+    attempt: async (method: string, params: unknown) => (attempts.push([method, params]), refused ? undefined : { changed: true }),
+    toast: () => undefined,
+    loadOverview: async () => undefined,
+    $: () => null,
+    $$: () => [],
+  };
+  const CS = new Proxy(known, { get: (t, k: string) => (k in t ? t[k] : blank) });
+  const script = fs.readFileSync(path.join(__dirname, '..', 'page', 'config.js'), 'utf8');
+  vm.runInNewContext(script, { window: { CS }, document: { body: {}, addEventListener() {} }, setTimeout, clearTimeout, console });
+  await views.plugins!.load();
+  return { html: () => regions.plugins ?? '', attempts, view: views.plugins! };
+}
+
+const LIB: LibraryView = { file: '/ws/plugins/review/library.yaml', label: 'review', scope: 'project', entry: '../plugins/review', enabled: true, exists: true, agents: ['pr-reviewer'], scenarios: ['pr-check'] };
+
+test('plugins page: each plugin with its switch, where it is listed, its agents and scenarios, and Remove', async () => {
+  const { html } = await pluginsPage({ libs: [LIB] });
+  assert.match(html(), /data-action="lib-add">.*Add plugin…/);
+  assert.match(html(), /<section class="card plugin-card " data-file="\/ws\/plugins\/review\/library\.yaml">/);
+  assert.match(html(), /data-change="plugin-enabled" data-file="\/ws\/plugins\/review\/library\.yaml" data-kind="project" aria-label="review on" checked>/);
+  assert.match(html(), /this project<\/span>/);
+  assert.match(html(), /data-name="agents" class="mono">pr-reviewer<\/a><span class="chip small">review<\/span><span class="muted small">Reviews a PR\.<\/span>/);
+  assert.match(html(), /data-action="sc-view-diagram" data-id="pr-check">PR check<\/a><span class="muted small">One reviewer<\/span>/);
+  assert.match(html(), /data-action="lib-remove" data-file="\/ws\/plugins\/review\/library\.yaml" data-kind="project">/);
+});
+
+test('plugins page: one turned off, one missing and one that does not parse each say so; none at all says how to add one', async () => {
+  const { html } = await pluginsPage({ libs: [{ ...LIB, enabled: false }, { ...LIB, label: 'gone', exists: false }, { ...LIB, label: 'bad', error: 'bad indentation' }] });
+  assert.match(html(), /plugin-card off[\s\S]*Off: listed, and none of its agents or scenarios load\./);
+  assert.match(html(), /<span class="mono">pr-check<\/span>/, "a scenario of one turned off has no diagram to open");
+  assert.match(html(), /Not found at \/ws\/plugins\/review\/library\.yaml/);
+  assert.match(html(), /bad indentation/);
+  assert.match((await pluginsPage({ libs: [] })).html(), /No plugins yet/);
+});
+
+test('plugins page: the switch turns a plugin off; one the computer would not turn off goes back as it was', async () => {
+  const { view, attempts } = await pluginsPage({ libs: [LIB] });
+  const card = { querySelector: () => ({ textContent: 'review' }) };
+  const el = { checked: false, dataset: { file: LIB.file, kind: 'project' }, closest: () => card };
+  await view.changes['plugin-enabled']!(el);
+  // Made in the page's own context: compared as data.
+  assert.deepEqual(JSON.parse(JSON.stringify(attempts)), [['setLibraryEnabled', { file: LIB.file, scope: 'project', enabled: false }]]);
+
+  const refused = await pluginsPage({ libs: [LIB], refused: true });
+  const el2 = { checked: false, dataset: { file: LIB.file, kind: 'project' }, closest: () => card };
+  await refused.view.changes['plugin-enabled']!(el2);
+  assert.equal(el2.checked, true);
+});
+
+// ---------- the manifest ----------
+
+/** A plugin's library.yaml: its agents, a scenario of its own, and `plugin` with what is given. */
+const pluginYaml = (plugin: string): string =>
+  `plugin:\n${plugin}agents:\n  pr-reviewer: { extends: reviewer, description: Reviews a PR., model: sonnet }\nscenarios:\n  pr-check:\n    label: PR check\n    agents:\n      - loop: { rounds: 2, fix: [blocker], steps: [developer, pr-reviewer] }\n`;
+const MANIFEST = "  name: prowl\n  version: 1.4.0\n  requires: [pr-fix, loop-until]\n  triggers:\n    - { on: pr-created, scenario: pr-check }\n  settings:\n    - { label: Rounds, path: scenarios.pr-check.agents.0.loop.rounds, type: number }\n    - { label: Fix severities, path: scenarios.pr-check.agents.0.loop.fix, type: severities }\n    - { label: Reviewer model, path: agents.pr-reviewer.model, type: model }\n";
+
+test('plugins: a manifest is checked: its name, what starts it (a scenario of its own), and settings that point into it', () => {
+  const lib = (plugin: unknown) => validateLibraryLayer({ plugin, scenarios: { mine: { label: 'Mine', agents: ['reviewer'] } } });
+  assert.deepEqual(lib({ name: 'prowl', requires: ['pr-fix'], triggers: [{ on: 'pr-created', scenario: 'mine', drafts: false }], settings: [{ label: 'R', path: 'scenarios.mine.agents.0.loop.rounds', type: 'number' }] }), []);
+  assert.deepEqual(lib({ name: 'prowl', triggers: [{ on: 'pr-created', scenario: 'theirs' }] }), ['plugin.triggers[0].scenario: "theirs" is not a scenario of this library']);
+  assert.notDeepEqual(lib({ name: 'Prowl' }), []);
+  assert.notDeepEqual(lib({ name: 'prowl', settings: [{ label: 'x', path: 'limits.budgetUsd', type: 'number' }] }), [], 'only into its own agents and scenarios');
+  assert.notDeepEqual(lib({ name: 'prowl', triggers: [{ on: 'push', scenario: 'mine' }] }), []);
+  assert.notDeepEqual(validateLibraryLayer({ plugin: { name: 'p' }, limits: {} }), [], 'still nothing but agents and scenarios besides it');
+});
+
+test('plugins: one that needs what this engine cannot do is not loaded, and says what; one it can is, as a library', async () => {
+  const { ws, lib } = project();
+  fs.writeFileSync(lib, pluginYaml(MANIFEST.replace('[pr-fix, loop-until]', '[pr-fix, teleport]')));
+  const r = await config.loadConfig({ workspace: ws });
+  assert.ok(r.warnings.some((w) => w.code === 'plugin_unsupported' && /plugin "prowl" needs what this Claudestrator cannot do \(teleport\)/.test(w.message)), JSON.stringify(r.warnings));
+  assert.equal(passed(r).config.agents['pr-reviewer'], undefined);
+  const [listed] = await libraries.listLibraries({ workspace: ws });
+  assert.deepEqual(listed!.plugin!.missing, ['teleport']);
+
+  fs.writeFileSync(lib, pluginYaml(MANIFEST));
+  const c = passed(await config.loadConfig({ workspace: ws })).config;
+  assert.equal(c.agents['pr-reviewer']!.model, 'sonnet');
+  assert.ok(c.custom['pr-check']);
+  const [view] = await libraries.listLibraries({ workspace: ws });
+  assert.deepEqual(
+    { ...view!.plugin!, settings: view!.plugin!.settings.map((s) => [s.label, s.value]) },
+    { name: 'prowl', version: '1.4.0', requires: ['pr-fix', 'loop-until'], missing: [], triggers: [{ on: 'pr-created', scenario: 'pr-check' }], settings: [['Rounds', 2], ['Fix severities', ['blocker']], ['Reviewer model', 'sonnet']] }
+  );
+});
+
+test("plugins: a setting is written where its manifest says, as its type; anything else is refused", async () => {
+  const { ws, lib } = project();
+  fs.writeFileSync(lib, pluginYaml(MANIFEST));
+  await libraries.setPluginSetting({ workspace: ws, file: lib, path: 'scenarios.pr-check.agents.0.loop.rounds', value: 4 });
+  await libraries.setPluginSetting({ workspace: ws, file: lib, path: 'scenarios.pr-check.agents.0.loop.fix', value: ['blocker', 'major'] });
+  await libraries.setPluginSetting({ workspace: ws, file: lib, path: 'agents.pr-reviewer.model', value: 'opus' });
+  const c = passed(await config.loadConfig({ workspace: ws })).config;
+  assert.equal(c.agents['pr-reviewer']!.model, 'opus');
+  const [view] = await libraries.listLibraries({ workspace: ws });
+  assert.deepEqual(view!.plugin!.settings.map((s) => s.value), [4, ['blocker', 'major'], 'opus']);
+  assert.match(fs.readFileSync(lib, 'utf8'), /^plugin:\n {2}name: prowl/, 'the rest of the file stays');
+
+  const before = fs.readFileSync(lib, 'utf8');
+  await assert.rejects(() => libraries.setPluginSetting({ workspace: ws, file: lib, path: 'scenarios.pr-check.agents.0.loop.rounds', value: 'many' }), /Rounds: expected a number/);
+  await assert.rejects(() => libraries.setPluginSetting({ workspace: ws, file: lib, path: 'scenarios.pr-check.agents.0.loop.rounds', value: 0 }), /rounds/, "a value the library's own check refuses");
+  await assert.rejects(() => libraries.setPluginSetting({ workspace: ws, file: lib, path: 'agents.pr-reviewer.tools', value: 'Bash' }), /has no setting at agents\.pr-reviewer\.tools/);
+  await assert.rejects(() => libraries.setPluginSetting({ workspace: ws, file: '/elsewhere/library.yaml', path: 'agents.pr-reviewer.model', value: 'opus' }), /is not a library/);
+  assert.equal(fs.readFileSync(lib, 'utf8'), before);
+});
+
+test("plugins page: a plugin's version, what it lacks, what starts it, and its settings as a form that writes them", async () => {
+  const plugin = {
+    name: 'prowl',
+    version: '1.4.0',
+    requires: ['pr-fix', 'teleport'],
+    missing: ['teleport'],
+    triggers: [{ on: 'pr-created' as const, scenario: 'pr-check' }],
+    settings: [
+      { label: 'Rounds', path: 'scenarios.pr-check.agents.0.loop.rounds', type: 'number' as const, value: 2 },
+      { label: 'Fix severities', path: 'scenarios.pr-check.agents.0.loop.fix', type: 'severities' as const, value: ['blocker'] },
+      { label: 'Strict', path: 'agents.pr-reviewer.x', type: 'boolean' as const, value: true },
+    ],
+  };
+  const { html, view, attempts } = await pluginsPage({ libs: [{ ...LIB, plugin }] });
+  assert.match(html(), /<span class="chip small mono"[^>]*>1\.4\.0<\/span>/);
+  assert.match(html(), /Needs what this Claudestrator cannot do \(teleport\)/);
+  assert.match(html(), /when a pull request is opened: <span class="mono">pr-check<\/span>/);
+  assert.match(html(), /<input class="input sm" type="number" data-change="plugin-setting" data-file="[^"]+" data-path="scenarios\.pr-check\.agents\.0\.loop\.rounds" data-kind="number" value="2"/);
+  assert.match(html(), /value="blocker" checked>blocker<\/label><label class="check"><input [^>]*value="major" >major/);
+  assert.match(html(), /data-kind="boolean" checked/);
+
+  const sevs = [{ checked: true, value: 'blocker' }, { checked: true, value: 'minor' }];
+  await view.changes['plugin-setting']!({ value: '3', dataset: { file: LIB.file, path: 'scenarios.pr-check.agents.0.loop.rounds', kind: 'number' }, closest: () => null });
+  await view.changes['plugin-setting']!({ dataset: { file: LIB.file, path: 'scenarios.pr-check.agents.0.loop.fix', kind: 'severities' }, closest: () => ({ querySelectorAll: () => sevs }) });
+  assert.deepEqual(JSON.parse(JSON.stringify(attempts)), [
+    ['setPluginSetting', { file: LIB.file, path: 'scenarios.pr-check.agents.0.loop.rounds', value: 3 }],
+    ['setPluginSetting', { file: LIB.file, path: 'scenarios.pr-check.agents.0.loop.fix', value: ['blocker', 'minor'] }],
+  ]);
+});

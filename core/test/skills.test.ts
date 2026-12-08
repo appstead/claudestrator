@@ -67,7 +67,9 @@ test("skills: every skill's YAML examples are config Claudestrator accepts", () 
   for (const s of SKILLS) {
     const blocks = yamlOf(s.files['SKILL.md']!);
     if (!['claudestrator-task', 'claudestrator-cli'].includes(s.name)) assert.ok(blocks.length, `${s.name} has examples`);
-    for (const [i, block] of blocks.entries()) assert.deepEqual(validateConfigLayer(block), [], `${s.name}, example ${i + 1}`);
+    // The library skill's are library.yaml's, a plugin's manifest among them.
+    const check = s.name === 'claudestrator-library' ? validateLibraryLayer : validateConfigLayer;
+    for (const [i, block] of blocks.entries()) assert.deepEqual(check(block), [], `${s.name}, example ${i + 1}`);
   }
 });
 
@@ -82,9 +84,9 @@ test("skills: the config skill's example covers what config.yaml takes, and the 
 
 test("skills: the library skill's examples are a library Claudestrator accepts", () => {
   const blocks = [...text.matchAll(/~~~yaml\n([\s\S]*?)~~~/g)].map((m) => YAML.parse(m[1]!) as Record<string, unknown>);
-  assert.equal(blocks.length, 2, 'the agents and the scenarios');
+  assert.equal(blocks.length, 3, "the agents, the scenarios and a plugin's manifest");
   const layer = Object.assign({}, ...blocks) as Record<string, unknown>;
-  assert.deepEqual(Object.keys(layer).sort(), ['agents', 'scenarios']);
+  assert.deepEqual(Object.keys(layer).sort(), ['agents', 'plugin', 'scenarios']);
   assert.deepEqual(validateLibraryLayer(layer), []);
   assert.match(validateLibraryLayer({ ...layer, pipeline: ['planner'] }).join(), /only agents and scenarios/, 'as the skill says');
 });

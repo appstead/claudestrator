@@ -45,6 +45,8 @@ export interface StepsContext {
   stopOnBudget(taskId: string, args: { budget: number; spent: number }): Promise<void>;
   stopped(taskId: string): Promise<boolean>;
   reviewDiff(s: TaskState, config: Config): Promise<{ path: string; empty: boolean }>;
+  /** Puts a pull request's worktree on the task's branch, for the steps that fix it. */
+  prWorktree(s: TaskState, config: Config): Promise<void>;
   redChecks(s: TaskState): Promise<string | null>;
   stepAgent(s: TaskState, step: Step, config: Config): StepAgent | undefined;
   startStepSession(run: StepRun, args: StartSessionArgs): Promise<(StepSession & { cwd: string; end(): void }) | null>;
@@ -168,6 +170,12 @@ export class Steps {
   /** Where a step works: its repo (prepared on the task branch first), or every repo of a `repos` stage's pass. */
   async stepRepos(s: TaskState, { step, stage, config, live }: StepReposArgs): Promise<StepWorkRepos> {
     if (!onRepos(stage)) return { repoDir: undefined, workRepos: [] };
+    if (!this.ctx.prepared.has(s.taskId) && s.spec && s.spec.pr) {
+      // A pull request is fixed where its review read it, on a branch of the task's own from its commit.
+      live({ phase: 'preparing', step, text: `Preparing branch ${branchName(s)} at the pull request's commit` });
+      await this.ctx.prWorktree(s, config);
+      this.ctx.prepared.add(s.taskId);
+    }
     if (!this.ctx.prepared.has(s.taskId)) {
       live({ phase: 'preparing', step, text: `Preparing branch ${branchName(s)}` });
       const p = await prepareRepos({ workspace: this.ctx.workspace, layout: this.ctx.layout, state: s, config });

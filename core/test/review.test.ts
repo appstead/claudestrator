@@ -6,8 +6,9 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-import { changedLines, placeFindings, postPreview, reviewPost } from '../src/review';
-import { postReview, prFetchRef, prRef, readPullRequest, type PostedComments, type Run } from '../src/forge';
+import { REVIEW_MARKER, changedLines, placeFindings, postPreview, reviewPost, summaryPost } from '../src/review';
+import { redact, secretValues } from '../src/secrets';
+import { postReview, postSummary, prFetchRef, prRef, readPullRequest, type PostedComments, type Run } from '../src/forge';
 import { BitbucketClient } from '../src/bitbucket';
 import { classifyInput, deriveTaskId, sourceRef } from '../src/intake';
 import { replay, transition, nextAction } from '../src/machine';
@@ -152,10 +153,16 @@ test('review: a GitLab merge request is read with its diff refs, and its review 
       return ok({ id: 77 });
     }
     if (endpoint.endsWith('/notes?sort=asc&order_by=created_at&per_page=100')) return ok([{ body: 'merged main', system: true }, { body: 'looks risky', author: { username: 'bob' }, created_at: '2026-11-01' }]);
-    return ok({ title: 'Dark mode', description: 'Adds it', web_url: GL_PR.url, target_branch: 'main', source_branch: 'feat/dark', sha: 'h', diff_refs: { base_sha: 'b', start_sha: 's', head_sha: 'h' } });
+    // You are me, and its commits carry one of your emails; with `bob`, one does not.
+    if (endpoint === 'user') return ok({ username: 'me', email: 'me@acme.com', commit_email: 'me@users.noreply.acme.com' });
+    if (endpoint.endsWith('/commits?per_page=100')) return ok([{ author_email: 'ME@acme.com', author_name: 'Me' }, { author_email: 'me@users.noreply.acme.com', author_name: 'Me' }, ...(byBob ? [{ author_email: 'bob@acme.com', author_name: 'Bob' }] : [])]);
+    return ok({ title: 'Dark mode', description: 'Adds it', web_url: GL_PR.url, target_branch: 'main', source_branch: 'feat/dark', sha: 'h', diff_refs: { base_sha: 'b', start_sha: 's', head_sha: 'h' }, author: { username: 'me' } });
   };
+  let byBob = false;
   const pr = await readPullRequest({ src: GL, run, bitbucket: null });
   assert.deepEqual({ ...pr, comments: pr.comments.length }, { title: 'Dark mode', url: GL_PR.url, body: 'Adds it', labels: [], comments: 1, base: 'main', head: 'feat/dark', headSha: 'h', baseSha: 'b', startSha: 's' });
+  byBob = true;
+  assert.equal((await readPullRequest({ src: GL, run, bitbucket: null })).notYours, 'it has commits by Bob', 'a commit by an email that is not yours');
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-review-'));
   const post = { inline: [{ path: 'src/a.ts', line: 3, oldLine: 2, oldPath: 'src/z.ts', body: 'one' }, { path: 'src/b.ts', line: 9, body: 'two' }], summary: (missed: { path: string }[]) => `summary; missed ${missed.map((m) => m.path).join(',') || 'none'}` };
@@ -173,6 +180,8 @@ test('review: a Bitbucket pull request is read and reviewed over its API; withou
   const fetch = (async (url: string, init: RequestInit) => {
     calls.push({ method: String(init.method), url, body: init.body ? JSON.parse(String(init.body)) : undefined });
     if (url.endsWith('/pullrequests/3')) return new Response(JSON.stringify({ title: 'Promo codes', description: 'Adds them', links: { html: { href: 'https://bitbucket.org/acme/shop/pull-requests/3' } }, source: { branch: { name: 'feat/promo' }, commit: { hash: 'abc123def456' } }, destination: { branch: { name: 'main' } } }), { status: 200 });
+    if (url.endsWith('/user')) return new Response(JSON.stringify({ account_id: 'acc-me' }), { status: 200 });
+    if (url.includes('/commits?pagelen')) return new Response(JSON.stringify({ values: [{ author: { raw: 'Me <me@acme.com>', user: { account_id: 'acc-me' } } }, { author: { raw: 'Eve <eve@x.io>' } }] }), { status: 200 });
     if (url.includes('/comments?pagelen')) return new Response(JSON.stringify({ values: [{ content: { raw: 'gone' }, deleted: true }, { content: { raw: 'ship it' }, user: { display_name: 'Ann' }, created_on: '2026-11-02' }] }), { status: 200 });
     const body = init.body ? (JSON.parse(String(init.body)) as { inline?: { to: number } }) : {};
     if (body.inline && body.inline.to === 9) return new Response(JSON.stringify({ error: { message: 'line not in the diff' } }), { status: 400 });
@@ -180,7 +189,7 @@ test('review: a Bitbucket pull request is read and reviewed over its API; withou
   }) as unknown as typeof globalThis.fetch;
   const client = new BitbucketClient({ email: 'dev@acme.com', token: 'tok-123456789' }, { fetch, sleep: async () => {} });
   const pr = await readPullRequest({ src: BB, run: async () => ({ code: 1, stdout: '', stderr: '' }), bitbucket: client });
-  assert.deepEqual({ ...pr, comments: pr.comments.map((c) => c.body) }, { title: 'Promo codes', url: 'https://bitbucket.org/acme/shop/pull-requests/3', body: 'Adds them', labels: [], comments: ['ship it'], base: 'main', head: 'feat/promo', headSha: 'abc123def456' });
+  assert.deepEqual({ ...pr, comments: pr.comments.map((c) => c.body) }, { title: 'Promo codes', url: 'https://bitbucket.org/acme/shop/pull-requests/3', body: 'Adds them', labels: [], comments: ['ship it'], base: 'main', head: 'feat/promo', headSha: 'abc123def456', notYours: 'someone else opened it' });
 
   const post = { inline: [{ path: 'src/a.ts', line: 3, body: 'one' }, { path: 'src/b.ts', line: 9, body: 'two' }], summary: (missed: { path: string }[]) => `missed ${missed.map((m) => m.path).join(',')}` };
   const posted = await postReview({ src: BB, pr: { url: pr.url, repo: 'shop', base: 'main', head: 'feat/promo', headSha: pr.headSha }, post, run: async () => ({ code: 1, stdout: '', stderr: '' }), bitbucket: client, tmp: os.tmpdir() });
@@ -231,6 +240,16 @@ test('machine: a pull request reviewed waits for you to post it; posting is reco
   const words = replay(reviewed({ kind: 'text', text: 'review it' }));
   assert.equal(words.status, 'done');
   assert.equal(words.checkpoint, null);
+});
+
+test("machine: a scenario's pr.post none posts nothing and asks nothing; postWhen auto posts without asking", () => {
+  const as = (pr: Partial<StoredPipeline>): OrchEvent[] => reviewed().map((e) => (e.type === 'task_created' ? { ...e, pipeline: { ...e.pipeline, ...pr } } : e));
+  const none = replay(as({ prPost: 'none' }));
+  assert.equal(none.checkpoint, null);
+  assert.equal(none.outcome, 'completed');
+  const auto = replay(as({ prPostWhen: 'auto' }));
+  assert.equal(auto.checkpoint, null);
+  assert.deepEqual(nextAction(auto), { kind: 'post-review' });
 });
 
 test('pipeline: a pull request review ends with your decision and the review posted to it', () => {
@@ -312,4 +331,63 @@ test('review: a removed SQL comment and an added line that starts with ++ are li
   assert.deepEqual([...files.keys()], ['db/schema.sql', 'README.md'], 'no file named after a line of the hunk');
   assert.deepEqual([...files.get('db/schema.sql')!.lines], [[1, 1], [2, null], [3, 3], [4, 4]]);
   assert.deepEqual([...files.get('README.md')!.lines], [[3, null]]);
+});
+
+test('review: as one comment, the findings still open once per line, the rounds, and the fixes pushed', () => {
+  const diff = 'diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,1 +1,2 @@\n x\n+y\n';
+  const verdicts: RecordedVerdict[] = [
+    { agent: 'reviewer', artifact: 'reviews/r2/reviewer.md', status: 'changes_requested', findings: [{ severity: 'minor', repo: 'web', file: 'src/a.ts', line: 2, problem: 'a name' }, { severity: 'major', repo: 'web', problem: 'no test' }] },
+    { agent: 'appsec', artifact: 'reviews/r2/appsec.md', status: 'approved', findings: [{ severity: 'minor', repo: 'web', file: 'src/a.ts', line: 2, problem: 'the same line' }] },
+  ];
+  const post = summaryPost({ verdicts, summaries: [{ agent: 'reviewer', status: 'changes_requested', summary: 'one\nthing' }], diff, repo: 'web', rounds: [{ round: 1, blocker: 1, major: 1, minor: 0 }, { round: 2, blocker: 0, major: 1, minor: 1 }], pushed: { branch: 'feat/dark', commit: 'abcdef123456' } });
+  assert.equal(post.single, true);
+  assert.deepEqual(post.inline, [], 'no comment on a line');
+  const text = post.summary([]);
+  assert.ok(text.startsWith(`${REVIEW_MARKER}\n\n## Review\n\n**0 blocker · 1 major · 1 minor** open, after 2 rounds`), text);
+  assert.match(text, /Fixes pushed to `feat\/dark`, now at `abcdef1`\./);
+  assert.match(text, /> \*\*reviewer\*\* \(changes requested\): one thing/);
+  assert.match(text, /### Rounds\n\n\| Round \| Blocker \| Major \| Minor \|\n\|---\|---\|---\|---\|\n\| 1 \| 1 \| 1 \| 0 \|\n\| 2 \| 0 \| 1 \| 1 \|/);
+  assert.equal((text.match(/src\/a\.ts:2/g) ?? []).length, 1, 'two reviewers on one line: listed once');
+  assert.doesNotMatch(postPreview(post, 'u'), /claudestrator:review/, 'the preview leaves the marker out');
+  assert.doesNotMatch(summaryPost({ verdicts: [], summaries: [], diff, repo: 'web', rounds: [{ round: 1, blocker: 0, major: 0, minor: 0 }] }).summary([]), /Rounds|Fixes pushed/, 'one round, nothing pushed: neither');
+});
+
+test("review: what is published never carries a credential of the repo's files or one shaped like a credential", () => {
+  const values = secretValues(['DB_PASSWORD=hunter2hunter2\nexport API_TOKEN="tok-abcdef"\nPORT=5432\nSHORT_SECRET=abc\n# PASSWORD=commented', 'auth.key: s3cr3t-value']);
+  assert.deepEqual(values, ['hunter2hunter2', 's3cr3t-value', 'tok-abcdef']);
+  const gh = `ghp_${'a'.repeat(36)}`;
+  assert.equal(
+    redact(`the pass is hunter2hunter2, token ${gh}, db postgres://app:s3cret@db.prod.acme.io/x, local postgres://app:pw@localhost/x, port 5432`, values),
+    'the pass is `[redacted]`, token `[redacted]`, db postgres://app:`[redacted]`@db.prod.acme.io/x, local postgres://app:pw@localhost/x, port 5432'
+  );
+});
+
+test('review: as one comment it takes the place of your last on GitLab and Bitbucket, and is added when there is none', async () => {
+  const sent: (readonly string[])[] = [];
+  const run: Run = async (_cmd, args) => {
+    sent.push(args);
+    const endpoint = args[args.length - 1]!;
+    if (endpoint === 'user') return ok({ username: 'me' });
+    if (endpoint.includes('/notes?')) return ok([{ id: 3, body: `${REVIEW_MARKER}\nold`, author: { username: 'me' } }, { id: 4, body: `${REVIEW_MARKER}\nhis`, author: { username: 'bob' } }, { id: 5, body: 'thanks', author: { username: 'me' } }]);
+    return ok({ id: 3 });
+  };
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-review-'));
+  const posted = await postSummary({ src: GL, pr: GL_PR, body: `${REVIEW_MARKER}\nnew`, marker: REVIEW_MARKER, run, bitbucket: null, tmp });
+  assert.deepEqual(posted, { url: `${GL_PR.url}#note_3`, inline: 0 });
+  const put = sent.find((a) => a.includes('PUT'))!;
+  assert.equal(put[put.length - 1], 'projects/group%2Fweb/merge_requests/7/notes/3', 'your own, not the one that only looks like it');
+
+  const calls: { method: string; url: string; body: unknown }[] = [];
+  const fetch = (async (url: string, init: RequestInit) => {
+    calls.push({ method: String(init.method), url, body: init.body ? JSON.parse(String(init.body)) : undefined });
+    if (url.endsWith('/user')) return new Response(JSON.stringify({ account_id: 'acc-me' }), { status: 200 });
+    if (url.includes('/comments?pagelen')) return new Response(JSON.stringify({ values: [{ id: 9, content: { raw: `${REVIEW_MARKER}\nold` }, user: { account_id: 'acc-eve' } }, { id: 10, content: { raw: `${REVIEW_MARKER}\nold` }, user: { account_id: 'acc-me' }, inline: { path: 'a', to: 1 } }] }), { status: 200 });
+    return new Response(JSON.stringify({ id: 11, links: { html: { href: 'https://bitbucket.org/acme/shop/pull-requests/3/_/diff#comment-11' } } }), { status: 201 });
+  }) as unknown as typeof globalThis.fetch;
+  const client = new BitbucketClient({ email: 'dev@acme.com', token: 'tok-123456789' }, { fetch, sleep: async () => {} });
+  const BB: Extract<Source, { kind: 'pr' }> = { kind: 'pr', forge: 'bitbucket', host: 'bitbucket.org', project: 'acme/shop', number: 3 };
+  const bb = await postSummary({ src: BB, pr: { url: 'https://bitbucket.org/acme/shop/pull-requests/3', repo: 'shop', base: 'main', head: 'f', headSha: 'h' }, body: `${REVIEW_MARKER}\nnew`, marker: REVIEW_MARKER, run, bitbucket: client, tmp });
+  assert.equal(bb.url, 'https://bitbucket.org/acme/shop/pull-requests/3/_/diff#comment-11');
+  const write = calls.find((c) => c.method !== 'GET')!;
+  assert.deepEqual([write.method, write.url.replace(/^.*\/repositories/, '')], ['POST', '/acme/shop/pullrequests/3/comments'], "someone else's and a line comment are not yours to replace: a new one");
 });

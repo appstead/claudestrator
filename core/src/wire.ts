@@ -486,7 +486,8 @@ export interface CheckpointContext {
    * Before a pull request's review is posted: each finding, and whether it would be a comment on its line; the repo it
    * is in and the branch it comes from, where a task that fixes the findings starts.
    */
-  review?: { url: string; repo: string; head: string; items: ReviewItemView[] };
+  /** `single`: the review goes as one comment, in place of the last one a review of yours posted (`pr.post: summary`, or fixes pushed). */
+  review?: { url: string; repo: string; head: string; items: ReviewItemView[]; single?: true };
   /** A review whose blocking findings are all about files no agent changes: those files. */
   humanFiles?: string[];
 }
@@ -585,6 +586,18 @@ export interface ComposerArgs {
   instructions?: string[] | undefined;
   /** The branch the task starts from, in each repo where origin has it (`--base` in the text says the same); empty: each repo's base. */
   base?: string | undefined;
+  /**
+   * A pull request's review started by a trigger (a hook when the PR is opened, `claudestrator start --once`): none is
+   * started when one of the same scenario still runs on it, or one already reviewed the commit it is at.
+   */
+  once?: boolean | undefined;
+}
+
+/** What `start` did: `created` false, a task that was there; `skipped`, why a `once` start made none. */
+export interface Started {
+  taskId: string;
+  created: boolean;
+  skipped?: 'running' | 'reviewed';
 }
 
 /** What a composer input would do, without creating anything. */
@@ -820,11 +833,38 @@ export interface LibraryView {
   scope: 'user' | 'project';
   /** As the config writes it. */
   entry: string;
+  /** False: listed, `enabled: false`, and not loaded. */
+  enabled: boolean;
   exists: boolean;
   agents: string[];
   scenarios: string[];
   /** Why it could not be read, when it exists but does not parse. */
   error?: string;
+  /** Its plugin manifest, when it has one. */
+  plugin?: PluginView;
+}
+
+/** A setting of a plugin's form: a value of its library.yaml, at `path`. */
+export interface PluginSettingView {
+  label: string;
+  path: string;
+  type: 'number' | 'text' | 'boolean' | 'severities' | 'model' | 'effort';
+  help?: string;
+  /** What library.yaml has there now; undefined: nothing. */
+  value: unknown;
+}
+
+/** A library's plugin manifest, as its page shows it. */
+export interface PluginView {
+  name: string;
+  version?: string;
+  description?: string;
+  /** What it needs of the engine; `missing`, what this one does not have: it is then not loaded. */
+  requires: string[];
+  missing: string[];
+  /** What starts it: a hook acts on these, the engine watches nothing. */
+  triggers: { on: 'pr-created'; scenario: string; drafts?: boolean }[];
+  settings: PluginSettingView[];
 }
 
 export type ConfigData =
@@ -1248,6 +1288,8 @@ export interface Rpc {
   restoreConfigSnapshot: { params: { scope: 'project' | 'user'; name: string }; result: { restored: boolean } };
   addLibrary: { params: void; result: { added: string | null } };
   removeLibrary: { params: { file: string; scope: 'user' | 'project' }; result: { removed: boolean } };
+  setLibraryEnabled: { params: { file: string; scope: 'user' | 'project'; enabled: boolean }; result: { changed: boolean } };
+  setPluginSetting: { params: { file: string; path: string; value: unknown }; result: { changed: boolean } };
   moveToLibrary: { params: { library: string; agents?: string[]; scenarios?: string[] }; result: { moved: boolean; agents: string[]; scenarios: string[] } };
   setup: { params: SetupParams; result: { file: string } };
 }

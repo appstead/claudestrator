@@ -2,7 +2,7 @@
 // the rest of Claudestrator reads them: one list of agent steps, each marked with the block it is in.
 
 import { checksOf, sameBranch } from './conditions';
-import type { Condition, Effort, StepWhen } from './types';
+import type { Condition, Effort, LoopRule, StepWhen } from './types';
 
 /** An agent step: its name, or the agent with what it runs with and does in this scenario. */
 type AgentStepLayer = string | { agent: string; model?: string; effort?: Effort; instructions?: string | { file: string } };
@@ -21,9 +21,9 @@ interface ApproveLayer {
 interface BranchLayer {
   branch: { on?: string; if: Condition; then?: (AgentStepLayer | ApproveLayer)[]; else?: (AgentStepLayer | ApproveLayer)[] };
 }
-/** Steps that run again until the reviewers at their end approve, up to `rounds` times. */
+/** Steps that run again until the review at their end is within `until`, up to `rounds` times (LoopRule). */
 interface LoopLayer {
-  loop: { rounds?: number; steps: (AgentStepLayer | ParallelLayer)[] };
+  loop: LoopRule & { steps: (AgentStepLayer | ParallelLayer)[] };
 }
 type ScenarioStepLayer = AgentStepLayer | ParallelLayer | BranchLayer | LoopLayer | ApproveLayer;
 
@@ -32,7 +32,7 @@ interface FlatStep<S = AgentStepLayer> {
   step: S;
   parallel?: number;
   when?: StepWhen;
-  loop?: { rounds?: number };
+  loop?: LoopRule;
   approve?: { text?: string };
 }
 
@@ -44,6 +44,8 @@ const isApprove = (s: unknown): s is ApproveLayer => isObject(s) && 'approve' in
 const approveOf = (a: ApproveLayer): { text?: string } => (typeof a.approve === 'string' ? { text: a.approve } : {});
 const approveLayer = (a: { text?: string }): ApproveLayer => ({ approve: a.text || true });
 const agentOf = (s: AgentStepLayer): string => (typeof s === 'string' ? s : s.agent);
+/** A Loop's rule with only the fields it sets. */
+const loopRule = (r: LoopRule): LoopRule => ({ ...(r.rounds !== undefined && { rounds: r.rounds }), ...(r.until && { until: { ...r.until } }), ...(r.fix && { fix: [...r.fix] }) });
 
 /** The agent steps of `layers` in order, each with the blocks it is in. */
 function flattenSteps(layers: readonly ScenarioStepLayer[]): FlatStep[] {
@@ -61,7 +63,8 @@ function flattenSteps(layers: readonly ScenarioStepLayer[]): FlatStep[] {
   for (const s of layers) {
     if (isApprove(s)) approve(s, 0);
     else if (isLoop(s)) {
-      const loop = s.loop.rounds !== undefined ? { rounds: s.loop.rounds } : {};
+      const { steps: _steps, ...rule } = s.loop;
+      const loop = loopRule(rule);
       for (const b of s.loop.steps) plain(b, { loop });
     } else if (isBranch(s)) {
       const { if: cond } = s.branch;
@@ -100,7 +103,7 @@ function nestSteps(flat: readonly FlatStep[]): ScenarioStepLayer[] {
     let j = i + 1;
     if (f.loop) {
       while (j < flat.length && flat[j]!.loop) j++;
-      out.push({ loop: { ...(f.loop.rounds !== undefined && { rounds: f.loop.rounds }), steps: nestPlain(flat.slice(i, j)) } });
+      out.push({ loop: { ...loopRule(f.loop), steps: nestPlain(flat.slice(i, j)) } });
     } else if (f.when) {
       while (j < flat.length && sameBranch(flat[j]!.when, f.when)) j++;
       const arm = flat.slice(i, j);

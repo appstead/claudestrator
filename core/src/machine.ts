@@ -1,9 +1,10 @@
 // The task state machine. Pure: the same events always give the same state, and an illegal
 // event (a skipped approval, an extra review round, a push before it was confirmed) is rejected.
-import { CHECKPOINT_OPTIONS, INTAKE, JIRA_ONLY_OPTIONS, REPO_NAME, isBlocking, isInfoEvent } from './protocol';
+import { CHECKPOINT_OPTIONS, INTAKE, JIRA_ONLY_OPTIONS, REPO_NAME, isInfoEvent } from './protocol';
 import { onRepos, reposBeforePlan } from './pipeline';
 import { stepRuns } from './conditions';
-import type { Checkpoint, CheckpointId, Finding, NextMode, Output, OrchEvent, PlanMeta, PlanQuestion, PlanRepo, ProtectedChange, RecordedVerdict, Stage, Step, StepRef, TaskState, Transition, TransitionErrorCode } from './types';
+import { findingsToFix, fixOf, mergedFindings, overLimits } from './review-rules';
+import type { Checkpoint, CheckpointId, Finding, NextMode, Output, OrchEvent, PlanMeta, PlanQuestion, PlanRepo, ProtectedChange, RecordedVerdict, ReviewLoop, Stage, Step, StepRef, TaskState, Transition, TransitionErrorCode } from './types';
 
 /** The event of one type: `Ev<'stopped'>`. */
 type Ev<T extends OrchEvent['type']> = Extract<OrchEvent, { type: T }>;
@@ -82,9 +83,8 @@ function transition(state: TaskState | null, event: OrchEvent): Transition {
       return checkpointAnswered(s, event);
     case 'committed':
       if (s.phase !== 'finish' || s.finishStep !== 'commit') return fail('not_committing', 'nothing to commit at this point');
-      s.finishStep = 'confirm';
       delete s.lastFailure;
-      openCheckpoint(s, 'confirm-push', { at: event.at });
+      afterCommit(s, event.at);
       return ok(s);
     case 'commit_failed':
       if (s.phase !== 'finish' || s.finishStep !== 'commit') return fail('not_committing', 'nothing to commit at this point');
@@ -93,7 +93,9 @@ function transition(state: TaskState | null, event: OrchEvent): Transition {
     case 'published':
       if (s.phase !== 'finish' || s.finishStep !== 'publish') return fail('push_not_confirmed', 'push was not confirmed');
       s.prs = { ...s.prs, ...event.prs };
-      finish(s, 'published');
+      // A pull request's fixes went to its own branch: no pull request was opened. Its review is posted to it next.
+      if (s.source.kind === 'pr') offerPost(s, { at: event.at, otherwise: 'pushed' });
+      else finish(s, 'published');
       return ok(s);
     case 'review_posted':
       if (s.phase !== 'finish' || s.finishStep !== 'post') return fail('post_not_confirmed', 'posting the review was not confirmed');
@@ -321,7 +323,7 @@ function checkpointAnswered(s: TaskState, e: Ev<'checkpoint_answered'>): Transit
         const first = passSteps(s).find((p) => p.stage === step.stage) ?? step;
         if (step.repo) s.rerun = { stage: step.stage, feedback };
         setNext({ s, step: first, mode: 'retry', feedback });
-      } else if (loop && [step, ...groupSteps(s, step)].some((m) => m.stage === loop.end)) passReview(s, false);
+      } else if (loop && [step, ...groupSteps(s, step)].some((m) => m.stage === loop.end)) passReview(s);
       else advance({ s, from: step, at: e.at, approved: true });
       break;
     }
@@ -343,7 +345,7 @@ function checkpointAnswered(s: TaskState, e: Ev<'checkpoint_answered'>): Transit
       if (e.option === 'retry') {
         s.review.maxRounds += 1;
         startFixRound(s, feedback);
-      } else passReview(s, true);
+      } else passReview(s);
       break;
     case 'protected-changes':
       // The step again, to make what it tried with a command with its file tools: what it kept waits on.
@@ -366,7 +368,8 @@ function checkpointAnswered(s: TaskState, e: Ev<'checkpoint_answered'>): Transit
       else s.finishStep = 'publish';
       break;
     case 'post-review':
-      if (e.option === 'skip') finish(s, 'completed');
+      // Fixes pushed to the pull request stay its outcome when nothing is posted about them.
+      if (e.option === 'skip') finish(s, fixesPushed(s) ? 'pushed' : 'completed');
       else {
         s.finishStep = 'post';
         if (e.omit && e.omit.length) s.reviewOmit = e.omit;
@@ -410,7 +413,8 @@ function pipelineChanged(s: TaskState, e: Ev<'pipeline_changed'>): Transition {
   const names = stages.map((st) => st.agent);
   const twice = names.find((n, i) => names.indexOf(n) !== i);
   if (twice) return fail('pipeline_duplicate', `"${twice}" is in the pipeline twice`);
-  s.pipeline = { mode: e.pipeline.mode, stages, reviewLoop: e.pipeline.reviewLoop };
+  // The scenario's push of a pull request's fixes is its own, not its steps': it stays.
+  s.pipeline = { mode: e.pipeline.mode, stages, reviewLoop: e.pipeline.reviewLoop, ...(s.pipeline.prPush && { prPush: s.pipeline.prPush }), ...(s.pipeline.prPost && { prPost: s.pipeline.prPost }), ...(s.pipeline.prPostWhen && { prPostWhen: s.pipeline.prPostWhen }) };
   return ok(s);
 }
 
@@ -440,7 +444,9 @@ interface CheckpointArgs {
 
 function openCheckpoint(s: TaskState, id: CheckpointId, { at, step, reason, blocked }: CheckpointArgs): void {
   const jira = s.source.kind === 'jira';
-  const options = CHECKPOINT_OPTIONS[id].filter((o) => jira || !JIRA_ONLY_OPTIONS.includes(o));
+  // A pull request from a fork is not pushed to from here: its fixes stay local.
+  const fork = id === 'confirm-push' && Boolean(s.spec && s.spec.pr && s.spec.pr.fork);
+  const options = CHECKPOINT_OPTIONS[id].filter((o) => (jira || !JIRA_ONLY_OPTIONS.includes(o)) && !(fork && o === 'push'));
   const last = s.lastFailure;
   const repeated = Boolean(reason && last && last.id === id && (last.step && step ? sameStep(last.step, step) : !last.step && !step) && sameFailure(last.reason, reason));
   if (reason && RETRIED.includes(id)) s.lastFailure = { id, ...(step && { step }), reason };
@@ -588,8 +594,17 @@ interface FirstRunnableArgs {
 
 /** The first step of `pass` from `from` on that runs: a step of a branch whose condition does not hold is skipped. */
 function firstRunnable({ s, pass, from }: FirstRunnableArgs): Step | null {
-  return pass.slice(from).find((p) => stepRuns(s, s.pipeline.stages[p.stage]!.when)) ?? null;
+  return pass.slice(from).find((p) => stepRuns(s, s.pipeline.stages[p.stage]!.when) && !waitsForFindings(s, p)) ?? null;
 }
+
+/**
+ * A step that changes code in a pull request's review: its code is there already, so it runs only to fix what a round
+ * of the review found, never before the first.
+ */
+const waitsForFindings = (s: TaskState, step: Step): boolean => s.source.kind === 'pr' && onRepos(s.pipeline.stages[step.stage]!) && !s.review.fixing;
+
+/** The verdicts of the review a task ended with: the last round's, also once the task went past its Loop. */
+const reviewedVerdicts = (s: TaskState): RecordedVerdict[] => (s.review.verdicts.length ? s.review.verdicts : s.review.lastVerdicts);
 
 // ---------- parallel groups ----------
 
@@ -658,13 +673,13 @@ function settleGroup(s: TaskState, at: string): void {
 const MAX_EMPTY_ROUNDS = 2;
 
 /**
- * The files of the blocking findings when each is about a file no agent changes (the repos' Claude Code or VS Code
- * settings), else null: a fix round would change none of them.
+ * The files of the findings a fix round would fix (its Loop's `fix`) when each is about a file no agent changes (the
+ * repos' Claude Code or VS Code settings), else null: a fix round would change none of them.
  */
-function onlyHumanFindings(verdicts: readonly RecordedVerdict[]): string[] | null {
-  const blocking = verdicts.flatMap((v) => v.findings).filter(isBlocking);
-  if (!blocking.length || !blocking.every((f) => f.yours === true)) return null;
-  return [...new Set(blocking.map((f) => (f.repo ? `${f.repo}/${f.file}` : f.file!)))];
+function onlyHumanFindings(verdicts: readonly RecordedVerdict[], loop: ReviewLoop | null): string[] | null {
+  const toFix = findingsToFix(mergedFindings(verdicts), loop);
+  if (!toFix.length || !toFix.every((f) => f.yours === true)) return null;
+  return [...new Set(toFix.map((f) => (f.repo ? `${f.repo}/${f.file}` : f.file!)))];
 }
 
 interface EvaluateRoundArgs {
@@ -673,23 +688,32 @@ interface EvaluateRoundArgs {
   step: Step;
 }
 
+/**
+ * After a round's reviews: within the Loop's limits (`until`), the task goes past the Loop; over them, a fix round of
+ * the findings its `fix` names, while rounds are left. Over them with none of those to fix, the task asks you.
+ */
 function evaluateRound({ s, at, step }: EvaluateRoundArgs): void {
-  const blocking = s.review.verdicts.some((v) => v.status === 'changes_requested');
+  const loop = s.pipeline.reviewLoop;
+  const findings = mergedFindings(s.review.verdicts);
+  const over = overLimits(findings, loop);
+  const blocking = over.length > 0;
   const empty = s.review.verdicts.length > 0 && s.review.verdicts.every((v) => v.emptyDiff);
   s.review.emptyRounds = empty ? s.review.emptyRounds + 1 : 0;
-  const yours = blocking ? onlyHumanFindings(s.review.verdicts) : null;
+  const yours = blocking ? onlyHumanFindings(s.review.verdicts, loop) : null;
   if (!blocking) {
     if (waitsForYou({ s, step, rest: [] })) openApproval({ s, step, at });
-    else passReview(s, false);
+    else passReview(s);
+  } else if (!findingsToFix(findings, loop).length) {
+    openCheckpoint(s, 'review-limit', { at, reason: `the review has more ${over.join(' and ')} findings than the Loop allows, and its fix rounds fix only ${fixOf(loop).join(' and ')} findings: fix them yourself, raise the limit, or ship as it is` });
   } else if (yours) openCheckpoint(s, 'review-limit', { at, reason: `the blocking findings are about the repos' Claude Code or VS Code settings (${yours.join(', ')}), which no agent changes: make the change yourself, then retry for another review` });
   else if (s.review.emptyRounds >= MAX_EMPTY_ROUNDS) openCheckpoint(s, 'review-limit', { at, reason: `the diff was empty in ${s.review.emptyRounds} review rounds in a row: the agents changed nothing, so another fix round would not help` });
   else if (s.review.round < s.review.maxRounds) startFixRound(s, null);
-  else openCheckpoint(s, 'review-limit', { at, reason: `round ${s.review.round} of ${s.review.maxRounds} still has blocking findings` });
+  else openCheckpoint(s, 'review-limit', { at, reason: `round ${s.review.round} of ${s.review.maxRounds} still has more ${over.join(' and ')} findings than the Loop allows` });
 }
 
 function startFixRound(s: TaskState, feedback: string | null): void {
   // A finding about a file no agent changes is yours: it sends no repo back (with only those, the review runs again).
-  const findings = s.review.verdicts.flatMap((v) => v.findings).filter((f) => isBlocking(f) && f.yours !== true);
+  const findings = findingsToFix(mergedFindings(s.review.verdicts), s.pipeline.reviewLoop).filter((f) => f.yours !== true);
   const names = s.repos.map((r) => r.name);
   const targeted = findings.map((f) => f.repo);
   // A finding without a repo, or with one outside the plan, sends every repo back.
@@ -702,10 +726,9 @@ function startFixRound(s: TaskState, feedback: string | null): void {
   setNext({ s, step: firstRunnable({ s, pass: passSteps(s), from: 0 }), mode: 'fix', feedback });
 }
 
-/** Leaves the loop: minors (and, if shipped anyway, the blocking findings) go to the PR body. */
-function passReview(s: TaskState, shipBlocking: boolean): void {
-  const findings = s.review.verdicts.flatMap((v) => v.findings);
-  s.review.openFindings.push(...(shipBlocking ? findings : findings.filter((f) => !isBlocking(f))));
+/** Leaves the loop: the findings left (within its limits, or all of them when you ship anyway) go to the PR body. */
+function passReview(s: TaskState): void {
+  s.review.openFindings.push(...mergedFindings(s.review.verdicts));
   s.review.lastVerdicts = s.review.verdicts;
   s.review.verdicts = [];
   s.review.fixing = false;
@@ -717,16 +740,50 @@ function passReview(s: TaskState, shipBlocking: boolean): void {
 }
 
 function enterFinish(s: TaskState): void {
-  const worked = s.pipeline.stages.some(onRepos) && s.repos.length > 0;
+  // A pull request's review changes its code only in a fix round: one that passed its first round has nothing to push.
+  const worked = s.pipeline.stages.some(onRepos) && s.repos.length > 0 && (s.source.kind !== 'pr' || s.review.round > 1);
   if (worked) {
     s.phase = 'finish';
     s.finishStep = 'commit';
-  } else if (s.source.kind === 'pr' && s.review.verdicts.length) {
-    // A pull request's review goes to it only once you say so: what it would post is in front of you.
+  } else if (s.source.kind === 'pr' && reviewedVerdicts(s).length) {
     s.phase = 'finish';
-    s.finishStep = 'confirm';
-    openCheckpoint(s, 'post-review', { at: s.updatedAt });
+    offerPost(s, { at: s.updatedAt, otherwise: 'completed' });
   } else finish(s, 'completed');
+}
+
+/**
+ * What follows the commit: the question whether to push. A pull request's review may say otherwise in its scenario
+ * (`pr.push`): keep its fixes local, or push them without asking, which it does only to a pull request that is yours.
+ * One that is not says why at the question.
+ */
+function afterCommit(s: TaskState, at: string): void {
+  const pr = s.spec && s.spec.pr;
+  const push = pr ? s.pipeline.prPush : undefined;
+  if (push === 'local') return finish(s, 'local');
+  const theirs = pr && (pr.fork ? 'it comes from a fork' : pr.notYours);
+  if (push === 'auto' && !theirs) {
+    s.finishStep = 'publish';
+    return;
+  }
+  s.finishStep = 'confirm';
+  openCheckpoint(s, 'confirm-push', { at, ...(theirs && { reason: `${theirs}: its fixes go to it only if you push them` }) });
+}
+
+/**
+ * A pull request's review goes to it as its scenario says (`pr.post`, `pr.postWhen`): by default only once you say so,
+ * with what it would post in front of you. One that posts nothing ends with `otherwise`.
+ */
+/** A pull request's review that pushed its fixes to it. */
+const fixesPushed = (s: TaskState): boolean => s.source.kind === 'pr' && Object.keys(s.prs).length > 0;
+
+function offerPost(s: TaskState, { at, otherwise }: { at: string; otherwise: string }): void {
+  if (s.pipeline.prPost === 'none') return finish(s, otherwise);
+  if (s.pipeline.prPostWhen === 'auto') {
+    s.finishStep = 'post';
+    return;
+  }
+  s.finishStep = 'confirm';
+  openCheckpoint(s, 'post-review', { at });
 }
 
 function finish(s: TaskState, outcome: string): void {
@@ -905,10 +962,13 @@ const unique = <T>(xs: T[]): T[] => [...new Set(xs)];
  * GitLab: `api-12`), `<type>/<slug>` otherwise. Null until a plan exists.
  */
 function branchName(s: TaskState): string | null {
+  // A pull request is fixed on a branch of the task's own, which its push sends to the pull request's branch; one only
+  // reviewed has none.
+  if (s.source.kind === 'pr') return s.pipeline.stages.some(onRepos) ? `claudestrator/${s.taskId}` : null;
   if (!s.plan) return null;
   const key = s.source.kind !== 'text' && s.source.kind !== 'confluence' ? `${s.taskId}-` : '';
   return `${s.plan.type}/${key}${s.plan.slug}`;
 }
 
 export type { NextAction, RunAction, SessionTotals };
-export { MAX_EMPTY_ROUNDS, groupSteps, groupPending, blockingQuestions, onlyHumanFindings, sessionTotals, spentOf, transition, replay, canPush, passSteps, editableFrom, stepRepos, nextAction, runOf, artifactPath, branchName, sameStep, unknownRepos, TASK_FILES };
+export { MAX_EMPTY_ROUNDS, fixesPushed, reviewedVerdicts, waitsForFindings, groupSteps, groupPending, blockingQuestions, onlyHumanFindings, sessionTotals, spentOf, transition, replay, canPush, passSteps, editableFrom, stepRepos, nextAction, runOf, artifactPath, branchName, sameStep, unknownRepos, TASK_FILES };

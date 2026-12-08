@@ -32,7 +32,7 @@ interface ArmArgs {
 
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 const dgCanvas = (function () {
-  const { icon, esc, plural, agentColor } = window.CS;
+  const { icon, esc, plural, agentColor, loopLimits } = window.CS;
   const { v, agentOf, outputLabel, kindOf, misfit, stageOf, blockEnd, PARALLEL_OUTPUTS, REPORTS, defaultWhen, describeWhen, approveWhy } = dgModel;
   const SCOPE_TEXT: Record<string, string> = { repo: 'per repo', repos: 'all repos', task: 'once' };
 
@@ -140,9 +140,9 @@ const dgCanvas = (function () {
     if (st.loop && !inLoop) {
       const rounds = st.loop.rounds ?? v().c!.config.limits.reviewRounds;
       return `<div class="dg-loop dg-own ${blockSelected('loop', i) ? 'selected' : ''}">
-        <div class="dg-loop-head" data-action="dg-block" data-kind="loop" data-i="${i}" role="button" tabindex="0">${icon('refresh')}<b>Loop</b><span class="muted small">until the reviewers at its end approve · up to ${plural(rounds, 'round')}</span><span class="grow"></span><span class="chip small">yours</span></div>
+        <div class="dg-loop-head" data-action="dg-block" data-kind="loop" data-i="${i}" role="button" tabindex="0">${icon('refresh')}<b>Loop</b><span class="muted small">${esc(loopLimits(st.loop))} · up to ${plural(rounds, 'round')}</span><span class="grow"></span><span class="chip small">yours</span></div>
         ${chainHtml(d, i, j, { ...base, loop: st.loop }, { inLoop: true, tail: true })}
-        <div class="dg-loop-foot">${icon('back')}changes requested → fix round</div>
+        <div class="dg-loop-foot">${icon('back')}over the limits → fix round</div>
       </div>${approveHtml(d.steps[j - 1]!, j - 1)}`;
     }
     if (st.when) {

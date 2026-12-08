@@ -3,7 +3,7 @@
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
-import { bitbucketRequests, postBitbucketReview, readBitbucketPullRequest, type BitbucketClient } from './bitbucket';
+import { bitbucketRequests, postBitbucketReview, postBitbucketSummary, readBitbucketPullRequest, type BitbucketClient } from './bitbucket';
 import type { ExecResult } from './git';
 import type { InlineComment, ReviewPost } from './review';
 import type { ForgeKind, ForgeOverride, PullRequestInfo, Source } from './types';
@@ -139,6 +139,15 @@ interface ParseJsonArgs {
   res: ExecResult;
   forge: CliForge;
   what: string;
+}
+
+/** JSON a call returned, or null for what is not: a lookup that may fail on its own. */
+function safeJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
 }
 
 function parseJson({ res, forge, what }: ParseJsonArgs): unknown {
@@ -421,6 +430,18 @@ interface ForgePullRequest extends ForgeIssueRead {
   headSha: string;
   baseSha?: string;
   startSha?: string;
+  /** Its branch is in another repository than the one it merges into. */
+  fork?: true;
+  /** Why it is not yours (`PullRequestInfo.notYours`). */
+  notYours?: string;
+}
+
+/** Why a pull request is not yours: `me` is your account (null: not read), `author` who opened it, `others` the authors of its commits. */
+function notYoursWhy({ forge, me, author, others }: { forge: string; me: string | null; author: string; others: string[] }): string | undefined {
+  if (!me) return `who you are on ${forge} could not be read`;
+  if (author.toLowerCase() !== me.toLowerCase()) return `${author || 'someone else'} opened it`;
+  const theirs = [...new Set(others.filter((o) => o.toLowerCase() !== me.toLowerCase()))];
+  return theirs.length ? `it has commits by ${theirs.join(', ')}` : undefined;
 }
 
 interface ReadPullRequestArgs {
@@ -442,9 +463,16 @@ async function readPullRequest({ src, run, bitbucket }: ReadPullRequestArgs): Pr
   }
   if (src.forge === 'github') {
     const repo = src.host === 'github.com' ? src.project : `${src.host}/${src.project}`;
-    const res = await run('gh', ['pr', 'view', String(src.number), '--repo', repo, '--json', 'title,body,url,baseRefName,headRefName,headRefOid,comments'], { timeoutMs: 60000 });
+    const [res, user] = await Promise.all([
+      run('gh', ['pr', 'view', String(src.number), '--repo', repo, '--json', 'title,body,url,baseRefName,headRefName,headRefOid,isCrossRepository,comments,author,commits'], { timeoutMs: 60000 }),
+      run('gh', ['api', '--hostname', src.host, 'user'], { timeoutMs: 60000 }),
+    ]);
     if (res.code !== 0) throw failure({ forge: 'github', res, what });
     const d = obj(parseJson({ res, forge: 'github', what }));
+    const me = user.code === 0 ? str(obj(safeJson(user.stdout)).login) || null : null;
+    // A commit by someone without an account here names no login: someone else's, too.
+    const others = list(d.commits).flatMap((c) => list(obj(c).authors).map((a) => str(obj(a).login) || str(obj(a).name) || 'unknown'));
+    const notYours = notYoursWhy({ forge: 'GitHub', me, author: str(obj(d.author).login), others });
     return {
       title: str(d.title),
       url: str(d.url) || prPage(src),
@@ -456,12 +484,24 @@ async function readPullRequest({ src, run, bitbucket }: ReadPullRequestArgs): Pr
       base: str(d.baseRefName),
       head: str(d.headRefName),
       headSha: str(d.headRefOid),
+      ...(d.isCrossRepository === true && { fork: true as const }),
+      ...(notYours && { notYours }),
     };
   }
   const base = `${gitlabProject(src.project)}/merge_requests/${src.number}`;
-  const [mr, notes] = await Promise.all([glabApi({ run, host: src.host, args: [base] }), glabApi({ run, host: src.host, args: [`${base}/notes?sort=asc&order_by=created_at&per_page=${MAX_COMMENTS}`] })]);
+  const [mr, notes, commits, user] = await Promise.all([
+    glabApi({ run, host: src.host, args: [base] }),
+    glabApi({ run, host: src.host, args: [`${base}/notes?sort=asc&order_by=created_at&per_page=${MAX_COMMENTS}`] }),
+    glabApi({ run, host: src.host, args: [`${base}/commits?per_page=100`] }),
+    glabApi({ run, host: src.host, args: ['user'] }),
+  ]);
   if (mr.code !== 0) throw failure({ forge: 'gitlab', res: mr, what });
   const d = obj(parseJson({ res: mr, forge: 'gitlab', what }));
+  // GitLab names a commit's author by the email in it: yours are the ones your account has.
+  const u = user.code === 0 ? obj(safeJson(user.stdout)) : {};
+  const mine = [u.email, u.commit_email, u.public_email].map(str).filter(Boolean).map((e) => e.toLowerCase());
+  const others = commits.code === 0 ? list(safeJson(commits.stdout)).map(obj).filter((c) => !mine.includes(str(c.author_email).toLowerCase())).map((c) => str(c.author_name) || str(c.author_email) || 'unknown') : ['(its commits could not be read)'];
+  const notYours = notYoursWhy({ forge: 'GitLab', me: str(u.username) || null, author: str(obj(d.author).username), others });
   const refs = obj(d.diff_refs);
   return {
     title: str(d.title),
@@ -477,6 +517,8 @@ async function readPullRequest({ src, run, bitbucket }: ReadPullRequestArgs): Pr
     headSha: str(refs.head_sha) || str(d.sha),
     ...(str(refs.base_sha) && { baseSha: str(refs.base_sha) }),
     ...(str(refs.start_sha) && { startSha: str(refs.start_sha) }),
+    ...(d.source_project_id !== undefined && d.source_project_id !== d.target_project_id && { fork: true as const }),
+    ...(notYours && { notYours }),
   };
 }
 
@@ -603,5 +645,61 @@ async function postReview({ src, pr, post, run, bitbucket, tmp, already }: PostA
   return { url: note ? `${pr.url}#note_${note}` : pr.url, inline: post.inline.length - missed.length };
 }
 
+interface SummaryArgs {
+  src: PrSource;
+  pr: PullRequestInfo;
+  /** The comment, opening with `marker`. */
+  body: string;
+  marker: string;
+  run: Run;
+  bitbucket: BitbucketClient | null;
+  tmp: string;
+}
+
+/**
+ * Posts a review as one comment on the pull request, or, when an earlier review of yours posted one (it opens with
+ * `marker`), puts this one in its place: the pull request keeps one, the latest. Only yours is replaced.
+ */
+async function postSummary({ src, pr, body, marker, run, bitbucket, tmp }: SummaryArgs): Promise<Posted> {
+  const what = `post the review to ${prRef(src)}`;
+  if (src.forge === 'bitbucket') {
+    if (!bitbucket) throw new ForgeError('forge_auth', `${prRef(src)} is on Bitbucket, posted to with an API token: save one in Integrations → Bitbucket`);
+    return { url: await postBitbucketSummary({ client: bitbucket, project: src.project, n: src.number, body, marker }), inline: 0 };
+  }
+  const file = path.join(tmp, 'summary.json');
+  await fs.promises.writeFile(file, JSON.stringify({ body }));
+  const send = ['--header', 'Content-Type: application/json', '--input', file];
+  if (src.forge === 'github') {
+    const api = (args: string[]): Promise<ExecResult> => run('gh', ['api', '--hostname', src.host, ...args], { timeoutMs: 120000 });
+    const issue = `repos/${src.project}/issues`;
+    const [me, listed] = await Promise.all([api(['user']), api(['--paginate', '--jq', '.[] | {id, login: .user.login, mine: (.body | startswith($m))}'.replace('$m', JSON.stringify(marker)), `${issue}/${src.number}/comments?per_page=100`])]);
+    if (me.code !== 0) throw failure({ forge: 'github', res: me, what });
+    if (listed.code !== 0) throw failure({ forge: 'github', res: listed, what });
+    const login = str(obj(parseJson({ res: me, forge: 'github', what })).login);
+    const ours = listed.stdout.split('\n').flatMap((l) => {
+      const c = obj(safeJson(l));
+      return c.mine === true && str(c.login) === login && typeof c.id === 'number' ? [c.id] : [];
+    });
+    const id = ours.pop();
+    const res = await api(id === undefined ? ['--method', 'POST', ...send, `${issue}/${src.number}/comments`] : ['--method', 'PATCH', ...send, `${issue}/comments/${id}`]);
+    if (res.code !== 0) throw failure({ forge: 'github', res, what });
+    return { url: str(obj(parseJson({ res, forge: 'github', what })).html_url) || pr.url, inline: 0 };
+  }
+  const base = `${gitlabProject(src.project)}/merge_requests/${src.number}`;
+  const [me, notes] = await Promise.all([glabApi({ run, host: src.host, args: ['user'] }), glabApi({ run, host: src.host, args: [`${base}/notes?sort=asc&order_by=created_at&per_page=100`] })]);
+  if (me.code !== 0) throw failure({ forge: 'gitlab', res: me, what });
+  if (notes.code !== 0) throw failure({ forge: 'gitlab', res: notes, what });
+  const username = str(obj(parseJson({ res: me, forge: 'gitlab', what })).username);
+  const mine = list(parseJson({ res: notes, forge: 'gitlab', what }))
+    .map(obj)
+    .filter((n) => !n.system && str(obj(n.author).username) === username && str(n.body).startsWith(marker))
+    .pop();
+  const nid = mine && (typeof mine.id === 'number' || typeof mine.id === 'string') ? String(mine.id) : '';
+  const res = await glabApi({ run, host: src.host, args: ['--method', nid ? 'PUT' : 'POST', ...send, nid ? `${base}/notes/${nid}` : `${base}/notes`], opts: { timeoutMs: 120000 } });
+  if (res.code !== 0) throw failure({ forge: 'gitlab', res, what });
+  const id = obj(parseJson({ res, forge: 'gitlab', what })).id;
+  return { url: typeof id === 'number' || typeof id === 'string' ? `${pr.url}#note_${id}` : pr.url, inline: 0 };
+}
+
 export type { ChangeRequestItem, ChangeRequests, CreateArgs, ForgeIssue, ForgeIssueRead, ForgePullRequest, Outcome, Posted, PostedComments, Remote, Run };
-export { CLI, ForgeError, changeRequests, commentKey, forgeOfHost, issueLine, issueRef, parseRemote, postReview, prFetchRef, prPage, prRef, readIssue, readPullRequest, sameHost };
+export { CLI, ForgeError, changeRequests, commentKey, forgeOfHost, issueLine, issueRef, parseRemote, postReview, postSummary, prFetchRef, prPage, prRef, readIssue, readPullRequest, sameHost };

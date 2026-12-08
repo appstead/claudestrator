@@ -1,7 +1,7 @@
 // Turns the resolved config into stages and loop rules. Routing depends on outputs only, never on names.
 
 import { conditionSources, isCheck, sameArm } from './conditions';
-import type { Agent, Config, Output, Pipeline, PipelineWarning, ReviewLoop, Runs, ScenarioStep, Scope, Stage, StoredPipeline } from './types';
+import type { Agent, Config, LoopRule, Output, Pipeline, PipelineWarning, ReviewLoop, Runs, ScenarioStep, Scope, Stage, StoredPipeline } from './types';
 
 const isWork = (o: Output): boolean => o === 'code' || o === 'tests';
 const REPORT_OUTPUTS: Output[] = ['readiness', 'audit'];
@@ -22,11 +22,11 @@ interface StageSource {
 }
 type PlainStage = Omit<Stage, 'approval'>;
 const stageOf = (a: StageSource): PlainStage => ({ agent: a.name, output: a.output, scope: a.scope || (SCOPE[a.output] && ((a.runs && RUNS_SCOPE[a.runs]) || SCOPE[a.output])) || 'task' });
-/** A scenario's own Loop over stages `from..to`, with its rounds. */
+/** A scenario's own Loop over stages `from..to`, with its rule (rounds, limits, severities to fix). */
 interface OwnLoop {
   from: number;
   to: number;
-  rounds: number | undefined;
+  rule: LoopRule;
 }
 /** Whether a stage works in the plan's repos (and so the task branches, commits and opens PRs). */
 const onRepos = (st: { scope: Scope }): boolean => st.scope === 'repo' || st.scope === 'repos';
@@ -45,7 +45,11 @@ function reposBeforePlan(stages: readonly { scope: Scope; output: Output }[]): b
 function buildPipeline(config: Config, opts: { scenario?: string | undefined; auto?: boolean | undefined } = {}): Pipeline {
   const scenario = opts.scenario || 'deliver';
   const custom = config.custom && config.custom[scenario];
-  if (custom) return scenarioPipeline({ config, steps: custom.agents, opts });
+  if (custom) {
+    const p = scenarioPipeline({ config, steps: custom.agents, opts });
+    const pr = custom.pr;
+    return pr ? { ...p, ...(pr.push && { prPush: pr.push }), ...(pr.post && { prPost: pr.post }), ...(pr.postWhen && { prPostWhen: pr.postWhen }) } : p;
+  }
   if (scenario !== 'deliver') return reportPipeline(config, scenario);
   const enabled = config.pipeline.map((n) => config.agents[n]).filter((a): a is Agent => Boolean(a && a.enabled));
   return routed(reviewersAtOnce(enabled.map(stageOf)), { auto: opts.auto, maxRounds: config.limits.reviewRounds });
@@ -88,7 +92,7 @@ function scenarioPipeline({ config, steps, opts = {} }: ScenarioPipelineArgs): P
   });
   if (report) return { ...reportStages(plain, report.a.output), warnings };
   const looped = enabled.map(({ st }, i) => (st.loop ? i : -1)).filter((i) => i !== -1);
-  const loop = looped.length ? { from: looped[0]!, to: looped[looped.length - 1]!, rounds: enabled[looped[0]!]!.st.loop!.rounds } : undefined;
+  const loop = looped.length ? { from: looped[0]!, to: looped[looped.length - 1]!, rule: enabled[looped[0]!]!.st.loop! } : undefined;
   const p = routed(plain, { auto: opts.auto, maxRounds: config.limits.reviewRounds, loop });
   p.warnings.push(...warnings);
   // A check on a step that does not run never holds: a branch of that one check alone takes its other arm.
@@ -201,7 +205,8 @@ function routed(plain: PlainStage[], { auto, maxRounds, loop }: { auto?: boolean
     // The scenario's own Loop: its steps, its rounds. It ends with a review (config checks that), else it is no loop.
     const body = span(loop.from, loop.to);
     if (stages[loop.to]!.output === 'verdict' && body.some((s) => isWork(s.output))) {
-      reviewLoop = { restartAt: loop.from, end: loop.to, fixers: body.filter((s) => isWork(s.output)).map((s) => s.agent), reviewers: body.filter((s) => s.output === 'verdict').map((s) => s.agent), maxRounds: loop.rounds ?? maxRounds, explicit: true };
+      const { rounds, until, fix } = loop.rule;
+      reviewLoop = { restartAt: loop.from, end: loop.to, fixers: body.filter((s) => isWork(s.output)).map((s) => s.agent), reviewers: body.filter((s) => s.output === 'verdict').map((s) => s.agent), maxRounds: rounds ?? maxRounds, explicit: true, ...(until && { until: { ...until } }), ...(fix && { fix: [...fix] }) };
     } else if (stages[loop.to]!.output !== 'verdict') {
       // Config checks the Loop ends with a reviewer: here it is turned off.
       warn({ code: 'loop_without_review', message: `the Loop ends with "${stages[loop.to]!.agent}", as the reviewer at its end is turned off: no review ends it, so it runs once` });

@@ -221,6 +221,7 @@ interface ToolArgs {
     server: 'M3 4h18v6H3zM3 14h18v6H3zM7 7h.01M7 17h.01',
     gauge: 'M12 14l4-4M3.34 19a10 10 0 1 1 17.32 0',
     plug: 'M9 2v6M15 2v6M6 8h12v4a6 6 0 0 1-12 0zM12 18v4',
+    puzzle: 'M19.44 7.85c-.05.32.06.65.29.88l1.57 1.57a2.41 2.41 0 0 1 0 3.41l-1.61 1.61a.98.98 0 0 1-.84.28c-.47-.07-.8-.48-.97-.93a2.5 2.5 0 1 0-3.21 3.21c.45.17.86.5.93.97a.98.98 0 0 1-.28.84l-1.61 1.61a2.41 2.41 0 0 1-3.41 0l-1.57-1.57a1.03 1.03 0 0 0-.88-.29c-.49.07-.84.5-1.02.97a2.5 2.5 0 1 1-3.24-3.24c.46-.18.89-.53.97-1.02a1.03 1.03 0 0 0-.29-.88l-1.57-1.57a2.41 2.41 0 0 1 0-3.41l1.53-1.53c.24-.24.58-.35.92-.3.51.08.88.53 1.07 1.01a2.5 2.5 0 1 0 3.26-3.26c-.48-.19-.93-.56-1.01-1.07-.05-.34.06-.68.3-.92l1.53-1.53a2.41 2.41 0 0 1 3.41 0l1.57 1.57c.23.23.56.34.88.29.49-.07.84-.5 1.02-.97a2.5 2.5 0 1 1 3.24 3.24c-.46.18-.89.53-.97 1.02z',
     key: 'M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.78 7.78 5.5 5.5 0 0 1 7.78-7.78zM15.5 7.5l3 3L22 7l-3-3',
     user: 'M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8',
     coffee: 'M10 2v2M14 2v2M6 2v2M16 8a1 1 0 0 1 1 1v8a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1zM17 9h1a3 3 0 0 1 0 6h-1',
@@ -560,6 +561,7 @@ interface ToolArgs {
     { name: 'home', label: 'Tasks', icon: 'list', group: 'work', phone: true },
     { name: 'agents', label: 'Agents', icon: 'users', group: 'setup', phone: true },
     { name: 'scenarios', label: 'Scenarios', icon: 'wand', group: 'setup', phone: true },
+    { name: 'plugins', label: 'Plugins', icon: 'puzzle', group: 'setup', phone: true },
     { name: 'repos', label: 'Repos & checks', icon: 'repo', group: 'setup', phone: false },
     { name: 'mcp', label: 'Integrations', icon: 'plug', group: 'setup', phone: false },
     { name: 'settings', label: 'Settings', icon: 'gear', group: 'setup', phone: false },
@@ -1056,20 +1058,13 @@ interface ToolArgs {
   }
 
   /** A library this project uses: what it holds, its library.yaml, and Stop using. Agents and Scenarios pages. */
-  function libraryBlock(l: LibraryView) {
-    const holds = !l.exists ? `${icon('alert')}Not found at ${esc(l.file)}` : l.error ? `${icon('alert')}${esc(l.error)}` : `${plural(l.agents.length, 'agent')}${l.agents.length ? `: ${esc(l.agents.join(', '))}` : ''} · ${plural(l.scenarios.length, 'scenario')}${l.scenarios.length ? `: ${esc(l.scenarios.join(', '))}` : ''}`;
-    return `<div class="scenario-block lib-block"><div class="sb-head">${icon('folder')}<b>${esc(l.label)}</b><span class="chip small">${l.scope === 'user' ? 'all my projects' : 'this project'}</span><span class="muted small mono">${esc(l.entry)}</span><span class="grow"></span>
-      <button class="btn ghost sm" data-action="lib-open" data-file="${esc(l.file)}" ${l.exists ? '' : 'disabled'}>${icon('edit')}library.yaml</button>
-      <button class="btn ghost sm danger" data-action="lib-remove" data-file="${esc(l.file)}" data-kind="${l.scope}">${icon('x')}Stop using</button></div>
-      <div class="muted small">${holds}</div></div>`;
-  }
-
-  /** "Move to library": a choice of the libraries that are there, and the button. Nothing when there is none. */
+  /** "Move to plugin": a choice of the plugins that are there and on, and the button. Nothing when there is none. */
   function libraryMove(kind: 'agent' | 'scenario', id: string, libs: LibraryView[]) {
-    const there = libs.filter((l) => l.exists && !l.error);
+    // A plugin turned off would not load what moves into it.
+    const there = libs.filter((l) => l.exists && !l.error && l.enabled);
     if (!there.length) return '';
     const options = there.map((l) => `<option value="${esc(l.file)}">${esc(l.label)}</option>`).join('');
-    return `<span class="lib-move">${there.length > 1 ? `<select class="input sm" aria-label="Library">${options}</select>` : `<select class="input sm" hidden>${options}</select>`}<button class="btn ghost sm" data-action="to-library" data-kind="${kind}" data-id="${esc(id)}" title="Keep it in a library instead of this project's config.yaml">${icon('folder')}Move to ${there.length > 1 ? 'library' : esc(there[0]!.label)}</button></span>`;
+    return `<span class="lib-move">${there.length > 1 ? `<select class="input sm" aria-label="Plugin">${options}</select>` : `<select class="input sm" hidden>${options}</select>`}<button class="btn ghost sm" data-action="to-library" data-kind="${kind}" data-id="${esc(id)}" title="Keep it in a plugin instead of this project's config.yaml">${icon('puzzle')}Move to ${there.length > 1 ? 'plugin' : esc(there[0]!.label)}</button></span>`;
   }
 
   /**
@@ -1816,6 +1811,20 @@ interface ToolArgs {
   };
 
   /** `2 critical · 1 high · …`, skipping zeros. */
+  /**
+   * A Loop's rule in words: when it stops and what its fix rounds fix. Without its own, no blocker or major, and
+   * those are fixed (core/src/review-rules.ts).
+   */
+  function loopLimits(rule: Pick<LoopRule, 'until' | 'fix'> | undefined) {
+    const until = (rule && rule.until) || { blocker: 0, major: 0 };
+    const parts = (['blocker', 'major', 'minor'] as const).flatMap((sev) => {
+      const n = until[sev];
+      return n === undefined ? [] : [n === 0 ? `no ${sev}` : `at most ${n} ${sev}`];
+    });
+    const fix = (rule && rule.fix) || ['blocker', 'major'];
+    return `${parts.length ? `until ${parts.join(', ')}` : 'one review, nothing counted'} · fixes ${fix.join(' and ')}`;
+  }
+
   function sevCounts(counts: Record<string, number>) {
     return `<span class="sev-counts">${['critical', 'high', 'medium', 'low'].filter((s) => counts[s]).map((s) => `<span class="sev-n sev-${s}" title="${counts[s]} ${s}">${counts[s]} ${s}</span>`).join('')}</span>`;
   }
@@ -1909,7 +1918,7 @@ interface ToolArgs {
         const own = c.custom.find((x) => x.id === id);
         if (!own || own.source === 'built-in') return '<span class="chip small" title="Comes with Claudestrator">built-in</span>';
         const lib = own.source && own.source.startsWith('library:') ? own.source.slice('library:'.length) : '';
-        return lib ? `<span class="chip small lib-chip" title="${esc(`From the library ${lib}`)}">${icon('folder')}${esc(lib)}</span>` : '<span class="chip small" title="Defined in this project\'s or your own config.yaml">yours</span>';
+        return lib ? `<span class="chip small lib-chip" title="${esc(`From the plugin ${lib}`)}">${icon('folder')}${esc(lib)}</span>` : '<span class="chip small" title="Defined in this project\'s or your own config.yaml">yours</span>';
       };
       const ids = views.home.scenarioIds();
       // The panel over the tiles: a scenario's agents to edit (Edit as list in its menu), or a new one's first agent.
@@ -1957,12 +1966,7 @@ interface ToolArgs {
         ${panel ? `<section class="card sc-detail sc-panel ${S.ui.scDraft ? 'sc-draft' : ''}">${panel}</section>` : ''}
         <div class="sc-tiles">${ids.map(tile).join('')}</div>
         ${removed.length ? `<div class="sc-removed"><h4 class="sc-list-head">Removed</h4>${removed.map((r) => { const label = SCENARIO_INFO[r.id]?.label ?? r.label; return `<button class="btn ghost sm" data-action="sc-restore" data-id="${esc(r.id)}" data-label="${esc(label)}" title="${esc(SCENARIO_INFO[r.id]?.hint ?? r.description ?? '')}">${icon('refresh')}Bring back ${esc(label)}</button>`; }).join('')}</div>` : ''}
-        <h4 class="sc-list-head" title="Your own scenarios with the agents they run, in a folder of their own (library.yaml, instructions in prompts/), for all your projects or for this one. They load before your config, so this project can change them without touching the library.">Libraries</h4>
-        <div class="sc-libs">
-          ${this.libs.map(libraryBlock).join('')}
-          <button class="btn ghost sm" data-action="lib-add">${icon('plus')}Add library…</button>
-        </div>
-        <p class="muted small">Saved to <code>.claudestrator/config.yaml</code>: new tasks run the new order, running tasks keep theirs (change those on the task screen). A change to a library's scenario is kept in this project's config; the library stays as it is.</p>`
+        <p class="muted small">Saved to <code>.claudestrator/config.yaml</code>: new tasks run the new order, running tasks keep theirs (change those on the task screen). A change to a plugin's scenario is kept in this project's config; the plugin stays as it is. Plugins are added, turned off and removed on the <a data-action="nav" data-name="plugins">Plugins</a> page.</p>`
       );
     },
     draftHtml() {
@@ -2436,11 +2440,11 @@ interface ToolArgs {
       persist();
       views.scenarios.render();
     },
-    // Libraries, from the Agents or the Scenarios page: the page that is open shows the change.
+    // Plugins (libraries), from the Plugins page: the page that is open shows the change.
     'lib-add': async () => {
       const r = await attempt('addLibrary');
       if (!r || !r.added) return;
-      toast(`Library ${r.added} added`, 'ok');
+      toast(`Plugin ${r.added} added`, 'ok');
       await loadOverview();
       if (current && current.onConfig) current.onConfig();
     },
@@ -2923,7 +2927,7 @@ interface ToolArgs {
   // Live durations ("2m 13s") tick without re-rendering anything else.
   setInterval(() => tick(), 1000);
 
-  window.CS = { vscode, LOGO, PHONE, phoneMay, allowed, accountKey, call, attempt, toast, icon, esc, md, $, $$, ago, clock, dur, money, fmtTokens, resetIn, meter, level, EFFORT_LABEL, effortTag, size, plural, warnTip, stepName, OUTPUT_INFO, SCENARIO_INFO, scInfo, modelChoices, scenarioChip, groupChip, sevCounts, agentColor, S, views, pipeRowHtml, libraryBlock, libraryMove, pipeEditors, pipeDragging: () => Boolean(pipeDrag), go, patch, debounce, persist, statusBadge, miniSteps, sourceChip, outlineHtml, permissionCard, servicesWaitHtml, loadOverview, autosize, shake, refreshSoon, awakeMenu, awakePick, awakeHours, closeMenus, actions, changes, inputs,
+  window.CS = { vscode, LOGO, PHONE, phoneMay, allowed, accountKey, call, attempt, toast, icon, esc, md, $, $$, ago, clock, dur, money, fmtTokens, resetIn, meter, level, EFFORT_LABEL, effortTag, size, plural, warnTip, stepName, OUTPUT_INFO, SCENARIO_INFO, scInfo, modelChoices, scenarioChip, groupChip, sevCounts, loopLimits, agentColor, S, views, pipeRowHtml, libraryMove, pipeEditors, pipeDragging: () => Boolean(pipeDrag), go, patch, debounce, persist, statusBadge, miniSteps, sourceChip, outlineHtml, permissionCard, servicesWaitHtml, loadOverview, autosize, shake, refreshSoon, awakeMenu, awakePick, awakeHours, closeMenus, actions, changes, inputs,
     // Called by the last script to load (config.js) once every view is registered.
     boot: async () => {
       renderShell();

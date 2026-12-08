@@ -8,9 +8,12 @@ import * as path from 'path';
 import * as YAML from 'yaml';
 import { CONFIG_DIR, LIBRARY_FILE, PROMPTS_DIR, editProjectConfig, editYamlFile, libraryFile, libraryLabel, projectConfigFile, projectInstructionsProblem, projectSnapshotsDir, userConfigFile, userSnapshotsDir, validProjectLayer, withConfigRollback, withStepTexts, writeIn } from './config';
 import { exists, writeAtomic, writeBelow } from './files';
+import { entryEnabled, entryPath, expandHome } from './config-layers';
 import { agentOf, flattenSteps } from './steps';
+import { partsOf, pluginOf, settingIssue } from './plugin';
 import { validateConfigLayer, validateLibraryLayer } from './protocol';
 import type { AgentLayer, ConfigLayer, CustomScenarioLayer } from './config';
+import type { LibraryEntry } from './config-types';
 import type { LibraryView as LibraryInfo } from './wire';
 
 type Scope = LibraryInfo['scope'];
@@ -41,10 +44,10 @@ async function readYaml(file: string): Promise<unknown> {
 }
 
 /** The `libraries:` entries a config lists; none when it does not exist or does not parse (loadConfig reports that). */
-async function entriesOf(file: string): Promise<string[]> {
+async function entriesOf(file: string): Promise<LibraryEntry[]> {
   try {
     const raw = (await readYaml(file)) as ConfigLayer;
-    return Array.isArray(raw.libraries) ? raw.libraries.filter((e) => typeof e === 'string') : [];
+    return Array.isArray(raw.libraries) ? raw.libraries.filter((e) => typeof e === 'string' || (e !== null && typeof e === 'object' && typeof e.path === 'string')) : [];
   } catch {
     return [];
   }
@@ -55,15 +58,18 @@ async function listLibraries(where: Where): Promise<LibraryInfo[]> {
   const out: LibraryInfo[] = [];
   for (const scope of ['user', 'project'] as const) {
     const config = configOf(scope, where);
-    for (const entry of await entriesOf(config)) {
+    for (const listed of await entriesOf(config)) {
+      const entry = entryPath(listed);
       const file = libraryFile({ entry, baseDir: path.dirname(config), home: homeOf(where.home) });
       if (out.some((l) => l.file === file)) continue;
-      const info: LibraryInfo = { file, label: libraryLabel(file), scope, entry, exists: await exists(file), agents: [], scenarios: [] };
+      const info: LibraryInfo = { file, label: libraryLabel(file), scope, entry, enabled: entryEnabled(listed), exists: await exists(file), agents: [], scenarios: [] };
       if (info.exists) {
         try {
           const raw = (await readYaml(file)) as ConfigLayer;
           info.agents = Object.keys(raw.agents ?? {});
           info.scenarios = Object.keys(raw.scenarios ?? {});
+          const plugin = pluginOf(raw);
+          if (plugin) info.plugin = plugin;
         } catch (e) {
           info.error = (e as Error).message;
         }
@@ -95,6 +101,9 @@ function entryFor({ dir, scope, where }: EntryForArgs): string {
   if (inside(home)) return `~/${path.relative(home, abs).split(path.sep).join('/')}`;
   return abs;
 }
+
+/** Where a library keeps the subagent files its agents name (`file:`). */
+const AGENTS_DIR = 'agents';
 
 const LIBRARY_TEMPLATE = `# Claudestrator library: agents and scenarios, written as in .claudestrator/config.yaml.
 # Instruction files go in ${PROMPTS_DIR}/ next to this file. A project uses the library when its config, or
@@ -129,10 +138,53 @@ async function addLibrary({ dir, scope, create = false, ...where }: Where & { di
 /** Stops listing a library. Undone, with the reason, when the project needs it (a scenario names its agents). */
 async function removeLibrary({ file, scope, ...where }: Where & { file: string; scope: Scope }): Promise<void> {
   const config = configOf(scope, where);
-  const rest = (await entriesOf(config)).filter((e) => libraryFile({ entry: e, baseDir: path.dirname(config), home: homeOf(where.home) }) !== file);
+  const rest = (await entriesOf(config)).filter((e) => !names({ entry: e, config, file, where }));
   await withConfigRollback(where, async (remember) => {
     await remember(config);
     await editYamlFile(config, (doc) => writeIn({ doc, at: ['libraries'], value: rest.length ? rest : undefined }), { validate: validateConfigLayer, what: config, snapshots: await snapshotsOf(scope, where) });
+  });
+}
+
+interface NamesArgs {
+  entry: LibraryEntry;
+  config: string;
+  file: string;
+  where: Where;
+}
+
+/** Whether a `libraries:` entry of `config` is the library at `file`. */
+const names = ({ entry, config, file, where }: NamesArgs): boolean => libraryFile({ entry: entryPath(entry), baseDir: path.dirname(config), home: homeOf(where.home) }) === file;
+
+/**
+ * Turns a library on or off where a config lists it: one turned off stays listed (`{ path, enabled: false }`) and does
+ * not load. Undone, with the reason, when the config no longer resolves (a scenario of the project runs its agents).
+ */
+async function setLibraryEnabled({ file, scope, enabled, ...where }: Where & { file: string; scope: Scope; enabled: boolean }): Promise<void> {
+  const config = configOf(scope, where);
+  const entries = await entriesOf(config);
+  if (!entries.some((e) => names({ entry: e, config, file, where }))) throw new Error(`${libraryLabel(file)} is not listed in ${config}`);
+  const next = entries.map((e) => (names({ entry: e, config, file, where }) ? (enabled ? entryPath(e) : { path: entryPath(e), enabled: false }) : e));
+  await withConfigRollback(where, async (remember) => {
+    await remember(config);
+    await editYamlFile(config, (doc) => writeIn({ doc, at: ['libraries'], value: next }), { validate: validateConfigLayer, what: config, snapshots: await snapshotsOf(scope, where) });
+  });
+}
+
+/**
+ * Writes a value of a plugin's form into its library.yaml, at the path its manifest names for it: only there, and only
+ * a value of that setting's type. Undone, with the reason, when the config no longer resolves.
+ */
+async function setPluginSetting({ file, path: at, value, ...where }: Where & { file: string; path: string; value: unknown }): Promise<void> {
+  const listed = await listLibraries(where);
+  const lib = listed.find((l) => l.file === file);
+  if (!lib) throw new Error(`${libraryLabel(file)} is not a library of this project or of yours`);
+  const setting = lib.plugin && lib.plugin.settings.find((s) => s.path === at);
+  if (!setting) throw new Error(`${libraryLabel(file)} has no setting at ${at}`);
+  const issue = settingIssue(setting.type, value);
+  if (issue) throw new Error(`${setting.label}: ${issue}`);
+  await withConfigRollback(where, async (remember) => {
+    await remember(file);
+    await editYamlFile(file, (doc) => doc.setIn(partsOf(at), value), { validate: validateLibraryLayer, what: file });
   });
 }
 
@@ -147,6 +199,7 @@ async function moveToLibrary({ library, agents = [], scenarios = [], ...where }:
   const target = (await listLibraries(where)).find((l) => l.file === library);
   if (!target) throw new Error('That is not one of this project\'s libraries');
   if (!target.exists) throw new Error(`Library ${target.label} is not at ${target.file}`);
+  if (!target.enabled) throw new Error(`Library ${target.label} is turned off: turn it on first, or what moves into it stops loading`);
   const project = await validProjectLayer(where.workspace);
   const own = project.agents ?? {};
   const names = new Set(agents);
@@ -186,6 +239,20 @@ async function moveToLibrary({ library, agents = [], scenarios = [], ...where }:
           if (source.startsWith(path.join(projectDir, PROMPTS_DIR) + path.sep) && path.resolve(dest) !== source) leftBehind.push(source);
         }
       }
+      // A subagent file goes as agents/<file> of the library. The project's copy stays: Claude Code may use it too.
+      if (def.file !== undefined) {
+        const source = path.resolve(projectDir, expandHome(def.file));
+        const content = (await projectInstructionsProblem(source, where)) ? null : await fs.promises.readFile(source, 'utf8').catch(() => null);
+        if (content !== null) {
+          const rel = `${AGENTS_DIR}/${path.basename(source)}`;
+          const dest = path.join(libraryDir, rel);
+          const there = await fs.promises.readFile(dest, 'utf8').catch(() => null);
+          if (there !== null && path.resolve(dest) !== source && there !== content) throw new Error(`Library ${target.label} already has a different ${rel}`);
+          await remember(dest);
+          await writeBelow({ base: libraryDir, rel, text: content });
+          def = { ...def, file: `./${rel}` };
+        }
+      }
       moved[name] = def;
     }
     // A step's instructions file is named from the project's folder: in the library they go as their text.
@@ -219,4 +286,4 @@ async function moveToLibrary({ library, agents = [], scenarios = [], ...where }:
 }
 
 export type { LibraryInfo, Scope };
-export { listLibraries, addLibrary, removeLibrary, moveToLibrary };
+export { listLibraries, addLibrary, removeLibrary, setLibraryEnabled, setPluginSetting, moveToLibrary };

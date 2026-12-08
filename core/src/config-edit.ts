@@ -17,7 +17,7 @@ import type { AgentStepLayer, FlatStep } from './steps';
 import type { AgentLayer, ConfigLayer, CustomScenarioLayer, GroupLayer, InstructionLayer, IntakeLayer, RepoLayer } from './config-types';
 import { CONFIG_DIR, CONFIG_FILE, PROMPTS_DIR, clone, defined, projectConfigFile, readIfThere, userConfigFile, within } from './config-util';
 import { BUILTIN, builtinScenarioIds } from './config-builtin';
-import { loadLayers, mergeLayers, readProjectLayer } from './config-layers';
+import { expandHome, loadLayers, mergeLayers, readProjectLayer } from './config-layers';
 import { loadConfig, projectInstructionsProblem } from './config-resolve';
 import { approveEdit, approveProjectConfig, writtenLoosenings } from './config-approval';
 
@@ -547,7 +547,10 @@ function ensureInstructionsFile({ workspace, agentName, resolved }: EnsureInstru
     const rel = `./${PROMPTS_DIR}/${agentName}.md`;
     const file = path.join(workspace, CONFIG_DIR, PROMPTS_DIR, `${agentName}.md`);
     const current = await validProjectLayer(workspace);
-    const own = current.agents && current.agents[agentName] && current.agents[agentName].instructions;
+    const agent = current.agents && current.agents[agentName];
+    // A subagent file is the agent's instructions: editing it is editing the agent, for Claude Code too.
+    if (agent && agent.file !== undefined && agent.instructions === undefined) return path.resolve(path.join(workspace, CONFIG_DIR), expandHome(agent.file));
+    const own = agent && agent.instructions;
     const seed = `${(resolved && resolved.instructions) || ''}\n`;
     if (own && typeof own === 'object' && own.file) {
       const existing = path.resolve(path.join(workspace, CONFIG_DIR), own.file);

@@ -108,7 +108,7 @@ test('schemas: report stages hand their data over as structured output, and the 
       return c.args.includes('--json-schema') ? c.args[c.args.indexOf('--json-schema') + 1] : undefined;
     };
     assert.deepEqual(JSON.parse(schemaOf('planner')!).required, ['type', 'slug', 'repos']);
-    assert.deepEqual(JSON.parse(schemaOf('reviewer')!).required, ['status', 'summary', 'findings']);
+    assert.deepEqual(JSON.parse(schemaOf('reviewer')!).required, ['summary', 'findings'], "a verdict's status follows from its findings");
     assert.deepEqual(JSON.parse(schemaOf('developer')!).required, ['status', 'report'], 'a code stage hands over its status with its report');
     assert.equal(s.plan!.slug, 'add-feature');
     const plan = await h.engine.svc.readArtifact(taskId, 'plan/planner.md');

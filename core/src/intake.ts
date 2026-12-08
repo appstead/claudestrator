@@ -491,7 +491,7 @@ async function fromPullRequest({ taskId, source, opts }: FromPullRequestArgs): P
     acceptanceCriteria: extractAcceptanceCriteria(pr.body),
     links: [{ title: prRef(source), url: pr.url }],
     ...(context && { context }),
-    pr: { url: pr.url, repo: opts.prRepo, base: pr.base, head: pr.head, headSha: pr.headSha, ...(pr.baseSha && { baseSha: pr.baseSha }), ...(pr.startSha && { startSha: pr.startSha }) },
+    pr: { url: pr.url, repo: opts.prRepo, base: pr.base, head: pr.head, headSha: pr.headSha, ...(pr.baseSha && { baseSha: pr.baseSha }), ...(pr.startSha && { startSha: pr.startSha }), ...(pr.fork && { fork: true }), ...(pr.notYours && { notYours: pr.notYours }) },
   };
 }
 

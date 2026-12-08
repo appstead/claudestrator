@@ -46,7 +46,7 @@ interface FixReviewTextArgs {
 }
 
 (function () {
-  const { allowed, call, attempt, toast, icon, esc, md, $, $$, ago, clock, dur, money, size, plural, stepName, agentColor, S, views, go, patch, persist, statusBadge, sourceChip, permissionCard, servicesWaitHtml, autosize, shake, fmtTokens, meter, level, effortTag, scenarioChip, groupChip, sevCounts, SCENARIO_INFO, pipeRowHtml, pipeEditors, pipeDragging, modelChoices, EFFORT_LABEL, awakeMenu, awakePick, awakeHours, closeMenus } = window.CS;
+  const { allowed, call, attempt, toast, icon, esc, md, $, $$, ago, clock, dur, money, size, plural, stepName, agentColor, S, views, go, patch, persist, statusBadge, sourceChip, permissionCard, servicesWaitHtml, autosize, shake, fmtTokens, meter, level, effortTag, scenarioChip, groupChip, sevCounts, loopLimits, SCENARIO_INFO, pipeRowHtml, pipeEditors, pipeDragging, modelChoices, EFFORT_LABEL, awakeMenu, awakePick, awakeHours, closeMenus } = window.CS;
 
   type ReadinessResult = Extract<TaskResult, { kind: 'readiness' }>;
   type AuditResult = Extract<TaskResult, { kind: 'audit' }>;
@@ -731,6 +731,15 @@ interface FixReviewTextArgs {
   /** A checkpoint's wording. An agent that said it cannot go on is not one that stopped early. */
   function cpUi(cp: NonNullable<TaskScreen['checkpointFull']>): CpUi {
     const ui = CP_UI[cp.id]!;
+    // A pull request's fixes go to its own branch: no pull request is opened.
+    if (cp.id === 'confirm-push' && T.d && T.d.source && T.d.source.kind === 'pr') {
+      return {
+        ...ui,
+        title: cp.reason ? 'Push the fixes to a pull request that is not yours?' : 'Push the fixes to the pull request?',
+        lead: `${cp.reason ? `It is not yours: ${cp.reason}. Its checks did not run here. ` : ''}The fix rounds' changes are committed on the task's branch, on top of the commit the review read. Push sends them to the pull request's branch, and only if nobody pushed there since. Nothing leaves your machine until you choose.`,
+        options: { push: { label: 'Push to the pull request', kind: 'primary', icon: 'pr' }, local: { label: 'Keep it local', kind: 'secondary', icon: 'commit', hint: "The fixes stay on the task's branch; push them yourself later." } },
+      };
+    }
     // The engine puts a note under a hook's output when the sandbox refused it something: no formatter fixes that.
     if (cp.id === 'hook-failure' && /run in the sandbox \(policy\.sandbox\)/.test(cp.reason || '')) {
       return { ...ui, title: 'The sandbox refused the git hook something', lead: 'The hook runs in the sandbox, like the checks, and was refused what the note under its output names. No change to the code fixes that: allow it in Settings → Safety, or change the hook, then retry the commit.' };
@@ -917,6 +926,7 @@ interface FixReviewTextArgs {
     // A plan with a question only you can answer is not approved as it is: your answer goes to the planner.
     const waits = cp.id === 'approve-plan' && Boolean(d.plan && d.plan.openQuestions.some((q) => q.blocking === true));
     const base = cpUi(cp);
+    const single = cp.id === 'post-review' && Boolean(d.checkpointContext && d.checkpointContext.review && d.checkpointContext.review.single);
     const ui: CpUi = waits
       ? {
           ...base,
@@ -925,7 +935,9 @@ interface FixReviewTextArgs {
           options: { ...base.options, change: { label: 'Answer and revise the plan', kind: 'primary', icon: 'edit', feedback: 'required' } },
           placeholder: 'Anything else the planner should know (optional)',
         }
-      : base;
+      : single
+        ? { ...base, lead: 'The reviewers are done. Below is what would be posted: one comment with the findings still open and how the rounds went, in place of the last one a review of yours posted there. Nothing is posted until you choose.' }
+        : base;
     const ctx: Partial<CheckpointContext> = d.checkpointContext ?? {};
     const stopped = d.status.key === 'stopped';
     // A new plan asks anew: the answers to the one before are not its own.
@@ -1246,7 +1258,7 @@ interface FixReviewTextArgs {
             const arm = ({ nodes, label, taken }: FlowArmArgs) => `<div class="dg-arm ${it.taken && !taken ? 'fl-not-taken' : ''}"><span class="chip small ${taken ? 'dg-yes' : ''}">${esc(label)}${taken ? ' · taken' : ''}</span>${nodes.map((n) => node(n) + (n.approve ? approve(n.approve.text, n.approve.status, n.agent, { under: true }) : '')).join('<div class="dg-line short"></div>') || '<span class="muted small">nothing</span>'}</div>`;
             return `<div class="dg-branch"><div class="dg-branch-head">${icon('branch')}<b>Branch</b><span class="muted small">on ${esc(it.on)}${it.taken ? '' : ' · decided when it reports'}</span></div><div class="dg-arms">${arm({ nodes: it.then, label: it.condition, taken: it.taken === 'then' })}${arm({ nodes: it.else, label: 'otherwise', taken: it.taken === 'else' })}</div></div>`;
           }
-          return `<div class="dg-loop ${it.explicit ? 'dg-own' : ''}"><div class="dg-loop-head">${icon('refresh')}<b>${it.explicit ? 'Loop' : 'Review loop'}</b><span class="muted small">round ${it.round} of ${it.maxRounds} · until the reviewers approve</span></div>${items(it.items)}<div class="dg-loop-foot">${icon('back')}changes requested → fix round</div></div>`;
+          return `<div class="dg-loop ${it.explicit ? 'dg-own' : ''}"><div class="dg-loop-head">${icon('refresh')}<b>${it.explicit ? 'Loop' : 'Review loop'}</b><span class="muted small">round ${it.round} of ${it.maxRounds} · ${esc(loopLimits(it))}</span></div>${items(it.items)}<div class="dg-loop-foot">${icon('back')}over the limits → fix round</div></div>`;
         })
         .join(line);
     // Finish: commit, your push, the PRs; a report scenario ends with its report.

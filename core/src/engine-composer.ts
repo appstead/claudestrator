@@ -1,14 +1,17 @@
 // Starting a task: what the composer's words mean (a scenario, a source, a start branch, who works at what effort), what
 // they would do (`preview`), and the task they make (`create`).
+import * as path from 'path';
+
 import { loadConfig, PR_REVIEW } from './config';
 import { EFFORTS, REPO_NAME, SCENARIOS } from './protocol';
 import { buildPipeline, scenarioKind, reposBeforePlan } from './pipeline';
 import { branchName } from './machine';
 import { parseInvocation, classifyInput, detectScenario, planFromTicket, projectAllowed, type Classified, type Invocation } from './intake';
-import { prRef } from './forge';
+import { prFetchRef, prRef } from './forge';
+import { GitRepo } from './git';
 import { EngineError } from './errors';
 import type { TaskService } from './store';
-import type { ComposerArgs, Preview } from './wire';
+import type { ComposerArgs, Preview, Started } from './wire';
 import type { Config, Effort, Pipeline, PlanMeta, Source, Spec, TaskGroup, TaskInstruction, TaskState } from './types';
 import type { Logs } from './engine-shared';
 import type { Repos } from './engine-repos';
@@ -50,7 +53,7 @@ interface ResolveScenarioArgs {
 
 interface PrProblemArgs {
   source: Source;
-  pipeline: Pick<Pipeline, 'stages'>;
+  pipeline: Pick<Pipeline, 'stages' | 'reviewLoop'>;
   scenario: string;
   config: Config;
 }
@@ -100,12 +103,17 @@ export class Composer {
   }
 
   /**
-   * Why a task of this source cannot run this pipeline: a pull request is reviewed (its scenario runs reviewers only) on
-   * a repo of this workspace, and the PR review scenario takes nothing but a pull request. Null when it can.
+   * Why a task of this source cannot run this pipeline: a pull request is reviewed on a repo of this workspace by a
+   * scenario of reviewers, which may fix what they find in a Loop (its steps that change code run in the fix rounds
+   * only); the PR review scenario takes nothing but a pull request. Null when it can.
    */
   async prProblem({ source, pipeline, scenario, config }: PrProblemArgs): Promise<string | null> {
     if (source.kind !== 'pr') return scenario === PR_REVIEW ? 'PR review takes a pull request: paste its link (or #12 for one of the repo the workspace has)' : null;
-    if (!pipeline.stages.length || pipeline.stages.some((st) => st.output !== 'verdict')) return `${prRef(source)} is a pull request to review: choose PR review, or a scenario that runs reviewers only`;
+    const loop = pipeline.reviewLoop;
+    const fixes = (st: (typeof pipeline.stages)[number], i: number): boolean => (st.output === 'code' || st.output === 'tests') && loop !== null && i >= loop.restartAt && i <= loop.end;
+    if (!pipeline.stages.some((st) => st.output === 'verdict') || pipeline.stages.some((st, i) => st.output !== 'verdict' && !fixes(st, i))) {
+      return `${prRef(source)} is a pull request to review: choose PR review, or a scenario of reviewers (with steps that change code only in a Loop that ends with them, to fix what they find)`;
+    }
     if (!(await this.ctx.repoOfPr(source, config))) return `no repo of this workspace has ${source.project} on ${source.host} as its origin: add it in Repos & checks to review its pull requests`;
     return null;
   }
@@ -139,7 +147,8 @@ export class Composer {
 
   /** The plan of a pipeline without a planner: the task's repos and a branch for its ticket no other work is on. */
   async planWithoutPlanner(s: TaskState, spec: Spec): Promise<PlanMeta | undefined> {
-    if (!reposBeforePlan(s.pipeline.stages)) return undefined;
+    // A pull request's review is of its repo, fixed on a branch of the task's own: it needs no plan.
+    if (!reposBeforePlan(s.pipeline.stages) || spec.pr) return undefined;
     const config = await this.ctx.config();
     const r = this.reposWithoutPlan({ named: parseInvocation(s.input).repos, config, pipeline: s.pipeline });
     if (!r.ok) throw new EngineError('repos_required', r.error);
@@ -185,7 +194,8 @@ export class Composer {
       if (!projectAllowed(source.key, allowed)) problem = `Jira project ${project} is not allowed here (allowed: ${allowed.join(', ')})`;
     }
     if (pipeline.stages.length === 0) problem = problem || (sc.name === 'deliver' ? 'every agent is switched off' : `no agent is on for the ${sc.label || sc.name} scenario`);
-    const repos = this.reposWithoutPlan({ named: inv.repos, config: r.config, pipeline });
+    // A pull request's review works in its repo, whatever the scenario's steps.
+    const repos = source.kind === 'pr' ? ({ ok: true } as const) : this.reposWithoutPlan({ named: inv.repos, config: r.config, pipeline });
     if (!repos.ok) problem = problem || repos.error;
     if (!problem && (base || inv.base)) {
       try {
@@ -233,7 +243,31 @@ export class Composer {
     return { ...(g && { group: g }), instructions: instructions.map((id) => config.instructions[id]!) };
   }
 
-  async start(args: ComposerArgs = {}): Promise<{ taskId: string; created: boolean }> {
+  /**
+   * The task of this scenario on this pull request that a trigger's start leaves be: one still going, or one that read
+   * the commit the pull request is at (read from origin; a Bitbucket one's by its branch, which the task wrote down).
+   */
+  async reviewedBefore({ source, scenario, config }: { source: Extract<Source, { kind: 'pr' }>; scenario: string; config: Config }): Promise<Started | null> {
+    const same = (await this.ctx.svc.list()).flatMap((t) => {
+      const s = t.state;
+      if (!s || s.source.kind !== 'pr' || (s.scenarioName ?? s.scenario) !== scenario) return [];
+      const o = s.source;
+      return o.forge === source.forge && o.host.toLowerCase() === source.host.toLowerCase() && o.project.toLowerCase() === source.project.toLowerCase() && o.number === source.number ? [s] : [];
+    });
+    const going = same.find((s) => s.status !== 'done' && s.status !== 'stopped');
+    if (going) return { taskId: going.taskId, created: false, skipped: 'running' };
+    const repo = await this.ctx.repoOfPr(source, config);
+    const r = repo ? config.repos[repo] : undefined;
+    if (!r) return null;
+    const known = same.find((s) => s.spec && s.spec.pr)?.spec?.pr;
+    const ref = source.forge === 'bitbucket' ? (known ? prFetchRef(source, known) : null) : prFetchRef(source, { head: '' });
+    if (!ref) return null;
+    const head = (await new GitRepo(path.resolve(this.ctx.workspace, r.path)).gitWith({ timeoutMs: 30000 }, 'ls-remote', 'origin', ref)).stdout.split(/\s/)[0];
+    const read = head ? same.find((s) => s.status === 'done' && s.spec && s.spec.pr && s.spec.pr.headSha === head) : undefined;
+    return read ? { taskId: read.taskId, created: false, skipped: 'reviewed' } : null;
+  }
+
+  async start(args: ComposerArgs = {}): Promise<Started> {
     const r = await this.create(args, (config) => this.extras({ config, group: args.group, instructions: args.instructions ?? [] }));
     await this.ctx.svc.setCurrent(r.taskId);
     return r;
@@ -243,13 +277,17 @@ export class Composer {
    * Creates a task, not started, from what the composer says; `extrasOf` gives its group and instructions: the ones the
    * composer picked, or (a ticket's sub-task) its parent's, with the sub-task's key and summary for a title.
    */
-  async create({ text = '', auto = false, no = [], key, effort = {}, scenario, base }: ComposerArgs, extrasOf: (config: Config) => { group?: TaskGroup; instructions: TaskInstruction[]; title?: string }): Promise<{ taskId: string; created: boolean }> {
+  async create({ text = '', auto = false, no = [], key, effort = {}, scenario, base, once = false }: ComposerArgs, extrasOf: (config: Config) => { group?: TaskGroup; instructions: TaskInstruction[]; title?: string }): Promise<Started> {
     const inv = parseInvocation(text);
     if (!inv.input && !(key || inv.key)) throw new EngineError('no_input', 'Describe the task, or paste a Jira key, an issue (#12) or a link to an issue or a Confluence page');
     const flags = { no: [...new Set([...(inv.flags.no || []), ...no])], ...(inv.flags.only && { only: inv.flags.only }) };
     const config = await this.ctx.config(flags);
     const sc = this.resolveScenario({ inv: { ...inv, input: (inv.input || key || inv.key) as string }, scenario, config });
     const source = await this.ctx.resolveSource(sc.source, config, { pr: sc.name === PR_REVIEW });
+    if (once && source.kind === 'pr') {
+      const seen = await this.reviewedBefore({ source, scenario: sc.name, config });
+      if (seen) return seen;
+    }
     if (source.kind === 'jira') {
       const allowed = config.jira.allowedProjects;
       const project = source.key.split('-')[0]!;
@@ -260,7 +298,7 @@ export class Composer {
     const notPr = await this.prProblem({ source, pipeline, scenario: sc.name, config });
     if (notPr && pipeline.stages.length) throw new EngineError('pr_review', notPr);
     if (pipeline.stages.length === 0) throw new EngineError('empty_pipeline', sc.name === 'deliver' ? 'Every agent is switched off; turn at least one on' : `No agent is on for the ${sc.label || sc.name} scenario; add one or turn one on in Agents`);
-    const repos = this.reposWithoutPlan({ named: inv.repos, config, pipeline });
+    const repos = source.kind === 'pr' ? ({ ok: true } as const) : this.reposWithoutPlan({ named: inv.repos, config, pipeline });
     if (!repos.ok) throw new EngineError('repos_required', repos.error);
     if ((base || inv.base) && source.kind === 'pr') throw new EngineError('bad_base', "a pull request's review reads its own branches; leave the start branch out");
     const baseBranch = await this.ctx.checkedBase(config, base || inv.base);

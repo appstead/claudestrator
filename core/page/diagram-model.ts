@@ -21,7 +21,7 @@ interface EdgeCtx {
   at: number;
   parallel?: number;
   when?: StepWhen;
-  loop?: { rounds?: number };
+  loop?: LoopRule;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-unused-vars

@@ -3,7 +3,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { publishes } from './protocol';
-import { branchName, onlyHumanFindings } from './machine';
+import { branchName, onlyHumanFindings, reviewedVerdicts } from './machine';
 import { isInstructionsOnly } from './protected';
 import { AS_TEXT, taskRepos } from './git';
 import { inGitMetadata } from './guard';
@@ -94,7 +94,7 @@ export class Checkpoints {
         return { format: 'markdown', text: await read(last && last.path), file: last && last.path };
       }
       case 'review-limit': {
-        const yours = onlyHumanFindings(s.review.verdicts);
+        const yours = onlyHumanFindings(s.review.verdicts, s.pipeline.reviewLoop);
         return {
           format: 'markdown',
           text: (await Promise.all(s.artifacts.filter((a) => a.output === 'verdict' && a.round === s.review.round).map((a) => read(a.path)))).join('\n\n---\n\n'),
@@ -159,7 +159,7 @@ export class Checkpoints {
         const post = await this.ctx.reviewToPost(s, config);
         const diff = await this.ctx.svc.readArtifact(s.taskId, `reviews/r${s.review.round}/diff.patch`).catch(() => '');
         // Each finding where it would go, for you to leave any out before it does.
-        const items = placeFindings({ verdicts: s.review.verdicts, diff, repo: pr.repo, dir: this.ctx.layout.worktree(s.taskId, pr.repo) }).map((i) => ({
+        const items = placeFindings({ verdicts: reviewedVerdicts(s), diff, repo: pr.repo, dir: this.ctx.layout.worktree(s.taskId, pr.repo) }).map((i) => ({
           id: i.id,
           agent: i.agent,
           severity: i.finding.severity,
@@ -167,9 +167,10 @@ export class Checkpoints {
           ...(i.finding.fix && { fix: i.finding.fix }),
           ...(i.path && { path: i.path }),
           ...(i.finding.line !== undefined && { line: i.finding.line }),
-          inline: i.inline,
+          // One comment has no line comments.
+          inline: i.inline && !post.single,
         }));
-        const value: CheckpointContext = { format: 'markdown', text: postPreview(post, pr.url), review: { url: pr.url, repo: pr.repo, head: pr.head, items } };
+        const value: CheckpointContext = { format: 'markdown', text: postPreview(post, pr.url), review: { url: pr.url, repo: pr.repo, head: pr.head, items, ...(post.single && { single: true as const }) } };
         this.ctx.questionContext.set(s.taskId, { id: cp.id, at: cp.at, value });
         return value;
       }

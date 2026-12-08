@@ -1,11 +1,16 @@
 // The shapes of a config layer as config.yaml writes it, and of the layers while they are merged and resolved.
-import type { Config, Diagnostic, Effort, ForgeOverride, Gate, GitMode, Output, Policy, Runs, TaskGroup, TaskInstruction } from './types';
+import type { Config, Diagnostic, Effort, ForgeOverride, Gate, GitMode, Output, Policy, PrPost, PrPush, Runs, TaskGroup, TaskInstruction } from './types';
 import type { ScenarioStepLayer } from './steps';
+
+/** A `libraries:` entry: its folder (or .yaml file), or that with `enabled: false` to keep it listed and not load it. */
+type LibraryEntry = string | { path: string; enabled?: boolean };
 
 type InstructionsInput = string | { mode?: string; file?: string; text?: string };
 
 interface AgentLayer {
   enabled?: boolean;
+  /** A Claude Code subagent file (`.claude/agents/<name>.md`): its body is the instructions, its frontmatter fills in what the config leaves out. */
+  file?: string;
   extends?: string;
   description?: string;
   model?: string;
@@ -28,6 +33,8 @@ interface CustomScenarioLayer {
   description?: string;
   /** The model and effort that read its tickets, over the config's `intake`. */
   intake?: IntakeLayer;
+  /** A pull request's review: what becomes of the fixes its Loop makes. */
+  pr?: { push?: PrPush; post?: PrPost; postWhen?: 'auto' | 'confirm' };
   agents: ScenarioStepLayer[];
 }
 
@@ -75,7 +82,7 @@ interface ConfigLayer {
   pipeline?: string[];
   scenarios?: Record<string, string[] | false | CustomScenarioLayer>;
   /** Folders (or files) of agents and scenarios kept apart from this config, merged in before it. */
-  libraries?: string[];
+  libraries?: LibraryEntry[];
   limits?: { reviewRounds?: number; gateAttempts?: number; budgetUsd?: number; parallelTasks?: number };
   language?: string;
   baseBranch?: string;
@@ -115,6 +122,8 @@ interface InstructionOp {
   dir: string;
   /** The layer that names them: `project`, `user`, `library:<name>` or `builtin`. */
   layer: string;
+  /** A subagent file (`file:` of the agent): its frontmatter is not instructions. */
+  subagent?: true;
 }
 
 /** An agent while the layers are merged: its fields so far, before `extends` is followed. */
@@ -179,4 +188,4 @@ interface Inherited {
   output?: Output | undefined;
 }
 
-export type { InstructionsInput, AgentLayer, CustomScenarioLayer, IntakeLayer, GroupLayer, InstructionLayer, RepoLayer, ConfigLayer, RetiredPolicy, Layer, InstructionOp, Draft, ScenarioEntry, Merged, Flags, ReadFile, ResolveResult, Inherited };
+export type { LibraryEntry, InstructionsInput, AgentLayer, CustomScenarioLayer, IntakeLayer, GroupLayer, InstructionLayer, RepoLayer, ConfigLayer, RetiredPolicy, Layer, InstructionOp, Draft, ScenarioEntry, Merged, Flags, ReadFile, ResolveResult, Inherited };

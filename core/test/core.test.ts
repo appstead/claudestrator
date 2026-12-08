@@ -478,7 +478,7 @@ test('machine: one empty round is not enough, and a round limit still applies', 
   assert.equal(once.review.round, 2);
   const limit = reviewedRounds([false, false], 2);
   assert.equal(limit.checkpoint!.id, 'review-limit');
-  assert.match(limit.checkpoint!.reason!, /still has blocking findings/);
+  assert.match(limit.checkpoint!.reason!, /round 2 of 2 still has more major findings than the Loop allows/);
 });
 
 test('machine: a failed agent opens agent-failure and retry runs the same step', async () => {

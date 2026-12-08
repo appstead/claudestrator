@@ -4,13 +4,20 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { exists } from './files';
 import { prRef, prFetchRef } from './forge';
-import { AS_TEXT, GitRepo, SLOW_GIT_MS, taskDiff, taskRepos } from './git';
+import { AS_TEXT, GitRepo, OWNER_KEY, SLOW_GIT_MS, taskDiff, taskRepos } from './git';
 import { lastJsonBlock } from './prompt';
-import { reviewPost, type ReviewPost } from './review';
+import { branchName, fixesPushed, reviewedVerdicts } from './machine';
+import { onRepos } from './pipeline';
+import { mergedFindings } from './review-rules';
+import { reviewPost, summaryPost, type ReviewPost, type RoundCount } from './review';
+import { redact, secretValues } from './secrets';
 import { EngineError } from './errors';
 import type { TaskService } from './store';
-import type { Config, EventOf, Source, Step, TaskState } from './types';
+import type { Config, EventOf, Finding, Source, Step, TaskState } from './types';
 import type { StateLayout } from './state';
+
+/** The repo's files of credentials whose values its review must never carry. */
+const SECRET_FILES = ['.env', '.env.local', '.env.production', 'keystore.properties'];
 
 /** What the review inputs read of the engine. */
 export interface ReviewContext {
@@ -62,30 +69,55 @@ export class ReviewInputs {
    * A pull request's code at the commit the task read, in a worktree of its own (your checkout stays as it is), and its
    * diff against where its branch left the one it merges into: what its reviewers read. Fetched once; a reviewer run
    * again finds the worktree there. A pull request with new commits since is reviewed as it was read: its comments go on
-   * that commit.
+   * that commit. Once a fix round changed the worktree, the diff is of its files as they are now.
    */
   async prDiff(s: TaskState, config: Config): Promise<{ text: string; empty: boolean }> {
-    const { pr, src, main, dir, fetch } = this.#prRepo(s, config);
+    const { pr, src, main, fetch } = this.#prRepo(s, config);
     const baseTip = await fetch(pr.base);
-    await fetch(prFetchRef(src, pr));
-    const sha = (await main.git('rev-parse', '--verify', '--quiet', `${pr.headSha}^{commit}`)).stdout.trim();
-    if (!sha) throw new EngineError('pr_moved', `${prRef(src)} no longer has the commit ${pr.headSha.slice(0, 12)} it had when the task read it (force-pushed?): start its review again`);
-    const here = new GitRepo(dir);
-    if (!(await exists(dir)) || (await here.git('rev-parse', 'HEAD')).stdout.trim() !== sha) {
-      if (await exists(dir)) await main.git('worktree', 'remove', '--force', dir);
-      const add = await main.gitWith({ timeoutMs: SLOW_GIT_MS }, 'worktree', 'add', '--detach', dir, sha);
-      if (add.code !== 0) {
-        await main.git('worktree', 'remove', '--force', dir);
-        await fs.promises.rm(dir, { recursive: true, force: true });
-        throw new EngineError('pr_checkout_failed', `${pr.repo}: the worktree of ${prRef(src)} could not be made: ${add.stderr.trim()}`);
-      }
-    }
+    const { sha, here, branch } = await this.#checkout(s, config);
     // GitLab says where its diff starts; elsewhere it is where the branch left the one it merges into.
     const known = pr.baseSha && (await main.git('rev-parse', '--verify', '--quiet', `${pr.baseSha}^{commit}`)).stdout.trim();
     const from = known || (await main.git('merge-base', baseTip, sha)).stdout.trim() || baseTip;
+    if (branch) {
+      const text = await here.patchFrom(from);
+      return { text: `################ ${pr.repo} (${prRef(src)}: ${pr.head} → ${pr.base}, at ${sha.slice(0, 12)}, with this task's fixes)\n${text}`, empty: !text.trim() };
+    }
     const diff = await here.git('--no-pager', 'diff', ...AS_TEXT, '--no-color', from, sha);
     if (diff.code !== 0) throw new EngineError('pr_diff_failed', `${pr.repo}: the diff of ${prRef(src)} could not be read: ${diff.stderr.trim()}`);
     return { text: `################ ${pr.repo} (${prRef(src)}: ${pr.head} → ${pr.base}, at ${sha.slice(0, 12)})\n${diff.stdout}`, empty: !diff.stdout.trim() };
+  }
+
+  /**
+   * The worktree a pull request's review works in, made at the commit the task read. A review that fixes what it finds
+   * (its scenario has a step that changes code) has it on the task's own branch, kept as it is once there: the fixes
+   * of its rounds are in it. One only reviewed has it detached, made again when it is elsewhere.
+   */
+  async #checkout(s: TaskState, config: Config): Promise<{ sha: string; here: GitRepo; branch: string | null }> {
+    const { pr, src, main, dir, fetch } = this.#prRepo(s, config);
+    const branch = s.pipeline.stages.some(onRepos) ? branchName(s) : null;
+    const here = new GitRepo(dir);
+    if (branch && (await exists(dir)) && (await here.branch()) === branch) return { sha: (await here.git('rev-parse', 'HEAD')).stdout.trim(), here, branch };
+    await fetch(prFetchRef(src, pr));
+    const sha = (await main.git('rev-parse', '--verify', '--quiet', `${pr.headSha}^{commit}`)).stdout.trim();
+    if (!sha) throw new EngineError('pr_moved', `${prRef(src)} no longer has the commit ${pr.headSha.slice(0, 12)} it had when the task read it (force-pushed?): start its review again`);
+    if (!branch && (await exists(dir)) && (await here.git('rev-parse', 'HEAD')).stdout.trim() === sha) return { sha, here, branch };
+    if (await exists(dir)) await main.git('worktree', 'remove', '--force', dir);
+    // The branch is this task's: there already, it holds what an earlier run of the task committed on it.
+    const args = !branch ? ['--detach', dir, sha] : (await main.hasBranch(branch)) ? [dir, branch] : ['-b', branch, dir, sha];
+    const add = await main.gitWith({ timeoutMs: SLOW_GIT_MS }, 'worktree', 'add', ...args);
+    if (add.code !== 0) {
+      await main.git('worktree', 'remove', '--force', dir);
+      await fs.promises.rm(dir, { recursive: true, force: true });
+      throw new EngineError('pr_checkout_failed', `${pr.repo}: the worktree of ${prRef(src)} could not be made: ${add.stderr.trim()}`);
+    }
+    if (branch && !args.includes('-b')) return { sha: (await here.git('rev-parse', 'HEAD')).stdout.trim(), here, branch };
+    if (branch) await main.git('config', `branch.${branch}.${OWNER_KEY}`, s.taskId);
+    return { sha, here, branch };
+  }
+
+  /** Where the steps that fix a pull request work: its worktree, on the task's branch. */
+  async prWorktree(s: TaskState, config: Config): Promise<void> {
+    await this.#checkout(s, config);
   }
 
   /**
@@ -121,7 +153,7 @@ export class ReviewInputs {
   /** What a pull request's review would post: from the reviewers' verdicts, on the diff they read. */
   async reviewToPost(s: TaskState, config: Config): Promise<ReviewPost> {
     const pr = s.spec!.pr!;
-    const verdicts = s.review.verdicts;
+    const verdicts = reviewedVerdicts(s);
     const summaries = await Promise.all(
       verdicts.map(async (v) => {
         const block = lastJsonBlock(await this.ctx.svc.readArtifact(s.taskId, v.artifact).catch(() => ''));
@@ -130,6 +162,39 @@ export class ReviewInputs {
       })
     );
     const diff = await this.ctx.svc.readArtifact(s.taskId, `reviews/r${s.review.round}/diff.patch`).catch(() => '');
-    return reviewPost({ verdicts, summaries, diff, repo: pr.repo, dir: this.ctx.layout.worktree(s.taskId, pr.repo), forbidAttribution: config.policy.forbidAiAttribution, omit: s.reviewOmit ?? [] });
+    const dir = this.ctx.layout.worktree(s.taskId, pr.repo);
+    const place = { verdicts, summaries, diff, repo: pr.repo, dir, forbidAttribution: config.policy.forbidAiAttribution, omit: s.reviewOmit ?? [] };
+    // Fixes pushed moved the lines a comment would name: the review is one comment then, as `pr.post: summary` asks.
+    const pushed = fixesPushed(s);
+    const post =
+      pushed || s.pipeline.prPost === 'summary'
+        ? summaryPost({ ...place, rounds: await this.#rounds(s), ...(pushed && { pushed: { branch: pr.head, commit: (await new GitRepo(dir).git('rev-parse', 'HEAD')).stdout.trim() } }) })
+        : reviewPost(place);
+    // A credential of the repo's (its .env and the like) or one an agent quoted never leaves this machine.
+    const values = secretValues(await Promise.all(SECRET_FILES.flatMap((f) => [path.join(dir, f), path.join(this.ctx.workspace, this.#repoPath(config, pr.repo), f)]).map((f) => fs.promises.readFile(f, 'utf8').catch(() => ''))));
+    const clean = (text: string): string => redact(text, values).split(dir).join('<worktree>');
+    return { ...post, inline: post.inline.map((c) => ({ ...c, body: clean(c.body) })), summary: (missed) => clean(post.summary(missed)) };
+  }
+
+  /** The findings of each round of the review, one per place, by severity. */
+  async #rounds(s: TaskState): Promise<RoundCount[]> {
+    const byRound = new Map<number, { findings: Finding[] }[]>();
+    for (const e of await this.ctx.svc.events(s.taskId)) {
+      if (e.type !== 'stage_completed' || !e.verdict) continue;
+      const n = Number((/(?:^|\/)r(\d+)\//.exec(e.artifact) ?? [])[1] ?? 1);
+      byRound.set(n, [...(byRound.get(n) ?? []), e.verdict]);
+    }
+    return [...byRound.entries()]
+      .sort(([a], [b]) => a - b)
+      .map(([round, verdicts]) => {
+        const k: RoundCount = { round, blocker: 0, major: 0, minor: 0 };
+        for (const f of mergedFindings(verdicts)) k[f.severity]++;
+        return k;
+      });
+  }
+
+  #repoPath(config: Config, name: string): string {
+    const r = config.repos[name];
+    return r ? r.path : name;
   }
 }

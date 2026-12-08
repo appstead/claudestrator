@@ -48,7 +48,8 @@ function planTitle(state: TaskState, forbidAttribution: boolean): string {
   const title = state.plan!.title || slug;
   return (forbidAttribution ? withoutAttribution(title) : title).replace(/\s+/g, ' ').trim() || slug;
 }
-const commitSubject = (state: TaskState, forbidAttribution = false): string => `${state.plan!.type}: ${planTitle(state, forbidAttribution)}`;
+/** A pull request's fixes have no plan: they are what its review found (`Refs:` in the body names the pull request). */
+const commitSubject = (state: TaskState, forbidAttribution = false): string => (state.source.kind === 'pr' && !state.plan ? 'fix: address the review findings' : `${state.plan!.type}: ${planTitle(state, forbidAttribution)}`);
 /** A Jira or Linear task's PR title ends with its key, which links the PR to the issue there (`… (CP-12)`). */
 const prTitle = (state: TaskState, forbidAttribution = false): string => `${state.plan!.type}: ${planTitle(state, forbidAttribution)}${state.source.kind === 'jira' || state.source.kind === 'linear' ? ` (${state.taskId})` : ''}`;
 

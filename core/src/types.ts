@@ -7,6 +7,17 @@ export type Scope = 'repo' | 'repos' | 'task';
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 export type Runs = 'per-repo' | 'all-repos';
 export type Severity = 'blocker' | 'major' | 'minor';
+
+/**
+ * How a scenario's Loop runs: at most `rounds` rounds; it stops once the review's findings of each severity in `until`
+ * are no more than its number (`{ blocker: 0, major: 0 }` when it says none); a fix round fixes the findings of the
+ * severities in `fix` (blocker and major when it says none).
+ */
+export interface LoopRule {
+  rounds?: number;
+  until?: Partial<Record<Severity, number>>;
+  fix?: Severity[];
+}
 export type ReportSeverity = 'critical' | 'high' | 'medium' | 'low';
 export type CriterionStatus = 'met' | 'partial' | 'not_met' | 'unverifiable';
 export type ReadinessVerdict = 'ready' | 'not_ready' | 'needs_check';
@@ -69,6 +80,9 @@ export interface ReviewLoop {
   maxRounds: number;
   /** A scenario's own Loop, not the one its outputs make: a task with one keeps its stages as they are. */
   explicit?: true;
+  /** Its own limits and severities to fix (LoopRule); without them, no blocker or major, and those are fixed. */
+  until?: Partial<Record<Severity, number>>;
+  fix?: Severity[];
 }
 
 export interface PipelineWarning {
@@ -84,7 +98,26 @@ export interface Pipeline {
   stages: Stage[];
   reviewLoop: ReviewLoop | null;
   warnings: PipelineWarning[];
+  /** A pull request's review: its fixes pushed without asking, or kept local (`PrPush`); none: you are asked. */
+  prPush?: Exclude<PrPush, 'confirm'>;
+  /** What it posts (`PrPost`), where not inline comments and a summary. */
+  prPost?: Exclude<PrPost, 'inline'>;
+  /** It posts without asking. */
+  prPostWhen?: 'auto';
 }
+
+/**
+ * What becomes of a pull request's fixes once committed: `confirm` asks you, `auto` pushes them to it when it is yours
+ * (else it asks), `local` keeps them on the task's branch.
+ */
+export type PrPush = 'auto' | 'confirm' | 'local';
+
+/**
+ * What a pull request's review posts to it: `inline`, a comment on each changed line it can and one summary; `summary`,
+ * one comment, updated (not added again) by a later review; `none`, nothing. Fixes pushed to it always get the summary:
+ * the lines its comments would name moved.
+ */
+export type PrPost = 'inline' | 'summary' | 'none';
 
 /** The part of a pipeline that is persisted in `task_created` and `pipeline_changed` events. */
 export interface StoredPipeline {
@@ -93,6 +126,9 @@ export interface StoredPipeline {
   reviewLoop: ReviewLoop | null;
   scenario?: string;
   warnings?: PipelineWarning[];
+  prPush?: Exclude<PrPush, 'confirm'>;
+  prPost?: Exclude<PrPost, 'inline'>;
+  prPostWhen?: 'auto';
 }
 
 /** One run of an agent: the stage it belongs to and, for per-repo stages, the repo. */
@@ -302,7 +338,7 @@ export interface ScenarioStep {
   /** A step of a Branch: it runs only when this holds. */
   when?: StepWhen;
   /** A step of the scenario's Loop (one, of steps next to each other): it runs again until the reviewers approve. */
-  loop?: { rounds?: number };
+  loop?: LoopRule;
   /** After it (after its Parallel, for one in a Parallel), the task waits for you: You approve. */
   approve?: { text?: string };
 }
@@ -319,6 +355,8 @@ export interface CustomScenario {
   description?: string;
   /** What it reads its tickets with, over the config's `intake`. */
   intake?: Partial<IntakeSettings>;
+  /** A pull request's review: what becomes of its fixes and what it posts, where not the default (ask; inline). */
+  pr?: { push?: Exclude<PrPush, 'confirm'>; post?: Exclude<PrPost, 'inline'>; postWhen?: 'auto' };
   kind: string | null;
   agents: ScenarioStep[];
   /** The layer that defines it: `project`, `user`, or `library:<name>`. */
@@ -473,6 +511,13 @@ export interface PullRequestInfo {
   /** GitLab's diff refs, which an MR's inline comment names. */
   baseSha?: string;
   startSha?: string;
+  /** Its branch is in another repository (a fork): a fix is never pushed from here. */
+  fork?: true;
+  /**
+   * Why it is not yours, when it is not (someone else opened it, or has commits on it, or who you are could not be
+   * read): a fix of it is pushed only once you say so, and its checks, code of theirs, do not run here.
+   */
+  notYours?: string;
 }
 
 /** A Jira issue's sub-task, or an epic's child issue: a task of its own once its parent splits. */

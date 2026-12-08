@@ -30,7 +30,7 @@ const VERDICT = obj(
     summary: str(),
     findings: list(obj({ severity: oneOf(SEVERITIES), repo: str(), file: str(), line, problem: str(1), fix: str() }, ['severity', 'problem'])),
   },
-  ['status', 'summary', 'findings']
+  ['summary', 'findings']
 );
 
 const READINESS = obj(

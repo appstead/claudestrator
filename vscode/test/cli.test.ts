@@ -32,7 +32,8 @@ test('cli: the arguments say the command; a mistake in them is why, for exit cod
     return p;
   };
   assert.deepEqual(ok(['tasks', '--json']).command, { cmd: 'tasks', json: true });
-  assert.deepEqual(ok(['start', 'Fix the login', '--repos', 'api,web', '--wait', '--until', 'checkpoint', '--until=done', '--timeout', '90']).command, { cmd: 'start', text: 'Fix the login', scenario: null, repos: ['api', 'web'], wait: true, until: ['checkpoint', 'done'], timeoutS: 90, json: false });
+  assert.deepEqual(ok(['start', 'Fix the login', '--repos', 'api,web', '--wait', '--until', 'checkpoint', '--until=done', '--timeout', '90']).command, { cmd: 'start', text: 'Fix the login', scenario: null, repos: ['api', 'web'], once: false, wait: true, until: ['checkpoint', 'done'], timeoutS: 90, json: false });
+  assert.deepEqual(ok(['start', 'https://github.com/acme/api/pull/12', '--scenario', 'prowl-review-fix', '--once', '--json']).command, { cmd: 'start', text: 'https://github.com/acme/api/pull/12', scenario: 'prowl-review-fix', repos: [], once: true, wait: false, until: ['checkpoint', 'done', 'failed', 'stopped'], timeoutS: null, json: true }, 'a hook\'s start');
   assert.deepEqual(ok(['wait', 'T-1']).command, { cmd: 'wait', taskId: 'T-1', until: ['checkpoint', 'done', 'failed', 'stopped'], timeoutS: null, json: false }, 'anywhere, as long as it takes');
   assert.deepEqual(ok(['answer', 'T-1', 'change', '--feedback', 'Use the cache', '--workspace', '/w']), { ok: true, command: { cmd: 'answer', taskId: 'T-1', option: 'change', feedback: 'Use the cache', yes: false, json: false }, workspace: '/w' });
   assert.deepEqual(ok(['log', 'T-1', '--follow']).command, { cmd: 'log', taskId: 'T-1', follow: true, lines: 40 });

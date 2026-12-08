@@ -195,9 +195,10 @@ async function run({ command, client, ws, b }: RunArgs): Promise<number> {
     }
     case 'start': {
       const text = command.repos.length ? `${command.text} --repos ${command.repos.join(',')}` : command.text;
-      const r = await client.call({ method: 'start', params: { text, ...(command.scenario && { scenario: command.scenario }) } });
-      if (!command.wait) return show(r, () => `${r.taskId} ${r.created ? 'started' : 'is already there: it goes on'}`);
-      if (!json) out(`${r.taskId} ${r.created ? 'started' : 'is already there: it goes on'}`);
+      const r = await client.call({ method: 'start', params: { text, ...(command.scenario && { scenario: command.scenario }), ...(command.once && { once: true }) } });
+      const said = r.skipped === 'reviewed' ? 'already reviewed the commit it is at: none started' : r.skipped === 'running' ? 'still reviews it: none started' : r.created ? 'started' : 'is already there: it goes on';
+      if (!command.wait || r.skipped) return show(r, () => `${r.taskId} ${said}`);
+      if (!json) out(`${r.taskId} ${said}`);
       return waitFor({ client, taskId: r.taskId, until: command.until, timeoutS: command.timeoutS, json });
     }
     case 'status': {

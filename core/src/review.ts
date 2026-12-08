@@ -27,6 +27,8 @@ interface ReviewerSummary {
 interface ReviewPost {
   inline: InlineComment[];
   summary: (missed: InlineComment[]) => string;
+  /** One comment, opening with `REVIEW_MARKER`: it takes the place of the one an earlier review of yours posted. */
+  single?: true;
 }
 
 /** A file of the PR's diff: its path before the PR, and its lines after it, each with its number before (null: added). */
@@ -182,6 +184,51 @@ function placeFindings({ verdicts, diff, repo, dir }: PlaceArgs): ReviewItem[] {
   return items.sort((a, b) => ORDER[a.finding.severity] - ORDER[b.finding.severity]);
 }
 
+/** Opens the summary comment of a pull request's review: a later review finds its own there and updates it. */
+const REVIEW_MARKER = '<!-- claudestrator:review -->';
+
+/** A round of the review: how many findings of each severity it had. */
+interface RoundCount {
+  round: number;
+  blocker: number;
+  major: number;
+  minor: number;
+}
+
+interface SummaryArgs extends PlaceArgs {
+  summaries: readonly ReviewerSummary[];
+  rounds: readonly RoundCount[];
+  /** The fixes pushed to the pull request: its branch, and the commit it is at now. */
+  pushed?: { branch: string; commit: string } | undefined;
+  forbidAttribution?: boolean;
+  omit?: readonly string[];
+}
+
+/**
+ * The review as one comment, as a later review updates it: what is open, how the rounds went, the fixes pushed. A
+ * finding two reviewers made on the same line is listed once, the more severe. No comment on a line: the lines moved
+ * once fixes were pushed, and one comment is what this post is for.
+ */
+function summaryPost({ summaries, rounds, pushed, forbidAttribution = false, omit = [], ...place }: SummaryArgs): ReviewPost {
+  const items = placeFindings(place)
+    .filter((i) => !omit.includes(i.id))
+    .filter((i, k, all) => i.path === undefined || i.finding.line === undefined || all.findIndex((x) => x.path === i.path && x.finding.line === i.finding.line) === k);
+  const n = { blocker: 0, major: 0, minor: 0 };
+  for (const i of items) n[i.finding.severity]++;
+  const head = summaries.map((s) => clean(`> **${s.agent}** (${VERDICT[s.status]}): ${s.summary.replace(/\s*\n+\s*/g, ' ')}`, forbidAttribution));
+  const parts = [
+    REVIEW_MARKER,
+    '## Review',
+    `**${n.blocker} blocker · ${n.major} major · ${n.minor} minor** open, after ${rounds.length || 1} round${rounds.length > 1 ? 's' : ''}`,
+    ...(pushed ? [`Fixes pushed to \`${pushed.branch}\`, now at \`${pushed.commit.slice(0, 7)}\`.`] : []),
+    head.join('\n') || '_No summary._',
+    ...(items.length ? ['### Open findings', items.map((i) => listItem({ f: i.finding, forbid: forbidAttribution, path: i.path })).join('\n')] : []),
+    ...(rounds.length > 1 ? ['### Rounds', ['| Round | Blocker | Major | Minor |', '|---|---|---|---|', ...rounds.map((r) => `| ${r.round} | ${r.blocker} | ${r.major} | ${r.minor} |`)].join('\n')] : []),
+  ];
+  const text = `${parts.join('\n\n')}\n`;
+  return { inline: [], summary: () => text, single: true };
+}
+
 interface PostArgs extends PlaceArgs {
   summaries: readonly ReviewerSummary[];
   forbidAttribution?: boolean;
@@ -227,8 +274,10 @@ function reviewPost({ summaries, forbidAttribution = false, omit = [], ...place 
 /** What you read before it goes: where each comment lands, then the summary as it would be posted. */
 function postPreview(post: ReviewPost, url: string): string {
   const onLines = post.inline.length ? ['### On the changed lines', ...post.inline.map((c) => `**\`${c.path}:${c.line}\`**\n\n${c.body}`)].join('\n\n') : '';
-  return [`Posted to ${url} as you choose, not before.`, onLines, '### The summary comment', post.summary([])].filter(Boolean).join('\n\n');
+  const where = post.single ? `Posted to ${url} as one comment, in place of the last one a review of yours posted there.` : `Posted to ${url} as you choose, not before.`;
+  // The marker that finds it again says nothing to you.
+  return [where, onLines, '### The summary comment', post.summary([]).replace(`${REVIEW_MARKER}\n\n`, '')].filter(Boolean).join('\n\n');
 }
 
-export type { DiffFile, InlineComment, ReviewerSummary, ReviewItem, ReviewPost };
-export { changedLines, placeFindings, reviewPost, postPreview };
+export type { DiffFile, InlineComment, ReviewerSummary, ReviewItem, ReviewPost, RoundCount };
+export { REVIEW_MARKER, changedLines, placeFindings, reviewPost, summaryPost, postPreview };

@@ -377,7 +377,15 @@ class GitRepo {
     return this.diffAgainst('HEAD');
   }
 
-  private async diffAgainst(ref: string): Promise<string> {
+  /**
+   * The checkout's changes from a commit, untracked files included as additions, as a patch alone: what a pull
+   * request's review reads once a fix round changed it, and places its comments by.
+   */
+  async patchFrom(ref: string): Promise<string> {
+    return this.diffAgainst(ref, { stat: false });
+  }
+
+  private async diffAgainst(ref: string, { stat = true }: { stat?: boolean } = {}): Promise<string> {
     const untracked = await this.untracked();
     // Untracked files are marked intent-to-add in a copy of the index, which the checkout's own never sees: one
     // `git diff` then shows them as new files, where a `git diff --no-index` per file took a process each.
@@ -391,7 +399,7 @@ class GitRepo {
         env = { GIT_INDEX_FILE: index };
         await this.gitWith({ env, input: untracked.join('\0') }, 'add', '--intent-to-add', '--pathspec-from-file=-', '--pathspec-file-nul');
       }
-      const runs = [await this.gitWith({ env }, '--no-pager', 'diff', NO_SUBMODULES, '--stat', ref, '--', '.', ...EXCLUDE), await this.gitWith({ env }, '--no-pager', 'diff', NO_SUBMODULES, ...AS_TEXT, ref, '--', '.', ...EXCLUDE)];
+      const runs = [...(stat ? [await this.gitWith({ env }, '--no-pager', 'diff', NO_SUBMODULES, '--stat', ref, '--', '.', ...EXCLUDE)] : []), await this.gitWith({ env }, '--no-pager', 'diff', NO_SUBMODULES, ...AS_TEXT, '--no-color', ref, '--', '.', ...EXCLUDE)];
       const cut = runs.some((r) => r.code === 125);
       return [...runs.map((r) => r.stdout), cut ? `[this diff is larger than ${MAX_OUTPUT / 1024 / 1024} MB and was cut: review the rest with git diff in the repo, file by file]` : ''].filter((p) => p.trim()).join('\n');
     } finally {
@@ -522,7 +530,9 @@ function taskRepos({ workspace, layout, state, config, names }: TaskReposArgs): 
     const checkout = repoCheckout({ workspace, config, name });
     // A pull request under review is read in a worktree at its head, whatever the git mode: your checkout stays as it is.
     const dir = state.gitMode === 'worktree' || state.source.kind === 'pr' ? layout.worktree(state.taskId, name) : checkout;
-    return { name, checkout, dir, base: (planned && planned.baseBranch) || (r && r.baseBranch) || (config && config.baseBranch) || 'main', git: new GitRepo(dir) };
+    // A pull request's fixes start at the commit its review read: what the task changed is from there.
+    const pr = state.spec && state.spec.pr && state.spec.pr.repo === name ? state.spec.pr : null;
+    return { name, checkout, dir, base: (pr && pr.headSha) || (planned && planned.baseBranch) || (r && r.baseBranch) || (config && config.baseBranch) || 'main', git: new GitRepo(dir) };
   });
 }
 

@@ -15,7 +15,7 @@ type DgSelection =
   | { kind: 'step'; i: number }
   | { kind: 'block'; type: 'parallel' | 'branch' | 'loop'; i: number }
   | { kind: 'approve'; i: number }
-  | { kind: 'create'; at: number; parallel?: number; when?: StepWhen; loop?: { rounds?: number } };
+  | { kind: 'create'; at: number; parallel?: number; when?: StepWhen; loop?: LoopRule };
 
 interface DiagramView extends View {
   c: DgConfig | null;
@@ -460,9 +460,29 @@ interface UiState {
         return cond ? { on: w.on, if: cond } : null;
       }),
       'dg-loop-rounds': (el) =>
-        v().change((d) => {
+        editLoop((r) => {
           const n = Number(el.value);
-          d.steps.forEach((st) => st.loop && (st.loop = n ? { rounds: n } : {}));
+          const { rounds: _rounds, ...rest } = r;
+          return n ? { ...rest, rounds: n } : rest;
+        }),
+      // A limit of one severity: '' counts it not at all. The others keep what the Loop had (no blocker or major when it set none).
+      'dg-loop-until': (el) =>
+        editLoop((r) => {
+          const sev = el.dataset.sev as Severity;
+          const until = { ...(r.until || { blocker: 0, major: 0 }) };
+          if (el.value === '') delete until[sev];
+          else until[sev] = Number(el.value);
+          return { ...r, until };
+        }),
+      // What a fix round fixes: at least one severity stays ticked.
+      'dg-loop-fix': (el) =>
+        editLoop((r) => {
+          const sev = el.dataset.sev as Severity;
+          const had = r.fix || ['blocker', 'major'];
+          const fix = (['blocker', 'major', 'minor'] as const).filter((s) => (s === sev ? el.checked : had.includes(s)));
+          if (fix.length) return { ...r, fix };
+          el.checked = true;
+          return r;
         }),
       'dg-model': (el) => stepField('model', el.value),
       'dg-effort': (el) => stepField('effort', el.value),
@@ -531,6 +551,11 @@ interface UiState {
     const next = fn(was);
     if (!next) return;
     v().change((d) => d.steps.forEach((st) => sameWhen(st.when, was) && (st.when = { ...next, ...(st.when!.else && { else: true as const }) })));
+  }
+
+  /** Sets the rule of the scenario's Loop (rounds, limits, what it fixes) on each of its steps. */
+  function editLoop(fn: (r: LoopRule) => LoopRule) {
+    v().change((d) => d.steps.forEach((st) => st.loop && (st.loop = fn({ ...st.loop }))));
   }
 
   /**
