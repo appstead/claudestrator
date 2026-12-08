@@ -177,20 +177,24 @@ function configRpc(ctx: RpcContext) {
 
     // ---------- plugins (libraries) ----------
 
-    /** Picks a folder, offers to start a plugin in it when it has no library.yaml, and asks who uses it. */
+    /**
+     * Picks a plugin's folder or its .yaml file (prowl's `.claude/prowl.yaml`), offers to start a plugin in a folder
+     * without library.yaml, and asks who uses it. VS Code on Windows and Linux picks folders only when both are offered.
+     */
     async $addLibrary() {
       const none = { added: null };
-      const [uri] = (await vscode.window.showOpenDialog({ canSelectFolders: true, canSelectFiles: false, canSelectMany: false, defaultUri: vscode.Uri.file(ctx.root), openLabel: 'Add as a plugin', title: 'A plugin: a folder of agents and scenarios (library.yaml)' })) || [];
+      const [uri] = (await vscode.window.showOpenDialog({ canSelectFolders: true, canSelectFiles: true, canSelectMany: false, filters: { 'Plugin (library.yaml)': ['yaml', 'yml'] }, defaultUri: vscode.Uri.file(ctx.root), openLabel: 'Add as a plugin', title: 'A plugin: a folder of agents and scenarios (library.yaml), or its .yaml file' })) || [];
       if (!uri) return none;
-      const name = path.basename(uri.fsPath);
-      const create = !(await exists(path.join(uri.fsPath, cfg.LIBRARY_FILE)));
+      const isFile = /\.ya?ml$/i.test(uri.fsPath);
+      const name = isFile ? cfg.libraryLabel(uri.fsPath) : path.basename(uri.fsPath);
+      const create = !isFile && !(await exists(path.join(uri.fsPath, cfg.LIBRARY_FILE)));
       if (create) {
         const start = await vscode.window.showInformationMessage(`${name} has no ${cfg.LIBRARY_FILE}. Start a plugin there?`, { modal: true, detail: `An empty ${cfg.LIBRARY_FILE} is written; move agents and scenarios into it from the Agents or Scenarios page, or write them as in config.yaml.` }, 'Start a plugin');
         if (!start) return none;
       }
       const scope = await vscode.window.showInformationMessage(`Use ${name} in…`, { modal: true, detail: 'All my projects: listed in ~/.claudestrator/config.yaml.\n\nThis project: listed in its .claudestrator/config.yaml, so teammates get it too (a folder inside the project is listed by a relative path).' }, 'All my projects', 'This project');
       if (!scope) return none;
-      const info = await libraries.addLibrary({ workspace: ctx.root, dir: uri.fsPath, scope: scope === 'This project' ? 'project' : 'user', create });
+      const info = await libraries.addLibrary({ workspace: ctx.root, source: uri.fsPath, scope: scope === 'This project' ? 'project' : 'user', create });
       return { added: info.label };
     },
 
