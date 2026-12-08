@@ -7,6 +7,7 @@ import * as path from 'path';
 import * as shim from '../../core/src/vscode-shim';
 import { writeAtomic } from '../../core/src/files';
 import { checkpointTitle } from '../../core/src/describe';
+import { botTokenFrom } from '../../core/src/remote/telegram';
 import { engineCalls, pushOf, runningIn } from './calls';
 import { Orchestrator } from '../src/orchestrator';
 import type { DaemonPaths, EngineHost } from '../../core/src/daemon/discovery';
@@ -90,6 +91,20 @@ export class BackgroundEngine implements DaemonTarget {
     return runningIn(this.#started);
   }
 
+  /** A machine's own bot token (TELEGRAM_BOT_TOKEN) starts the orchestrator at once: the bot lives in it, and with no window nothing else would start it. */
+  startOwnBot(env: NodeJS.ProcessEnv): void {
+    if (botTokenFrom({ stored: undefined, env })) void this.#orchestrator();
+  }
+
+  /**
+   * Whether its Telegram bot polls, or is about to. One that gave way to another process tries no more: the engine may
+   * exit then, and the next start tries again.
+   */
+  botRuns(): boolean {
+    const state = this.#started?.telegram.remote?.state;
+    return state === 'starting' || state === 'polling';
+  }
+
   /** The settings it last had from a window, for an engine no window has said hello to (one the command line started). */
   async #loadCached(): Promise<void> {
     const text = await fs.promises.readFile(this.#args.paths.settings, 'utf8').catch(() => null);
@@ -110,11 +125,12 @@ export class BackgroundEngine implements DaemonTarget {
     void this.#orchestrator();
   }
 
-  /** Stops what runs (its tasks resume from the same step) and lets go of the rest. */
+  /** Stops what runs (its tasks resume from the same step), its bot and the phone's tunnel, and lets go of the rest. */
   async stop(): Promise<void> {
     const orch = this.#started;
     if (!orch) return;
-    await orch.stopAll('the background engine stopped');
+    // The tunnel's ssh outlives a process that only disposes of it, and holds the server's port from the next engine.
+    await orch.shutdown('the background engine stopped');
     orch.dispose();
   }
 
