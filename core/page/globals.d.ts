@@ -31,6 +31,8 @@ type Preview = import('../src/wire').Preview;
 type HostMessage = import('../src/wire').HostMessage;
 type SoundKind = import('../src/sounds').SoundKind;
 type ScenarioStep = import('../src/types').ScenarioStep;
+type LoopRule = import('../src/types').LoopRule;
+type Severity = import('../src/types').Severity;
 type StepWhen = import('../src/types').StepWhen;
 type Condition = import('../src/types').Condition;
 type GitMode = import('../src/types').GitMode;
@@ -321,6 +323,7 @@ interface CSApi {
   scenarioChip(sc: string | undefined, label: string | undefined): string;
   groupChip(g: TaskGroup | undefined): string;
   sevCounts(counts: Record<string, number>): string;
+  loopLimits(rule: Pick<LoopRule, 'until' | 'fix'> | undefined): string;
   agentColor(c: string | undefined | null): string;
   S: AppState;
   views: Views;

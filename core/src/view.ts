@@ -73,7 +73,7 @@ const EMPTY_DIFF_HINT = 'The last review rounds saw an empty diff: the agents ch
 function hintOf(state: TaskState): string | undefined {
   const cp = state.checkpoint!;
   if (cp.id === 'review-limit' && state.review.emptyRounds >= MAX_EMPTY_ROUNDS) return EMPTY_DIFF_HINT;
-  if (cp.id === 'review-limit' && onlyHumanFindings(state.review.verdicts)) return HUMAN_FINDINGS_HINT;
+  if (cp.id === 'review-limit' && onlyHumanFindings(state.review.verdicts, state.pipeline.reviewLoop)) return HUMAN_FINDINGS_HINT;
   if (cp.id === 'agent-failure' && cp.blocked) return 'An agent reported it cannot go on, and why.';
   if (cp.id === 'approve-plan' && blockingQuestions(state.plan).length) return 'The plan holds a question only you can answer: answer it, and the planner revises the plan with your answer.';
   const hint = CHECKPOINT_HINT[cp.id];

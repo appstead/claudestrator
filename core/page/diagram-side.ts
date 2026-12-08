@@ -164,9 +164,19 @@ const dgSide = (function () {
       </section>`;
     }
     const limit = v().c!.config.limits.reviewRounds;
-    const rounds = st.loop!.rounds;
-    return `<section class="card dg-side-card">${head({ label: 'Loop', ic: 'refresh', text: 'Its steps run again while the reviewers at its end request changes, each round with their findings, up to its rounds; then you decide. In place of the review loop the outputs make.' })}
+    const rule = st.loop!;
+    const rounds = rule.rounds;
+    const until = rule.until || { blocker: 0, major: 0 };
+    const fix = rule.fix || ['blocker', 'major'];
+    const SEVS = ['blocker', 'major', 'minor'] as const;
+    const untilField = (sev: Severity) => {
+      const n = until[sev];
+      return `<label class="field"><span>${sev}</span><select class="input" data-change="dg-loop-until" data-sev="${sev}" data-i="${i}"><option value="" ${n === undefined ? 'selected' : ''}>not counted</option>${[0, 1, 2, 3, 5, 10].map((k) => `<option value="${k}" ${k === n ? 'selected' : ''}>${k === 0 ? 'none' : `at most ${k}`}</option>`).join('')}</select></label>`;
+    };
+    return `<section class="card dg-side-card">${head({ label: 'Loop', ic: 'refresh', text: "Its steps run again while the review at its end has more findings than its limits allow, each round with the findings it fixes, up to its rounds; then you decide. In place of the review loop the outputs make." })}
       <label class="field"><span>Rounds</span><select class="input" data-change="dg-loop-rounds" data-i="${i}"><option value="">limits.reviewRounds (${limit})</option>${[1, 2, 3, 4, 5, 6, 8, 10].map((n) => `<option value="${n}" ${n === rounds ? 'selected' : ''}>${plural(n, 'round')}</option>`).join('')}</select></label>
+      <h4>Until the findings are</h4><div class="dg-loop-until">${SEVS.map(untilField).join('')}</div>
+      <h4>A fix round fixes</h4><div class="row">${SEVS.map((sev) => `<label class="det-row"><input type="checkbox" data-change="dg-loop-fix" data-sev="${sev}" data-i="${i}" ${fix.includes(sev) ? 'checked' : ''}>${sev}</label>`).join('')}</div>
       <h4>Steps</h4><div class="dg-members">${members((x) => Boolean(x.loop))}</div>
       <p class="muted small">Drag a step onto an arrow in the frame to put it in the Loop; it must end with a reviewer.</p>
       <div class="row dg-remove"><button class="btn ghost sm" data-action="dg-unblock" data-kind="loop" data-i="${i}">${icon('x')}Back to the loop the outputs make</button></div>

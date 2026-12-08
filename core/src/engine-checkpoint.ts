@@ -94,7 +94,7 @@ export class Checkpoints {
         return { format: 'markdown', text: await read(last && last.path), file: last && last.path };
       }
       case 'review-limit': {
-        const yours = onlyHumanFindings(s.review.verdicts);
+        const yours = onlyHumanFindings(s.review.verdicts, s.pipeline.reviewLoop);
         return {
           format: 'markdown',
           text: (await Promise.all(s.artifacts.filter((a) => a.output === 'verdict' && a.round === s.review.round).map((a) => read(a.path)))).join('\n\n---\n\n'),

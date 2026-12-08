@@ -1811,6 +1811,20 @@ interface ToolArgs {
   };
 
   /** `2 critical · 1 high · …`, skipping zeros. */
+  /**
+   * A Loop's rule in words: when it stops and what its fix rounds fix. Without its own, no blocker or major, and
+   * those are fixed (core/src/review-rules.ts).
+   */
+  function loopLimits(rule: Pick<LoopRule, 'until' | 'fix'> | undefined) {
+    const until = (rule && rule.until) || { blocker: 0, major: 0 };
+    const parts = (['blocker', 'major', 'minor'] as const).flatMap((sev) => {
+      const n = until[sev];
+      return n === undefined ? [] : [n === 0 ? `no ${sev}` : `at most ${n} ${sev}`];
+    });
+    const fix = (rule && rule.fix) || ['blocker', 'major'];
+    return `${parts.length ? `until ${parts.join(', ')}` : 'one review, nothing counted'} · fixes ${fix.join(' and ')}`;
+  }
+
   function sevCounts(counts: Record<string, number>) {
     return `<span class="sev-counts">${['critical', 'high', 'medium', 'low'].filter((s) => counts[s]).map((s) => `<span class="sev-n sev-${s}" title="${counts[s]} ${s}">${counts[s]} ${s}</span>`).join('')}</span>`;
   }
@@ -2913,7 +2927,7 @@ interface ToolArgs {
   // Live durations ("2m 13s") tick without re-rendering anything else.
   setInterval(() => tick(), 1000);
 
-  window.CS = { vscode, LOGO, PHONE, phoneMay, allowed, accountKey, call, attempt, toast, icon, esc, md, $, $$, ago, clock, dur, money, fmtTokens, resetIn, meter, level, EFFORT_LABEL, effortTag, size, plural, warnTip, stepName, OUTPUT_INFO, SCENARIO_INFO, scInfo, modelChoices, scenarioChip, groupChip, sevCounts, agentColor, S, views, pipeRowHtml, libraryMove, pipeEditors, pipeDragging: () => Boolean(pipeDrag), go, patch, debounce, persist, statusBadge, miniSteps, sourceChip, outlineHtml, permissionCard, servicesWaitHtml, loadOverview, autosize, shake, refreshSoon, awakeMenu, awakePick, awakeHours, closeMenus, actions, changes, inputs,
+  window.CS = { vscode, LOGO, PHONE, phoneMay, allowed, accountKey, call, attempt, toast, icon, esc, md, $, $$, ago, clock, dur, money, fmtTokens, resetIn, meter, level, EFFORT_LABEL, effortTag, size, plural, warnTip, stepName, OUTPUT_INFO, SCENARIO_INFO, scInfo, modelChoices, scenarioChip, groupChip, sevCounts, loopLimits, agentColor, S, views, pipeRowHtml, libraryMove, pipeEditors, pipeDragging: () => Boolean(pipeDrag), go, patch, debounce, persist, statusBadge, miniSteps, sourceChip, outlineHtml, permissionCard, servicesWaitHtml, loadOverview, autosize, shake, refreshSoon, awakeMenu, awakePick, awakeHours, closeMenus, actions, changes, inputs,
     // Called by the last script to load (config.js) once every view is registered.
     boot: async () => {
       renderShell();

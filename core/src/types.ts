@@ -7,6 +7,17 @@ export type Scope = 'repo' | 'repos' | 'task';
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 export type Runs = 'per-repo' | 'all-repos';
 export type Severity = 'blocker' | 'major' | 'minor';
+
+/**
+ * How a scenario's Loop runs: at most `rounds` rounds; it stops once the review's findings of each severity in `until`
+ * are no more than its number (`{ blocker: 0, major: 0 }` when it says none); a fix round fixes the findings of the
+ * severities in `fix` (blocker and major when it says none).
+ */
+export interface LoopRule {
+  rounds?: number;
+  until?: Partial<Record<Severity, number>>;
+  fix?: Severity[];
+}
 export type ReportSeverity = 'critical' | 'high' | 'medium' | 'low';
 export type CriterionStatus = 'met' | 'partial' | 'not_met' | 'unverifiable';
 export type ReadinessVerdict = 'ready' | 'not_ready' | 'needs_check';
@@ -69,6 +80,9 @@ export interface ReviewLoop {
   maxRounds: number;
   /** A scenario's own Loop, not the one its outputs make: a task with one keeps its stages as they are. */
   explicit?: true;
+  /** Its own limits and severities to fix (LoopRule); without them, no blocker or major, and those are fixed. */
+  until?: Partial<Record<Severity, number>>;
+  fix?: Severity[];
 }
 
 export interface PipelineWarning {
@@ -302,7 +316,7 @@ export interface ScenarioStep {
   /** A step of a Branch: it runs only when this holds. */
   when?: StepWhen;
   /** A step of the scenario's Loop (one, of steps next to each other): it runs again until the reviewers approve. */
-  loop?: { rounds?: number };
+  loop?: LoopRule;
   /** After it (after its Parallel, for one in a Parallel), the task waits for you: You approve. */
   approve?: { text?: string };
 }

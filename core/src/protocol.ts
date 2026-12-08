@@ -248,7 +248,7 @@ const BLOCKS: Record<string, Check> = {
   parallel: PARALLEL_STEP,
   approve: APPROVE_STEP,
   branch: BRANCH_STEP,
-  loop: T.obj({ loop: T.obj({ 'rounds?': T.int(1, 20), steps: T.arr(T.any(AGENT_STEP, PARALLEL_STEP), 1) }) }),
+  loop: T.obj({ loop: T.obj({ 'rounds?': T.int(1, 20), 'until?': T.obj({ 'blocker?': T.int(0, 1000), 'major?': T.int(0, 1000), 'minor?': T.int(0, 1000) }), 'fix?': T.arr(T.oneOf(SEVERITIES), 1, 3), steps: T.arr(T.any(AGENT_STEP, PARALLEL_STEP), 1) }) }),
 };
 /**
  * A step of a custom scenario: an agent (see AGENT_STEP), or a block of them: `parallel: [a, b]`, `branch: { on, if,
@@ -467,7 +467,8 @@ const FINDING = T.obj(
   { severity: T.oneOf(SEVERITIES), 'repo?': T.str(), 'file?': T.str(), 'line?': T.int(1), problem: T.str(1), 'fix?': T.str() },
   { strict: false }
 );
-const VERDICT = T.obj({ status: T.oneOf(['approved', 'changes_requested']), summary: T.str(), findings: T.arr(FINDING) }, { strict: false });
+// `status` may be left out: it follows from the findings (a subagent written for another tool may not give one).
+const VERDICT = T.obj({ 'status?': T.oneOf(['approved', 'changes_requested']), summary: T.str(), findings: T.arr(FINDING) }, { strict: false });
 
 function parseVerdict(raw: unknown): ParseResult<RawVerdict> {
   const v = dropNulls(raw) as RawVerdict;
@@ -481,10 +482,11 @@ function parseVerdict(raw: unknown): ParseResult<RawVerdict> {
     problem: f.problem,
     ...(f.fix && { fix: f.fix }),
   }));
-  if ((v.status === 'changes_requested') !== findings.some(isBlocking)) {
+  const status = findings.some(isBlocking) ? 'changes_requested' : 'approved';
+  if (v.status !== undefined && v.status !== status) {
     return { ok: false, issues: ['status: changes_requested exactly when there is at least one blocker or major finding'] };
   }
-  return { ok: true, value: { status: v.status, summary: v.summary, findings } };
+  return { ok: true, value: { status, summary: v.summary, findings } };
 }
 
 const WORK = T.obj({ status: T.oneOf(['done', 'blocked']), 'blockers?': T.arr(T.str()) }, { strict: false });

@@ -2,7 +2,7 @@
 // branches with the arm taken, the loop with its round, and where you approve. Read from the task's state only.
 
 import { describeCondition, evaluate, sameBranch, stepRuns } from './conditions';
-import type { Output, Stage, TaskState } from './types';
+import type { Output, Severity, Stage, TaskState } from './types';
 
 type FlowStatus = 'done' | 'running' | 'waiting' | 'failed' | 'next' | 'pending' | 'skipped';
 
@@ -20,7 +20,7 @@ type FlowItem =
   | { kind: 'step'; node: FlowNode }
   | { kind: 'parallel'; nodes: FlowNode[] }
   | { kind: 'branch'; on: string; condition: string; taken: 'then' | 'else' | null; then: FlowNode[]; else: FlowNode[] }
-  | { kind: 'loop'; explicit: boolean; round: number; maxRounds: number; items: FlowItem[] }
+  | { kind: 'loop'; explicit: boolean; round: number; maxRounds: number; items: FlowItem[]; until?: Partial<Record<Severity, number>>; fix?: Severity[] }
   | { kind: 'approve'; after: string; text?: string; status: FlowStatus };
 
 /** Where a stage is: running, waiting for you, failed, done, next, skipped by its branch, or still to come. */
@@ -114,7 +114,7 @@ function flowOf(s: TaskState): FlowItem[] {
   const inner = itemsOf({ s, from: loop.restartAt, to: loop.end + 1 });
   // You approve after the loop's last step comes after the loop, once its reviewers approved.
   const after = inner[inner.length - 1] && inner[inner.length - 1]!.kind === 'approve' ? [inner.pop()!] : [];
-  return [...itemsOf({ s, from: 0, to: loop.restartAt }), { kind: 'loop', explicit: Boolean(loop.explicit), round: s.review.round, maxRounds: s.review.maxRounds, items: inner }, ...after, ...itemsOf({ s, from: loop.end + 1, to: n })];
+  return [...itemsOf({ s, from: 0, to: loop.restartAt }), { kind: 'loop', explicit: Boolean(loop.explicit), round: s.review.round, maxRounds: s.review.maxRounds, items: inner, ...(loop.until && { until: loop.until }), ...(loop.fix && { fix: loop.fix }) }, ...after, ...itemsOf({ s, from: loop.end + 1, to: n })];
 }
 
 export type { FlowItem, FlowNode, FlowStatus };

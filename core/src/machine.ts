@@ -1,9 +1,10 @@
 // The task state machine. Pure: the same events always give the same state, and an illegal
 // event (a skipped approval, an extra review round, a push before it was confirmed) is rejected.
-import { CHECKPOINT_OPTIONS, INTAKE, JIRA_ONLY_OPTIONS, REPO_NAME, isBlocking, isInfoEvent } from './protocol';
+import { CHECKPOINT_OPTIONS, INTAKE, JIRA_ONLY_OPTIONS, REPO_NAME, isInfoEvent } from './protocol';
 import { onRepos, reposBeforePlan } from './pipeline';
 import { stepRuns } from './conditions';
-import type { Checkpoint, CheckpointId, Finding, NextMode, Output, OrchEvent, PlanMeta, PlanQuestion, PlanRepo, ProtectedChange, RecordedVerdict, Stage, Step, StepRef, TaskState, Transition, TransitionErrorCode } from './types';
+import { findingsToFix, fixOf, mergedFindings, overLimits } from './review-rules';
+import type { Checkpoint, CheckpointId, Finding, NextMode, Output, OrchEvent, PlanMeta, PlanQuestion, PlanRepo, ProtectedChange, RecordedVerdict, ReviewLoop, Stage, Step, StepRef, TaskState, Transition, TransitionErrorCode } from './types';
 
 /** The event of one type: `Ev<'stopped'>`. */
 type Ev<T extends OrchEvent['type']> = Extract<OrchEvent, { type: T }>;
@@ -321,7 +322,7 @@ function checkpointAnswered(s: TaskState, e: Ev<'checkpoint_answered'>): Transit
         const first = passSteps(s).find((p) => p.stage === step.stage) ?? step;
         if (step.repo) s.rerun = { stage: step.stage, feedback };
         setNext({ s, step: first, mode: 'retry', feedback });
-      } else if (loop && [step, ...groupSteps(s, step)].some((m) => m.stage === loop.end)) passReview(s, false);
+      } else if (loop && [step, ...groupSteps(s, step)].some((m) => m.stage === loop.end)) passReview(s);
       else advance({ s, from: step, at: e.at, approved: true });
       break;
     }
@@ -343,7 +344,7 @@ function checkpointAnswered(s: TaskState, e: Ev<'checkpoint_answered'>): Transit
       if (e.option === 'retry') {
         s.review.maxRounds += 1;
         startFixRound(s, feedback);
-      } else passReview(s, true);
+      } else passReview(s);
       break;
     case 'protected-changes':
       // The step again, to make what it tried with a command with its file tools: what it kept waits on.
@@ -658,13 +659,13 @@ function settleGroup(s: TaskState, at: string): void {
 const MAX_EMPTY_ROUNDS = 2;
 
 /**
- * The files of the blocking findings when each is about a file no agent changes (the repos' Claude Code or VS Code
- * settings), else null: a fix round would change none of them.
+ * The files of the findings a fix round would fix (its Loop's `fix`) when each is about a file no agent changes (the
+ * repos' Claude Code or VS Code settings), else null: a fix round would change none of them.
  */
-function onlyHumanFindings(verdicts: readonly RecordedVerdict[]): string[] | null {
-  const blocking = verdicts.flatMap((v) => v.findings).filter(isBlocking);
-  if (!blocking.length || !blocking.every((f) => f.yours === true)) return null;
-  return [...new Set(blocking.map((f) => (f.repo ? `${f.repo}/${f.file}` : f.file!)))];
+function onlyHumanFindings(verdicts: readonly RecordedVerdict[], loop: ReviewLoop | null): string[] | null {
+  const toFix = findingsToFix(mergedFindings(verdicts), loop);
+  if (!toFix.length || !toFix.every((f) => f.yours === true)) return null;
+  return [...new Set(toFix.map((f) => (f.repo ? `${f.repo}/${f.file}` : f.file!)))];
 }
 
 interface EvaluateRoundArgs {
@@ -673,23 +674,32 @@ interface EvaluateRoundArgs {
   step: Step;
 }
 
+/**
+ * After a round's reviews: within the Loop's limits (`until`), the task goes past the Loop; over them, a fix round of
+ * the findings its `fix` names, while rounds are left. Over them with none of those to fix, the task asks you.
+ */
 function evaluateRound({ s, at, step }: EvaluateRoundArgs): void {
-  const blocking = s.review.verdicts.some((v) => v.status === 'changes_requested');
+  const loop = s.pipeline.reviewLoop;
+  const findings = mergedFindings(s.review.verdicts);
+  const over = overLimits(findings, loop);
+  const blocking = over.length > 0;
   const empty = s.review.verdicts.length > 0 && s.review.verdicts.every((v) => v.emptyDiff);
   s.review.emptyRounds = empty ? s.review.emptyRounds + 1 : 0;
-  const yours = blocking ? onlyHumanFindings(s.review.verdicts) : null;
+  const yours = blocking ? onlyHumanFindings(s.review.verdicts, loop) : null;
   if (!blocking) {
     if (waitsForYou({ s, step, rest: [] })) openApproval({ s, step, at });
-    else passReview(s, false);
+    else passReview(s);
+  } else if (!findingsToFix(findings, loop).length) {
+    openCheckpoint(s, 'review-limit', { at, reason: `the review has more ${over.join(' and ')} findings than the Loop allows, and its fix rounds fix only ${fixOf(loop).join(' and ')} findings: fix them yourself, raise the limit, or ship as it is` });
   } else if (yours) openCheckpoint(s, 'review-limit', { at, reason: `the blocking findings are about the repos' Claude Code or VS Code settings (${yours.join(', ')}), which no agent changes: make the change yourself, then retry for another review` });
   else if (s.review.emptyRounds >= MAX_EMPTY_ROUNDS) openCheckpoint(s, 'review-limit', { at, reason: `the diff was empty in ${s.review.emptyRounds} review rounds in a row: the agents changed nothing, so another fix round would not help` });
   else if (s.review.round < s.review.maxRounds) startFixRound(s, null);
-  else openCheckpoint(s, 'review-limit', { at, reason: `round ${s.review.round} of ${s.review.maxRounds} still has blocking findings` });
+  else openCheckpoint(s, 'review-limit', { at, reason: `round ${s.review.round} of ${s.review.maxRounds} still has more ${over.join(' and ')} findings than the Loop allows` });
 }
 
 function startFixRound(s: TaskState, feedback: string | null): void {
   // A finding about a file no agent changes is yours: it sends no repo back (with only those, the review runs again).
-  const findings = s.review.verdicts.flatMap((v) => v.findings).filter((f) => isBlocking(f) && f.yours !== true);
+  const findings = findingsToFix(mergedFindings(s.review.verdicts), s.pipeline.reviewLoop).filter((f) => f.yours !== true);
   const names = s.repos.map((r) => r.name);
   const targeted = findings.map((f) => f.repo);
   // A finding without a repo, or with one outside the plan, sends every repo back.
@@ -702,10 +712,9 @@ function startFixRound(s: TaskState, feedback: string | null): void {
   setNext({ s, step: firstRunnable({ s, pass: passSteps(s), from: 0 }), mode: 'fix', feedback });
 }
 
-/** Leaves the loop: minors (and, if shipped anyway, the blocking findings) go to the PR body. */
-function passReview(s: TaskState, shipBlocking: boolean): void {
-  const findings = s.review.verdicts.flatMap((v) => v.findings);
-  s.review.openFindings.push(...(shipBlocking ? findings : findings.filter((f) => !isBlocking(f))));
+/** Leaves the loop: the findings left (within its limits, or all of them when you ship anyway) go to the PR body. */
+function passReview(s: TaskState): void {
+  s.review.openFindings.push(...mergedFindings(s.review.verdicts));
   s.review.lastVerdicts = s.review.verdicts;
   s.review.verdicts = [];
   s.review.fixing = false;
