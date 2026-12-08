@@ -26,6 +26,8 @@ export interface ReviewContext {
   readonly svc: TaskService;
   /** The review diffs being collected, by task and file: the reviewers of a Parallel share one. */
   readonly reviewDiffs: Map<string, Promise<{ path: string; empty: boolean }>>;
+  /** Gives a task's new worktree of a repo what git does not hold (`repos.<name>.worktree`). */
+  setUpWorktree(s: TaskState, config: Config, repo: string): Promise<void>;
 }
 
 export class ReviewInputs {
@@ -110,6 +112,8 @@ export class ReviewInputs {
       await fs.promises.rm(dir, { recursive: true, force: true });
       throw new EngineError('pr_checkout_failed', `${pr.repo}: the worktree of ${prRef(src)} could not be made: ${add.stderr.trim()}`);
     }
+    // A worktree the task fixes gets what its checks need that git does not hold; one only read needs none of it.
+    if (branch) await this.ctx.setUpWorktree(s, config, pr.repo);
     if (branch && !args.includes('-b')) return { sha: (await here.git('rev-parse', 'HEAD')).stdout.trim(), here, branch };
     if (branch) await main.git('config', `branch.${branch}.${OWNER_KEY}`, s.taskId);
     return { sha, here, branch };

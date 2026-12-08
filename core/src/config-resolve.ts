@@ -123,7 +123,7 @@ function resolveConfig(layers: Layer[], opts: { flags?: Flags | undefined; readF
       inputs: s.inputs ?? [],
       from: merged.serviceFrom[`${name}/${svc}`] === 'user' ? 'user' : 'project',
     }));
-    repos[name] = { name, ...(repo.role && { role: repo.role }), path: repo.path ?? name, baseBranch: repo.baseBranch ?? baseBranch, gates: repo.gates ?? [], services, ...(repo.forge && { forge: repo.forge }) };
+    repos[name] = { name, ...(repo.role && { role: repo.role }), path: repo.path ?? name, baseBranch: repo.baseBranch ?? baseBranch, gates: repo.gates ?? [], services, ...(repo.forge && { forge: repo.forge }), ...(repo.worktree && { worktree: repo.worktree }) };
   }
   diags.push(...serviceWarnings({ repos: Object.values(repos), localPorts: merged.policy.localPorts ?? false, platform: process.platform }));
   const retired = RETIRED_POLICY.filter((k) => merged.policy[k] !== undefined);

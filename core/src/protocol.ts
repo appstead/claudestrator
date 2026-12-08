@@ -371,6 +371,11 @@ const SERVICE = T.obj({
 const SERVICE_NAME = T.re(/^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/, 'a service name is letters, digits, ".", "_" and "-", e.g. db');
 
 const GATE = T.obj({ name: T.str(1), cmd: T.str(1), 'dir?': T.re(/^(?![\\/~]|[A-Za-z]:)(?!(?:.*[\\/])?\.\.(?:[\\/]|$)).+$/, 'dir is a folder of the repo, from its root (packages/web), never an absolute path, ~ or ..'), 'when?': T.re(/^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[^*?[\]{}]+$/, 'when is a folder or file of the repo, from its root (src/ or package.json), without patterns'), 'timeout?': T.int(1, 24 * 60 * 60) });
+/** A task's worktree of a repo: files of the repo copied from your checkout, and the commands that make the rest. */
+const WORKTREE = T.obj({
+  'copy?': T.arr(T.re(/^(?![\\/~]|[A-Za-z]:)(?!(?:.*[\\/])?\.\.(?:[\\/]|$)).+$/, 'copy names files or folders of the repo, from its root (.env.test), never an absolute path, ~ or ..')),
+  'setup?': T.arr(T.str(1)),
+});
 /**
  * A repo's checks, each named once: a check writes its log under its name (gates.ts turns any run of characters other
  * than letters, digits, `.`, `_` and `-` into `_`), and macOS and Windows take Lint and lint for one file.
@@ -405,7 +410,7 @@ const CONFIG_LAYER = T.obj({
   'language?': T.str(1),
   'baseBranch?': BRANCH,
   'intake?': INTAKE_LAYER,
-  'repos?': T.rec(T.re(REPO_NAME, 'a repo name is letters, digits, ".", "_" and "-", e.g. api or web-app'), T.obj({ 'role?': T.str(1), 'path?': T.str(1), 'baseBranch?': BRANCH, 'gates?': GATES, 'forge?': T.oneOf(['github', 'gitlab']), 'services?': T.rec(SERVICE_NAME, SERVICE) })),
+  'repos?': T.rec(T.re(REPO_NAME, 'a repo name is letters, digits, ".", "_" and "-", e.g. api or web-app'), T.obj({ 'role?': T.str(1), 'path?': T.str(1), 'baseBranch?': BRANCH, 'gates?': GATES, 'forge?': T.oneOf(['github', 'gitlab']), 'services?': T.rec(SERVICE_NAME, SERVICE), 'worktree?': WORKTREE })),
   'jira?': T.obj({ 'allowedProjects?': T.arr(T.str(1)) }),
   // The sandbox's lists go to sandbox-runtime as its settings: a few entries each, never an unbounded list to validate.
   // `protectedBranches` and `allowNoVerify` are an older config's, read for nothing (`RetiredPolicy`): they still load.

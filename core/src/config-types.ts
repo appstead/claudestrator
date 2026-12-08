@@ -1,5 +1,5 @@
 // The shapes of a config layer as config.yaml writes it, and of the layers while they are merged and resolved.
-import type { Config, Diagnostic, Effort, ForgeOverride, Gate, GitMode, Output, Policy, PrPost, PrPush, Runs, TaskGroup, TaskInstruction } from './types';
+import type { Config, Diagnostic, Effort, ForgeOverride, Gate, GitMode, Output, Policy, PrPost, PrPush, Runs, TaskGroup, TaskInstruction, WorktreeSetup } from './types';
 import type { ScenarioStepLayer } from './steps';
 
 /** A `libraries:` entry: its folder (or .yaml file), or that with `enabled: false` to keep it listed and not load it. */
@@ -65,6 +65,8 @@ interface RepoLayer {
   services?: Record<string, ServiceLayer>;
   /** `github` or `gitlab`, when origin's host does not say which. */
   forge?: ForgeOverride;
+  /** Whole from the last layer that names it. */
+  worktree?: WorktreeSetup;
 }
 
 /**

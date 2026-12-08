@@ -182,6 +182,33 @@ function looseningsOf(layers: Layer[]): Loosening[] {
       });
     }
   }
+  // What a task's worktree of a repo gets: its setup commands run on this machine as the checks do, and its copy brings
+  // files of your checkout the agents then read. A commit can change either.
+  for (const [repo, layer] of Object.entries(project.config.repos ?? {})) {
+    const was = under.repos.get(repo)?.worktree;
+    for (const field of ['setup', 'copy'] as const) {
+      const known = (was && was[field]) ?? [];
+      for (const value of (layer.worktree && layer.worktree[field]) ?? []) {
+        if (known.includes(value)) continue;
+        const runs = field === 'setup';
+        checks.push({
+          layer: project,
+          kind: 'check',
+          token: `repos.${repo}.worktree.${field}=${JSON.stringify(value)}`,
+          key: ['repos', repo, 'worktree', field],
+          message: runs ? `runs in a task's worktree of ${repo}: ${value}` : `copies ${value} of your checkout of ${repo} into a task's worktree of it`,
+          group: { key: `repos.${repo}.worktree.${field}`, name: value, say: (all) => (runs ? `runs in a task's worktree of ${repo}: ${[...new Set(all)].join(', ')}` : `copies ${[...new Set(all)].join(', ')} of your checkout of ${repo} into a task's worktree of it`) },
+          strip: (c) => {
+            const mine = c.repos && c.repos[repo] && c.repos[repo]!.worktree;
+            if (!mine) return;
+            const rest = (mine[field] ?? []).filter((v) => v !== value);
+            if (rest.length) mine[field] = rest;
+            else delete mine[field];
+          },
+        });
+      }
+    }
+  }
   return [...out, ...agents, ...checks];
 }
 

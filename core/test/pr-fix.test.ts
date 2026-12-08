@@ -195,3 +195,19 @@ test("PR fix: someone else's pull request asks before a push, says why, and its 
     h.hooks.dispose();
   }
 });
+
+test("PR fix: the worktree it fixes in gets the repo's worktree files and setup once, before the review reads it", async () => {
+  const w = prWorkspace(CONFIG.replace('  api: {}\n', '  api:\n    worktree:\n      copy: [.env.test]\n      setup: ["echo junk > junk.txt"]\n'));
+  git(w.api, 'push', '-q', 'origin', `${w.sha}:refs/heads/feat/cap`);
+  const h = await harness(w.ws, { FAKE_REPOS: 'api', FAKE_PR_FINDINGS: '[]' });
+  h.engine.cli = fakeGh(w.sha, []);
+  try {
+    const { taskId } = await h.engine.start({ text: PR, scenario: 'pr-fix' });
+    await runTask(h.engine, taskId);
+    const notes = (await h.engine.svc.events(taskId)).flatMap((e) => (e.type === 'note' ? [e.message] : []));
+    assert.equal(notes.filter((m) => /^api: worktree\.copy: not in your checkout.*`\.env\.test`/.test(m)).length, 1, JSON.stringify(notes));
+    assert.equal(notes.filter((m) => /^api: worktree\.setup changed .*`junk\.txt`/.test(m)).length, 1, 'its setup ran once');
+  } finally {
+    h.hooks.dispose();
+  }
+});
