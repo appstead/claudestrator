@@ -107,7 +107,7 @@ Code and tests agents hand over a status with their report; Claudestrator's prom
 Plan, verdict, readiness and audit agents end with a json Claudestrator checks. An agent that \`extends\` a built-in one with \`append\` or \`prepend\` keeps its hand-over. One whose instructions \`replace\` must describe the json itself, at the end of its instructions, in exactly this shape (the prompt says how to hand it over):
 
 - plan: \`{"type": "feat|fix|chore|refactor", "slug": "<kebab-case>", "title": "<short imperative English description, lowercase: the commit subject>", "repos": [{"name": "<repo>", "mode": "full|tests_only"}], "openQuestions": [{"question": "...", "default": "...", "options": ["..."], "followUp": "...", "blocking": false}]}\`. The plan's text has a section headed \`### <repo>\` for each repo of the json.
-- verdict: \`{"status": "approved|changes_requested", "summary": "...", "findings": [{"severity": "blocker|major|minor", "repo": "...", "file": "...", "line": 1, "problem": "...", "fix": "..."}]}\`; status is changes_requested exactly when there is a blocker or major finding.
+- verdict: \`{"status": "approved|changes_requested", "summary": "...", "findings": [{"severity": "blocker|major|minor", "repo": "...", "file": "...", "line": 1, "problem": "...", "fix": "..."}]}\`; status is changes_requested exactly when there is a blocker or major finding, and may be left out (it follows from the findings).
 - readiness: \`{"summary": "...", "work": [{"repo": "...", "ref": "<branch, commit or PR url>"}], "criteria": [{"criterion": "...", "status": "met|partial|not_met|unverifiable", "evidence": "...", "files": ["<repo>/<path>:<line>"]}], "gaps": [{"severity": "critical|high|medium|low", "problem": "...", "fix": "..."}], "derivedCriteria": false}\`
 - audit: \`{"summary": "...", "scope": ["<repo>"], "findings": [{"severity": "critical|high|medium|low", "category": "bug|performance|reliability|security|maintainability", "repo": "...", "file": "...", "line": 1, "title": "<one line>", "problem": "...", "impact": "...", "fix": "...", "effort": "S|M|L"}]}\`
 
@@ -122,8 +122,10 @@ scenarios:
     agents:
       - planner
       - approve: Check the contracts in the plan       # the task waits for the user after the step before it
-      - loop:                   # runs again until the reviewers at its end approve
+      - loop:                   # runs again while the review at its end has more findings than until allows
           rounds: 3             # optional; else limits.reviewRounds
+          until: { blocker: 0, major: 2 }   # optional; the most findings of each severity it lets past (one not named is not counted); else no blocker or major
+          fix: [blocker, major]             # optional; the severities a fix round fixes; else blocker and major
           steps:
             - developer
             - { agent: tester, effort: medium }
