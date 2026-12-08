@@ -44,6 +44,7 @@ type SuggestedGate = import('../src/wire').SuggestedGate;
 type AddedRepo = import('../src/wire').AddedRepo;
 type ConfigData = import('../src/wire').ConfigData;
 type LibraryView = import('../src/wire').LibraryView;
+type PluginSettingView = import('../src/wire').PluginSettingView;
 type Snapshot = import('../src/wire').ConfigSnapshot;
 type PendingService = import('../src/wire').PendingService;
 type DiffLine = import('../src/lines').DiffLine;

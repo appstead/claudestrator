@@ -28,7 +28,7 @@ A library is a folder Claudestrator loads agents and scenarios from:
 
 ~~~
 my-library/
-  library.yaml      # agents: and scenarios:, nothing else
+  library.yaml      # agents: and scenarios:, and plugin: for a plugin; nothing else
   prompts/          # instruction files, their paths relative to library.yaml
     my-agent.md
   README.md         # what it is for and how to use it (optional)
@@ -147,6 +147,21 @@ A step is an agent's name, or \`{ agent, model, effort, instructions }\`: the mo
 
 A scenario for a pull request (its link in the composer) runs reviewers; it may also fix what they find: steps that change code (\`code\` or \`tests\` agents) go in a \`loop\` that ends with the reviewers, run only in its fix rounds (never before the first review: the code is there), and work in the pull request's worktree, on a branch of the task's own from the commit the review read. Their changes are committed there and, once the user answers push at confirm-push, pushed to the pull request's branch as a fast-forward only: a branch someone pushed to since is not overwritten, and one from a fork is never pushed to (keep it local). The scenario's \`pr: { push: auto | confirm | local }\` says what becomes of them (default confirm): auto pushes without asking, but only to a pull request that is the user's (they opened it and made its commits; else it asks, saying why), and local keeps them on the task's branch. Of a pull request that is not the user's, the repo's checks do not run (they would run its code). \`pr.post: inline | summary | none\` says what its review posts (default inline: a comment on each changed line it can, and a summary); summary is one comment that a later review of the user's replaces, and fixes pushed always get that one (their lines moved). \`pr.postWhen: auto\` posts without asking (default confirm). What is posted never carries a value of the repo's \`.env\` files or anything shaped like a credential.
 
+## A plugin's manifest
+
+A library shared as a plugin says so under \`plugin\`: its \`name\` (kebab-case), \`version\`, \`description\`; \`requires\`, what it needs of Claudestrator (one this build lacks keeps the whole plugin from loading, and its page says which): \`subagent-file\`, \`loop-until\`, \`pr-fix\`, \`pr-push\`, \`pr-summary\`, \`pr-once\`, \`plugin\`; \`triggers\`, what starts it (\`{ on: pr-created, scenario: <one of its own>, drafts: false }\`: its hook does, with \`claudestrator start <url> --scenario <id> --once\`; Claudestrator watches nothing itself); and \`settings\`, the values its Plugins page shows as a form, each \`{ label, path, type, help }\` with \`path\` into this file's agents or scenarios (\`scenarios.<id>.agents.0.loop.rounds\`, \`agents.<id>.model\`) and \`type\` one of number, text, boolean, severities, model, effort.
+
+~~~yaml
+plugin:
+  name: api-tools
+  version: 1.0.0
+  description: Contracts first for a change to the public API
+  requires: [loop-until, plugin]
+  settings:
+    - { label: Review rounds, path: scenarios.api-change.agents.2.loop.rounds, type: number }
+    - { label: Contract reviewer's model, path: agents.contract-reviewer.model, type: model }
+~~~
+
 \`readiness\` and \`audit\` are the built-in report scenarios: under them goes a list of agent names. \`<id>: false\` takes a built-in scenario out of the menu.
 
 ## Writing the instructions
@@ -163,7 +178,7 @@ Never tell an agent to commit, push, switch branches, open PRs or post comments:
 
 ## Checklist
 
-- \`library.yaml\` holds only \`agents\` and \`scenarios\`; it parses as YAML.
+- \`library.yaml\` holds only \`agents\`, \`scenarios\` and (a plugin) \`plugin\`; it parses as YAML. A trigger names a scenario of this library; a setting's path is there in it.
 - Every name is lowercase kebab-case; every agent a scenario names is a built-in one, defined in this library, or in the project.
 - Every agent has a \`description\`, an \`output\`, and instructions whose \`file\` exists, relative to \`library.yaml\`.
 - A plan, verdict, readiness or audit agent that replaces its instructions describes its json, as above.

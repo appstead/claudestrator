@@ -840,6 +840,31 @@ export interface LibraryView {
   scenarios: string[];
   /** Why it could not be read, when it exists but does not parse. */
   error?: string;
+  /** Its plugin manifest, when it has one. */
+  plugin?: PluginView;
+}
+
+/** A setting of a plugin's form: a value of its library.yaml, at `path`. */
+export interface PluginSettingView {
+  label: string;
+  path: string;
+  type: 'number' | 'text' | 'boolean' | 'severities' | 'model' | 'effort';
+  help?: string;
+  /** What library.yaml has there now; undefined: nothing. */
+  value: unknown;
+}
+
+/** A library's plugin manifest, as its page shows it. */
+export interface PluginView {
+  name: string;
+  version?: string;
+  description?: string;
+  /** What it needs of the engine; `missing`, what this one does not have: it is then not loaded. */
+  requires: string[];
+  missing: string[];
+  /** What starts it: a hook acts on these, the engine watches nothing. */
+  triggers: { on: 'pr-created'; scenario: string; drafts?: boolean }[];
+  settings: PluginSettingView[];
 }
 
 export type ConfigData =
@@ -1264,6 +1289,7 @@ export interface Rpc {
   addLibrary: { params: void; result: { added: string | null } };
   removeLibrary: { params: { file: string; scope: 'user' | 'project' }; result: { removed: boolean } };
   setLibraryEnabled: { params: { file: string; scope: 'user' | 'project'; enabled: boolean }; result: { changed: boolean } };
+  setPluginSetting: { params: { file: string; path: string; value: unknown }; result: { changed: boolean } };
   moveToLibrary: { params: { library: string; agents?: string[]; scenarios?: string[] }; result: { moved: boolean; agents: string[]; scenarios: string[] } };
   setup: { params: SetupParams; result: { file: string } };
 }

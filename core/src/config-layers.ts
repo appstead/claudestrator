@@ -7,6 +7,7 @@ import type { Diagnostic } from './types';
 import type { ConfigLayer, Draft, Flags, InstructionOp, InstructionsInput, Layer, LibraryEntry, Merged } from './config-types';
 import { clone, defined, missing, projectConfigFile, readBounded, readIfThere, userConfigFile } from './config-util';
 import { builtinLayer } from './config-builtin';
+import { pluginOf } from './plugin';
 
 /** A missing file is not an error: that layer simply does not exist. */
 async function loadLayerFile(file: string, name: string): Promise<{ layer?: Layer; diagnostics: Diagnostic[] }> {
@@ -118,7 +119,11 @@ async function loadLibraryFile(file: string, label: string): Promise<{ layer?: L
   }
   const issues = validateLibraryLayer(raw);
   if (issues.length) return { diagnostics: issues.map((m) => ({ level: 'error', code: 'library_invalid', source: file, message: `library "${label}": ${m}` })) };
-  return { layer: { name: `${LIBRARY_PREFIX}${label}`, baseDir: path.dirname(file), config: raw as ConfigLayer, file }, diagnostics: [] };
+  // A plugin that needs what this build cannot do is not loaded at all: half of it would run.
+  const plugin = pluginOf(raw);
+  if (plugin && plugin.missing.length) return { diagnostics: [{ level: 'warning', code: 'plugin_unsupported', source: file, message: `plugin "${plugin.name}" needs what this Claudestrator cannot do (${plugin.missing.join(', ')}): update Claudestrator; its agents and scenarios are not loaded` }] };
+  const { plugin: _manifest, ...config } = raw as ConfigLayer & { plugin?: unknown };
+  return { layer: { name: `${LIBRARY_PREFIX}${label}`, baseDir: path.dirname(file), config, file }, diagnostics: [] };
 }
 
 const expandHome = (p: string, home: string = os.homedir()): string => p.replace(/^~(?=$|[\\/])/, home);

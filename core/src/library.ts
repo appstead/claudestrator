@@ -10,6 +10,7 @@ import { CONFIG_DIR, LIBRARY_FILE, PROMPTS_DIR, editProjectConfig, editYamlFile,
 import { exists, writeAtomic, writeBelow } from './files';
 import { entryEnabled, entryPath, expandHome } from './config-layers';
 import { agentOf, flattenSteps } from './steps';
+import { partsOf, pluginOf, settingIssue } from './plugin';
 import { validateConfigLayer, validateLibraryLayer } from './protocol';
 import type { AgentLayer, ConfigLayer, CustomScenarioLayer } from './config';
 import type { LibraryEntry } from './config-types';
@@ -67,6 +68,8 @@ async function listLibraries(where: Where): Promise<LibraryInfo[]> {
           const raw = (await readYaml(file)) as ConfigLayer;
           info.agents = Object.keys(raw.agents ?? {});
           info.scenarios = Object.keys(raw.scenarios ?? {});
+          const plugin = pluginOf(raw);
+          if (plugin) info.plugin = plugin;
         } catch (e) {
           info.error = (e as Error).message;
         }
@@ -164,6 +167,24 @@ async function setLibraryEnabled({ file, scope, enabled, ...where }: Where & { f
   await withConfigRollback(where, async (remember) => {
     await remember(config);
     await editYamlFile(config, (doc) => writeIn({ doc, at: ['libraries'], value: next }), { validate: validateConfigLayer, what: config, snapshots: await snapshotsOf(scope, where) });
+  });
+}
+
+/**
+ * Writes a value of a plugin's form into its library.yaml, at the path its manifest names for it: only there, and only
+ * a value of that setting's type. Undone, with the reason, when the config no longer resolves.
+ */
+async function setPluginSetting({ file, path: at, value, ...where }: Where & { file: string; path: string; value: unknown }): Promise<void> {
+  const listed = await listLibraries(where);
+  const lib = listed.find((l) => l.file === file);
+  if (!lib) throw new Error(`${libraryLabel(file)} is not a library of this project or of yours`);
+  const setting = lib.plugin && lib.plugin.settings.find((s) => s.path === at);
+  if (!setting) throw new Error(`${libraryLabel(file)} has no setting at ${at}`);
+  const issue = settingIssue(setting.type, value);
+  if (issue) throw new Error(`${setting.label}: ${issue}`);
+  await withConfigRollback(where, async (remember) => {
+    await remember(file);
+    await editYamlFile(file, (doc) => doc.setIn(partsOf(at), value), { validate: validateLibraryLayer, what: file });
   });
 }
 
@@ -265,4 +286,4 @@ async function moveToLibrary({ library, agents = [], scenarios = [], ...where }:
 }
 
 export type { LibraryInfo, Scope };
-export { listLibraries, addLibrary, removeLibrary, setLibraryEnabled, moveToLibrary };
+export { listLibraries, addLibrary, removeLibrary, setLibraryEnabled, setPluginSetting, moveToLibrary };

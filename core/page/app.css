@@ -1367,6 +1367,12 @@ b.err, .lim-pct.err { color: var(--cs-status-err-text); }
 .plugin-holds { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: var(--cs-space-3); margin-top: var(--cs-space-3); }
 .plugin-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--cs-space-1); }
 .plugin-list li { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px; }
+.plugin-desc { margin: var(--cs-space-2) 0 0; }
+.plugin-status.warn { color: var(--cs-status-warn-text); }
+.plugin-settings { display: grid; gap: var(--cs-space-2); }
+.plugin-setting { display: flex; align-items: center; justify-content: space-between; gap: var(--cs-space-3); }
+.plugin-setting > span { display: grid; gap: 2px; }
+.plugin-sevs { display: inline-flex; gap: var(--cs-space-2); }
 .sc-panel { margin-bottom: var(--cs-space-4); }
 .sc-detail { padding: var(--cs-space-5); min-width: 0; }
 .sc-detail .sc-editor { margin-top: var(--cs-space-4); }
@@ -1629,7 +1635,7 @@ body.cs-phone :is(
 body.cs-phone .menu-wrap:not(:has(.menu [data-action])) { display: none; }
 /* What edits the config stays on the page for reading, and does nothing. */
 body.cs-phone :is(
-  [data-change^="agent-"], [data-change^="set-"], [data-change="tg-tunnel"], [data-change="plugin-enabled"],
+  [data-change^="agent-"], [data-change^="set-"], [data-change="tg-tunnel"], [data-change="plugin-enabled"], [data-change="plugin-setting"],
   [data-input="gate-field"], [data-input="repo-field"], [data-input="extra-field"], [data-change="extra-type"], .pipe-row[data-pipe^="scenario"]
 ) { pointer-events: none; }
 /* A status that links to a page the phone does not have (Integrations, Settings) stays, but leads nowhere. */

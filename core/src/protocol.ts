@@ -281,11 +281,38 @@ const scenariosLayer: Check = (v, p) => {
 };
 
 /** What a library.yaml may hold: agents and scenarios, in the shape config.yaml has them. Nothing that is a project's own. */
+/** What a setting of a plugin's form holds, and so how the dashboard shows it. */
+const PLUGIN_SETTING_TYPES = ['number', 'text', 'boolean', 'severities', 'model', 'effort'] as const;
+
+/** A setting's path into its library.yaml: `agents.<id>.<field>…` or `scenarios.<id>.…`, with list indexes as numbers. */
+const SETTING_PATH = /^(agents|scenarios)\.[a-z][a-z0-9-]*(\.([A-Za-z][\w-]*|\d+))+$/;
+
+const PLUGIN = T.obj({
+  name: T.re(AGENT_NAME, 'a plugin name is lowercase kebab-case and starts with a letter'),
+  'version?': T.str(1, 40),
+  'description?': T.str(0, 500),
+  'requires?': T.arr(T.str(1, 60)),
+  'triggers?': T.arr(T.obj({ on: T.oneOf(['pr-created']), scenario: T.str(1), 'drafts?': T.bool() })),
+  'settings?': T.arr(T.obj({ label: T.str(1, 80), path: T.re(SETTING_PATH, 'a path into library.yaml, as agents.<id>.<field> or scenarios.<id>.…'), type: T.oneOf(PLUGIN_SETTING_TYPES), 'help?': T.str(0, 300) })),
+});
+
+/**
+ * A library: agents and scenarios, as config.yaml writes them, and (a plugin) its manifest under `plugin`: what it
+ * needs of the engine, what starts it, and the settings its page shows. A trigger names a scenario of its own.
+ */
 function validateLibraryLayer(raw: unknown): string[] {
   if (kind(raw) !== 'object') return [`${at('')}: expected a map, got ${kind(raw)}`];
-  const extra = Object.keys(asRecord(raw)).filter((k) => k !== 'agents' && k !== 'scenarios');
-  if (extra.length) return [`a library holds only agents and scenarios, not ${extra.join(', ')}`];
-  return validateConfigLayer(raw);
+  const { plugin, ...rest } = asRecord(raw);
+  const extra = Object.keys(rest).filter((k) => k !== 'agents' && k !== 'scenarios');
+  if (extra.length) return [`a library holds only agents and scenarios, not ${extra.join(', ')} (and a plugin its manifest)`];
+  const issues = plugin === undefined ? [] : PLUGIN(plugin, 'plugin');
+  if (!issues.length && plugin !== undefined) {
+    const own = Object.keys(kind(rest.scenarios) === 'object' ? asRecord(rest.scenarios) : {});
+    (asRecord(plugin).triggers as { scenario: string }[] | undefined ?? []).forEach((t, i) => {
+      if (!own.includes(t.scenario)) issues.push(`plugin.triggers[${i}].scenario: "${t.scenario}" is not a scenario of this library`);
+    });
+  }
+  return [...issues, ...validateConfigLayer(rest)];
 }
 
 /** The VS Code settings (`claudestrator.*`) the dashboard may change, and what each holds. */
@@ -596,6 +623,7 @@ export {
   INFO_EVENTS,
   validateSetting,
   validateLibraryLayer,
+  PLUGIN_SETTING_TYPES,
   isInfoEvent,
   STATE_EVENTS,
   isBlocking,

@@ -172,6 +172,39 @@ interface IntegrationHeadArgs {
 
   // ---------- plugins ----------
 
+  const SEVERITY_NAMES = ['blocker', 'major', 'minor'];
+
+  /** A setting of a plugin's form, as its type shows it; a change writes it into the plugin's library.yaml. */
+  function pluginSetting(l: LibraryView, s: PluginSettingView) {
+    const data = `data-file="${esc(l.file)}" data-path="${esc(s.path)}" data-kind="${s.type}"`;
+    const v = s.value;
+    let input = '';
+    if (s.type === 'boolean') input = `<label class="switch"><input type="checkbox" data-change="plugin-setting" ${data} ${v === true ? 'checked' : ''} aria-label="${esc(s.label)}"><span class="track"></span></label>`;
+    else if (s.type === 'number') input = `<input class="input sm" type="number" data-change="plugin-setting" ${data} value="${typeof v === 'number' ? v : ''}" aria-label="${esc(s.label)}">`;
+    else if (s.type === 'severities') {
+      const on = Array.isArray(v) ? v : [];
+      input = `<span class="plugin-sevs">${SEVERITY_NAMES.map((sev) => `<label class="check"><input type="checkbox" data-change="plugin-setting" ${data} value="${sev}" ${on.includes(sev) ? 'checked' : ''}>${sev}</label>`).join('')}</span>`;
+    } else if (s.type === 'model' || s.type === 'effort') {
+      const choices: [string, string][] = s.type === 'effort' ? ALL_EFFORTS.map((e) => [e, `${EFFORT_LABEL[e]} — ${EFFORT_HINT[e]}`]) : modelChoices(S.overview && S.overview.defaults).filter(([id]) => id !== 'inherit');
+      const cur = typeof v === 'string' ? v : '';
+      const all = cur && !choices.some(([id]) => id === cur) ? [[cur, cur] as [string, string], ...choices] : choices;
+      input = `<select class="input sm" data-change="plugin-setting" ${data} aria-label="${esc(s.label)}">${cur ? '' : '<option value="" selected>not set</option>'}${all.map(([id, name]) => `<option value="${esc(id)}" ${id === cur ? 'selected' : ''}>${esc(name)}</option>`).join('')}</select>`;
+    } else input = `<input class="input sm" data-change="plugin-setting" ${data} value="${esc(typeof v === 'string' ? v : '')}" aria-label="${esc(s.label)}">`;
+    return `<div class="plugin-setting"><span>${esc(s.label)}${s.help ? `<small class="muted">${esc(s.help)}</small>` : ''}</span>${input}</div>`;
+  }
+
+  /** What a plugin's manifest says: what it needs and this build lacks, what starts it, and its settings. */
+  function pluginManifest(l: LibraryView) {
+    const p = l.plugin;
+    if (!p) return '';
+    const missing = p.missing.length ? `<p class="plugin-status warn">${icon('alert')}Needs what this Claudestrator cannot do (${esc(p.missing.join(', '))}): update Claudestrator. Until then none of its agents or scenarios load.</p>` : '';
+    const triggers = p.triggers.length
+      ? `<div><h4 class="sc-list-head">Starts</h4><ul class="plugin-list">${p.triggers.map((t) => `<li>when a pull request is opened${t.drafts ? ', drafts too' : ''}: <span class="mono">${esc(t.scenario)}</span></li>`).join('')}</ul><p class="muted small">Its hook starts it (<code>claudestrator start … --once</code>); Claudestrator watches nothing by itself.</p></div>`
+      : '';
+    const settings = p.settings.length ? `<div><h4 class="sc-list-head">Settings</h4><div class="plugin-settings">${p.settings.map((s) => pluginSetting(l, s)).join('')}</div><p class="muted small">Saved in its <code>library.yaml</code>.</p></div>` : '';
+    return `${p.description ? `<p class="muted plugin-desc">${esc(p.description)}</p>` : ''}${missing}${triggers || settings ? `<div class="plugin-holds">${settings}${triggers}</div>` : ''}`;
+  }
+
   /** A plugin as its card shows it: on or off, where it comes from, and the agents and scenarios it brings. */
   function pluginCard(l: LibraryView, c: ConfigData) {
     const agents = c.ok ? new Map(c.agents.map((a) => [a.name, a])) : new Map<string, AgentView>();
@@ -188,7 +221,7 @@ interface IntegrationHeadArgs {
     return `<section class="card plugin-card ${l.enabled ? '' : 'off'}" data-file="${esc(l.file)}">
       <div class="plugin-head">
         <label class="switch" title="${l.enabled ? 'On: its agents and scenarios load' : 'Off: it stays listed and does not load'}"><input type="checkbox" data-change="plugin-enabled" data-file="${esc(l.file)}" data-kind="${l.scope}" aria-label="${esc(l.label)} on" ${l.enabled ? 'checked' : ''}><span class="track"></span></label>
-        <h3>${icon('puzzle')}${esc(l.label)}</h3>
+        <h3>${icon('puzzle')}${esc(l.label)}</h3>${l.plugin && l.plugin.version ? `<span class="chip small mono" title="Its plugin ${esc(l.plugin.name)}, this version">${esc(l.plugin.version)}</span>` : ''}
         <span class="chip small" title="${l.scope === 'user' ? 'Listed in ~/.claudestrator/config.yaml' : "Listed in this project's .claudestrator/config.yaml: teammates get it too"}">${l.scope === 'user' ? 'all my projects' : 'this project'}</span>
         <span class="muted small mono plugin-entry" title="${esc(l.file)}">${esc(l.entry)}</span>
         <span class="grow"></span>
@@ -196,6 +229,7 @@ interface IntegrationHeadArgs {
         <button class="btn ghost sm danger" data-action="lib-remove" data-file="${esc(l.file)}" data-kind="${l.scope}">${icon('trash')}Remove</button>
       </div>
       ${status ? `<p class="muted small plugin-status">${status}</p>` : ''}
+      ${l.exists && !l.error ? pluginManifest(l) : ''}
       ${l.exists && !l.error ? `<div class="plugin-holds">
         <div><h4 class="sc-list-head">${plural(l.agents.length, 'agent')}</h4>${agentRows.length ? `<ul class="plugin-list">${agentRows.join('')}</ul>` : '<p class="muted small">None.</p>'}</div>
         <div><h4 class="sc-list-head">${plural(l.scenarios.length, 'scenario')}</h4>${scenarioRows.length ? `<ul class="plugin-list">${scenarioRows.join('')}</ul>` : '<p class="muted small">None.</p>'}</div>
@@ -236,6 +270,18 @@ interface IntegrationHeadArgs {
       );
     },
     changes: {
+      // A value of a plugin's form, as its type reads it: severities are the ticked boxes of its row.
+      'plugin-setting': async (el) => {
+        const input = el as HTMLInputElement;
+        const type = el.dataset.kind;
+        const value =
+          type === 'boolean' ? input.checked
+          : type === 'number' ? Number(input.value)
+          : type === 'severities' ? Array.from(el.closest('.plugin-sevs')?.querySelectorAll<HTMLInputElement>('input') ?? []).filter((x) => x.checked).map((x) => x.value)
+          : input.value;
+        if (await save({ method: 'setPluginSetting', params: { file: el.dataset.file ?? '', path: el.dataset.path ?? '', value }, ok: 'Saved' })) await views.plugins.load();
+        else views.plugins.render();
+      },
       'plugin-enabled': async (el) => {
         const scope = el.dataset.kind === 'user' ? 'user' : 'project';
         const label = el.closest('.plugin-card')?.querySelector('h3')?.textContent ?? 'The plugin';
