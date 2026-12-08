@@ -202,10 +202,15 @@ interface IntegrationHeadArgs {
       ? `<div><h4 class="sc-list-head">Starts</h4><ul class="plugin-list">${p.triggers.map((t) => `<li>when a pull request is opened${t.drafts ? ', drafts too' : ''}: <span class="mono">${esc(t.scenario)}</span></li>`).join('')}</ul><p class="muted small">Its hook starts it (<code>claudestrator start … --once</code>); Claudestrator watches nothing by itself.</p></div>`
       : '';
     const settings = p.settings.length ? `<div><h4 class="sc-list-head">Settings</h4><div class="plugin-settings">${p.settings.map((s) => pluginSetting(l, s)).join('')}</div><p class="muted small">Saved in its <code>library.yaml</code>.</p></div>` : '';
-    return `${p.description ? `<p class="muted plugin-desc">${esc(p.description)}</p>` : ''}${missing}${triggers || settings ? `<div class="plugin-holds">${settings}${triggers}</div>` : ''}`;
+    return `${missing}${triggers || settings ? `<div class="plugin-holds">${settings}${triggers}</div>` : ''}`;
   }
 
-  /** A plugin as its card shows it: on or off, where it comes from, and the agents and scenarios it brings. */
+  const pluginOpen = (file: string): boolean => Boolean(S.ui.pluginsOpen && S.ui.pluginsOpen[file]);
+
+  /**
+   * A plugin as one row of the list: on or off, its name, what it holds and where it is listed. Opened, it shows the
+   * rest: its file, its manifest's settings and triggers, and its agents and scenarios.
+   */
   function pluginCard(l: LibraryView, c: ConfigData) {
     const agents = c.ok ? new Map(c.agents.map((a) => [a.name, a])) : new Map<string, AgentView>();
     const custom = c.ok ? c.config.custom : {};
@@ -218,23 +223,31 @@ interface IntegrationHeadArgs {
       const sc = custom[id];
       return `<li>${sc && l.enabled ? `<a data-action="sc-view-diagram" data-id="${esc(id)}">${esc(sc.label)}</a>` : `<span class="mono">${esc(id)}</span>`}${sc && sc.description ? `<span class="muted small">${esc(sc.description)}</span>` : ''}</li>`;
     });
-    return `<section class="card plugin-card ${l.enabled ? '' : 'off'}" data-file="${esc(l.file)}">
+    const open = pluginOpen(l.file);
+    const healthy = l.exists && !l.error;
+    const missing = l.plugin && l.plugin.missing.length;
+    const description = (l.plugin && l.plugin.description) || '';
+    const holds = healthy ? `${plural(l.agents.length, 'agent')} · ${plural(l.scenarios.length, 'scenario')}` : '';
+    const problem = !l.exists ? 'not found' : l.error ? 'does not load' : missing ? 'needs a newer Claudestrator' : '';
+    return `<li class="plugin-row ${l.enabled ? '' : 'off'} ${open ? 'open' : ''}" data-file="${esc(l.file)}">
       <div class="plugin-head">
         <label class="switch" title="${l.enabled ? 'On: its agents and scenarios load' : 'Off: it stays listed and does not load'}"><input type="checkbox" data-change="plugin-enabled" data-file="${esc(l.file)}" data-kind="${l.scope}" aria-label="${esc(l.label)} on" ${l.enabled ? 'checked' : ''}><span class="track"></span></label>
-        <h3>${icon('puzzle')}${esc(l.label)}</h3>${l.plugin && l.plugin.version ? `<span class="chip small mono" title="Its plugin ${esc(l.plugin.name)}, this version">${esc(l.plugin.version)}</span>` : ''}
+        <button class="plugin-fold" data-action="plugin-fold" data-file="${esc(l.file)}" aria-expanded="${open}" title="${open ? 'Fold' : 'Show its agents, scenarios and settings'}">${icon('chevron', 'chev')}${icon('puzzle')}<span class="plugin-name">${esc(l.label)}</span>${l.plugin && l.plugin.version ? `<span class="chip small mono" title="Its plugin ${esc(l.plugin.name)}, this version">${esc(l.plugin.version)}</span>` : ''}${holds ? `<span class="muted small">${holds}</span>` : ''}${problem ? `<span class="chip small warn">${icon('alert')}${problem}</span>` : ''}${l.enabled ? '' : '<span class="chip small">off</span>'}</button>
         <span class="chip small" title="${l.scope === 'user' ? 'Listed in ~/.claudestrator/config.yaml' : "Listed in this project's .claudestrator/config.yaml: teammates get it too"}">${l.scope === 'user' ? 'all my projects' : 'this project'}</span>
-        <span class="muted small mono plugin-entry" title="${esc(l.file)}">${esc(l.entry)}</span>
-        <span class="grow"></span>
-        <button class="btn ghost sm" data-action="lib-open" data-file="${esc(l.file)}" ${l.exists ? '' : 'disabled'}>${icon('edit')}library.yaml</button>
-        <button class="btn ghost sm danger" data-action="lib-remove" data-file="${esc(l.file)}" data-kind="${l.scope}">${icon('trash')}Remove</button>
+        <button class="btn ghost sm" data-action="lib-open" data-file="${esc(l.file)}" title="Open ${esc(l.file)}" aria-label="Open its library file" ${l.exists ? '' : 'disabled'}>${icon('edit')}</button>
+        <button class="btn ghost sm danger" data-action="lib-remove" data-file="${esc(l.file)}" data-kind="${l.scope}" title="Remove from the list" aria-label="Remove ${esc(l.label)}">${icon('trash')}</button>
       </div>
-      ${status ? `<p class="muted small plugin-status">${status}</p>` : ''}
-      ${l.exists && !l.error ? pluginManifest(l) : ''}
-      ${l.exists && !l.error ? `<div class="plugin-holds">
-        <div><h4 class="sc-list-head">${plural(l.agents.length, 'agent')}</h4>${agentRows.length ? `<ul class="plugin-list">${agentRows.join('')}</ul>` : '<p class="muted small">None.</p>'}</div>
-        <div><h4 class="sc-list-head">${plural(l.scenarios.length, 'scenario')}</h4>${scenarioRows.length ? `<ul class="plugin-list">${scenarioRows.join('')}</ul>` : '<p class="muted small">None.</p>'}</div>
+      ${description ? `<p class="muted small plugin-desc" title="${esc(description)}">${esc(description)}</p>` : ''}
+      ${open ? `<div class="plugin-more">
+        <p class="muted small mono plugin-entry" title="Listed as ${esc(l.entry)}">${esc(l.file)}</p>
+        ${status ? `<p class="muted small plugin-status">${status}</p>` : ''}
+        ${healthy ? pluginManifest(l) : ''}
+        ${healthy ? `<div class="plugin-holds">
+          <div><h4 class="sc-list-head">${plural(l.agents.length, 'agent')}</h4>${agentRows.length ? `<ul class="plugin-list">${agentRows.join('')}</ul>` : '<p class="muted small">None.</p>'}</div>
+          <div><h4 class="sc-list-head">${plural(l.scenarios.length, 'scenario')}</h4>${scenarioRows.length ? `<ul class="plugin-list">${scenarioRows.join('')}</ul>` : '<p class="muted small">None.</p>'}</div>
+        </div>` : ''}
       </div>` : ''}
-    </section>`;
+    </li>`;
   }
 
   views.plugins = {
@@ -266,8 +279,16 @@ interface IntegrationHeadArgs {
           <div class="row"><button class="btn primary" data-action="lib-add">${icon('plus')}Add plugin…</button></div>
         </div>
         ${c.ok ? '' : errorsHtml(c.errors)}
-        ${libs.length ? libs.map((l) => pluginCard(l, c)).join('') : `<div class="empty-state">${icon('puzzle', 'big')}<h2>No plugins yet</h2><p class="muted">Add a folder with a <code>library.yaml</code>, or an empty folder to start one. Agents and scenarios of this project move into a plugin from the Agents and Scenarios pages.</p></div>`}`
+        ${libs.length ? `<ul class="card plugin-rows">${libs.map((l) => pluginCard(l, c)).join('')}</ul>` : `<div class="empty-state">${icon('puzzle', 'big')}<h2>No plugins yet</h2><p class="muted">Add a folder with a <code>library.yaml</code>, or an empty folder to start one. Agents and scenarios of this project move into a plugin from the Agents and Scenarios pages.</p></div>`}`
       );
+    },
+    actions: {
+      'plugin-fold': (el) => {
+        const file = el.dataset.file ?? '';
+        S.ui.pluginsOpen = { ...S.ui.pluginsOpen, [file]: !pluginOpen(file) };
+        persist();
+        views.plugins.render();
+      },
     },
     changes: {
       // A value of a plugin's form, as its type reads it: severities are the ticked boxes of its row.
@@ -284,7 +305,7 @@ interface IntegrationHeadArgs {
       },
       'plugin-enabled': async (el) => {
         const scope = el.dataset.kind === 'user' ? 'user' : 'project';
-        const label = el.closest('.plugin-card')?.querySelector('h3')?.textContent ?? 'The plugin';
+        const label = el.closest('.plugin-row')?.querySelector('.plugin-name')?.textContent ?? 'The plugin';
         if (await save({ method: 'setLibraryEnabled', params: { file: el.dataset.file ?? '', scope, enabled: el.checked }, ok: `${label} ${el.checked ? 'on' : 'off'}` })) {
           await window.CS.loadOverview();
           await views.plugins.load();

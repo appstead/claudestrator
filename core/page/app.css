@@ -1357,17 +1357,24 @@ b.err, .lim-pct.err { color: var(--cs-status-err-text); }
 .sc-versions { margin-bottom: var(--cs-space-4); }
 .snap-row { display: flex; align-items: center; gap: var(--cs-space-2); padding: 4px 0; border-top: 1px solid var(--cs-border-default); }
 .snap-when { font-variant-numeric: tabular-nums; }
-/* Plugins: a card each, on or off, with the agents and scenarios it brings. */
-.plugin-card.off { border-style: dashed; }
-.plugin-card.off :is(h3, .plugin-holds) { color: var(--cs-text-secondary); }
-.plugin-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--cs-space-2); }
-.plugin-head h3 { margin: 0; display: inline-flex; align-items: center; gap: 6px; }
-.plugin-entry { max-width: 40ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Plugins: one row each, on or off, opened to the agents, scenarios and settings it brings. */
+.plugin-rows { list-style: none; margin: 0; padding: 0; }
+.plugin-row { padding: var(--cs-space-2) var(--cs-space-3); }
+.plugin-row + .plugin-row { border-top: 1px solid var(--cs-border-default); }
+.plugin-row.off :is(.plugin-name, .plugin-desc, .plugin-holds) { color: var(--cs-text-secondary); }
+.plugin-head { display: flex; align-items: center; gap: var(--cs-space-2); }
+.plugin-fold { display: flex; align-items: center; gap: var(--cs-space-2); flex: 1; min-width: 0; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.plugin-fold .chev { width: 14px; height: 14px; flex: none; transition: transform var(--cs-duration); }
+.plugin-fold[aria-expanded="true"] .chev { transform: rotate(90deg); }
+.plugin-name { font-weight: var(--cs-weight-strong); }
+.plugin-row .plugin-desc { margin: 2px 0 0 calc(32px + var(--cs-space-2) * 2 + 14px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plugin-row.open .plugin-desc { white-space: normal; }
+.plugin-more { margin: var(--cs-space-2) 0 var(--cs-space-1) calc(32px + var(--cs-space-2) * 2 + 14px); }
+.plugin-entry { margin: 0; overflow-wrap: anywhere; }
 .plugin-status { margin: var(--cs-space-2) 0 0; display: flex; align-items: center; gap: 6px; }
 .plugin-holds { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: var(--cs-space-3); margin-top: var(--cs-space-3); }
 .plugin-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--cs-space-1); }
 .plugin-list li { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px; }
-.plugin-desc { margin: var(--cs-space-2) 0 0; }
 .plugin-status.warn { color: var(--cs-status-warn-text); }
 .plugin-settings { display: grid; gap: var(--cs-space-2); }
 .plugin-setting { display: flex; align-items: center; justify-content: space-between; gap: var(--cs-space-3); }
