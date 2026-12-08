@@ -9,7 +9,7 @@ import { GitRepo, getChildEnv } from './git';
 import { withoutCredentials } from './gates';
 import { inGitMetadata } from './guard';
 import { TOKEN_ENV, type HookServer } from './hookserver';
-import { probeSandbox, sandboxLauncher, sandboxProblem, type Launcher, type SandboxPolicy } from './sandbox';
+import { probeSandbox, sandboxFix, sandboxLauncher, sandboxProblem, type Launcher, type SandboxPolicy } from './sandbox';
 import { sessionSettings, credentialVars, REGISTRIES, SECRET_PATHS } from './settings';
 import { hostOf } from './tool-policy';
 import { EngineError } from './errors';
@@ -142,8 +142,7 @@ export class AgentSandbox {
     if (!launch || this.ctx.sandboxReady) return;
     const problem = (this.ctx.sandbox === sandboxLauncher && sandboxProblem()) || (await probeSandbox({ launch, env: withoutCredentials(getChildEnv()) }));
     if (problem) {
-      const fix = process.platform === 'linux' ? 'install bubblewrap, socat and ripgrep, or ' : '';
-      throw new EngineError('sandbox_unavailable', `checks and git hooks run in the sandbox (policy.sandbox), and it does not start here: ${problem}. To go on, ${fix}turn the sandbox off in Settings → Safety.`);
+      throw new EngineError('sandbox_unavailable', `checks and git hooks run in the sandbox (policy.sandbox), and it does not start here: ${problem}. To go on, ${sandboxFix({ problem })}turn the sandbox off in Settings → Safety.`);
     }
     this.ctx.sandboxReady = true;
   }
