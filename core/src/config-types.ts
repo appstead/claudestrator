@@ -6,6 +6,8 @@ type InstructionsInput = string | { mode?: string; file?: string; text?: string 
 
 interface AgentLayer {
   enabled?: boolean;
+  /** A Claude Code subagent file (`.claude/agents/<name>.md`): its body is the instructions, its frontmatter fills in what the config leaves out. */
+  file?: string;
   extends?: string;
   description?: string;
   model?: string;
@@ -115,6 +117,8 @@ interface InstructionOp {
   dir: string;
   /** The layer that names them: `project`, `user`, `library:<name>` or `builtin`. */
   layer: string;
+  /** A subagent file (`file:` of the agent): its frontmatter is not instructions. */
+  subagent?: true;
 }
 
 /** An agent while the layers are merged: its fields so far, before `extends` is followed. */

@@ -7,10 +7,11 @@ import { workDirProblem, type StateLayout } from './state';
 import { ENV_FILE, SECRET_PATHS } from './settings';
 import type { Agent, Config, CustomScenario, Diagnostic, Output, RepoConfig, ScenarioStep, ServiceConfig, TaskGroup } from './types';
 import { flattenSteps } from './steps';
+import { parseSubagent } from './subagent';
 import { checksOf, conditionOutput, describeCondition, sameBranch } from './conditions';
 import type { ConfigLayer, RetiredPolicy, CustomScenarioLayer, Draft, Flags, Inherited, InstructionOp, Layer, Merged, ReadFile, ResolveResult, ScenarioEntry } from './config-types';
 import { CONFIG_DIR, CONFIG_FILE, projectConfigFile, readBounded, within } from './config-util';
-import { READ_ONLY, WRITE, builtinScenarioIds } from './config-builtin';
+import { READ_ONLY, SUBAGENT_HAND_OVER, WRITE, builtinScenarioIds } from './config-builtin';
 import { LIBRARY_PREFIX, applyFlags, expandHome, isLibraryLayer, loadLayers, mergeLayers } from './config-layers';
 import { approvalLines, approvalsFile, loosened, withoutUnapproved } from './config-approval';
 
@@ -37,6 +38,7 @@ function resolveConfig(layers: Layer[], opts: { flags?: Flags | undefined; readF
   const merged = mergeLayers(layers);
   applyFlags({ merged, flags: opts.flags ?? {}, diagnostics: diags });
 
+  subagentFields({ drafts: merged.agents, read, diags });
   const inherited = resolveExtends(merged.agents, diags);
   const agents: Record<string, Agent> = {};
   for (const [name, draft] of merged.agents) {
@@ -48,8 +50,12 @@ function resolveConfig(layers: Layer[], opts: { flags?: Flags | undefined; readF
     if (!base.description) diags.push({ level: 'error', code: 'missing_description', agent: name, message: `agent "${name}" needs a description (or extends an agent that has one)` });
     if (!base.output) diags.push({ level: 'error', code: 'missing_output', agent: name, message: `agent "${name}" needs an output: plan, code, tests or verdict (or extends an agent that has one)` });
 
-    const instructions = applyOps({ ops: base.ops, read, onError: (op, err) =>
+    const own = applyOps({ ops: base.ops, read, onError: (op, err) =>
           diags.push({ level, code: 'instructions_unreadable', agent: name, source: op.source, message: `cannot read instructions for "${name}": ${err}` }) });
+    // Instructions that start from a subagent file do not describe the report's json: Claudestrator's own words do.
+    const fromSubagent = base.ops.filter((o) => o.mode === 'replace').pop()?.subagent === true;
+    const handOver = fromSubagent && base.output ? SUBAGENT_HAND_OVER[base.output] : undefined;
+    const instructions = handOver && own.trim() ? `${own}\n\n${handOver}` : own;
     if (enabled && instructions.trim() === '') diags.push({ level: 'warning', code: 'empty_instructions', agent: name, message: `agent "${name}" has no instructions` });
     if (!base.description || !base.output) continue;
     if (base.runs && base.output !== 'code' && base.output !== 'tests') diags.push({ level: 'warning', code: 'runs_ignored', agent: name, message: `"${name}" has runs: ${base.runs}, which only applies to code and tests agents` });
@@ -178,6 +184,38 @@ function resolveConfig(layers: Layer[], opts: { flags?: Flags | undefined; readF
   };
 }
 
+interface SubagentFieldsArgs {
+  drafts: Map<string, Draft>;
+  read: ReadFile;
+  diags: Diagnostic[];
+}
+
+/**
+ * Fills in, from each agent's subagent file, the description, model and tools its config leaves out. A file that
+ * cannot be read is left to its instructions to report.
+ */
+function subagentFields({ drafts, read, diags }: SubagentFieldsArgs): void {
+  for (const [name, draft] of drafts) {
+    const op = draft.ops.filter((o) => o.subagent).pop();
+    if (!op || op.file === undefined) continue;
+    let text: string;
+    try {
+      text = read(op.file);
+    } catch {
+      continue;
+    }
+    const { fields, problem } = parseSubagent(text);
+    if (problem) diags.push({ level: 'warning', code: 'subagent_frontmatter', agent: name, source: op.file, message: `the subagent file of "${name}" (${op.file}) is read as instructions only: ${problem}` });
+    if (fields.name && fields.name !== name) diags.push({ level: 'warning', code: 'subagent_name', agent: name, source: op.file, message: `agent "${name}" uses ${op.file}, whose name is "${fields.name}"` });
+    drafts.set(name, {
+      ...draft,
+      ...(draft.description === undefined && fields.description && { description: fields.description }),
+      ...(draft.model === undefined && fields.model && { model: fields.model }),
+      ...(draft.tools === undefined && fields.tools && { tools: fields.tools }),
+    });
+  }
+}
+
 /** Walks `extends` for every agent. Agents in a cycle or with a missing base map to nothing. */
 function resolveExtends(drafts: Map<string, Draft>, diags: Diagnostic[]): Map<string, Inherited> {
   const done = new Map<string, Inherited | null>();
@@ -253,6 +291,7 @@ function applyOps({ ops, read, onError }: ApplyOpsArgs): string {
         continue;
       }
     } else fragment = op.text ?? '';
+    if (op.subagent) fragment = parseSubagent(fragment).body;
     // A library's instructions can point at its own files (SQL, templates) wherever the library is kept.
     fragment = fragment.replaceAll('{{dir}}', op.dir).trim();
     if (op.mode === 'replace') text = fragment;

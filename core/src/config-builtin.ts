@@ -1,6 +1,7 @@
 // The built-in layer: the agents and scenarios Claudestrator ships, under every config you write.
 import type { AgentLayer, ConfigLayer, CustomScenarioLayer, Layer } from './config-types';
 import { clone } from './config-util';
+import type { Output } from './types';
 
 const READ_ONLY = ['Read', 'Grep', 'Glob', 'Bash'];
 const WRITE = ['Read', 'Edit', 'Write', 'Grep', 'Glob', 'Bash'];
@@ -11,6 +12,24 @@ const COMMON = `The prompt gives you paths to artifacts (the workspace's context
 Write everything a human reads in the language the prompt names. Code, identifiers and machine-read markers stay in English.`;
 
 const HAND_OVER = 'End with the json the orchestrator parses (the prompt says how to hand it over):';
+
+// The json of each report, as the built-in agents describe it.
+const VERDICT_JSON = `{"status": "approved|changes_requested", "summary": "...", "findings": [{"severity": "blocker|major|minor", "repo": "...", "file": "...", "line": 1, "problem": "...", "fix": "..."}]}
+status is changes_requested exactly when there is a blocker or major finding.`;
+const READINESS_JSON = `{"summary": "...", "work": [{"repo": "...", "ref": "<branch, commit or PR url>"}], "criteria": [{"criterion": "...", "status": "met|partial|not_met|unverifiable", "evidence": "...", "files": ["<repo>/<path>:<line>"]}], "gaps": [{"severity": "critical|high|medium|low", "problem": "...", "fix": "..."}], "derivedCriteria": false}`;
+const AUDIT_JSON = `{"summary": "...", "scope": ["<repo>"], "findings": [{"severity": "critical|high|medium|low", "category": "bug|performance|reliability|security|maintainability", "repo": "...", "file": "...", "line": 1, "title": "<one line>", "problem": "...", "impact": "...", "fix": "...", "effort": "S|M|L"}]}`;
+
+/**
+ * What an agent whose instructions are a Claude Code subagent file is told after them: the json of its report, which a
+ * subagent written for Claude Code does not describe. Code and tests agents get theirs from the prompt.
+ */
+const SUBAGENT_HAND_OVER: Partial<Record<Output, string>> = {
+  verdict: `Severities, unless the instructions above say otherwise: blocker (wrong behaviour, broken contract, security hole, data at risk), major (missing test for new behaviour, rule violation, scope creep), minor (everything else).
+${HAND_OVER}
+${VERDICT_JSON}`,
+  readiness: `${HAND_OVER}\n${READINESS_JSON}`,
+  audit: `${HAND_OVER}\n${AUDIT_JSON}`,
+};
 
 const PLANNER = `You plan one task across the repositories you are given. You change no files; Bash is for read-only commands.
 
@@ -74,8 +93,7 @@ Verify every finding in the code before you raise it, and quote file:line. A blo
 
 Severities: blocker (wrong behaviour, broken contract, security hole, data at risk), major (missing test for new behaviour, rule violation, scope creep), minor (everything else).
 ${HAND_OVER}
-{"status": "approved|changes_requested", "summary": "...", "findings": [{"severity": "blocker|major|minor", "repo": "...", "file": "...", "line": 1, "problem": "...", "fix": "..."}]}
-status is changes_requested exactly when there is a blocker or major finding.`;
+${VERDICT_JSON}`;
 
 const VERIFIER = `You check whether a ticket is really done: is its work in the code, and does it meet every acceptance criterion? You change no files.
 Bash is for read-only commands: git log/show/diff/branch, searches, and the repo's own tests when running them is the only way to check a criterion. GitHub is not reachable from your commands: when the prompt names a file of pull requests, the ones that mention the ticket are listed there.
@@ -97,7 +115,7 @@ The orchestrator derives the verdict from the statuses: ready only when every cr
 Write the report for a human: a one-paragraph verdict, a table criterion | status | evidence, then gaps and what to do next.
 
 ${HAND_OVER}
-{"summary": "...", "work": [{"repo": "...", "ref": "<branch, commit or PR url>"}], "criteria": [{"criterion": "...", "status": "met|partial|not_met|unverifiable", "evidence": "...", "files": ["<repo>/<path>:<line>"]}], "gaps": [{"severity": "critical|high|medium|low", "problem": "...", "fix": "..."}], "derivedCriteria": false}`;
+${READINESS_JSON}`;
 
 const AUDITOR = `You audit code for real problems: bugs, performance bottlenecks, reliability and security issues. You change no files.
 Bash is for read-only commands, plus the repo's own linters, tests or benchmarks when they are cheap and safe to run.
@@ -124,7 +142,7 @@ Scope: the repositories the prompt lists, narrowed to the repos, areas or concer
 Write the report for a human: a summary, then the findings by severity, each with problem, impact, evidence and fix.
 
 ${HAND_OVER}
-{"summary": "...", "scope": ["<repo>"], "findings": [{"severity": "critical|high|medium|low", "category": "bug|performance|reliability|security|maintainability", "repo": "...", "file": "...", "line": 1, "title": "<one line>", "problem": "...", "impact": "...", "fix": "...", "effort": "S|M|L"}]}`;
+${AUDIT_JSON}`;
 
 const SECURITY_REVIEWER = `You review a task's combined diff for security only, with fresh eyes. You did not write it. You change no files; Bash is for read-only commands. Another reviewer covers correctness, tests and scope: leave those to it.
 
@@ -144,8 +162,7 @@ Verify every finding in the code before you raise it, and quote file:line along 
 
 Severities: blocker (exploitable: an attacker reads or changes data they should not, runs code or reaches an internal host), major (a missing check or a leak not exploitable yet, a secret in the repo), minor (hardening with a real benefit).
 ${HAND_OVER}
-{"status": "approved|changes_requested", "summary": "...", "findings": [{"severity": "blocker|major|minor", "repo": "...", "file": "...", "line": 1, "problem": "...", "fix": "..."}]}
-status is changes_requested exactly when there is a blocker or major finding.`;
+${VERDICT_JSON}`;
 
 const INVESTIGATOR = `You find the root cause of one bug: why the software does what the ticket says it does. You change no files.
 Bash is for read-only commands, plus the repo's own tests when one of them shows the bug.
@@ -325,4 +342,4 @@ function builtinScenarioInfo(id: string): { label: string; description?: string 
   return sc && !Array.isArray(sc) ? { label: sc.label || id, ...(sc.description && { description: sc.description }) } : { label: id };
 }
 
-export { READ_ONLY, WRITE, PR_REVIEW, BUILTIN, builtinLayer, builtinAgentNames, builtinScenarioIds, builtinScenarioInfo };
+export { READ_ONLY, WRITE, PR_REVIEW, SUBAGENT_HAND_OVER, BUILTIN, builtinLayer, builtinAgentNames, builtinScenarioIds, builtinScenarioInfo };

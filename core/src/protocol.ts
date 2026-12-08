@@ -177,6 +177,18 @@ const AGENT_LAYER: Record<string, Check> = {
   'output?': T.oneOf(OUTPUTS),
   'runs?': T.oneOf(RUNS),
   'instructions?': instructions,
+  'file?': T.str(1),
+};
+
+/** An agent: a subagent file's body is its instructions, so instructions next to it add to them and do not replace them. */
+const agentLayer: Check = (v, p) => {
+  const issues = T.obj(AGENT_LAYER)(v, p);
+  if (issues.length) return issues;
+  const a = asRecord(v);
+  const ins = a.instructions;
+  const replaces = typeof ins === 'string' || (kind(ins) === 'object' && (asRecord(ins).mode ?? 'replace') === 'replace');
+  if (a.file !== undefined && ins !== undefined && replaces) issues.push(`${at(p)}: instructions next to a file must add to it: give them mode append or prepend, or leave the file out`);
+  return issues;
 };
 
 /**
@@ -358,7 +370,7 @@ const GROUP = T.obj({ type: T.oneOf(GROUP_TYPES), label: T.str(1, 80), 'jira?': 
 const BRANCH = T.re(BRANCH_PATTERN, 'a branch name, e.g. main or release/2.x');
 
 const CONFIG_LAYER = T.obj({
-  'agents?': T.rec(agentName, T.obj(AGENT_LAYER)),
+  'agents?': T.rec(agentName, agentLayer),
   'pipeline?': T.arr(agentName),
   'scenarios?': scenariosLayer,
   'libraries?': T.arr(T.str(1)),

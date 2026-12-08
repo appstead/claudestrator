@@ -129,18 +129,26 @@ function toOp(layer: Layer, input: InstructionsInput | undefined): InstructionOp
   return { mode, text: input.text ?? '', source: `${layer.name} (inline)`, dir, layer: layer.name };
 }
 
+/** The instructions of an agent's subagent file (`file:`), named from the file that names it. */
+function subagentOp(layer: Layer, file: string | undefined): InstructionOp | undefined {
+  if (file === undefined) return undefined;
+  const abs = path.resolve(layer.baseDir, expandHome(file));
+  return { mode: 'replace', file: abs, source: abs, dir: layer.baseDir, layer: layer.name, subagent: true };
+}
+
 function mergeLayers(layers: Layer[]): Merged {
   const merged: Merged = { agents: new Map(), limits: {}, repos: new Map(), serviceFrom: {}, jira: {}, policy: {}, scenarios: {}, groups: {}, instructions: {}, repoSets: {}, origins: {}, intake: {} };
   for (const layer of layers) {
     const c = layer.config;
     for (const [name, agent] of Object.entries(c.agents ?? {})) {
-      const { instructions, writable, ...fields } = agent;
+      const { instructions, writable, file, ...fields } = agent;
       const prev: Draft = merged.agents.get(name) ?? { ops: [], layers: [] };
-      const op = toOp(layer, instructions);
+      // A subagent file comes first: instructions next to it add to its body (config checks they do not replace it).
+      const own = [subagentOp(layer, file), toOp(layer, instructions)].filter((o): o is InstructionOp => o !== undefined);
       // Named from the file that names them, like instruction files: a library's own folder stays its own wherever it is.
       // `~` stays for now, so the check of what is too wide reads it against the home folder the config is loaded for.
       const folders = writable && writable.map((dir) => (/^~(?=$|[\\/])/.test(dir) ? dir : path.resolve(layer.baseDir, dir)));
-      merged.agents.set(name, { ...prev, ...defined(fields), ...(folders && { writable: folders }), ops: op ? [...prev.ops, op] : prev.ops, layers: [...prev.layers, layer.name] });
+      merged.agents.set(name, { ...prev, ...defined(fields), ...(folders && { writable: folders }), ops: [...prev.ops, ...own], layers: [...prev.layers, layer.name] });
     }
     for (const [name, repo] of Object.entries(c.repos ?? {})) {
       const prev = merged.repos.get(name);

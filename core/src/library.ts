@@ -8,6 +8,7 @@ import * as path from 'path';
 import * as YAML from 'yaml';
 import { CONFIG_DIR, LIBRARY_FILE, PROMPTS_DIR, editProjectConfig, editYamlFile, libraryFile, libraryLabel, projectConfigFile, projectInstructionsProblem, projectSnapshotsDir, userConfigFile, userSnapshotsDir, validProjectLayer, withConfigRollback, withStepTexts, writeIn } from './config';
 import { exists, writeAtomic, writeBelow } from './files';
+import { expandHome } from './config-layers';
 import { agentOf, flattenSteps } from './steps';
 import { validateConfigLayer, validateLibraryLayer } from './protocol';
 import type { AgentLayer, ConfigLayer, CustomScenarioLayer } from './config';
@@ -95,6 +96,9 @@ function entryFor({ dir, scope, where }: EntryForArgs): string {
   if (inside(home)) return `~/${path.relative(home, abs).split(path.sep).join('/')}`;
   return abs;
 }
+
+/** Where a library keeps the subagent files its agents name (`file:`). */
+const AGENTS_DIR = 'agents';
 
 const LIBRARY_TEMPLATE = `# Claudestrator library: agents and scenarios, written as in .claudestrator/config.yaml.
 # Instruction files go in ${PROMPTS_DIR}/ next to this file. A project uses the library when its config, or
@@ -184,6 +188,20 @@ async function moveToLibrary({ library, agents = [], scenarios = [], ...where }:
           def = { ...def, instructions: { ...ins, file: `./${rel}` } };
           // The project's copy goes, unless it lives outside its prompts/ (a file the user keeps elsewhere).
           if (source.startsWith(path.join(projectDir, PROMPTS_DIR) + path.sep) && path.resolve(dest) !== source) leftBehind.push(source);
+        }
+      }
+      // A subagent file goes as agents/<file> of the library. The project's copy stays: Claude Code may use it too.
+      if (def.file !== undefined) {
+        const source = path.resolve(projectDir, expandHome(def.file));
+        const content = (await projectInstructionsProblem(source, where)) ? null : await fs.promises.readFile(source, 'utf8').catch(() => null);
+        if (content !== null) {
+          const rel = `${AGENTS_DIR}/${path.basename(source)}`;
+          const dest = path.join(libraryDir, rel);
+          const there = await fs.promises.readFile(dest, 'utf8').catch(() => null);
+          if (there !== null && path.resolve(dest) !== source && there !== content) throw new Error(`Library ${target.label} already has a different ${rel}`);
+          await remember(dest);
+          await writeBelow({ base: libraryDir, rel, text: content });
+          def = { ...def, file: `./${rel}` };
         }
       }
       moved[name] = def;

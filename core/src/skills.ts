@@ -65,6 +65,8 @@ agents:
     instructions: { mode: append, file: ./prompts/contract-reviewer.md }
 ~~~
 
+A Claude Code subagent (\`.claude/agents/<name>.md\`) can be the agent's instructions as it is: \`file: ./agents/<name>.md\` (relative to library.yaml). Its body is the instructions; its frontmatter's \`description\`, \`model\` and \`tools\` count where the agent does not set them, and \`output\` is still needed. \`instructions\` next to a \`file\` add to it (\`mode: append\` or \`prepend\`). Claudestrator adds the json of its report after it (verdict, readiness, audit; code and tests agents get theirs from the prompt), so a subagent written for Claude Code works unchanged.
+
 More fields: \`runs: per-repo | all-repos\` (code and tests agents: once per repo of the plan, or once across all of them), \`maxTurns\` (a cap on each session's turns), \`enabled: false\`, \`disallowedTools\`.
 
 \`instructions\` is a text (it replaces), or \`{ mode, file }\` or \`{ mode, text }\` with \`mode\` one of \`replace\` (the default), \`append\` or \`prepend\` to the instructions of the agent it extends. \`{{dir}}\` in instructions becomes the library's folder: point an agent at the library's own files with it (\`sqlite3 "$DB" < "{{dir}}/sql/schema.sql"\`), wherever the library is kept.
