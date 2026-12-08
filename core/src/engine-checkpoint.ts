@@ -3,7 +3,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { publishes } from './protocol';
-import { branchName, onlyHumanFindings } from './machine';
+import { branchName, onlyHumanFindings, reviewedVerdicts } from './machine';
 import { isInstructionsOnly } from './protected';
 import { AS_TEXT, taskRepos } from './git';
 import { inGitMetadata } from './guard';
@@ -159,7 +159,7 @@ export class Checkpoints {
         const post = await this.ctx.reviewToPost(s, config);
         const diff = await this.ctx.svc.readArtifact(s.taskId, `reviews/r${s.review.round}/diff.patch`).catch(() => '');
         // Each finding where it would go, for you to leave any out before it does.
-        const items = placeFindings({ verdicts: s.review.verdicts, diff, repo: pr.repo, dir: this.ctx.layout.worktree(s.taskId, pr.repo) }).map((i) => ({
+        const items = placeFindings({ verdicts: reviewedVerdicts(s), diff, repo: pr.repo, dir: this.ctx.layout.worktree(s.taskId, pr.repo) }).map((i) => ({
           id: i.id,
           agent: i.agent,
           severity: i.finding.severity,

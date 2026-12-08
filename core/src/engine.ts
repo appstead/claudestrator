@@ -103,7 +103,7 @@ interface ResolveScenarioArgs {
 
 interface PrProblemArgs {
   source: Source;
-  pipeline: Pick<Pipeline, 'stages'>;
+  pipeline: Pick<Pipeline, 'stages' | 'reviewLoop'>;
   scenario: string;
   config: Config;
 }
@@ -606,6 +606,10 @@ class Engine extends EventEmitter {
 
   reviewDiff(s: TaskState, config: Config): Promise<{ path: string; empty: boolean }> {
     return this.#review.reviewDiff(s, config);
+  }
+
+  prWorktree(s: TaskState, config: Config): Promise<void> {
+    return this.#review.prWorktree(s, config);
   }
 
   prDiff(s: TaskState, config: Config): Promise<{ text: string; empty: boolean }> {

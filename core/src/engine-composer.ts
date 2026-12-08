@@ -50,7 +50,7 @@ interface ResolveScenarioArgs {
 
 interface PrProblemArgs {
   source: Source;
-  pipeline: Pick<Pipeline, 'stages'>;
+  pipeline: Pick<Pipeline, 'stages' | 'reviewLoop'>;
   scenario: string;
   config: Config;
 }
@@ -100,12 +100,17 @@ export class Composer {
   }
 
   /**
-   * Why a task of this source cannot run this pipeline: a pull request is reviewed (its scenario runs reviewers only) on
-   * a repo of this workspace, and the PR review scenario takes nothing but a pull request. Null when it can.
+   * Why a task of this source cannot run this pipeline: a pull request is reviewed on a repo of this workspace by a
+   * scenario of reviewers, which may fix what they find in a Loop (its steps that change code run in the fix rounds
+   * only); the PR review scenario takes nothing but a pull request. Null when it can.
    */
   async prProblem({ source, pipeline, scenario, config }: PrProblemArgs): Promise<string | null> {
     if (source.kind !== 'pr') return scenario === PR_REVIEW ? 'PR review takes a pull request: paste its link (or #12 for one of the repo the workspace has)' : null;
-    if (!pipeline.stages.length || pipeline.stages.some((st) => st.output !== 'verdict')) return `${prRef(source)} is a pull request to review: choose PR review, or a scenario that runs reviewers only`;
+    const loop = pipeline.reviewLoop;
+    const fixes = (st: (typeof pipeline.stages)[number], i: number): boolean => (st.output === 'code' || st.output === 'tests') && loop !== null && i >= loop.restartAt && i <= loop.end;
+    if (!pipeline.stages.some((st) => st.output === 'verdict') || pipeline.stages.some((st, i) => st.output !== 'verdict' && !fixes(st, i))) {
+      return `${prRef(source)} is a pull request to review: choose PR review, or a scenario of reviewers (with steps that change code only in a Loop that ends with them, to fix what they find)`;
+    }
     if (!(await this.ctx.repoOfPr(source, config))) return `no repo of this workspace has ${source.project} on ${source.host} as its origin: add it in Repos & checks to review its pull requests`;
     return null;
   }
@@ -139,7 +144,8 @@ export class Composer {
 
   /** The plan of a pipeline without a planner: the task's repos and a branch for its ticket no other work is on. */
   async planWithoutPlanner(s: TaskState, spec: Spec): Promise<PlanMeta | undefined> {
-    if (!reposBeforePlan(s.pipeline.stages)) return undefined;
+    // A pull request's review is of its repo, fixed on a branch of the task's own: it needs no plan.
+    if (!reposBeforePlan(s.pipeline.stages) || spec.pr) return undefined;
     const config = await this.ctx.config();
     const r = this.reposWithoutPlan({ named: parseInvocation(s.input).repos, config, pipeline: s.pipeline });
     if (!r.ok) throw new EngineError('repos_required', r.error);
@@ -185,7 +191,8 @@ export class Composer {
       if (!projectAllowed(source.key, allowed)) problem = `Jira project ${project} is not allowed here (allowed: ${allowed.join(', ')})`;
     }
     if (pipeline.stages.length === 0) problem = problem || (sc.name === 'deliver' ? 'every agent is switched off' : `no agent is on for the ${sc.label || sc.name} scenario`);
-    const repos = this.reposWithoutPlan({ named: inv.repos, config: r.config, pipeline });
+    // A pull request's review works in its repo, whatever the scenario's steps.
+    const repos = source.kind === 'pr' ? ({ ok: true } as const) : this.reposWithoutPlan({ named: inv.repos, config: r.config, pipeline });
     if (!repos.ok) problem = problem || repos.error;
     if (!problem && (base || inv.base)) {
       try {
@@ -260,7 +267,7 @@ export class Composer {
     const notPr = await this.prProblem({ source, pipeline, scenario: sc.name, config });
     if (notPr && pipeline.stages.length) throw new EngineError('pr_review', notPr);
     if (pipeline.stages.length === 0) throw new EngineError('empty_pipeline', sc.name === 'deliver' ? 'Every agent is switched off; turn at least one on' : `No agent is on for the ${sc.label || sc.name} scenario; add one or turn one on in Agents`);
-    const repos = this.reposWithoutPlan({ named: inv.repos, config, pipeline });
+    const repos = source.kind === 'pr' ? ({ ok: true } as const) : this.reposWithoutPlan({ named: inv.repos, config, pipeline });
     if (!repos.ok) throw new EngineError('repos_required', repos.error);
     if ((base || inv.base) && source.kind === 'pr') throw new EngineError('bad_base', "a pull request's review reads its own branches; leave the start branch out");
     const baseBranch = await this.ctx.checkedBase(config, base || inv.base);

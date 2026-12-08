@@ -52,7 +52,8 @@ function noticeFor(e: EngineEvent, level: NoticeLevel): Notice | null {
       const { taskId, state } = e.data;
       const prs = Object.values(state.prs || {}).filter(isWebLink);
       const published = state.outcome === 'published';
-      return notice({ severity: 'info', title: published ? `${taskId}: draft PRs are open` : `${taskId} is done`, text: published ? `${taskId}: draft PRs are open.` : `${taskId} is done.`, detail: null, body: firstLine(state.input), taskId, whenAway: false, actions: prs.length ? ['openPrs', 'open'] : ['open'], prs });
+      const what = published ? 'draft PRs are open' : state.outcome === 'pushed' ? 'the fixes are pushed to the pull request' : null;
+      return notice({ severity: 'info', title: what ? `${taskId}: ${what}` : `${taskId} is done`, text: what ? `${taskId}: ${what}.` : `${taskId} is done.`, detail: null, body: firstLine(state.input), taskId, whenAway: false, actions: prs.length ? ['openPrs', 'open'] : ['open'], prs });
     }
     case 'log': {
       if (e.data.level !== 'error' || !wanted(level, 'all')) return null;

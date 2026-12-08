@@ -145,6 +145,8 @@ scenarios:
 
 A step is an agent's name, or \`{ agent, model, effort, instructions }\`: the model and effort it runs with in this scenario, and what it does here after its own instructions (a text, or \`{ file: ./prompts/<scenario>/<agent>.md }\`). The blocks are \`parallel\` (read-only agents at once), \`loop\` (\`steps\` of agents or parallels), \`branch\` (\`on\`, \`if\`, \`then\`, \`else\`; \`if\` is one check or checks joined with \`all\`, \`any\` and \`not\`, each check with its own \`on\` when it reads another step. A check of a step that reported nothing, skipped or turned off, is unknown: \`any\` holds on another check that holds, \`all\` fails on one that fails, and what stays unknown does not hold) and \`approve\` (\`true\`, or what the user should look at).
 
+A scenario for a pull request (its link in the composer) runs reviewers; it may also fix what they find: steps that change code (\`code\` or \`tests\` agents) go in a \`loop\` that ends with the reviewers, run only in its fix rounds (never before the first review: the code is there), and work in the pull request's worktree, on a branch of the task's own from the commit the review read. Their changes are committed there and, once the user answers push at confirm-push, pushed to the pull request's branch as a fast-forward only: a branch someone pushed to since is not overwritten, and one from a fork is never pushed to (keep it local).
+
 \`readiness\` and \`audit\` are the built-in report scenarios: under them goes a list of agent names. \`<id>: false\` takes a built-in scenario out of the menu.
 
 ## Writing the instructions

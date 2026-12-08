@@ -487,6 +487,8 @@ export interface PullRequestInfo {
   /** GitLab's diff refs, which an MR's inline comment names. */
   baseSha?: string;
   startSha?: string;
+  /** Its branch is in another repository (a fork): a fix is never pushed from here. */
+  fork?: true;
 }
 
 /** A Jira issue's sub-task, or an epic's child issue: a task of its own once its parent splits. */

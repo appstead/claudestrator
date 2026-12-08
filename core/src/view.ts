@@ -1,5 +1,5 @@
 // UI models built from a task's state and events: cards for lists, a step timeline, the activity feed.
-import { transition, passSteps, sameStep, branchName, spentOf, blockingQuestions, onlyHumanFindings, MAX_EMPTY_ROUNDS } from './machine';
+import { transition, passSteps, sameStep, branchName, spentOf, blockingQuestions, onlyHumanFindings, waitsForFindings, MAX_EMPTY_ROUNDS } from './machine';
 import { onRepos } from './pipeline';
 import { evaluate, stepRuns } from './conditions';
 import { describeEvent, checkpointTitle } from './describe';
@@ -189,7 +189,7 @@ function stepsOf(events: OrchEvent[], state: TaskState, { running }: { running: 
       for (const p of rest) {
         // The other members of a parallel group under way are listed above, as they started.
         if (state.running.some((r) => sameStep(r, p)) || (state.parallel && [...state.parallel.done, ...state.parallel.failed.map((f) => f.step)].some((d) => sameStep(d, p)))) continue;
-        upcoming.push({ kind: 'agent', agent: p.agent, repo: p.repo, round: state.review.round, status: state.next && sameStep(state.next, p) && p.stage === state.next.stage ? 'next' : skipped(state, state.pipeline.stages[p.stage]!.when) ? 'skipped' : 'pending' });
+        upcoming.push({ kind: 'agent', agent: p.agent, repo: p.repo, round: state.review.round, status: state.next && sameStep(state.next, p) && p.stage === state.next.stage ? 'next' : skipped(state, state.pipeline.stages[p.stage]!.when) || waitsForFindings(state, p) ? 'skipped' : 'pending' });
       }
       // Stages after a running review loop only show up once the loop is left.
       if (state.review.fixing && state.pipeline.reviewLoop) {
@@ -203,14 +203,16 @@ function stepsOf(events: OrchEvent[], state: TaskState, { running }: { running: 
       }
     }
   }
-  const hasRepoStages = state.pipeline.stages.some(onRepos);
+  // A pull request's review commits and pushes only what a fix round changed.
+  const pr = state.source.kind === 'pr';
+  const hasRepoStages = state.pipeline.stages.some(onRepos) && (!pr || state.review.round > 1);
   if (hasRepoStages && state.outcome !== 'completed') {
     const fs = state.finishStep;
     const done = state.phase === 'done';
     const pushOpen = state.checkpoint && state.checkpoint.id === 'confirm-push';
     upcoming.push({ kind: 'finish', id: 'commit', label: 'Commit', status: done || fs === 'confirm' || fs === 'publish' ? 'done' : state.checkpoint && state.checkpoint.id === 'hook-failure' ? 'failed' : fs === 'commit' ? (running ? 'running' : 'next') : 'pending' });
     upcoming.push({ kind: 'human', id: 'confirm-push', label: 'Confirm push', status: done || fs === 'publish' ? 'done' : pushOpen ? (state.status === 'stopped' ? 'paused' : 'waiting') : 'pending' });
-    upcoming.push({ kind: 'finish', id: 'publish', label: state.outcome === 'local' ? 'Kept local' : 'Draft PRs', status: state.outcome === 'published' ? 'done' : state.outcome === 'local' ? 'skipped' : fs === 'publish' ? (running ? 'running' : 'next') : 'pending' });
+    upcoming.push({ kind: 'finish', id: 'publish', label: state.outcome === 'local' ? 'Kept local' : pr ? 'Push to the pull request' : 'Draft PRs', status: state.outcome === 'published' || state.outcome === 'pushed' ? 'done' : state.outcome === 'local' ? 'skipped' : fs === 'publish' ? (running ? 'running' : 'next') : 'pending' });
   }
   return [...steps, ...upcoming];
 }
@@ -247,7 +249,7 @@ function baseStatus(state: TaskState | null, { running, elsewhere, error, corrup
       const serious = r.counts.critical! + r.counts.high!;
       return { key: 'done', label: r.findings.length ? `${r.findings.length} finding${r.findings.length === 1 ? '' : 's'}${serious ? ` · ${serious} serious` : ''}` : 'No findings', tone: r.counts.critical ? 'error' : serious ? 'warn' : 'ok', group: 'done' };
     }
-    const label = state!.outcome === 'published' ? 'PRs opened' : state!.outcome === 'local' ? 'Kept local' : state!.outcome === 'posted' ? 'Review posted' : state!.outcome === 'split' ? 'Split into sub-tasks' : state!.source.kind === 'pr' ? 'Reviewed' : 'Done';
+    const label = state!.outcome === 'published' ? 'PRs opened' : state!.outcome === 'pushed' ? 'Fixes pushed' : state!.outcome === 'local' ? 'Kept local' : state!.outcome === 'posted' ? 'Review posted' : state!.outcome === 'split' ? 'Split into sub-tasks' : state!.source.kind === 'pr' ? 'Reviewed' : 'Done';
     return { key: 'done', label, tone: 'ok', group: 'done' };
   }
   if (state!.status === 'stopped') return { key: 'stopped', label: state!.checkpoint ? `Stopped at: ${checkpointTitle(state!.checkpoint)}` : 'Stopped', tone: 'muted', group: 'stopped' };

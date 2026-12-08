@@ -57,6 +57,8 @@ interface PrePushArgs {
   branch: string;
   config: Config;
   signal?: AbortSignal | undefined;
+  /** Where on origin it goes, and the commit there now, when that is not the branch of the same name. */
+  to?: { ref: string; sha: string };
 }
 
 class Publisher {
@@ -137,7 +139,7 @@ class Publisher {
    * Runs the repo's pre-push hook the way git would, in the sandbox: git itself pushes with your credentials and
    * network, which the hook (code the agents could change) must not get. Null when it passes or there is none.
    */
-  async prePush({ r, branch, config, signal }: PrePushArgs): Promise<string | null> {
+  async prePush({ r, branch, config, signal, to }: PrePushArgs): Promise<string | null> {
     const hooks = await r.git.hooksDir();
     if (!hooks) return null;
     const hook = path.join(hooks, 'pre-push');
@@ -151,13 +153,13 @@ class Publisher {
     // is skipped here, where it could reach neither.
     const lfs = await r.git.usesLfs();
     const local = (await r.git.git('rev-parse', `refs/heads/${branch}`)).stdout.trim();
-    const remote = (await r.git.git('rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`)).stdout.trim() || '0'.repeat(local.length || 40);
+    const remote = to ? to.sha : (await r.git.git('rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`)).stdout.trim() || '0'.repeat(local.length || 40);
     const launch = this.#host.sandboxFor(config, [r.dir, ...(await r.git.gitDirs())], { git: true, runsOutside: await this.#host.runsOutside([r.dir]) });
     const run = await runShell(`${shq(hook)} origin ${shq(url)}`, {
       cwd: r.dir,
       env: { ...withoutCredentials(getChildEnv(), config.policy.checkEnv), ...(lfs && { GIT_LFS_SKIP_PUSH: '1' }) },
       timeoutMs: HOOK_TIMEOUT_MS,
-      input: `refs/heads/${branch} ${local} refs/heads/${branch} ${remote}\n`,
+      input: `refs/heads/${branch} ${local} ${to ? to.ref : `refs/heads/${branch}`} ${remote}\n`,
       ...(signal && { signal }),
       launch,
     });
@@ -166,6 +168,7 @@ class Publisher {
   }
 
   async publish(s: TaskState): Promise<void> {
+    if (s.spec && s.spec.pr) return this.#pushToPr(s);
     const host = this.#host;
     const config = await host.config();
     const branch = branchName(s) as string;
@@ -251,6 +254,52 @@ class Publisher {
       host.setLive(s.taskId, { phase: 'publishing', text: `Commenting on ${(s.source as Extract<Source, { kind: 'jira' }>).key}` });
       await host.comment(s, `Draft PRs, in merge order:\n\n${s.repos.filter((r) => prs[r.name]).map((r) => `${r.name}: ${prs[r.name]}`).join('\n')}`, 'prs');
     }
+  }
+
+  /**
+   * Sends a pull request's fixes to its own branch: the task's commits on top of the one its review read, as a
+   * fast-forward only. One that moved since (someone pushed) is not overwritten; one from a fork is not pushed to.
+   */
+  async #pushToPr(s: TaskState): Promise<void> {
+    const host = this.#host;
+    const pr = s.spec!.pr!;
+    const src = s.source as Extract<Source, { kind: 'pr' }>;
+    if (pr.fork) throw new EngineError('push_failed', `${prRef(src)} comes from a fork, which this machine does not push to: keep the fixes local (branch ${branchName(s)}) and send them yourself`);
+    const config = await host.config();
+    const branch = branchName(s) as string;
+    const [r] = taskRepos({ workspace: host.workspace, layout: host.layout, state: s, config, names: [pr.repo] });
+    const pushed = { [pr.repo]: pr.url };
+    if (!r || !(await r.git.branchChanges(r.base, branch)).length) {
+      await host.dispatch(s.taskId, { type: 'published', prs: pushed });
+      return;
+    }
+    await host.ensureSandbox(config);
+    const to = { ref: `refs/heads/${pr.head}`, sha: pr.headSha };
+    const run = host.stoppable(s.taskId);
+    try {
+      host.setLive(s.taskId, { phase: 'publishing', text: `Checking ${r.name} before the push` });
+      const refused = await this.prePush({ r, branch, config, signal: run.signal, to });
+      if (await this.#stopped(s.taskId, run)) return;
+      if (refused) throw new EngineError('push_failed', `${r.name}: the pre-push hook failed:\n${refused}`);
+      if (await r.git.usesLfs()) {
+        if ((await r.git.branchChanges(r.base, branch)).includes('.lfsconfig')) throw new EngineError('push_failed', `${r.name}: the agents changed .lfsconfig, which says where Git LFS uploads the files; check it and push this branch yourself`);
+        host.setLive(s.taskId, { phase: 'publishing', text: `Uploading ${r.name}'s Git LFS files` });
+        const up = await r.git.gitWith({ timeoutMs: LFS_TIMEOUT_MS, signal: run.signal }, 'lfs', 'push', 'origin', branch);
+        if (await this.#stopped(s.taskId, run)) return;
+        if (up.code !== 0) throw new EngineError('push_failed', `${r.name}: uploading its Git LFS files failed: ${(up.stderr || up.stdout).trim()}`);
+      }
+      host.setLive(s.taskId, { phase: 'publishing', text: `Pushing the fixes to ${pr.head}` });
+      // Never forced: a branch that moved since the review read it keeps what is on it.
+      const push = await r.git.gitWith({ timeoutMs: SLOW_GIT_MS, signal: run.signal }, 'push', '--no-verify', 'origin', `refs/heads/${branch}:${to.ref}`);
+      if (await this.#stopped(s.taskId, run)) return;
+      if (push.code !== 0) {
+        const moved = /non-fast-forward|fetch first|rejected/.test(push.stderr);
+        throw new EngineError('push_failed', moved ? `${pr.head} has commits the review did not read (pushed since it started): the fixes stay on ${branch}; merge them in yourself, or review it again` : `${r.name}: ${push.stderr.trim()}`);
+      }
+    } finally {
+      run.release();
+    }
+    await host.dispatch(s.taskId, { type: 'published', prs: pushed });
   }
 
   /** Posts a pull request's review, as you said: its line comments and its summary, under your own login or token. */

@@ -94,7 +94,8 @@ function transition(state: TaskState | null, event: OrchEvent): Transition {
     case 'published':
       if (s.phase !== 'finish' || s.finishStep !== 'publish') return fail('push_not_confirmed', 'push was not confirmed');
       s.prs = { ...s.prs, ...event.prs };
-      finish(s, 'published');
+      // A pull request's fixes went to its own branch: no pull request was opened.
+      finish(s, s.source.kind === 'pr' ? 'pushed' : 'published');
       return ok(s);
     case 'review_posted':
       if (s.phase !== 'finish' || s.finishStep !== 'post') return fail('post_not_confirmed', 'posting the review was not confirmed');
@@ -441,7 +442,9 @@ interface CheckpointArgs {
 
 function openCheckpoint(s: TaskState, id: CheckpointId, { at, step, reason, blocked }: CheckpointArgs): void {
   const jira = s.source.kind === 'jira';
-  const options = CHECKPOINT_OPTIONS[id].filter((o) => jira || !JIRA_ONLY_OPTIONS.includes(o));
+  // A pull request from a fork is not pushed to from here: its fixes stay local.
+  const fork = id === 'confirm-push' && Boolean(s.spec && s.spec.pr && s.spec.pr.fork);
+  const options = CHECKPOINT_OPTIONS[id].filter((o) => (jira || !JIRA_ONLY_OPTIONS.includes(o)) && !(fork && o === 'push'));
   const last = s.lastFailure;
   const repeated = Boolean(reason && last && last.id === id && (last.step && step ? sameStep(last.step, step) : !last.step && !step) && sameFailure(last.reason, reason));
   if (reason && RETRIED.includes(id)) s.lastFailure = { id, ...(step && { step }), reason };
@@ -589,8 +592,17 @@ interface FirstRunnableArgs {
 
 /** The first step of `pass` from `from` on that runs: a step of a branch whose condition does not hold is skipped. */
 function firstRunnable({ s, pass, from }: FirstRunnableArgs): Step | null {
-  return pass.slice(from).find((p) => stepRuns(s, s.pipeline.stages[p.stage]!.when)) ?? null;
+  return pass.slice(from).find((p) => stepRuns(s, s.pipeline.stages[p.stage]!.when) && !waitsForFindings(s, p)) ?? null;
 }
+
+/**
+ * A step that changes code in a pull request's review: its code is there already, so it runs only to fix what a round
+ * of the review found, never before the first.
+ */
+const waitsForFindings = (s: TaskState, step: Step): boolean => s.source.kind === 'pr' && onRepos(s.pipeline.stages[step.stage]!) && !s.review.fixing;
+
+/** The verdicts of the review a task ended with: the last round's, also once the task went past its Loop. */
+const reviewedVerdicts = (s: TaskState): RecordedVerdict[] => (s.review.verdicts.length ? s.review.verdicts : s.review.lastVerdicts);
 
 // ---------- parallel groups ----------
 
@@ -726,11 +738,12 @@ function passReview(s: TaskState): void {
 }
 
 function enterFinish(s: TaskState): void {
-  const worked = s.pipeline.stages.some(onRepos) && s.repos.length > 0;
+  // A pull request's review changes its code only in a fix round: one that passed its first round has nothing to push.
+  const worked = s.pipeline.stages.some(onRepos) && s.repos.length > 0 && (s.source.kind !== 'pr' || s.review.round > 1);
   if (worked) {
     s.phase = 'finish';
     s.finishStep = 'commit';
-  } else if (s.source.kind === 'pr' && s.review.verdicts.length) {
+  } else if (s.source.kind === 'pr' && reviewedVerdicts(s).length) {
     // A pull request's review goes to it only once you say so: what it would post is in front of you.
     s.phase = 'finish';
     s.finishStep = 'confirm';
@@ -914,10 +927,13 @@ const unique = <T>(xs: T[]): T[] => [...new Set(xs)];
  * GitLab: `api-12`), `<type>/<slug>` otherwise. Null until a plan exists.
  */
 function branchName(s: TaskState): string | null {
+  // A pull request is fixed on a branch of the task's own, which its push sends to the pull request's branch; one only
+  // reviewed has none.
+  if (s.source.kind === 'pr') return s.pipeline.stages.some(onRepos) ? `claudestrator/${s.taskId}` : null;
   if (!s.plan) return null;
   const key = s.source.kind !== 'text' && s.source.kind !== 'confluence' ? `${s.taskId}-` : '';
   return `${s.plan.type}/${key}${s.plan.slug}`;
 }
 
 export type { NextAction, RunAction, SessionTotals };
-export { MAX_EMPTY_ROUNDS, groupSteps, groupPending, blockingQuestions, onlyHumanFindings, sessionTotals, spentOf, transition, replay, canPush, passSteps, editableFrom, stepRepos, nextAction, runOf, artifactPath, branchName, sameStep, unknownRepos, TASK_FILES };
+export { MAX_EMPTY_ROUNDS, reviewedVerdicts, waitsForFindings, groupSteps, groupPending, blockingQuestions, onlyHumanFindings, sessionTotals, spentOf, transition, replay, canPush, passSteps, editableFrom, stepRepos, nextAction, runOf, artifactPath, branchName, sameStep, unknownRepos, TASK_FILES };

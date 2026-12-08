@@ -421,6 +421,8 @@ interface ForgePullRequest extends ForgeIssueRead {
   headSha: string;
   baseSha?: string;
   startSha?: string;
+  /** Its branch is in another repository than the one it merges into. */
+  fork?: true;
 }
 
 interface ReadPullRequestArgs {
@@ -442,7 +444,7 @@ async function readPullRequest({ src, run, bitbucket }: ReadPullRequestArgs): Pr
   }
   if (src.forge === 'github') {
     const repo = src.host === 'github.com' ? src.project : `${src.host}/${src.project}`;
-    const res = await run('gh', ['pr', 'view', String(src.number), '--repo', repo, '--json', 'title,body,url,baseRefName,headRefName,headRefOid,comments'], { timeoutMs: 60000 });
+    const res = await run('gh', ['pr', 'view', String(src.number), '--repo', repo, '--json', 'title,body,url,baseRefName,headRefName,headRefOid,isCrossRepository,comments'], { timeoutMs: 60000 });
     if (res.code !== 0) throw failure({ forge: 'github', res, what });
     const d = obj(parseJson({ res, forge: 'github', what }));
     return {
@@ -456,6 +458,7 @@ async function readPullRequest({ src, run, bitbucket }: ReadPullRequestArgs): Pr
       base: str(d.baseRefName),
       head: str(d.headRefName),
       headSha: str(d.headRefOid),
+      ...(d.isCrossRepository === true && { fork: true as const }),
     };
   }
   const base = `${gitlabProject(src.project)}/merge_requests/${src.number}`;
@@ -477,6 +480,7 @@ async function readPullRequest({ src, run, bitbucket }: ReadPullRequestArgs): Pr
     headSha: str(refs.head_sha) || str(d.sha),
     ...(str(refs.base_sha) && { baseSha: str(refs.base_sha) }),
     ...(str(refs.start_sha) && { startSha: str(refs.start_sha) }),
+    ...(d.source_project_id !== undefined && d.source_project_id !== d.target_project_id && { fork: true as const }),
   };
 }
 

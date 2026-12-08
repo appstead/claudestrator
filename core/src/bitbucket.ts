@@ -232,6 +232,7 @@ async function readBitbucketPullRequest({ client, project, n }: ReadBitbucketPul
     base: str(obj(obj(pr.destination).branch).name),
     head: str(obj(obj(pr.source).branch).name),
     headSha: str(obj(obj(pr.source).commit).hash),
+    ...(str(obj(obj(pr.source).repository).full_name).toLowerCase() !== str(obj(obj(pr.destination).repository).full_name).toLowerCase() && { fork: true as const }),
   };
 }
 
