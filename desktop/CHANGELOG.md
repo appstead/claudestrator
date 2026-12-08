@@ -1,3 +1,11 @@
+## [0.14.0](https://github.com/appstead/claudestrator/compare/desktop-claudestrator-v0.13.0...desktop-claudestrator-v0.14.0) (2026-12-08)
+
+### Features
+
+* **core:** the Plugins page lists one row a plugin, opened for its agents, scenarios and settings ([dcbdab3](https://github.com/appstead/claudestrator/commit/dcbdab3cf23ae549af68c7dc3e68cc35ae665269))
+* **core:** the Plugins page lists the reviews plugins run by themselves on this machine, with their live logs, Stop and Run again ([fe43921](https://github.com/appstead/claudestrator/commit/fe43921d0dcc1c82ab01935a65928623b47e32c7))
+* **vscode:** the dashboard answers the Plugins page's running reviews ([b0d519e](https://github.com/appstead/claudestrator/commit/b0d519ec8e9c9e9c1087a032ba75587ac056b451))
+
 ## [0.13.0](https://github.com/appstead/claudestrator/compare/desktop-claudestrator-v0.12.0...desktop-claudestrator-v0.13.0) (2026-12-08)
 
 ### Features
