@@ -11,7 +11,7 @@ One commit = one logical change. No mixing refactor and feature.
 
 ## GitHub account
 
-This repository is worked on **only** as the personal account `yurii-bondar` ("Yurii Bondar"). The machine
+This repository lives in the `appstead` organization and is worked on **only** as the personal account `yurii-bondar` ("Yurii Bondar"). The machine
 also has a work account, `yuriib-dev`, which must not appear in this repository.
 
 - Commit identity is set in the repository's local config; check it before committing
@@ -22,7 +22,7 @@ also has a work account, `yuriib-dev`, which must not appear in this repository.
   non-interactive shells, so run what it stands for:
   `gh auth switch --user yurii-bondar && gh auth status`.
 - The switch is global for `gh`. When done, tell the user; `gh-w` returns to the work account.
-- `git push` goes over SSH (`git@github.com:yurii-bondar/claudestrator.git`); `ssh -T git@github.com` must greet
+- `git push` goes over SSH (`git@github.com:appstead/claudestrator.git`); `ssh -T git@github.com` must greet
   `yurii-bondar`. Never use the `github.com-yuriib-dev` SSH host here.
 
 ## Releases follow semantic-release

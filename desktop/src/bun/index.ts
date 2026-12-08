@@ -27,7 +27,7 @@ import { answer } from './requests';
 const storageDir = Utils.paths.userData;
 /** The Claudestrator directory until one is chosen in Settings: its config, tasks, plans and worktrees. */
 const defaultRoot = join(homedir(), 'Claudestrator');
-const REPO_URL = 'https://github.com/yurii-bondar/claudestrator';
+const REPO_URL = 'https://github.com/appstead/claudestrator';
 /** How long agents get to stop cleanly when the app quits (the JetBrains sidecar gives them as long). */
 const QUIT_GRACE_MS = 5000;
 
