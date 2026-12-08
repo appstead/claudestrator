@@ -290,6 +290,14 @@ export interface RepoConfig {
   services: ServiceConfig[];
   /** Where its PRs go when origin's host does not say (a self-managed GitLab on `git.acme.com`). */
   forge?: ForgeOverride;
+  /** What a task's worktree of it needs that git does not hold. */
+  worktree?: WorktreeSetup;
+}
+
+/** A task's worktree of a repo: files git ignores, copied from your checkout, and commands run in it before its first step. */
+export interface WorktreeSetup {
+  copy?: string[];
+  setup?: string[];
 }
 
 export interface Agent {

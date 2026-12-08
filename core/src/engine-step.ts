@@ -47,6 +47,8 @@ export interface StepsContext {
   reviewDiff(s: TaskState, config: Config): Promise<{ path: string; empty: boolean }>;
   /** Puts a pull request's worktree on the task's branch, for the steps that fix it. */
   prWorktree(s: TaskState, config: Config): Promise<void>;
+  /** Gives a task's new worktree of a repo what git does not hold (`repos.<name>.worktree`). */
+  setUpWorktree(s: TaskState, config: Config, repo: string): Promise<void>;
   redChecks(s: TaskState): Promise<string | null>;
   stepAgent(s: TaskState, step: Step, config: Config): StepAgent | undefined;
   startStepSession(run: StepRun, args: StartSessionArgs): Promise<(StepSession & { cwd: string; end(): void }) | null>;
@@ -180,6 +182,8 @@ export class Steps {
       live({ phase: 'preparing', step, text: `Preparing branch ${branchName(s)}` });
       const p = await prepareRepos({ workspace: this.ctx.workspace, layout: this.ctx.layout, state: s, config });
       if (!p.ok) throw new EngineError(p.code, `${p.error}${p.blocked ? `: ${p.blocked.map((b) => `${b.repo} (${b.problem})`).join(', ')}` : ''}`, { blocked: p.blocked });
+      // A worktree made now (worktree mode) has only what git holds.
+      if (s.gitMode === 'worktree') for (const r of p.repos.filter((x) => x.status === 'created')) await this.ctx.setUpWorktree(s, config, r.repo);
       this.ctx.prepared.add(s.taskId);
     }
     if (step.repo) return { repoDir: taskRepos({ workspace: this.ctx.workspace, layout: this.ctx.layout, state: s, config, names: [step.repo] })[0]!.dir, workRepos: [] };

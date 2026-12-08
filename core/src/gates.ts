@@ -304,4 +304,4 @@ async function runGates({ repo, dir, logDir, timeoutMs = 15 * 60000, force = fal
 }
 
 export type { GateResult, RepoGates };
-export { changedUnder, plain, runGates, runShell, sandboxNote, tailOf, withoutCredentials };
+export { changedUnder, plain, PLAIN_ENV, runGates, runShell, sandboxNote, tailOf, withoutCredentials };
