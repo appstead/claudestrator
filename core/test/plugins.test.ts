@@ -10,7 +10,7 @@ import * as vm from 'vm';
 import * as config from '../src/config';
 import * as libraries from '../src/library';
 import { validateConfigLayer, validateLibraryLayer } from '../src/protocol';
-import type { LibraryView } from '../src/wire';
+import type { LibraryView, PluginRunView } from '../src/wire';
 
 const tmp = (prefix: string): string => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
 process.env.HOME = tmp('cs-plug-home-');
@@ -86,16 +86,18 @@ interface PageView {
   load(): Promise<void>;
   changes: Record<string, (el: unknown) => Promise<void>>;
   actions: Record<string, (el: unknown) => void>;
+  loadRuns(): Promise<void>;
 }
 
 /**
  * `refused`: the computer answers the page's request with an error (the page's `attempt` then gives undefined).
  * `open`: the plugins opened by hand, by file; by default every one, to read what an open row shows.
  */
-async function pluginsPage({ libs, refused = false, open }: { libs: LibraryView[]; refused?: boolean; open?: Record<string, boolean> }) {
+async function pluginsPage({ libs, refused = false, open, runs = [] }: { libs: LibraryView[]; refused?: boolean; open?: Record<string, boolean>; runs?: PluginRunView[] }) {
   const S = { ui: { pluginsOpen: open ?? Object.fromEntries(libs.map((l) => [l.file, true])) } };
   const regions: Record<string, string> = {};
   const attempts: [string, unknown][] = [];
+  const calls: [string, unknown][] = [];
   const views: Record<string, PageView> = {};
   const data = {
     ok: true,
@@ -111,7 +113,7 @@ async function pluginsPage({ libs, refused = false, open }: { libs: LibraryView[
     plural: (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`,
     OUTPUT_INFO: { verdict: { label: 'review' } },
     patch: (region: string, html: string) => ((regions[region] = html), true),
-    call: async (method: string) => (method === 'config' ? data : blank),
+    call: async (method: string, params: unknown) => (calls.push([method, params]), method === 'config' ? data : method === 'pluginRuns' ? runs : method === 'pluginRunLog' ? { text: 'round 2: fixer fixing\n', next: 22, reset: false } : blank),
     attempt: async (method: string, params: unknown) => (attempts.push([method, params]), refused ? undefined : { changed: true }),
     toast: () => undefined,
     loadOverview: async () => undefined,
@@ -124,7 +126,7 @@ async function pluginsPage({ libs, refused = false, open }: { libs: LibraryView[
   const script = fs.readFileSync(path.join(__dirname, '..', 'page', 'config.js'), 'utf8');
   vm.runInNewContext(script, { window: { CS }, document: { body: {}, addEventListener() {} }, setTimeout, clearTimeout, console });
   await views.plugins!.load();
-  return { html: () => regions.plugins ?? '', attempts, view: views.plugins!, S };
+  return { html: () => regions.plugins ?? '', runsHtml: () => regions['plugin-runs'] ?? '', attempts, calls, view: views.plugins!, S };
 }
 
 const LIB: LibraryView = { file: '/ws/plugins/review/library.yaml', label: 'review', scope: 'project', entry: '../plugins/review', enabled: true, exists: true, agents: ['pr-reviewer'], scenarios: ['pr-check'] };
@@ -164,6 +166,24 @@ test('plugins page: a plugin is one row, its name, what it holds and its descrip
   assert.match(html(), /aria-expanded="true"[\s\S]*<div class="plugin-more">[\s\S]*pr-reviewer[\s\S]*PR check/);
   view.actions['plugin-fold']!({ dataset: { file: LIB.file } });
   assert.doesNotMatch(html(), /plugin-more/);
+});
+
+const RUN: PluginRunView = { id: 'prowl-o-r-7', plugin: 'prowl', pr: 7, url: 'https://github.com/o/r/pull/7', title: 'Add two', repo: 'o/r', repoRoot: '/ws/r', scenario: 'review-fix', startedAt: new Date().toISOString(), state: 'running', round: 2, last: 'round 2: fixer fixing' };
+
+test('plugins page: the reviews plugins run by themselves, each with its log, Stop while it runs, Run again and Dismiss after', async () => {
+  const { runsHtml, view, calls } = await pluginsPage({ libs: [LIB], runs: [RUN, { ...RUN, id: 'ccpr-o-r-8', plugin: 'ccpr', pr: 8, state: 'stopped', round: null, last: '' }] });
+  await view.loadRuns();
+  assert.match(runsHtml(), /Running reviews/);
+  assert.match(runsHtml(), /<li class="plugin-run " data-id="prowl-o-r-7">[\s\S]*<span class="spinner xs"><\/span>running[\s\S]*data-url="https:\/\/github\.com\/o\/r\/pull\/7"[^>]*>o\/r#7<\/a>[\s\S]*review-fix · round 2[\s\S]*data-action="run-stop" data-id="prowl-o-r-7"/);
+  assert.match(runsHtml(), /data-id="ccpr-o-r-8">[\s\S]*>stopped<[\s\S]*data-action="run-again" data-id="ccpr-o-r-8"[\s\S]*data-action="run-dismiss" data-id="ccpr-o-r-8"/);
+  assert.doesNotMatch(runsHtml(), /plugin-run-log/, 'no log until you ask for one');
+
+  view.actions['run-watch']!({ dataset: { id: 'prowl-o-r-7' } });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await view.loadRuns();
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.filter(([m]) => m === 'pluginRunLog'))), [['pluginRunLog', { id: 'prowl-o-r-7', from: null }], ['pluginRunLog', { id: 'prowl-o-r-7', from: 22 }]]);
+  assert.match(runsHtml(), /aria-pressed="true">[\s\S]*Hide log[\s\S]*<pre class="log plugin-run-log"/);
+  assert.match((await pluginsPage({ libs: [], runs: [] }).then(async (p) => (await p.view.loadRuns(), p.runsHtml()))), /None now/);
 });
 
 test('plugins page: the switch turns a plugin off; one the computer would not turn off goes back as it was', async () => {

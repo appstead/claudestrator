@@ -80,8 +80,16 @@ interface SyncView extends View {
 /** The Plugins page: the libraries of agents and scenarios this project and you use, each to turn on or off. */
 interface PluginsView extends View {
   c: ConfigData | null;
+  /** The reviews plugins run by themselves on this machine, as last read; null before the first look. */
+  runs: PluginRunView[] | null;
+  /** The run whose log shows, what of it was read, and where the next look starts. */
+  watching: { id: string; text: string; next: number | null } | null;
+  /** Reads the runs (and the log watched) again while the page shows. */
+  timer: ReturnType<typeof setInterval> | null;
   load(): Promise<void>;
   render(): void;
+  loadRuns(): Promise<void>;
+  renderRuns(): void;
 }
 
 // Merges into `Views` of globals.d.ts, which is where the shell reads these screens.
@@ -250,11 +258,81 @@ interface IntegrationHeadArgs {
     </li>`;
   }
 
+  /** How much of a watched log the page keeps: its end. */
+  const LOG_KEEP = 200 * 1024;
+  const RUN_STATE: Record<PluginRunView['state'], { label: string; tip: string }> = {
+    running: { label: 'running', tip: 'Its process runs' },
+    stopped: { label: 'stopped', tip: 'Stopped by a signal (Stop, Ctrl-C or kill): it cleaned up after itself' },
+    ended: { label: 'ended', tip: 'Its process is gone without saying it stopped: it may have crashed' },
+  };
+
+  /** A run as one row of Running reviews: where, what, how far, and what can be done to it. */
+  function runRow(r: PluginRunView, watched: boolean): string {
+    const live = r.state === 'running';
+    const stateChip = `<span class="chip small ${r.state === 'ended' ? 'warn' : ''}" title="${RUN_STATE[r.state].tip}">${live ? '<span class="spinner xs"></span>' : ''}${RUN_STATE[r.state].label}</span>`;
+    return `<li class="plugin-run ${watched ? 'watched' : ''}" data-id="${esc(r.id)}">
+      <div class="plugin-run-head">
+        ${stateChip}<span class="chip small mono">${esc(r.plugin)}</span>
+        <a class="mono" data-action="open-url" data-url="${esc(r.url)}" title="${esc(r.url)}">${esc(r.repo)}#${r.pr}</a>
+        <span class="plugin-run-title" title="${esc(r.title)}">${esc(r.title)}</span>
+        <span class="muted small">${esc(r.scenario)}${r.round !== null ? ` · round ${r.round}` : ''} · started ${ago(r.startedAt)}</span>
+        <span class="grow"></span>
+        <button class="btn ghost sm" data-action="run-watch" data-id="${esc(r.id)}" aria-pressed="${watched}">${icon('eye')}${watched ? 'Hide log' : 'Log'}</button>
+        ${live
+          ? `<button class="btn ghost sm" data-action="run-stop" data-id="${esc(r.id)}" title="Stops it as Ctrl-C would: the agents stop and it cleans up">${icon('stop')}Stop</button>`
+          : `<button class="btn ghost sm" data-action="run-again" data-id="${esc(r.id)}" title="Runs it again with --force, from ${esc(r.repoRoot)}">${icon('refresh')}Run again</button><button class="btn ghost sm" data-action="run-dismiss" data-id="${esc(r.id)}" title="Takes it off this list">${icon('x')}</button>`}
+      </div>
+      ${r.last ? `<p class="muted small mono plugin-run-last" title="${esc(r.last)}">${esc(r.last)}</p>` : ''}
+    </li>`;
+  }
+
   views.plugins = {
     c: null,
+    runs: null,
+    watching: null,
+    timer: null,
     async enter() {
       $('#view')!.innerHTML = `<div class="page plugins-page" data-region="plugins"></div>`;
+      this.runs = null;
       await this.load();
+      if (!window.CS.phoneMay('pluginRuns')) return;
+      await this.loadRuns();
+      this.timer = setInterval(() => void this.loadRuns(), 2000);
+    },
+    leave() {
+      if (this.timer) clearInterval(this.timer);
+      this.timer = null;
+    },
+    async loadRuns() {
+      const runs = await call('pluginRuns').catch(() => null);
+      if (runs) this.runs = runs;
+      const w = this.watching;
+      if (w && this.runs?.some((r) => r.id === w.id)) {
+        const part = await call('pluginRunLog', { id: w.id, from: w.next }).catch(() => null);
+        // Another run was watched meanwhile.
+        if (part && this.watching === w) {
+          const text = (part.reset ? '' : w.text) + part.text;
+          w.text = text.length > LOG_KEEP ? text.slice(text.length - LOG_KEEP) : text;
+          w.next = part.next;
+        }
+      } else if (w) this.watching = null;
+      this.renderRuns();
+    },
+    renderRuns() {
+      const runs = this.runs;
+      if (!runs) return;
+      const w = this.watching;
+      patch('plugin-runs', `<section class="card plugin-runs-card">
+        <div class="plugin-runs-head"><h2>${icon('activity')}Running reviews</h2><span class="muted small">Reviews prowl and ccpr run by themselves on this machine, in any repository: their logs, live. A review Claudestrator runs is a task.</span></div>
+        ${runs.length ? `<ul class="plugin-runs">${runs.map((r) => runRow(r, w !== null && w.id === r.id)).join('')}</ul>` : '<p class="muted small">None now. A plugin lists its review here while it runs.</p>'}
+        ${w ? '<pre class="log plugin-run-log" data-region="plugin-run-log"></pre>' : ''}
+      </section>`);
+      const pre = $('[data-region="plugin-run-log"]');
+      if (!pre || !w) return;
+      // Kept at its end while you are there; left where you scrolled to otherwise.
+      const atEnd = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 24;
+      if (pre.textContent !== w.text) pre.textContent = w.text || 'Nothing in its log yet.';
+      if (atEnd) pre.scrollTop = pre.scrollHeight;
     },
     async load() {
       this.c = await call('config');
@@ -279,10 +357,29 @@ interface IntegrationHeadArgs {
           <div class="row"><button class="btn primary" data-action="lib-add">${icon('plus')}Add plugin…</button></div>
         </div>
         ${c.ok ? '' : errorsHtml(c.errors)}
+        <div data-region="plugin-runs"></div>
         ${libs.length ? `<ul class="card plugin-rows">${libs.map((l) => pluginCard(l, c)).join('')}</ul>` : `<div class="empty-state">${icon('puzzle', 'big')}<h2>No plugins yet</h2><p class="muted">Add a folder with a <code>library.yaml</code>, or an empty folder to start one. Agents and scenarios of this project move into a plugin from the Agents and Scenarios pages.</p></div>`}`
       );
+      this.renderRuns();
     },
     actions: {
+      'run-watch': (el) => {
+        const id = el.dataset.id ?? '';
+        views.plugins.watching = views.plugins.watching?.id === id ? null : { id, text: '', next: null };
+        void views.plugins.loadRuns();
+      },
+      'run-stop': async (el) => {
+        if (await save({ method: 'stopPluginRun', params: { id: el.dataset.id ?? '' }, ok: 'Stopping' })) await views.plugins.loadRuns();
+      },
+      'run-again': async (el) => {
+        const id = el.dataset.id ?? '';
+        if (!(await save({ method: 'runPluginRunAgain', params: { id }, ok: 'Started again' }))) return;
+        views.plugins.watching = { id, text: '', next: null };
+        await views.plugins.loadRuns();
+      },
+      'run-dismiss': async (el) => {
+        if (await save({ method: 'dismissPluginRun', params: { id: el.dataset.id ?? '' }, ok: 'Dismissed' })) await views.plugins.loadRuns();
+      },
       'plugin-fold': (el) => {
         const file = el.dataset.file ?? '';
         S.ui.pluginsOpen = { ...S.ui.pluginsOpen, [file]: !pluginOpen(file) };
