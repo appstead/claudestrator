@@ -175,17 +175,17 @@ function configRpc(ctx: RpcContext) {
       return { restored: true };
     },
 
-    // ---------- libraries ----------
+    // ---------- plugins (libraries) ----------
 
-    /** Picks a folder, offers to start a library in it when it has no library.yaml, and asks who uses it. */
+    /** Picks a folder, offers to start a plugin in it when it has no library.yaml, and asks who uses it. */
     async $addLibrary() {
       const none = { added: null };
-      const [uri] = (await vscode.window.showOpenDialog({ canSelectFolders: true, canSelectFiles: false, canSelectMany: false, defaultUri: vscode.Uri.file(ctx.root), openLabel: 'Use as a library', title: 'A folder of agents and scenarios (library.yaml)' })) || [];
+      const [uri] = (await vscode.window.showOpenDialog({ canSelectFolders: true, canSelectFiles: false, canSelectMany: false, defaultUri: vscode.Uri.file(ctx.root), openLabel: 'Add as a plugin', title: 'A plugin: a folder of agents and scenarios (library.yaml)' })) || [];
       if (!uri) return none;
       const name = path.basename(uri.fsPath);
       const create = !(await exists(path.join(uri.fsPath, cfg.LIBRARY_FILE)));
       if (create) {
-        const start = await vscode.window.showInformationMessage(`${name} has no ${cfg.LIBRARY_FILE}. Start a library there?`, { modal: true, detail: `An empty ${cfg.LIBRARY_FILE} is written; move agents and scenarios into it from the Agents page, or write them as in config.yaml.` }, 'Start a library');
+        const start = await vscode.window.showInformationMessage(`${name} has no ${cfg.LIBRARY_FILE}. Start a plugin there?`, { modal: true, detail: `An empty ${cfg.LIBRARY_FILE} is written; move agents and scenarios into it from the Agents or Scenarios page, or write them as in config.yaml.` }, 'Start a plugin');
         if (!start) return none;
       }
       const scope = await vscode.window.showInformationMessage(`Use ${name} in…`, { modal: true, detail: 'All my projects: listed in ~/.claudestrator/config.yaml.\n\nThis project: listed in its .claudestrator/config.yaml, so teammates get it too (a folder inside the project is listed by a relative path).' }, 'All my projects', 'This project');
@@ -196,10 +196,16 @@ function configRpc(ctx: RpcContext) {
 
     async $removeLibrary({ file, scope }: { file: string; scope: 'user' | 'project' }) {
       const label = cfg.libraryLabel(file);
-      const ok = await vscode.window.showWarningMessage(`Stop using the library ${label}?`, { modal: true, detail: `It is taken out of ${scope === 'user' ? '~/.claudestrator/config.yaml' : 'this project\'s config.yaml'}; the folder stays on disk. If this project still runs one of its agents, nothing changes and you are told which.` }, 'Stop using it');
+      const ok = await vscode.window.showWarningMessage(`Remove the plugin ${label}?`, { modal: true, detail: `It is taken out of ${scope === 'user' ? '~/.claudestrator/config.yaml' : 'this project\'s config.yaml'}; the folder stays on disk. To keep it listed but not loaded, turn it off instead. If this project still runs one of its agents, nothing changes and you are told which.` }, 'Remove');
       if (!ok) return { removed: false };
       await libraries.removeLibrary({ workspace: ctx.root, file, scope });
       return { removed: true };
+    },
+
+    /** Turns a plugin off (it stays listed and does not load) or on again; no question asked, it is undone the same way. */
+    async $setLibraryEnabled({ file, scope, enabled }: { file: string; scope: 'user' | 'project'; enabled: boolean }) {
+      await libraries.setLibraryEnabled({ workspace: ctx.root, file, scope, enabled });
+      return { changed: true };
     },
 
     async $moveToLibrary({ library, agents = [], scenarios = [] }: { library: string; agents?: string[]; scenarios?: string[] }) {
