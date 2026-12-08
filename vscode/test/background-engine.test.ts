@@ -122,3 +122,24 @@ test("background engine: a machine's own bot token starts the orchestrator at on
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(init.mock.callCount(), 1, 'the one with a token, and none of those without');
 });
+
+test('background engine: stopping it shuts the orchestrator down, so the bot and the tunnel to the phone end with it', async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-bg-stop-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const workspace = path.join(home, 'ws');
+  fs.mkdirSync(workspace);
+  const paths = daemonPaths({ home, workspace, host: 'vscode', version: '1.0.0' });
+  fs.mkdirSync(paths.dir, { recursive: true });
+  t.mock.method(Orchestrator.prototype, 'init', async () => undefined);
+  t.mock.method(Orchestrator.prototype, 'engineOf', () => ({ sendMessage: () => undefined }));
+  const order: string[] = [];
+  t.mock.method(Orchestrator.prototype, 'shutdown', async (reason: string) => void order.push(`shutdown: ${reason}`));
+  t.mock.method(Orchestrator.prototype, 'dispose', () => void order.push('dispose'));
+  const engine = new BackgroundEngine({ workspace, paths, host: 'vscode', version: '1.0.0', extensionDir: home, log: () => undefined, notify: () => undefined, push: () => undefined, clients: () => 0, changed: () => undefined });
+
+  await engine.stop();
+  assert.deepEqual(order, [], 'nothing started, nothing to stop');
+  await engine.call('message', { taskId: 'T-1', text: 'hi' });
+  await engine.stop();
+  assert.deepEqual(order, ['shutdown: the background engine stopped', 'dispose']);
+});

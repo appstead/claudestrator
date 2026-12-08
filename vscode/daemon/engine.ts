@@ -125,11 +125,12 @@ export class BackgroundEngine implements DaemonTarget {
     void this.#orchestrator();
   }
 
-  /** Stops what runs (its tasks resume from the same step) and lets go of the rest. */
+  /** Stops what runs (its tasks resume from the same step), its bot and the phone's tunnel, and lets go of the rest. */
   async stop(): Promise<void> {
     const orch = this.#started;
     if (!orch) return;
-    await orch.stopAll('the background engine stopped');
+    // The tunnel's ssh outlives a process that only disposes of it, and holds the server's port from the next engine.
+    await orch.shutdown('the background engine stopped');
     orch.dispose();
   }
 

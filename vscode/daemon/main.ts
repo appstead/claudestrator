@@ -97,13 +97,14 @@ async function serve({ workspace, host, version, extensionDir, paths, log }: Ser
   engine.startOwnBot(process.env);
 
   let exiting = false;
-  const exit = async (why: string, stop: boolean): Promise<void> => {
+  const exit = async (why: string): Promise<void> => {
     if (exiting) return;
     exiting = true;
     log.write({ level: 'info', message: `exits: ${why}` });
     await removeInfo(paths).catch(() => undefined);
     const timeout = new Promise<void>((resolve) => setTimeout(resolve, STOP_GRACE_MS).unref());
-    if (stop) await Promise.race([engine.stop().catch(() => undefined), timeout]);
+    // Idle or drained, no task runs: stopping lets go of the bot and the phone's tunnel only.
+    await Promise.race([engine.stop().catch(() => undefined), timeout]);
     await server.close().catch(() => undefined);
     await log.flushed();
     process.exit(0);
@@ -113,10 +114,10 @@ async function serve({ workspace, host, version, extensionDir, paths, log }: Ser
     const bot = engine.botRuns();
     if (running > 0 || server.clients > 0 || bot) idleSince = null;
     else idleSince ??= Date.now();
-    if (shouldExit({ running, clients: server.clients, bot, draining: engine.draining, idleSince, now: Date.now() })) void exit(engine.draining ? 'drained' : 'no task, no window and no bot for a while', false);
+    if (shouldExit({ running, clients: server.clients, bot, draining: engine.draining, idleSince, now: Date.now() })) void exit(engine.draining ? 'drained' : 'no task, no window and no bot for a while');
   }
   setInterval(check, TICK_MS);
-  for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) process.on(signal, () => void exit(`${signal}: its tasks stop, and resume from the same step`, true));
+  for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) process.on(signal, () => void exit(`${signal}: its tasks stop, and resume from the same step`));
 }
 
 main().catch((e: Error) => {
