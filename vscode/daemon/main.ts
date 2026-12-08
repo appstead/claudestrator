@@ -1,7 +1,7 @@
 // The background engine's process, started by a window with `claudestrator.background` on:
 //   node main.js --workspace <folder> --host vscode|jetbrains --version <build> --extension-dir <dir>
 // One per workspace folder, host and build. It holds its folder's lock, listens on its socket, says it is up in engine.json,
-// and exits once it has had no task and no window for a while, or, drained, once its tasks are through.
+// and exits once it has had no task, no window and no Telegram bot for a while, or, drained, once its tasks are through.
 import Module from 'module';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -109,9 +109,10 @@ async function serve({ workspace, host, version, extensionDir, paths, log }: Ser
   };
   function check(): void {
     const running = engine.running().length;
-    if (running > 0 || server.clients > 0) idleSince = null;
+    const bot = engine.botRuns();
+    if (running > 0 || server.clients > 0 || bot) idleSince = null;
     else idleSince ??= Date.now();
-    if (shouldExit({ running, clients: server.clients, draining: engine.draining, idleSince, now: Date.now() })) void exit(engine.draining ? 'drained' : 'no task and no window for a while', false);
+    if (shouldExit({ running, clients: server.clients, bot, draining: engine.draining, idleSince, now: Date.now() })) void exit(engine.draining ? 'drained' : 'no task, no window and no bot for a while', false);
   }
   setInterval(check, TICK_MS);
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) process.on(signal, () => void exit(`${signal}: its tasks stop, and resume from the same step`, true));

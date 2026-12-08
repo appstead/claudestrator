@@ -76,3 +76,23 @@ test('background engine: the settings a window sends are kept whole, private, th
   assert.ok(!fs.readFileSync(paths.settings, 'utf8').includes('secret'), 'never a secret');
   assert.deepEqual(fs.readdirSync(paths.dir).filter((f) => f.endsWith('.tmp')), [], 'no write left half done');
 });
+
+test('background engine: its bot runs only once the orchestrator runs one, and keeps the engine up while it does', async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-bg-bot-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const workspace = path.join(home, 'ws');
+  fs.mkdirSync(workspace);
+  const paths = daemonPaths({ home, workspace, host: 'vscode', version: '1.0.0' });
+  fs.mkdirSync(paths.dir, { recursive: true });
+  const init = t.mock.method(Orchestrator.prototype, 'init', async () => undefined);
+  t.mock.method(Orchestrator.prototype, 'engineOf', () => ({ sendMessage: () => undefined }));
+  const engine = new BackgroundEngine({ workspace, paths, host: 'vscode', version: '1.0.0', extensionDir: home, log: () => undefined, notify: () => undefined, push: () => undefined, clients: () => 0, changed: () => undefined });
+
+  assert.equal(engine.botRuns(), false, 'no orchestrator yet');
+  await engine.call('message', { taskId: 'T-1', text: 'hi' });
+  const orch = init.mock.calls[0]?.this as InstanceType<typeof Orchestrator> | undefined;
+  assert.ok(orch);
+  assert.equal(engine.botRuns(), false, 'no token: no bot');
+  orch.telegram.remote = {} as NonNullable<typeof orch.telegram.remote>;
+  assert.equal(engine.botRuns(), true);
+});

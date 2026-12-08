@@ -90,6 +90,11 @@ export class BackgroundEngine implements DaemonTarget {
     return runningIn(this.#started);
   }
 
+  /** Whether its Telegram bot runs: a token from a window or from the machine's TELEGRAM_BOT_TOKEN. */
+  botRuns(): boolean {
+    return this.#started !== null && this.#started.telegram.remote !== null;
+  }
+
   /** The settings it last had from a window, for an engine no window has said hello to (one the command line started). */
   async #loadCached(): Promise<void> {
     const text = await fs.promises.readFile(this.#args.paths.settings, 'utf8').catch(() => null);
