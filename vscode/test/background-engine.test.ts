@@ -77,7 +77,7 @@ test('background engine: the settings a window sends are kept whole, private, th
   assert.deepEqual(fs.readdirSync(paths.dir).filter((f) => f.endsWith('.tmp')), [], 'no write left half done');
 });
 
-test('background engine: its bot runs only once the orchestrator runs one, and keeps the engine up while it does', async (t) => {
+test('background engine: its bot runs only once the orchestrator runs one, and only while it polls or is about to', async (t) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-bg-bot-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const workspace = path.join(home, 'ws');
@@ -93,8 +93,15 @@ test('background engine: its bot runs only once the orchestrator runs one, and k
   const orch = init.mock.calls[0]?.this as InstanceType<typeof Orchestrator> | undefined;
   assert.ok(orch);
   assert.equal(engine.botRuns(), false, 'no token: no bot');
-  orch.telegram.remote = {} as NonNullable<typeof orch.telegram.remote>;
+  const remote = { state: 'starting' };
+  orch.telegram.remote = remote as NonNullable<typeof orch.telegram.remote>;
+  assert.equal(engine.botRuns(), true, 'about to poll');
+  remote.state = 'polling';
   assert.equal(engine.botRuns(), true);
+  for (const gaveWay of ['conflict', 'rejected', 'stopped', 'elsewhere']) {
+    remote.state = gaveWay;
+    assert.equal(engine.botRuns(), false, `${gaveWay}: it polls no more, so it keeps the engine up no more`);
+  }
 });
 
 test("background engine: a machine's own bot token starts the orchestrator at once, with no window and no call; none starts nothing", async (t) => {

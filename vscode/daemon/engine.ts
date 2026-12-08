@@ -96,9 +96,13 @@ export class BackgroundEngine implements DaemonTarget {
     if (botTokenFrom({ stored: undefined, env })) void this.#orchestrator();
   }
 
-  /** Whether its Telegram bot runs: a token from a window or from the machine's TELEGRAM_BOT_TOKEN. */
+  /**
+   * Whether its Telegram bot polls, or is about to. One that gave way to another process tries no more: the engine may
+   * exit then, and the next start tries again.
+   */
   botRuns(): boolean {
-    return this.#started !== null && this.#started.telegram.remote !== null;
+    const state = this.#started?.telegram.remote?.state;
+    return state === 'starting' || state === 'polling';
   }
 
   /** The settings it last had from a window, for an engine no window has said hello to (one the command line started). */
