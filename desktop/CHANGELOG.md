@@ -1,3 +1,10 @@
+## [0.13.0](https://github.com/appstead/claudestrator/compare/desktop-claudestrator-v0.12.0...desktop-claudestrator-v0.13.0) (2026-12-08)
+
+### Features
+
+* **core:** a library can be added as its .yaml file of another name ([82b8ddd](https://github.com/appstead/claudestrator/commit/82b8ddd506044e916ecf70f8bac9b3d0c73cbcf4))
+* **vscode:** Add plugin picks a library's .yaml file too ([a7e759c](https://github.com/appstead/claudestrator/commit/a7e759c268a22a52c03f9f4d18825564d9ef1af0))
+
 ## [0.12.0](https://github.com/appstead/claudestrator/compare/desktop-claudestrator-v0.11.0...desktop-claudestrator-v0.12.0) (2026-12-08)
 
 ### Features
