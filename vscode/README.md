@@ -384,6 +384,8 @@ claudestrator wait PROJ-123 --until done --timeout 3600
 claudestrator log PROJ-123 --follow
 ~~~
 
+A hook that starts a pull request's review when the PR is opened (prowl's does) adds `--once`: no task is started while one of that scenario still reviews the pull request, or when one already reviewed the commit it is at; it prints which task has it. Without `--once` a start always makes a new task.
+
 Also `tasks`, `scenarios`, `explain`, `stop`, `resume`, `daemon status | stop [--when-idle]`, `--json` on each, `--workspace <dir>` (else the nearest `.claudestrator/config.yaml` up from the current folder). Exit codes: 0 done, 1 failed or timed out, 2 a mistake in the arguments. An answer that sends something out (`push`, `push-comment`, `post`, `approve-post`) needs `--yes`; without it, it prints what would go out. A pipeline agent's shell and its checks get nothing from it (`CLAUDESTRATOR_AGENT`), and the guard refuses it to them.
 
 For Claude Code: Settings → Skills → *Running tasks from the shell* (`claudestrator-cli`, also `claudestrator --skill`) teaches a session to start and follow tasks with it, to wait without polling, and to leave publishing answers to you.
