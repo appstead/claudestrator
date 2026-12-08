@@ -116,10 +116,9 @@ test("background engine: a machine's own bot token starts the orchestrator at on
 
   make().startOwnBot({ TELEGRAM_BOT_TOKEN: '  ' });
   make().startOwnBot({});
-  await new Promise((r) => setImmediate(r));
-  assert.equal(init.mock.callCount(), 0, 'no token: nothing starts');
-
   make().startOwnBot({ TELEGRAM_BOT_TOKEN: '123:AAH' });
-  await new Promise((r) => setImmediate(r));
-  assert.equal(init.mock.callCount(), 1);
+  // The orchestrator starts after the kept settings are read: waited for, as long as that takes.
+  for (let i = 0; i < 200 && init.mock.callCount() === 0; i++) await new Promise((r) => setTimeout(r, 5));
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(init.mock.callCount(), 1, 'the one with a token, and none of those without');
 });
