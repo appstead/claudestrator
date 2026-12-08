@@ -1,3 +1,25 @@
+## [0.23.0](https://github.com/appstead/claudestrator/compare/jetbrains-claudestrator-v0.22.0...jetbrains-claudestrator-v0.23.0) (2026-12-08)
+
+### Features
+
+* **core:** a library can be a plugin: what it needs of the engine, what starts it, and its settings ([8385a0e](https://github.com/appstead/claudestrator/commit/8385a0e5cfb194038f9c1817d14b24c7629a5087))
+* **core:** a loop stops at its own finding limits and fixes only the severities it names ([b126e84](https://github.com/appstead/claudestrator/commit/b126e84afdbdc5f746f04d4a467cee56df1b4200))
+* **core:** a Plugins page adds, removes, turns on and off the libraries a project uses ([af9b507](https://github.com/appstead/claudestrator/commit/af9b507a9616cba11eb9c77adbd0f594158307b6))
+* **core:** a pull request's fixes are pushed unasked only to one that is yours, and its checks run only then ([85e079b](https://github.com/appstead/claudestrator/commit/85e079b6e31d60fc689a2b55a73fc1682af0fffa))
+* **core:** a pull request's review can fix its findings on the pull request's branch ([a6c61d5](https://github.com/appstead/claudestrator/commit/a6c61d5a56339df4c643684ee630e341c5fe8a18))
+* **core:** a pull request's review can post as one comment that the next review replaces, with credentials redacted ([6ee02f6](https://github.com/appstead/claudestrator/commit/6ee02f61692fee1ac4a35a69fa2a6baf98ad47aa))
+* **core:** a pull request's review started with once is not started twice for one commit ([3b5d2a1](https://github.com/appstead/claudestrator/commit/3b5d2a18e3e8bf52062db276797a8022f1550744))
+* **core:** a task's worktree gets the files git ignores and the commands its checks need ([82782d1](https://github.com/appstead/claudestrator/commit/82782d1591fb48dcb8a4a57ce15e36be83d2b01b))
+* **core:** an agent can come from a Claude Code subagent file ([9a87321](https://github.com/appstead/claudestrator/commit/9a87321dddcebef5d050c41f5b2d0aa20eb840a5))
+* **vscode:** a machine with no window keeps its Telegram bot and the phone's tunnel running ([#31](https://github.com/appstead/claudestrator/issues/31)) ([2eeb124](https://github.com/appstead/claudestrator/commit/2eeb124ebe912d815d59d4037ae51c0e7b351cd4))
+* **vscode:** a plugin's setting is written from its page ([a59e4b3](https://github.com/appstead/claudestrator/commit/a59e4b30d2acf5c058779f74ffba3758664d0b44))
+* **vscode:** claudestrator start --once, for a hook ([e76d7b8](https://github.com/appstead/claudestrator/commit/e76d7b8440fa314b0b103c4ac6f842679e6c6461))
+* **vscode:** plugins are turned on and off from the dashboard ([8224ffa](https://github.com/appstead/claudestrator/commit/8224ffae12333de4492016ef20fe0ec394cfa294))
+
+### Bug Fixes
+
+* **core:** a sandbox a Linux keeps from user namespaces fails before the agent, and says why ([#32](https://github.com/appstead/claudestrator/issues/32)) ([5658d78](https://github.com/appstead/claudestrator/commit/5658d78fa3d1f2ea8ad9496b878db7ec87b28c18))
+
 ## [0.22.0](https://github.com/yurii-bondar/claudestrator/compare/jetbrains-claudestrator-v0.21.2...jetbrains-claudestrator-v0.22.0) (2026-12-07)
 
 ### Features
