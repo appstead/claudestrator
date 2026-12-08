@@ -113,15 +113,19 @@ scenarios: {}
 `;
 
 /**
- * Lists a library folder in the user or the project config. Without a library.yaml in it, `create` writes an empty
- * one; otherwise that is an error. Undone if the config no longer resolves with it (a broken library.yaml).
+ * Lists a library in the user or the project config: a folder with a library.yaml, or a library's .yaml file of
+ * another name (prowl's `.claude/prowl.yaml`), listed as that file. A folder without a library.yaml gets an empty one
+ * with `create`; otherwise, as a missing file, that is an error. Undone if the config no longer resolves with it (a
+ * broken library.yaml).
  */
-async function addLibrary({ dir, scope, create = false, ...where }: Where & { dir: string; scope: Scope; create?: boolean }): Promise<LibraryInfo> {
-  const file = libraryFile({ entry: dir, baseDir: process.cwd(), home: homeOf(where.home) });
+async function addLibrary({ source, scope, create = false, ...where }: Where & { source: string; scope: Scope; create?: boolean }): Promise<LibraryInfo> {
+  const file = libraryFile({ entry: source, baseDir: process.cwd(), home: homeOf(where.home) });
   if ((await listLibraries(where)).some((l) => l.file === file)) throw new Error(`${libraryLabel(file)} is already one of this project's libraries`);
-  if (!(await exists(file)) && !create) throw new Error(`There is no ${LIBRARY_FILE} in ${path.dirname(file)}`);
+  const named = path.basename(file) !== LIBRARY_FILE;
+  if (!(await exists(file)) && (named || !create)) throw new Error(named ? `There is no ${file}` : `There is no ${LIBRARY_FILE} in ${path.dirname(file)}`);
   const config = configOf(scope, where);
-  const entry = entryFor({ dir: path.dirname(file), scope, where });
+  // A library.yaml is listed by its folder, as one written by hand is; a file of another name, by itself.
+  const entry = entryFor({ dir: named ? file : path.dirname(file), scope, where });
   await withConfigRollback(where, async (remember) => {
     await remember(config);
     if (!(await exists(file))) {

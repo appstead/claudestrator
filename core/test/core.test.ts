@@ -1583,16 +1583,27 @@ test('libraries: added for you or for the project, removed only when nothing nee
 
   // A folder inside the workspace is listed relative to .claudestrator/, so it works in every clone.
   const shared = path.join(ws, 'shared-agents');
-  await assert.rejects(() => libraries.addLibrary({ ...where, dir: shared, scope: 'project' }), /no library\.yaml/);
-  const added = await libraries.addLibrary({ ...where, dir: shared, scope: 'project', create: true });
+  await assert.rejects(() => libraries.addLibrary({ ...where, source: shared, scope: 'project' }), /no library\.yaml/);
+  const added = await libraries.addLibrary({ ...where, source: shared, scope: 'project', create: true });
   assert.deepEqual([added.scope, added.entry, added.exists], ['project', '../shared-agents', true]);
   assert.match(fs.readFileSync(path.join(shared, 'library.yaml'), 'utf8'), /^# Claudestrator library/);
-  await assert.rejects(() => libraries.addLibrary({ ...where, dir: shared, scope: 'user' }), /already/);
+  await assert.rejects(() => libraries.addLibrary({ ...where, source: shared, scope: 'user' }), /already/);
   // One elsewhere under home, for you: `~/…` in the user config.
   const mine = path.join(home, 'my-agents');
   fs.mkdirSync(mine);
   securityLibrary(mine);
-  assert.equal((await libraries.addLibrary({ ...where, dir: mine, scope: 'user' })).entry, '~/my-agents');
+  assert.equal((await libraries.addLibrary({ ...where, source: mine, scope: 'user' })).entry, '~/my-agents');
+  // A library's .yaml of another name (prowl's .claude/prowl.yaml) is listed as that file; one that is not there is not.
+  const prowl = path.join(ws, '.claude', 'prowl.yaml');
+  await assert.rejects(() => libraries.addLibrary({ ...where, source: prowl, scope: 'project', create: true }), /There is no .*prowl\.yaml/);
+  fs.mkdirSync(path.dirname(prowl), { recursive: true });
+  fs.writeFileSync(prowl, 'agents: {}\nscenarios: {}\n');
+  const named = await libraries.addLibrary({ ...where, source: prowl, scope: 'project' });
+  assert.deepEqual([named.label, named.entry], ['prowl', '../.claude/prowl.yaml']);
+  // A library.yaml picked as a file is listed by its folder, as before.
+  await libraries.removeLibrary({ ...where, file: named.file, scope: 'project' });
+  await libraries.removeLibrary({ ...where, file: path.join(mine, 'library.yaml'), scope: 'user' });
+  assert.equal((await libraries.addLibrary({ ...where, source: path.join(mine, 'library.yaml'), scope: 'user' })).entry, '~/my-agents');
   assert.deepEqual((await libraries.listLibraries(where)).map((l) => [l.label, l.scope, l.agents.join(), l.scenarios.join()]), [['my-agents', 'user', 'security-reviewer', 'secure-delivery'], ['shared-agents', 'project', '', '']]);
 
   // While the project runs a library's agent, the library cannot go.

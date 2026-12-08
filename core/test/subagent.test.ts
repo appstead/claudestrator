@@ -127,7 +127,7 @@ test("subagent: Instructions on the Agents page opens the project agent's file, 
 test("subagent: a move to a library takes the agent's file into the library's agents/, and the project's copy stays", async () => {
   const ws = workspace('agents:\n  r: { file: ../.claude/agents/r.md, output: verdict }\npipeline: [planner, developer, reviewer, r]\n', { '.claude/agents/r.md': REVIEWER_MD });
   const lib = tmp('cs-sub-lib-');
-  await libraries.addLibrary({ dir: lib, scope: 'project', create: true, workspace: ws });
+  await libraries.addLibrary({ source: lib, scope: 'project', create: true, workspace: ws });
   await libraries.moveToLibrary({ workspace: ws, library: path.join(lib, 'library.yaml'), agents: ['r'] });
   assert.equal(fs.readFileSync(path.join(lib, 'agents', 'r.md'), 'utf8'), REVIEWER_MD);
   assert.match(fs.readFileSync(path.join(lib, 'library.yaml'), 'utf8'), /file: \.\/agents\/r\.md/);

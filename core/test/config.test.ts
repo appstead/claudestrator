@@ -375,7 +375,7 @@ test('config edits: listing or dropping a library keeps the comments on the libr
   const ws = workspace('# team config\nlibraries:\n  - ../shared-agents # the team\'s\n  # mine, for now\n  - ../old-agents\n');
   const home = tmp('cs-cfg-h-');
   const fresh = path.join(ws, 'new-agents');
-  await libraries.addLibrary({ workspace: ws, home, dir: fresh, scope: 'project', create: true });
+  await libraries.addLibrary({ workspace: ws, home, source: fresh, scope: 'project', create: true });
   assert.equal(projectText(ws), "# team config\nlibraries:\n  - ../shared-agents # the team's\n  # mine, for now\n  - ../old-agents\n  - ../new-agents\n");
   await libraries.removeLibrary({ workspace: ws, home, file: path.join(fresh, 'library.yaml'), scope: 'project' });
   assert.equal(projectText(ws), "# team config\nlibraries:\n  - ../shared-agents # the team's\n  # mine, for now\n  - ../old-agents\n");

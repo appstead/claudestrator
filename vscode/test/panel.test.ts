@@ -145,6 +145,19 @@ test('panel: a folder without library.yaml becomes a library once you say so', a
   assert.ok(r.added, JSON.stringify(r));
   assert.ok(fs.existsSync(path.join(lib, 'library.yaml')), 'library.yaml is written');
   assert.match(fs.readFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'utf8'), /libraries:\n\s+- \.\.\/agents-lib/);
+
+  // A library's .yaml of another name (prowl's): listed as the file, with no offer to start a plugin.
+  const prowl = path.join(ws, '.claude', 'prowl.yaml');
+  fs.mkdirSync(path.dirname(prowl));
+  fs.writeFileSync(prowl, 'agents: {}\nscenarios: {}\n');
+  let options: { canSelectFiles?: boolean; canSelectFolders?: boolean } = {};
+  vscodeStub.window.showOpenDialog = async (o: typeof options) => ((options = o), [{ fsPath: prowl }]);
+  const asked: string[] = [];
+  vscodeStub.window.showInformationMessage = async (m: string, _o: unknown, ...items: string[]) => (asked.push(m), items[items.length - 1]);
+  assert.deepEqual(await p.rpc.$addLibrary(), { added: 'prowl' });
+  assert.deepEqual([options.canSelectFiles, options.canSelectFolders], [true, true]);
+  assert.deepEqual(asked, ['Use prowl in…']);
+  assert.match(fs.readFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'utf8'), /- \.\.\/\.claude\/prowl\.yaml/);
 });
 
 test('panel: a report that would load images from the web is opened as text, not in the preview', async () => {
