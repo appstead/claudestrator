@@ -595,6 +595,23 @@ test('engine: a failing pre-push hook stops the push and says why', async () => 
   }
 });
 
+test('engine: an agent whose sandbox cannot start fails before it works, though its repo has no checks', async () => {
+  const ws = workspace(['api'], 'pipeline: [planner, developer]\nrepos:\n  api: {}\n');
+  const h = await harness(ws, { FAKE_REPOS: 'api' });
+  const real = h.engine.sandbox;
+  try {
+    // As bubblewrap fails on a Linux whose AppArmor keeps it from user namespaces.
+    const refused = 'echo "apply-seccomp: write /proc/self/setgroups (nested userns is capability-restricted; caller must provide CAP_SYS_ADMIN): Permission denied" >&2; exit 1';
+    h.engine.sandbox = () => async (_cmd, env) => ({ file: 'sh', args: ['-c', refused], env, cleanup: async () => {} });
+    const { taskId } = await h.engine.start({ text: 'Add the feature', auto: true });
+    await assert.rejects(h.engine.run(taskId), /agents' commands, checks and git hooks run in the sandbox \(policy\.sandbox\), and it does not start here: apply-seccomp/);
+    assert.ok(!fs.existsSync(path.join(h.state, 'calls.ndjson')), 'no agent ran');
+  } finally {
+    h.engine.sandbox = real;
+    h.hooks.dispose();
+  }
+});
+
 test('engine: an agent that cannot start is a failed step to retry, and one stopped while it starts does no work', async () => {
   const ws = workspace(['api'], 'pipeline: [planner, developer]\nrepos:\n  api: {}\n');
   const h = await harness(ws, { FAKE_REPOS: 'api' });

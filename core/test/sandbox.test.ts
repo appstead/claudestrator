@@ -6,7 +6,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { execFileSync } from 'child_process';
 
-import { probeSandbox, sandboxLauncher, sandboxProblem, shq } from '../src/sandbox';
+import { probeSandbox, sandboxFix, sandboxLauncher, sandboxProblem, shq } from '../src/sandbox';
 import { socketHome } from './fixtures/socket-home';
 import { runShell } from '../src/gates';
 import { Engine } from '../src/engine';
@@ -23,6 +23,18 @@ test('sandbox: there is none on native Windows, and it needs a Node of VS Code 1
   assert.match(sandboxProblem('darwin', '20.18.0')!, /needs Node 22\.12 or newer, and Claudestrator runs on 20\.18\.0/);
   assert.equal(sandboxProblem('linux', '22.12.0'), null);
   assert.equal(sandboxProblem('darwin', '24.1.0'), null);
+});
+
+test('sandbox: one that does not start says what to do, and a Linux that forbids user namespaces is not told to install bubblewrap', () => {
+  const userns = 'apply-seccomp: write /proc/self/setgroups (nested userns is capability-restricted; caller must provide CAP_SYS_ADMIN): Permission denied';
+  const bwrap = 'bwrap: No permissions to create a new namespace, likely because the kernel does not allow non-privileged user namespaces.';
+  for (const problem of [userns, bwrap]) {
+    const fix = sandboxFix({ problem, platform: 'linux' });
+    assert.match(fix, /bwrap-userns-restrict/, problem);
+    assert.doesNotMatch(fix, /install/, problem);
+  }
+  assert.equal(sandboxFix({ problem: 'bwrap: command not found', platform: 'linux' }), 'install bubblewrap, socat and ripgrep, or ');
+  assert.equal(sandboxFix({ problem: userns, platform: 'darwin' }), '');
 });
 
 const tmp = (prefix: string): string => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));

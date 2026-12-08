@@ -58,6 +58,19 @@ function sandboxProblem(platform: string = process.platform, nodeVersion: string
   return null;
 }
 
+/** What bubblewrap and srt's seccomp helper say when the kernel or AppArmor forbids them a user namespace. */
+const NO_USERNS = /setgroups|nested userns|No permissions to create a new namespace/;
+
+/**
+ * What to do about a sandbox that does not start, before turning it off. Ubuntu 24.04 and later have bubblewrap, but
+ * AppArmor keeps it from the user namespaces it needs, so installing it again changes nothing there.
+ */
+function sandboxFix({ problem, platform = process.platform }: { problem: string; platform?: string }): string {
+  if (platform !== 'linux') return '';
+  if (NO_USERNS.test(problem)) return "let bubblewrap make user namespaces (Ubuntu 24.04 and later forbid it: AppArmor's bwrap-userns-restrict profile and kernel.apparmor_restrict_unprivileged_userns), or ";
+  return 'install bubblewrap, socat and ripgrep, or ';
+}
+
 /** macOS's temp folder of the user, looked up once; null elsewhere, or when getconf does not say. */
 let userTemp: Promise<string | null> | undefined;
 
@@ -143,4 +156,4 @@ async function probeSandbox({ launch, env, timeoutMs = 30000 }: ProbeSandboxArgs
 const shq = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
 
 export type { Launch, Launcher, SandboxPolicy };
-export { plainLauncher, probeSandbox, sandboxLauncher, sandboxProblem, shellCommand, shq };
+export { plainLauncher, probeSandbox, sandboxFix, sandboxLauncher, sandboxProblem, shellCommand, shq };

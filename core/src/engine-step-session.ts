@@ -183,7 +183,8 @@ export class StepSessions {
     const allowWrite = [...writeRoots, ...(agent.writable ?? [])];
     const sandboxed = config.policy.sandbox && agent.sandbox !== false;
     const gated = (stage.scope === 'repo' ? [step.repo] : workRepos.map((r) => r.name)).some((n) => n && config.repos[n] && config.repos[n]!.gates.length);
-    if (gated) await this.ctx.ensureSandbox(config);
+    // An agent in a sandbox that cannot start has every command refused, and plans or codes blind: it fails here first.
+    if (gated || sandboxed) await this.ctx.ensureSandbox(config);
     const runsOutside = await this.ctx.runsOutside(writeRoots);
     const webHosts = await this.ctx.webHosts(state, config);
     // The file tools' changes, as each file would read after them.
