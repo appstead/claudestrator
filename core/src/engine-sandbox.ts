@@ -134,15 +134,16 @@ export class AgentSandbox {
   }
 
   /**
-   * Fails at once, before an agent runs, when checks and hooks are to run in a sandbox this machine cannot start
-   * (Linux without bubblewrap, socat or ripgrep; a VS Code with too old a Node), rather than after the agent's work.
+   * Fails at once, before an agent runs, when its commands, checks or hooks are to run in a sandbox this machine cannot
+   * start (Linux without bubblewrap, socat or ripgrep, or one that forbids user namespaces; a VS Code with too old a
+   * Node), rather than after the agent's work.
    */
   async ensureSandbox(config: Config): Promise<void> {
     const launch = this.sandboxFor(config, [this.ctx.workspace]);
     if (!launch || this.ctx.sandboxReady) return;
     const problem = (this.ctx.sandbox === sandboxLauncher && sandboxProblem()) || (await probeSandbox({ launch, env: withoutCredentials(getChildEnv()) }));
     if (problem) {
-      throw new EngineError('sandbox_unavailable', `checks and git hooks run in the sandbox (policy.sandbox), and it does not start here: ${problem}. To go on, ${sandboxFix({ problem })}turn the sandbox off in Settings → Safety.`);
+      throw new EngineError('sandbox_unavailable', `agents' commands, checks and git hooks run in the sandbox (policy.sandbox), and it does not start here: ${problem}. To go on, ${sandboxFix({ problem })}turn the sandbox off in Settings → Safety.`);
     }
     this.ctx.sandboxReady = true;
   }
