@@ -586,6 +586,18 @@ export interface ComposerArgs {
   instructions?: string[] | undefined;
   /** The branch the task starts from, in each repo where origin has it (`--base` in the text says the same); empty: each repo's base. */
   base?: string | undefined;
+  /**
+   * A pull request's review started by a trigger (a hook when the PR is opened, `claudestrator start --once`): none is
+   * started when one of the same scenario still runs on it, or one already reviewed the commit it is at.
+   */
+  once?: boolean | undefined;
+}
+
+/** What `start` did: `created` false, a task that was there; `skipped`, why a `once` start made none. */
+export interface Started {
+  taskId: string;
+  created: boolean;
+  skipped?: 'running' | 'reviewed';
 }
 
 /** What a composer input would do, without creating anything. */

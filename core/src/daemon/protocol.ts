@@ -1,7 +1,7 @@
 // What a window (or another client) and the background engine say to each other over its socket: one JSON message per
 // line. The first message is `hello` with the engine's token; until it is right, nothing else is read. A client of
 // another protocol may still ask an engine to drain: `hello` and `drain` keep their shape across protocols.
-import type { PermissionRequest } from '../wire';
+import type { PermissionRequest, Started } from '../wire';
 import type { TaskReport, WaitUntil } from '../bridge';
 import type { ScenarioLine, TaskLine } from '../terminal';
 
@@ -47,7 +47,7 @@ export interface DaemonCalls {
   scenarios: { params: Record<string, never>; value: ScenarioLine[] };
   tasks: { params: Record<string, never>; value: TaskLine[] };
   task: { params: { taskId: string }; value: TaskReport };
-  start: { params: { text: string; scenario?: string }; value: { taskId: string; created: boolean } };
+  start: { params: { text: string; scenario?: string; once?: boolean }; value: Started };
   answer: { params: { taskId: string; option: string; feedback?: string }; value: null };
   stop: { params: { taskId: string }; value: null };
   resume: { params: { taskId: string }; value: null };
@@ -135,7 +135,8 @@ const PARAMS: { [M in DaemonMethod]: (p: Obj) => DaemonCalls[M]['params'] | stri
   start: (p) => {
     if (!nonEmpty(p.text)) return 'text is missing';
     if (p.scenario !== undefined && !nonEmpty(p.scenario)) return 'scenario is not a name';
-    return { text: p.text, ...(nonEmpty(p.scenario) && { scenario: p.scenario }) };
+    if (p.once !== undefined && typeof p.once !== 'boolean') return 'once is not true or false';
+    return { text: p.text, ...(nonEmpty(p.scenario) && { scenario: p.scenario }), ...(p.once === true && { once: true }) };
   },
   answer: (p) => {
     if (!nonEmpty(p.taskId)) return 'taskId is missing';

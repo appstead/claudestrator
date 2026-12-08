@@ -445,6 +445,7 @@ claudestrator tasks                       # every task: id, status, title
 claudestrator scenarios                   # what a task can run: deliver, readiness, audit, the project's own
 claudestrator start "PROJ-123 add rate limiting" --wait --until checkpoint
 claudestrator start "Fix the login redirect" --scenario hotfix --repos web
+claudestrator start https://github.com/acme/api/pull/12 --scenario prowl-review-fix --once   # a hook's: not twice per commit
 claudestrator status PROJ-123             # where it is, its question and its options, its files
 claudestrator explain PROJ-123            # why it is where it is
 claudestrator wait PROJ-123 --until checkpoint --until done --timeout 1800

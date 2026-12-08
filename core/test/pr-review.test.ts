@@ -196,3 +196,33 @@ test('PR review: a pull request is not delivered, PR review takes nothing else, 
     h.hooks.dispose();
   }
 });
+
+test("PR review: a trigger's start (once) leaves be a review still going and a commit already reviewed; a new commit gets one", async () => {
+  const { ws, api, sha } = prWorkspace();
+  const h = await harness(ws, { FAKE_REPOS: 'api', FAKE_PR_FINDINGS: FINDINGS });
+  h.engine.cli = fakeGh(sha, []);
+  try {
+    const first = await h.engine.start({ text: PR, once: true });
+    assert.equal(first.created, true);
+    assert.equal((await runTask(h.engine, first.taskId)).checkpoint!.id, 'post-review');
+    assert.deepEqual(await h.engine.start({ text: PR, once: true }), { taskId: first.taskId, created: false, skipped: 'running' }, 'it waits for you: still going');
+
+    await h.engine.answer({ taskId: first.taskId, checkpointId: 'post-review', option: 'skip' });
+    await waitFor(async () => ((await h.engine.svc.state(first.taskId)).status === 'done' ? true : null));
+    assert.deepEqual(await h.engine.start({ text: PR, once: true }), { taskId: first.taskId, created: false, skipped: 'reviewed' }, 'its commit was reviewed');
+
+    // Someone pushes to the pull request: the trigger reviews it again. A start of yours (no once) always does.
+    git(api, 'switch', '-q', '-c', 'next', sha);
+    fs.writeFileSync(path.join(api, 'NOTES.md'), 'more\n');
+    git(api, 'add', '.');
+    git(api, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'more');
+    git(api, 'push', '-q', '-f', 'origin', 'HEAD:refs/pull/12/head');
+    git(api, 'switch', '-q', 'main');
+    const again = await h.engine.start({ text: PR, once: true });
+    assert.equal(again.created, true);
+    assert.notEqual(again.taskId, first.taskId);
+    await runTask(h.engine, again.taskId);
+  } finally {
+    h.hooks.dispose();
+  }
+});

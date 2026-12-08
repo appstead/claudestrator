@@ -8,6 +8,7 @@ import type { Engine } from './engine';
 import { publishes } from './protocol';
 import { scenarioLines, type ScenarioLine, type TaskLine } from './terminal';
 import * as view from './view';
+import type { Started } from './wire';
 
 /** A task as task_status answers: where it is, what it waits for, and where its files are. */
 interface TaskReport {
@@ -35,7 +36,7 @@ interface BridgeOps {
   scenarios(): Promise<ScenarioLine[]>;
   tasks(): Promise<TaskLine[]>;
   task(taskId: string): Promise<TaskReport>;
-  start(args: { text: string; scenario?: string; auto?: boolean }): Promise<{ taskId: string; created: boolean }>;
+  start(args: { text: string; scenario?: string; auto?: boolean; once?: boolean }): Promise<Started>;
   /**
    * With `at`, only the question asked then is answered: one asked since (a new plan) is not. An answer that sends
    * something out (a push, a review, a Jira comment) is done only with `confirmed`: set by a path where the person
@@ -126,10 +127,11 @@ function engineOps(engineOf: () => Engine | null): BridgeOps {
         why: d.why.map((r) => r.text),
       };
     },
-    async start({ text, scenario, auto }) {
+    async start({ text, scenario, auto, once }) {
       const e = engine();
-      const r = await e.start({ text, ...(scenario && { scenario }), ...(auto !== undefined && { auto }) });
-      e.launch(r.taskId);
+      const r = await e.start({ text, ...(scenario && { scenario }), ...(auto !== undefined && { auto }), ...(once && { once }) });
+      // One that a trigger left be is not run again.
+      if (!r.skipped) e.launch(r.taskId);
       return r;
     },
     async answer({ taskId, option, feedback, at, confirmed }) {
