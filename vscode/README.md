@@ -206,6 +206,7 @@ libraries: [~/my-claudestrator-library, ../shared-agents]
 - A project can change a library's agent (its model, say) in its own config; the library stays as it is.
 - An agent only a library has is not in the delivery pipeline until you add it; scenarios use it right away.
 - `{{dir}}` in instructions becomes the folder of the config that names them: in a library, the folder of `library.yaml`. Instructions point the agent at the library's own files with it (`sqlite3 "$DB" < "{{dir}}/sql/schema.sql"`), wherever the library is kept.
+- An agent can be a Claude Code subagent as it is: `file: ./agents/prowl-reviewer.md` (with `output: verdict` and whatever else it needs). The file's body is its instructions, and its frontmatter's `description`, `model` and `tools` count where the config does not set them. Instructions next to it add to it (`mode: append` or `prepend`); on the Agents page, *Instructions* opens the file itself.
 - A library that is missing on this machine is a warning, not an error. Two libraries defining the same agent: the later one wins, and the dashboard says so.
 - On the Scenarios page, the one place for libraries: *Add library…* brings in a library's scenarios and agents together (an empty folder becomes a new library), *Stop using* takes them out. *Move to …* sends a scenario of the project's own into a library, with the project agents it runs; on the Agents page it does the same for one agent, with its instructions file.
 
