@@ -100,6 +100,10 @@ export interface Pipeline {
   warnings: PipelineWarning[];
   /** A pull request's review: its fixes pushed without asking, or kept local (`PrPush`); none: you are asked. */
   prPush?: Exclude<PrPush, 'confirm'>;
+  /** What it posts (`PrPost`), where not inline comments and a summary. */
+  prPost?: Exclude<PrPost, 'inline'>;
+  /** It posts without asking. */
+  prPostWhen?: 'auto';
 }
 
 /**
@@ -107,6 +111,13 @@ export interface Pipeline {
  * (else it asks), `local` keeps them on the task's branch.
  */
 export type PrPush = 'auto' | 'confirm' | 'local';
+
+/**
+ * What a pull request's review posts to it: `inline`, a comment on each changed line it can and one summary; `summary`,
+ * one comment, updated (not added again) by a later review; `none`, nothing. Fixes pushed to it always get the summary:
+ * the lines its comments would name moved.
+ */
+export type PrPost = 'inline' | 'summary' | 'none';
 
 /** The part of a pipeline that is persisted in `task_created` and `pipeline_changed` events. */
 export interface StoredPipeline {
@@ -116,6 +127,8 @@ export interface StoredPipeline {
   scenario?: string;
   warnings?: PipelineWarning[];
   prPush?: Exclude<PrPush, 'confirm'>;
+  prPost?: Exclude<PrPost, 'inline'>;
+  prPostWhen?: 'auto';
 }
 
 /** One run of an agent: the stage it belongs to and, for per-repo stages, the repo. */
@@ -342,8 +355,8 @@ export interface CustomScenario {
   description?: string;
   /** What it reads its tickets with, over the config's `intake`. */
   intake?: Partial<IntakeSettings>;
-  /** A pull request's review: what becomes of its fixes, when not asked (`confirm`). */
-  pr?: { push: Exclude<PrPush, 'confirm'> };
+  /** A pull request's review: what becomes of its fixes and what it posts, where not the default (ask; inline). */
+  pr?: { push?: Exclude<PrPush, 'confirm'>; post?: Exclude<PrPost, 'inline'>; postWhen?: 'auto' };
   kind: string | null;
   agents: ScenarioStep[];
   /** The layer that defines it: `project`, `user`, or `library:<name>`. */

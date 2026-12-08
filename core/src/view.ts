@@ -249,7 +249,7 @@ function baseStatus(state: TaskState | null, { running, elsewhere, error, corrup
       const serious = r.counts.critical! + r.counts.high!;
       return { key: 'done', label: r.findings.length ? `${r.findings.length} finding${r.findings.length === 1 ? '' : 's'}${serious ? ` · ${serious} serious` : ''}` : 'No findings', tone: r.counts.critical ? 'error' : serious ? 'warn' : 'ok', group: 'done' };
     }
-    const label = state!.outcome === 'published' ? 'PRs opened' : state!.outcome === 'pushed' ? 'Fixes pushed' : state!.outcome === 'local' ? 'Kept local' : state!.outcome === 'posted' ? 'Review posted' : state!.outcome === 'split' ? 'Split into sub-tasks' : state!.source.kind === 'pr' ? 'Reviewed' : 'Done';
+    const label = state!.outcome === 'published' ? 'PRs opened' : state!.outcome === 'pushed' ? 'Fixes pushed' : state!.outcome === 'local' ? 'Kept local' : state!.outcome === 'posted' ? (Object.keys(state!.prs).length ? 'Fixes pushed, review posted' : 'Review posted') : state!.outcome === 'split' ? 'Split into sub-tasks' : state!.source.kind === 'pr' ? 'Reviewed' : 'Done';
     return { key: 'done', label, tone: 'ok', group: 'done' };
   }
   if (state!.status === 'stopped') return { key: 'stopped', label: state!.checkpoint ? `Stopped at: ${checkpointTitle(state!.checkpoint)}` : 'Stopped', tone: 'muted', group: 'stopped' };

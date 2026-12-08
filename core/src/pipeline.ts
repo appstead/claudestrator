@@ -47,7 +47,8 @@ function buildPipeline(config: Config, opts: { scenario?: string | undefined; au
   const custom = config.custom && config.custom[scenario];
   if (custom) {
     const p = scenarioPipeline({ config, steps: custom.agents, opts });
-    return custom.pr ? { ...p, prPush: custom.pr.push } : p;
+    const pr = custom.pr;
+    return pr ? { ...p, ...(pr.push && { prPush: pr.push }), ...(pr.post && { prPost: pr.post }), ...(pr.postWhen && { prPostWhen: pr.postWhen }) } : p;
   }
   if (scenario !== 'deliver') return reportPipeline(config, scenario);
   const enabled = config.pipeline.map((n) => config.agents[n]).filter((a): a is Agent => Boolean(a && a.enabled));

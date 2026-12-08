@@ -486,7 +486,8 @@ export interface CheckpointContext {
    * Before a pull request's review is posted: each finding, and whether it would be a comment on its line; the repo it
    * is in and the branch it comes from, where a task that fixes the findings starts.
    */
-  review?: { url: string; repo: string; head: string; items: ReviewItemView[] };
+  /** `single`: the review goes as one comment, in place of the last one a review of yours posted (`pr.post: summary`, or fixes pushed). */
+  review?: { url: string; repo: string; head: string; items: ReviewItemView[]; single?: true };
   /** A review whose blocking findings are all about files no agent changes: those files. */
   humanFiles?: string[];
 }

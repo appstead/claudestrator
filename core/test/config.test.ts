@@ -596,11 +596,14 @@ test('config: one written while it was read is read again next time, not kept as
   assert.deepEqual(Object.keys(passed(await config.loadConfig({ workspace: ws, home })).config.repos), ['api', 'web']);
 });
 
-test("config: a scenario's pr.push is auto, confirm or local, and a project's auto waits for your approval", async () => {
+test("config: a scenario's pr.push and pr.post are checked, and a project's that push or post unasked wait for your approval", async () => {
   const scenario = (push: unknown) => ({ scenarios: { fix: { label: 'Fix', pr: { push }, agents: [{ loop: { steps: ['developer', 'reviewer'] } }] } } });
   assert.deepEqual(validateConfigLayer(scenario('local')), []);
   assert.notDeepEqual(validateConfigLayer(scenario('always')), []);
   const yaml = (push: string) => `scenarios:\n  fix:\n    label: Fix\n    pr: { push: ${push} }\n    agents:\n      - loop: { steps: [developer, reviewer] }\n`;
   assert.deepEqual(await loosenedBy(yaml('auto')), [`the project's config (.claudestrator/config.yaml) pushes the fixes of a pull request's review to it without asking (its scenario "fix": pr.push: auto)`]);
   assert.deepEqual(await loosenedBy(yaml('local')), [], 'keeping them local sends nothing out');
+  assert.deepEqual(validateConfigLayer({ scenarios: { fix: { label: 'Fix', pr: { post: 'summary', postWhen: 'auto' }, agents: [{ loop: { steps: ['developer', 'reviewer'] } }] } } }), []);
+  assert.notDeepEqual(validateConfigLayer({ scenarios: { fix: { label: 'Fix', pr: { post: 'everything' }, agents: [{ loop: { steps: ['developer', 'reviewer'] } }] } } }), []);
+  assert.deepEqual(await loosenedBy(`scenarios:\n  fix:\n    label: Fix\n    pr: { post: summary, postWhen: auto }\n    agents:\n      - loop: { steps: [developer, reviewer] }\n`), [`the project's config (.claudestrator/config.yaml) posts a pull request's review to it without asking (its scenario "fix": pr.postWhen: auto)`]);
 });

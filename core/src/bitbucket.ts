@@ -279,5 +279,28 @@ async function postBitbucketReview({ client, project, n, post }: PostBitbucketRe
   return { url: pageOf(summary) || `https://bitbucket.org/${project}/pull-requests/${n}`, inline: post.inline.length - missed.length };
 }
 
+interface PostBitbucketSummaryArgs {
+  client: BitbucketClient;
+  project: string;
+  n: number;
+  body: string;
+  /** What opens the comment of an earlier review, which this one replaces. */
+  marker: string;
+}
+
+/** Posts the review as one comment, or puts it in place of the one an earlier review of yours posted. */
+async function postBitbucketSummary({ client, project, n, body, marker }: PostBitbucketSummaryArgs): Promise<string> {
+  const endpoint = `${repoPath(project)}/pullrequests/${n}/comments`;
+  const [me, comments] = await Promise.all([client.request({ method: 'GET', pathAndQuery: '/user' }), client.request({ method: 'GET', pathAndQuery: `${endpoint}?pagelen=100` })]);
+  const id = str(obj(me).account_id);
+  const mine = list(obj(comments).values)
+    .map(obj)
+    .filter((c) => !c.deleted && !c.inline && str(obj(c.user).account_id) === id && str(obj(c.content).raw).startsWith(marker))
+    .pop();
+  const cid = mine && (typeof mine.id === 'number' || typeof mine.id === 'string') ? String(mine.id) : '';
+  const res = obj(await client.request({ method: cid ? 'PUT' : 'POST', pathAndQuery: cid ? `${endpoint}/${cid}` : endpoint, body: { content: { raw: body } } }));
+  return pageOf(res) || `https://bitbucket.org/${project}/pull-requests/${n}`;
+}
+
 export type { BitbucketAuth };
-export { BitbucketClient, BitbucketError, bitbucketRequests, postBitbucketReview, readBitbucketPullRequest };
+export { BitbucketClient, BitbucketError, bitbucketRequests, postBitbucketReview, postBitbucketSummary, readBitbucketPullRequest };

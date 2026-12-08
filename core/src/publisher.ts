@@ -7,13 +7,13 @@ import { EngineError } from './errors';
 import { ownTemp } from './files';
 import { getChildEnv, taskRepos, SLOW_GIT_MS, type TaskRepo } from './git';
 import { runShell, sandboxNote, withoutCredentials } from './gates';
-import { changeRequests, ForgeError, issueLine, postReview, prRef, type PostedComments, type Remote, type Run } from './forge';
+import { changeRequests, ForgeError, issueLine, postReview, postSummary, prRef, type PostedComments, type Remote, type Run } from './forge';
 import { branchName } from './machine';
 import { commitSubject, prBody, prTitle } from './pr';
 import { sourceRef } from './intake';
 import { shq, type Launcher } from './sandbox';
 import type { BitbucketClient } from './bitbucket';
-import type { ReviewPost } from './review';
+import { REVIEW_MARKER, type ReviewPost } from './review';
 import type { TaskService } from './store';
 import type { StateLayout } from './state';
 import type { Config, EventBody, Source, TaskState } from './types';
@@ -270,7 +270,8 @@ class Publisher {
     const [r] = taskRepos({ workspace: host.workspace, layout: host.layout, state: s, config, names: [pr.repo] });
     const pushed = { [pr.repo]: pr.url };
     if (!r || !(await r.git.branchChanges(r.base, branch)).length) {
-      await host.dispatch(s.taskId, { type: 'published', prs: pushed });
+      // Nothing went to it: its review is not told of fixes pushed.
+      await host.dispatch(s.taskId, { type: 'published', prs: {} });
       return;
     }
     await host.ensureSandbox(config);
@@ -322,7 +323,9 @@ class Publisher {
     };
     let posted;
     try {
-      posted = await postReview({ src, pr: s.spec!.pr!, post, run: host.cli(), bitbucket: host.bitbucket(), tmp, already });
+      posted = post.single
+        ? await postSummary({ src, pr: s.spec!.pr!, body: post.summary([]), marker: REVIEW_MARKER, run: host.cli(), bitbucket: host.bitbucket(), tmp })
+        : await postReview({ src, pr: s.spec!.pr!, post, run: host.cli(), bitbucket: host.bitbucket(), tmp, already });
     } catch (e) {
       throw e instanceof ForgeError ? new EngineError('post_failed', e.message) : e;
     } finally {

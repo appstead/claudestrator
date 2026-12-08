@@ -926,6 +926,7 @@ interface FixReviewTextArgs {
     // A plan with a question only you can answer is not approved as it is: your answer goes to the planner.
     const waits = cp.id === 'approve-plan' && Boolean(d.plan && d.plan.openQuestions.some((q) => q.blocking === true));
     const base = cpUi(cp);
+    const single = cp.id === 'post-review' && Boolean(d.checkpointContext && d.checkpointContext.review && d.checkpointContext.review.single);
     const ui: CpUi = waits
       ? {
           ...base,
@@ -934,7 +935,9 @@ interface FixReviewTextArgs {
           options: { ...base.options, change: { label: 'Answer and revise the plan', kind: 'primary', icon: 'edit', feedback: 'required' } },
           placeholder: 'Anything else the planner should know (optional)',
         }
-      : base;
+      : single
+        ? { ...base, lead: 'The reviewers are done. Below is what would be posted: one comment with the findings still open and how the rounds went, in place of the last one a review of yours posted there. Nothing is posted until you choose.' }
+        : base;
     const ctx: Partial<CheckpointContext> = d.checkpointContext ?? {};
     const stopped = d.status.key === 'stopped';
     // A new plan asks anew: the answers to the one before are not its own.

@@ -386,7 +386,7 @@ function resolveCustomScenarios({ merged, drafts, agents, diags, read }: Resolve
     if (kinds.size > 1) {
       diags.push({ level: 'error', code: 'scenario_mixed', source: entry.source, message: `scenario "${id}" mixes agents that change code with report agents (${[...kinds].join(', ')}); keep one kind per scenario` });
     }
-    out[id] = { id, label: def.label || id, ...(def.description && { description: def.description }), ...(def.intake && Object.keys(def.intake).length && { intake: { ...def.intake } }), ...(def.pr && def.pr.push && def.pr.push !== 'confirm' && { pr: { push: def.pr.push } }), kind: kinds.size ? [...kinds][0]! : null, agents: steps, source: entry.source };
+    out[id] = { id, label: def.label || id, ...(def.description && { description: def.description }), ...(def.intake && Object.keys(def.intake).length && { intake: { ...def.intake } }), ...(prOf(def.pr) && { pr: prOf(def.pr)! }), kind: kinds.size ? [...kinds][0]! : null, agents: steps, source: entry.source };
   }
   return out;
 }
@@ -672,6 +672,17 @@ function layerWithoutServiceEnv(layer: ConfigLayer): ConfigLayer {
   if (!layer.repos) return layer;
   const repos = Object.fromEntries(Object.entries(layer.repos).map(([name, r]) => [name, r.services ? { ...r, services: Object.fromEntries(Object.entries(r.services).map(([id, sv]) => [id, { ...sv, env: {} }])) } : r]));
   return { ...layer, repos };
+}
+
+/** A scenario's `pr` as it differs from the defaults (ask before a push; inline comments; ask before posting), or null. */
+function prOf(pr: CustomScenarioLayer['pr']): CustomScenario['pr'] | null {
+  if (!pr) return null;
+  const out: NonNullable<CustomScenario['pr']> = {
+    ...(pr.push && pr.push !== 'confirm' && { push: pr.push }),
+    ...(pr.post && pr.post !== 'inline' && { post: pr.post }),
+    ...(pr.postWhen === 'auto' && { postWhen: 'auto' as const }),
+  };
+  return Object.keys(out).length ? out : null;
 }
 
 export { resolveConfig, loadConfig, projectInstructionsProblem, secretPath, serviceWarnings, protectedPaths, withoutServiceEnv, layerWithoutServiceEnv };

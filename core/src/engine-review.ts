@@ -6,13 +6,18 @@ import { exists } from './files';
 import { prRef, prFetchRef } from './forge';
 import { AS_TEXT, GitRepo, OWNER_KEY, SLOW_GIT_MS, taskDiff, taskRepos } from './git';
 import { lastJsonBlock } from './prompt';
-import { branchName, reviewedVerdicts } from './machine';
+import { branchName, fixesPushed, reviewedVerdicts } from './machine';
 import { onRepos } from './pipeline';
-import { reviewPost, type ReviewPost } from './review';
+import { mergedFindings } from './review-rules';
+import { reviewPost, summaryPost, type ReviewPost, type RoundCount } from './review';
+import { redact, secretValues } from './secrets';
 import { EngineError } from './errors';
 import type { TaskService } from './store';
-import type { Config, EventOf, Source, Step, TaskState } from './types';
+import type { Config, EventOf, Finding, Source, Step, TaskState } from './types';
 import type { StateLayout } from './state';
+
+/** The repo's files of credentials whose values its review must never carry. */
+const SECRET_FILES = ['.env', '.env.local', '.env.production', 'keystore.properties'];
 
 /** What the review inputs read of the engine. */
 export interface ReviewContext {
@@ -157,6 +162,39 @@ export class ReviewInputs {
       })
     );
     const diff = await this.ctx.svc.readArtifact(s.taskId, `reviews/r${s.review.round}/diff.patch`).catch(() => '');
-    return reviewPost({ verdicts, summaries, diff, repo: pr.repo, dir: this.ctx.layout.worktree(s.taskId, pr.repo), forbidAttribution: config.policy.forbidAiAttribution, omit: s.reviewOmit ?? [] });
+    const dir = this.ctx.layout.worktree(s.taskId, pr.repo);
+    const place = { verdicts, summaries, diff, repo: pr.repo, dir, forbidAttribution: config.policy.forbidAiAttribution, omit: s.reviewOmit ?? [] };
+    // Fixes pushed moved the lines a comment would name: the review is one comment then, as `pr.post: summary` asks.
+    const pushed = fixesPushed(s);
+    const post =
+      pushed || s.pipeline.prPost === 'summary'
+        ? summaryPost({ ...place, rounds: await this.#rounds(s), ...(pushed && { pushed: { branch: pr.head, commit: (await new GitRepo(dir).git('rev-parse', 'HEAD')).stdout.trim() } }) })
+        : reviewPost(place);
+    // A credential of the repo's (its .env and the like) or one an agent quoted never leaves this machine.
+    const values = secretValues(await Promise.all(SECRET_FILES.flatMap((f) => [path.join(dir, f), path.join(this.ctx.workspace, this.#repoPath(config, pr.repo), f)]).map((f) => fs.promises.readFile(f, 'utf8').catch(() => ''))));
+    const clean = (text: string): string => redact(text, values).split(dir).join('<worktree>');
+    return { ...post, inline: post.inline.map((c) => ({ ...c, body: clean(c.body) })), summary: (missed) => clean(post.summary(missed)) };
+  }
+
+  /** The findings of each round of the review, one per place, by severity. */
+  async #rounds(s: TaskState): Promise<RoundCount[]> {
+    const byRound = new Map<number, { findings: Finding[] }[]>();
+    for (const e of await this.ctx.svc.events(s.taskId)) {
+      if (e.type !== 'stage_completed' || !e.verdict) continue;
+      const n = Number((/(?:^|\/)r(\d+)\//.exec(e.artifact) ?? [])[1] ?? 1);
+      byRound.set(n, [...(byRound.get(n) ?? []), e.verdict]);
+    }
+    return [...byRound.entries()]
+      .sort(([a], [b]) => a - b)
+      .map(([round, verdicts]) => {
+        const k: RoundCount = { round, blocker: 0, major: 0, minor: 0 };
+        for (const f of mergedFindings(verdicts)) k[f.severity]++;
+        return k;
+      });
+  }
+
+  #repoPath(config: Config, name: string): string {
+    const r = config.repos[name];
+    return r ? r.path : name;
   }
 }

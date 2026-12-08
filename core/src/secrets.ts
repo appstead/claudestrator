@@ -106,5 +106,33 @@ function scanDiff(diff: string, { hooksDir }: { hooksDir?: string | undefined } 
   return { secrets, hooks: [...hooks] };
 }
 
+/** A line of a dotenv-style file whose key names a credential: `DB_PASSWORD=…`, `export API_TOKEN="…"`. */
+const SECRET_LINE = /^\s*(?:export\s+)?([A-Za-z_][\w.-]*)\s*[=:]\s*(.*?)\s*$/;
+const SECRET_KEY = /pass|secret|token|pwd|credential|api.?key|private|auth/i;
+
+/**
+ * The values of the credentials in these files' texts (`.env` and the like): what a text this machine publishes must
+ * never carry. Six characters or more: a shorter one would be found in ordinary words.
+ */
+function secretValues(texts: readonly string[]): string[] {
+  const values = texts.flatMap((t) => t.split('\n')).flatMap((l) => {
+    const m = l.match(SECRET_LINE);
+    if (!m || !SECRET_KEY.test(m[1]!)) return [];
+    const v = m[2]!.replace(/^(["'])(.*)\1$/, '$2');
+    return v.length >= 6 ? [v] : [];
+  });
+  // The longest first: one that holds another is put out whole.
+  return [...new Set(values)].sort((a, b) => b.length - a.length);
+}
+
+const REDACTED = '`[redacted]`';
+
+/** A text to publish with `values` and anything shaped like a credential put out. */
+function redact(text: string, values: readonly string[]): string {
+  let out = values.reduce((t, v) => t.split(v).join(REDACTED), text);
+  for (const { re } of PATTERNS) out = out.replace(new RegExp(re.source, 'g'), REDACTED);
+  return out.replace(new RegExp(URL_PASSWORD.source, 'gi'), (whole: string, password: string, host: string) => (LOCAL_HOST.test(host) || PLACEHOLDER.test(password) ? whole : whole.replace(`:${password}@`, `:${REDACTED}@`)));
+}
+
 export type { SecretFinding };
-export { scanDiff };
+export { redact, scanDiff, secretValues };

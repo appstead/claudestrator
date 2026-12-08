@@ -93,8 +93,9 @@ function transition(state: TaskState | null, event: OrchEvent): Transition {
     case 'published':
       if (s.phase !== 'finish' || s.finishStep !== 'publish') return fail('push_not_confirmed', 'push was not confirmed');
       s.prs = { ...s.prs, ...event.prs };
-      // A pull request's fixes went to its own branch: no pull request was opened.
-      finish(s, s.source.kind === 'pr' ? 'pushed' : 'published');
+      // A pull request's fixes went to its own branch: no pull request was opened. Its review is posted to it next.
+      if (s.source.kind === 'pr') offerPost(s, { at: event.at, otherwise: 'pushed' });
+      else finish(s, 'published');
       return ok(s);
     case 'review_posted':
       if (s.phase !== 'finish' || s.finishStep !== 'post') return fail('post_not_confirmed', 'posting the review was not confirmed');
@@ -367,7 +368,8 @@ function checkpointAnswered(s: TaskState, e: Ev<'checkpoint_answered'>): Transit
       else s.finishStep = 'publish';
       break;
     case 'post-review':
-      if (e.option === 'skip') finish(s, 'completed');
+      // Fixes pushed to the pull request stay its outcome when nothing is posted about them.
+      if (e.option === 'skip') finish(s, fixesPushed(s) ? 'pushed' : 'completed');
       else {
         s.finishStep = 'post';
         if (e.omit && e.omit.length) s.reviewOmit = e.omit;
@@ -412,7 +414,7 @@ function pipelineChanged(s: TaskState, e: Ev<'pipeline_changed'>): Transition {
   const twice = names.find((n, i) => names.indexOf(n) !== i);
   if (twice) return fail('pipeline_duplicate', `"${twice}" is in the pipeline twice`);
   // The scenario's push of a pull request's fixes is its own, not its steps': it stays.
-  s.pipeline = { mode: e.pipeline.mode, stages, reviewLoop: e.pipeline.reviewLoop, ...(s.pipeline.prPush && { prPush: s.pipeline.prPush }) };
+  s.pipeline = { mode: e.pipeline.mode, stages, reviewLoop: e.pipeline.reviewLoop, ...(s.pipeline.prPush && { prPush: s.pipeline.prPush }), ...(s.pipeline.prPost && { prPost: s.pipeline.prPost }), ...(s.pipeline.prPostWhen && { prPostWhen: s.pipeline.prPostWhen }) };
   return ok(s);
 }
 
@@ -744,10 +746,8 @@ function enterFinish(s: TaskState): void {
     s.phase = 'finish';
     s.finishStep = 'commit';
   } else if (s.source.kind === 'pr' && reviewedVerdicts(s).length) {
-    // A pull request's review goes to it only once you say so: what it would post is in front of you.
     s.phase = 'finish';
-    s.finishStep = 'confirm';
-    openCheckpoint(s, 'post-review', { at: s.updatedAt });
+    offerPost(s, { at: s.updatedAt, otherwise: 'completed' });
   } else finish(s, 'completed');
 }
 
@@ -767,6 +767,23 @@ function afterCommit(s: TaskState, at: string): void {
   }
   s.finishStep = 'confirm';
   openCheckpoint(s, 'confirm-push', { at, ...(theirs && { reason: `${theirs}: its fixes go to it only if you push them` }) });
+}
+
+/**
+ * A pull request's review goes to it as its scenario says (`pr.post`, `pr.postWhen`): by default only once you say so,
+ * with what it would post in front of you. One that posts nothing ends with `otherwise`.
+ */
+/** A pull request's review that pushed its fixes to it. */
+const fixesPushed = (s: TaskState): boolean => s.source.kind === 'pr' && Object.keys(s.prs).length > 0;
+
+function offerPost(s: TaskState, { at, otherwise }: { at: string; otherwise: string }): void {
+  if (s.pipeline.prPost === 'none') return finish(s, otherwise);
+  if (s.pipeline.prPostWhen === 'auto') {
+    s.finishStep = 'post';
+    return;
+  }
+  s.finishStep = 'confirm';
+  openCheckpoint(s, 'post-review', { at });
 }
 
 function finish(s: TaskState, outcome: string): void {
@@ -954,4 +971,4 @@ function branchName(s: TaskState): string | null {
 }
 
 export type { NextAction, RunAction, SessionTotals };
-export { MAX_EMPTY_ROUNDS, reviewedVerdicts, waitsForFindings, groupSteps, groupPending, blockingQuestions, onlyHumanFindings, sessionTotals, spentOf, transition, replay, canPush, passSteps, editableFrom, stepRepos, nextAction, runOf, artifactPath, branchName, sameStep, unknownRepos, TASK_FILES };
+export { MAX_EMPTY_ROUNDS, fixesPushed, reviewedVerdicts, waitsForFindings, groupSteps, groupPending, blockingQuestions, onlyHumanFindings, sessionTotals, spentOf, transition, replay, canPush, passSteps, editableFrom, stepRepos, nextAction, runOf, artifactPath, branchName, sameStep, unknownRepos, TASK_FILES };

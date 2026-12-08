@@ -262,7 +262,7 @@ const SCENARIO_STEP: Check = (v, p) => {
 const INTAKE: IntakeSettings = { model: 'haiku', effort: 'low' };
 /** The model and effort that read a ticket through an MCP server. */
 const INTAKE_LAYER = T.obj({ 'model?': T.str(1), 'effort?': T.oneOf(EFFORTS) });
-const CUSTOM_SCENARIO = T.obj({ 'label?': T.str(1, 60), 'description?': T.str(), 'intake?': INTAKE_LAYER, 'pr?': T.obj({ 'push?': T.oneOf(['auto', 'confirm', 'local']) }), agents: T.arr(SCENARIO_STEP) });
+const CUSTOM_SCENARIO = T.obj({ 'label?': T.str(1, 60), 'description?': T.str(), 'intake?': INTAKE_LAYER, 'pr?': T.obj({ 'push?': T.oneOf(['auto', 'confirm', 'local']), 'post?': T.oneOf(['inline', 'summary', 'none']), 'postWhen?': T.oneOf(['auto', 'confirm']) }), agents: T.arr(SCENARIO_STEP) });
 
 /**
  * `readiness` and `audit` list their agents; any other name is a custom scenario. `false` removes one a layer under

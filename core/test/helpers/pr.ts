@@ -6,6 +6,14 @@ import * as path from 'path';
 import { git, workspace } from './e2e';
 import type { ExecResult } from '../../src/git';
 import type { Run } from '../../src/forge';
+import { REVIEW_MARKER } from '../../src/review';
+
+/** A comment on the pull request's conversation. */
+interface IssueComment {
+  id: number;
+  login: string;
+  body: string;
+}
 
 const ok = (stdout: unknown): ExecResult => ({ code: 0, stdout: typeof stdout === 'string' ? stdout : JSON.stringify(stdout), stderr: '' });
 
@@ -36,11 +44,26 @@ function prWorkspace(config = 'repos:\n  api: {}\n') {
 /**
  * gh as GitHub would answer it about #12, recording the reviews posted and the line comments sent on their own.
  * `refuseLine`: a review with line comments is refused (422), and so is a line comment on that line. `fork`: its branch
- * is in another repository. You are `me` on GitHub; `author` opened it, `commitsBy` made its commits.
+ * is in another repository. You are `me` on GitHub; `author` opened it, `commitsBy` made its commits. `comments`: the
+ * comments on it, which a review posted as one comment adds to (`POST`) or changes (`PATCH`).
  */
-function fakeGh(sha: string, posted: Record<string, unknown>[], { refuseLine, single = [], fork = false, author = 'me', commitsBy = ['me'] }: { refuseLine?: number; single?: Record<string, unknown>[]; fork?: boolean; author?: string; commitsBy?: string[] } = {}): Run {
+function fakeGh(sha: string, posted: Record<string, unknown>[], { refuseLine, single = [], fork = false, author = 'me', commitsBy = ['me'], comments = [] }: { refuseLine?: number; single?: Record<string, unknown>[]; fork?: boolean; author?: string; commitsBy?: string[]; comments?: IssueComment[] } = {}): Run {
   return async (cmd, args) => {
     const line = [cmd, ...args].join(' ');
+    const sent = (): string => (JSON.parse(fs.readFileSync(args[args.indexOf('--input') + 1]!, 'utf8')) as { body: string }).body;
+    if (/^gh api --hostname github\.com --paginate --jq .* repos\/acme\/api\/issues\/12\/comments\?per_page=100$/.test(line)) {
+      // What the jq filter keeps: each comment's id, its author, and whether it opens with the review's marker.
+      return ok(comments.map((c) => JSON.stringify({ id: c.id, login: c.login, mine: c.body.startsWith(REVIEW_MARKER) })).join('\n'));
+    }
+    if (/^gh api --hostname github\.com --method POST .* repos\/acme\/api\/issues\/12\/comments$/.test(line)) {
+      comments.push({ id: 100 + comments.length, login: 'me', body: sent() });
+      return ok({ html_url: `https://github.com/acme/api/pull/12#issuecomment-${99 + comments.length}` });
+    }
+    const patch = /^gh api --hostname github\.com --method PATCH .* repos\/acme\/api\/issues\/comments\/(\d+)$/.exec(line);
+    if (patch) {
+      comments.find((c) => c.id === Number(patch[1]))!.body = sent();
+      return ok({ html_url: `https://github.com/acme/api/pull/12#issuecomment-${patch[1]}` });
+    }
     if (line === 'gh api --hostname github.com user') return ok({ login: 'me' });
     if (/^gh pr view 12 --repo acme\/api --json /.test(line)) return ok({ title: 'Cap bets at 100', body: 'Bets above the cap must be refused.\n\n## Acceptance criteria\n- a bet over 100 is refused', url: 'https://github.com/acme/api/pull/12', baseRefName: 'main', headRefName: 'feat/cap', headRefOid: sha, isCrossRepository: fork, author: { login: author }, commits: commitsBy.map((login) => ({ authors: [{ login }] })), comments: [{ author: { login: 'ann' }, createdAt: '2026-11-08T00:00:00Z', body: 'please check the cap' }] });
     if (/^gh api --hostname github\.com --method POST .* repos\/acme\/api\/pulls\/12\/reviews$/.test(line)) {

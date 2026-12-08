@@ -167,9 +167,10 @@ export class Checkpoints {
           ...(i.finding.fix && { fix: i.finding.fix }),
           ...(i.path && { path: i.path }),
           ...(i.finding.line !== undefined && { line: i.finding.line }),
-          inline: i.inline,
+          // One comment has no line comments.
+          inline: i.inline && !post.single,
         }));
-        const value: CheckpointContext = { format: 'markdown', text: postPreview(post, pr.url), review: { url: pr.url, repo: pr.repo, head: pr.head, items } };
+        const value: CheckpointContext = { format: 'markdown', text: postPreview(post, pr.url), review: { url: pr.url, repo: pr.repo, head: pr.head, items, ...(post.single && { single: true as const }) } };
         this.ctx.questionContext.set(s.taskId, { id: cp.id, at: cp.at, value });
         return value;
       }

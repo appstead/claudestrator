@@ -3,7 +3,7 @@
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
-import { bitbucketRequests, postBitbucketReview, readBitbucketPullRequest, type BitbucketClient } from './bitbucket';
+import { bitbucketRequests, postBitbucketReview, postBitbucketSummary, readBitbucketPullRequest, type BitbucketClient } from './bitbucket';
 import type { ExecResult } from './git';
 import type { InlineComment, ReviewPost } from './review';
 import type { ForgeKind, ForgeOverride, PullRequestInfo, Source } from './types';
@@ -645,5 +645,61 @@ async function postReview({ src, pr, post, run, bitbucket, tmp, already }: PostA
   return { url: note ? `${pr.url}#note_${note}` : pr.url, inline: post.inline.length - missed.length };
 }
 
+interface SummaryArgs {
+  src: PrSource;
+  pr: PullRequestInfo;
+  /** The comment, opening with `marker`. */
+  body: string;
+  marker: string;
+  run: Run;
+  bitbucket: BitbucketClient | null;
+  tmp: string;
+}
+
+/**
+ * Posts a review as one comment on the pull request, or, when an earlier review of yours posted one (it opens with
+ * `marker`), puts this one in its place: the pull request keeps one, the latest. Only yours is replaced.
+ */
+async function postSummary({ src, pr, body, marker, run, bitbucket, tmp }: SummaryArgs): Promise<Posted> {
+  const what = `post the review to ${prRef(src)}`;
+  if (src.forge === 'bitbucket') {
+    if (!bitbucket) throw new ForgeError('forge_auth', `${prRef(src)} is on Bitbucket, posted to with an API token: save one in Integrations → Bitbucket`);
+    return { url: await postBitbucketSummary({ client: bitbucket, project: src.project, n: src.number, body, marker }), inline: 0 };
+  }
+  const file = path.join(tmp, 'summary.json');
+  await fs.promises.writeFile(file, JSON.stringify({ body }));
+  const send = ['--header', 'Content-Type: application/json', '--input', file];
+  if (src.forge === 'github') {
+    const api = (args: string[]): Promise<ExecResult> => run('gh', ['api', '--hostname', src.host, ...args], { timeoutMs: 120000 });
+    const issue = `repos/${src.project}/issues`;
+    const [me, listed] = await Promise.all([api(['user']), api(['--paginate', '--jq', '.[] | {id, login: .user.login, mine: (.body | startswith($m))}'.replace('$m', JSON.stringify(marker)), `${issue}/${src.number}/comments?per_page=100`])]);
+    if (me.code !== 0) throw failure({ forge: 'github', res: me, what });
+    if (listed.code !== 0) throw failure({ forge: 'github', res: listed, what });
+    const login = str(obj(parseJson({ res: me, forge: 'github', what })).login);
+    const ours = listed.stdout.split('\n').flatMap((l) => {
+      const c = obj(safeJson(l));
+      return c.mine === true && str(c.login) === login && typeof c.id === 'number' ? [c.id] : [];
+    });
+    const id = ours.pop();
+    const res = await api(id === undefined ? ['--method', 'POST', ...send, `${issue}/${src.number}/comments`] : ['--method', 'PATCH', ...send, `${issue}/comments/${id}`]);
+    if (res.code !== 0) throw failure({ forge: 'github', res, what });
+    return { url: str(obj(parseJson({ res, forge: 'github', what })).html_url) || pr.url, inline: 0 };
+  }
+  const base = `${gitlabProject(src.project)}/merge_requests/${src.number}`;
+  const [me, notes] = await Promise.all([glabApi({ run, host: src.host, args: ['user'] }), glabApi({ run, host: src.host, args: [`${base}/notes?sort=asc&order_by=created_at&per_page=100`] })]);
+  if (me.code !== 0) throw failure({ forge: 'gitlab', res: me, what });
+  if (notes.code !== 0) throw failure({ forge: 'gitlab', res: notes, what });
+  const username = str(obj(parseJson({ res: me, forge: 'gitlab', what })).username);
+  const mine = list(parseJson({ res: notes, forge: 'gitlab', what }))
+    .map(obj)
+    .filter((n) => !n.system && str(obj(n.author).username) === username && str(n.body).startsWith(marker))
+    .pop();
+  const nid = mine && (typeof mine.id === 'number' || typeof mine.id === 'string') ? String(mine.id) : '';
+  const res = await glabApi({ run, host: src.host, args: ['--method', nid ? 'PUT' : 'POST', ...send, nid ? `${base}/notes/${nid}` : `${base}/notes`], opts: { timeoutMs: 120000 } });
+  if (res.code !== 0) throw failure({ forge: 'gitlab', res, what });
+  const id = obj(parseJson({ res, forge: 'gitlab', what })).id;
+  return { url: typeof id === 'number' || typeof id === 'string' ? `${pr.url}#note_${id}` : pr.url, inline: 0 };
+}
+
 export type { ChangeRequestItem, ChangeRequests, CreateArgs, ForgeIssue, ForgeIssueRead, ForgePullRequest, Outcome, Posted, PostedComments, Remote, Run };
-export { CLI, ForgeError, changeRequests, commentKey, forgeOfHost, issueLine, issueRef, parseRemote, postReview, prFetchRef, prPage, prRef, readIssue, readPullRequest, sameHost };
+export { CLI, ForgeError, changeRequests, commentKey, forgeOfHost, issueLine, issueRef, parseRemote, postReview, postSummary, prFetchRef, prPage, prRef, readIssue, readPullRequest, sameHost };

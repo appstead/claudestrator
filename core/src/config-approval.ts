@@ -137,17 +137,25 @@ function looseningsOf(layers: Layer[]): Loosening[] {
       if (servers.length) add({ name, token: `mcpServers+=${servers.join(',')}`, field: 'mcpServers', message: `gives the ${name} agent the MCP server${servers.length === 1 ? '' : 's'} ${servers.join(', ')}, which it reads through outside the sandbox`, say: (them) => `gives ${them} the MCP server${servers.length === 1 ? '' : 's'} ${servers.join(', ')}, which they read through outside the sandbox`, strip: (a) => (a.mcpServers = without(a.mcpServers, servers)) });
     }
   }
-  // A scenario that pushes a pull request's fixes without asking: what leaves this machine is yours to say.
+  // A scenario that pushes a pull request's fixes, or posts its review, without asking: what leaves this machine under
+  // your name is yours to say.
+  const unasked = [
+    { field: 'push', value: 'auto', says: "pushes the fixes of a pull request's review to it without asking" },
+    { field: 'postWhen', value: 'auto', says: "posts a pull request's review to it without asking" },
+  ] as const;
   for (const layer of [...brought, project]) {
     for (const [id, sc] of Object.entries(layer.config.scenarios ?? {})) {
-      if (!sc || Array.isArray(sc) || !sc.pr || sc.pr.push !== 'auto') continue;
-      const where = layer === project ? `its scenario "${id}"` : `the scenario "${id}" of the library`;
-      const strip = (c: ConfigLayer): void => {
-        const mine = c.scenarios && c.scenarios[id];
-        if (mine && !Array.isArray(mine) && mine.pr) delete mine.pr.push;
-      };
-      const key = layer === project ? ['scenarios', id, 'pr', 'push'] : ['libraries'];
-      agents.push({ layer, kind: 'safety', token: `${layer.name}:scenarios.${id}.pr.push=auto`, key, message: `pushes the fixes of a pull request's review to it without asking (${where}: pr.push: auto)`, strip });
+      if (!sc || Array.isArray(sc) || !sc.pr) continue;
+      for (const { field, value, says } of unasked) {
+        if (sc.pr[field] !== value) continue;
+        const strip = (c: ConfigLayer): void => {
+          const mine = c.scenarios && c.scenarios[id];
+          if (mine && !Array.isArray(mine) && mine.pr) delete mine.pr[field];
+        };
+        const key = layer === project ? ['scenarios', id, 'pr', field] : ['libraries'];
+        const where = layer === project ? `its scenario "${id}"` : `the scenario "${id}" of the library`;
+        agents.push({ layer, kind: 'safety', token: `${layer.name}:scenarios.${id}.pr.${field}=${value}`, key, message: `${says} (${where}: pr.${field}: ${value})`, strip });
+      }
     }
   }
   // The commands of the checks: each runs on this machine, and a commit can change what it runs.
