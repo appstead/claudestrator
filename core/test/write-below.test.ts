@@ -86,7 +86,7 @@ test("library: moving an agent into a library does not copy its prompt through t
   fs.writeFileSync(path.join(ws, config.CONFIG_DIR, config.PROMPTS_DIR, 'mine.md'), 'My instructions.\n');
   fs.writeFileSync(config.projectConfigFile(ws), 'agents:\n  mine: { extends: reviewer, description: Mine, instructions: { file: ./prompts/mine.md } }\n');
   const shared = path.join(ws, 'shared-agents');
-  await libraries.addLibrary({ workspace: ws, home, dir: shared, scope: 'project', create: true });
+  await libraries.addLibrary({ workspace: ws, home, source: shared, scope: 'project', create: true });
   const outside = tmp('cs-below-out-');
   fs.symlinkSync(outside, path.join(shared, 'prompts'));
   await assert.rejects(libraries.moveToLibrary({ workspace: ws, home, library: path.join(shared, 'library.yaml'), agents: ['mine'] }), /a link that leads somewhere else/);

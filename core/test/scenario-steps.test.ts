@@ -130,7 +130,7 @@ test('scenario steps: backups and libraries carry the text of a step file', asyn
 
   const lib = tmp('cs-steps-lib-');
   fs.writeFileSync(path.join(lib, 'library.yaml'), 'agents: {}\n');
-  await libraries.addLibrary({ workspace: ws, home, dir: lib, scope: 'project' });
+  await libraries.addLibrary({ workspace: ws, home, source: lib, scope: 'project' });
   await libraries.moveToLibrary({ workspace: ws, home, library: path.join(lib, 'library.yaml'), scenarios: ['ship'] });
   assert.match(fs.readFileSync(path.join(lib, 'library.yaml'), 'utf8'), /- agent: reviewer\n\s+effort: low\n\s+instructions: Look at the auth code\.\n/);
   assert.deepEqual((await resolved(ws, home)).custom.ship!.agents[1], { name: 'developer', instructions: 'Keep the change minimal.' });

@@ -124,7 +124,7 @@ scenarios:
   // A project whose config still loads (the agent does not run) moves the agent into a library: not the file's text.
   const own = workspace(`agents:\n  leaky: { extends: reviewer, description: Reads too much, instructions: { file: ${JSON.stringify(secret)} } }\n`);
   const shared = path.join(own, 'shared-agents');
-  await libraries.addLibrary({ workspace: own, home, dir: shared, scope: 'project', create: true });
+  await libraries.addLibrary({ workspace: own, home, source: shared, scope: 'project', create: true });
   assert.deepEqual(await libraries.moveToLibrary({ workspace: own, home, library: path.join(shared, 'library.yaml'), agents: ['leaky'] }), { agents: ['leaky'], scenarios: [] });
   assert.equal(fs.existsSync(path.join(shared, 'prompts')), false, 'nothing copied into the library');
   assert.doesNotMatch(fs.readFileSync(path.join(shared, 'library.yaml'), 'utf8'), /TOP SECRET/);
