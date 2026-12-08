@@ -208,6 +208,12 @@ function configRpc(ctx: RpcContext) {
       return { changed: true };
     },
 
+    /** A value of a plugin's form, into its library.yaml where its manifest says; undone like any change of config. */
+    async $setPluginSetting({ file, path, value }: { file: string; path: string; value: unknown }) {
+      await libraries.setPluginSetting({ workspace: ctx.root, file, path, value });
+      return { changed: true };
+    },
+
     async $moveToLibrary({ library, agents = [], scenarios = [] }: { library: string; agents?: string[]; scenarios?: string[] }) {
       const what = [...scenarios.map((s) => `scenario ${s}`), ...agents.map((a) => `agent ${a}`)].join(', ');
       const ok = await vscode.window.showInformationMessage(`Move ${what} to the library ${cfg.libraryLabel(library)}?`, { modal: true, detail: 'It leaves this project\'s config.yaml and is kept in the library, with its instructions file; a scenario takes along the agents of this project it runs. The project keeps using it through the library. The same names in the library are replaced.' }, 'Move');
