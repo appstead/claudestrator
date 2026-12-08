@@ -7,7 +7,7 @@ export type CliCommand =
   | { cmd: 'help' }
   | { cmd: 'skill' }
   | { cmd: 'tasks' | 'scenarios'; json: boolean }
-  | { cmd: 'start'; text: string; scenario: string | null; repos: string[]; wait: boolean; until: WaitUntil[]; timeoutS: number | null; json: boolean }
+  | { cmd: 'start'; text: string; scenario: string | null; repos: string[]; once: boolean; wait: boolean; until: WaitUntil[]; timeoutS: number | null; json: boolean }
   | { cmd: 'status' | 'explain' | 'stop' | 'resume'; taskId: string; json: boolean }
   | { cmd: 'wait'; taskId: string; until: WaitUntil[]; timeoutS: number | null; json: boolean }
   | { cmd: 'answer'; taskId: string; option: string; feedback: string | null; yes: boolean; json: boolean }
@@ -30,7 +30,7 @@ export const USAGE = `claudestrator: start, follow, answer and stop Claudestrato
 
   claudestrator tasks [--json]
   claudestrator scenarios [--json]
-  claudestrator start "<text>" [--scenario <id>] [--repos a,b] [--wait] [--until checkpoint|done|failed|stopped]… [--timeout <s>] [--json]
+  claudestrator start "<text>" [--scenario <id>] [--repos a,b] [--once] [--wait] [--until checkpoint|done|failed|stopped]… [--timeout <s>] [--json]
   claudestrator status <task> [--json]
   claudestrator explain <task> [--json]
   claudestrator wait <task> [--until …]… [--timeout <s>] [--json]
@@ -45,19 +45,20 @@ export const USAGE = `claudestrator: start, follow, answer and stop Claudestrato
   claudestrator --skill        what a Claude Code session needs to know to use it (its claudestrator-cli skill)
 
   --workspace <dir>  the folder with .claudestrator/; else the nearest one up from here
+  --once  for a hook: a pull request's review is not started when one of that scenario still runs on it, or reviewed its commit
   A wait with no --until ends at any of them; with no --timeout it waits as long as it takes.
   An answer that pushes, opens PRs or posts to Jira needs --yes: without it, it prints what would go out.
   Exit codes: 0 done, 1 failed or timed out (why on stderr), 2 a mistake in the arguments.`;
 
 /** Options that take a value. */
 const VALUED = new Set(['--workspace', '--to', '--scenario', '--repos', '--until', '--timeout', '--feedback', '--lines']);
-const FLAGS = new Set(['--json', '--wait', '--yes', '--follow', '--when-idle', '--print', '--help', '-h', '--skill']);
+const FLAGS = new Set(['--json', '--once', '--wait', '--yes', '--follow', '--when-idle', '--print', '--help', '-h', '--skill']);
 
 /** The options each command takes, besides --workspace. */
 const TAKES: Record<string, readonly string[]> = {
   tasks: ['--json'],
   scenarios: ['--json'],
-  start: ['--scenario', '--repos', '--wait', '--until', '--timeout', '--json'],
+  start: ['--scenario', '--repos', '--once', '--wait', '--until', '--timeout', '--json'],
   status: ['--json'],
   explain: ['--json'],
   stop: ['--json'],
@@ -131,7 +132,7 @@ export function parseArgs(argv: readonly string[]): Parsed {
       if (typeof t === 'string') return { ok: false, error: t };
       if ((has('--until') || has('--timeout')) && !has('--wait')) return { ok: false, error: '--until and --timeout go with --wait' };
       const repos = (one('--repos') ?? '').split(',').map((r) => r.trim()).filter(Boolean);
-      return { ok: true, command: { cmd, text: rest[0]!, scenario: one('--scenario'), repos, wait: has('--wait'), until: u, timeoutS: t, json }, workspace };
+      return { ok: true, command: { cmd, text: rest[0]!, scenario: one('--scenario'), repos, once: has('--once'), wait: has('--wait'), until: u, timeoutS: t, json }, workspace };
     }
     case 'status':
     case 'explain':
