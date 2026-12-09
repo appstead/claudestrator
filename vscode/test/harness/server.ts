@@ -168,7 +168,7 @@ moduleLoader._load = function (this: unknown, request: string, ...rest: unknown[
 
 // Loaded only now: they `require('vscode')`, which the loader above answers with the stub.
 const { Orchestrator } = require(path.join(DIST, 'vscode', 'src', 'orchestrator.js')) as typeof import('../../src/orchestrator');
-const { PageSession } = require(path.join(DIST, 'vscode', 'src', 'panel.js')) as typeof import('../../src/panel');
+const { PageSession, PAGE_SCRIPTS } = require(path.join(DIST, 'vscode', 'src', 'panel.js')) as typeof import('../../src/panel');
 const { REMOTE_METHODS } = require(path.join(DIST, 'core', 'src', 'requests.js')) as typeof import('../../../core/src/requests');
 
 const secrets = new Map<string, unknown>();
@@ -222,7 +222,7 @@ void (async () => {
   const es = new EventSource('/events');
   es.onmessage = (e) => window.dispatchEvent(new MessageEvent('message', { data: JSON.parse(e.data) }));
 </script>
-<script src="/media/markdown.js"></script><script src="/media/stream.js"></script><script src="/media/app.js"></script><script src="/media/task.js"></script><script src="/media/diagram-model.js"></script><script src="/media/diagram-canvas.js"></script><script src="/media/diagram-side.js"></script><script src="/media/diagram.js"></script><script src="/media/config.js"></script>
+${PAGE_SCRIPTS.map((name) => `<script src="/media/${name}"></script>`).join('')}
 </body></html>`;
 
   http
