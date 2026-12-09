@@ -482,15 +482,9 @@ const stateIn = (text: string): Record<string, unknown> | null => {
  * write takes what the file holds now and changes only the keys updated here since the last one. `seed` is what it
  * starts from when the file is not there yet.
  */
-function fileMemento(file: string, seed?: string): Memento {
-  const read = (f: string): Record<string, unknown> | null => {
-    try {
-      return stateIn(fs.readFileSync(f, 'utf8'));
-    } catch {
-      return null;
-    }
-  };
-  let data: Record<string, unknown> = read(file) ?? (seed !== undefined ? read(seed) : null) ?? {};
+async function fileMemento(file: string, seed?: string): Promise<Memento> {
+  const read = (f: string): Promise<Record<string, unknown> | null> => fs.promises.readFile(f, 'utf8').then(stateIn, () => null);
+  let data: Record<string, unknown> = (await read(file)) ?? (seed !== undefined ? await read(seed) : null) ?? {};
   /** Writes run one after another: two at once would interleave their bytes in the file. */
   let queue: Promise<void> = Promise.resolve();
   let writes = 0;
@@ -551,12 +545,12 @@ interface ContextOptions {
   host: string;
 }
 
-function createContext(options: ContextOptions): ExtensionContext {
-  fs.mkdirSync(options.storageDir, { recursive: true });
+async function createContext(options: ContextOptions): Promise<ExtensionContext> {
+  await fs.promises.mkdir(options.storageDir, { recursive: true });
   const own = path.join(options.storageDir, 'global-state.json');
-  const workspaceState = fileMemento(own);
+  const workspaceState = await fileMemento(own);
   // The first time, the global state starts from what this window kept as its own before there was one.
-  const globalState = options.globalStorageDir ? fileMemento(path.join(options.globalStorageDir, 'global-state.json'), own) : workspaceState;
+  const globalState = options.globalStorageDir ? await fileMemento(path.join(options.globalStorageDir, 'global-state.json'), own) : workspaceState;
   return {
     globalStorageUri: Uri.file(options.storageDir),
     extensionPath: options.extensionDir,

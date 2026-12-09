@@ -99,11 +99,11 @@ test('the extension context keeps global state in a file, and secrets with the h
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shim-'));
   try {
     const h = fakeHost((method) => (method === 'secret' ? 'token-1' : null));
-    const ctx = shim.createContext({ storageDir: dir, extensionDir: '/app', version: '1.2.3', host: 'jetbrains' });
+    const ctx = await shim.createContext({ storageDir: dir, extensionDir: '/app', version: '1.2.3', host: 'jetbrains' });
     await ctx.globalState.update('limits', { pct: 31 });
-    assert.deepEqual(shim.createContext({ storageDir: dir, extensionDir: '/app', version: '1.2.3', host: 'jetbrains' }).globalState.get('limits'), { pct: 31 });
+    assert.deepEqual((await shim.createContext({ storageDir: dir, extensionDir: '/app', version: '1.2.3', host: 'jetbrains' })).globalState.get('limits'), { pct: 31 });
     await ctx.workspaceState.update('port', 4321);
-    assert.equal(shim.createContext({ storageDir: dir, extensionDir: '/app', version: '1.2.3', host: 'jetbrains' }).workspaceState.get('port'), 4321, "one window per process: the workspace's state is kept with the global one");
+    assert.equal((await shim.createContext({ storageDir: dir, extensionDir: '/app', version: '1.2.3', host: 'jetbrains' })).workspaceState.get('port'), 4321, "one window per process: the workspace's state is kept with the global one");
     assert.equal(await ctx.secrets.get('claudestrator.atlassian.token'), 'token-1');
     assert.deepEqual(h.calls, [{ method: 'secret', params: { op: 'get', key: 'claudestrator.atlassian.token' } }]);
     assert.equal(ctx.extension.packageJSON.version, '1.2.3');
@@ -118,7 +118,7 @@ test('the extension context keeps global state in a file, and secrets with the h
 test('global state: updates at once are written one after another, whole, and the last one wins', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shim-'));
   try {
-    const ctx = shim.createContext({ storageDir: dir, extensionDir: '/app', version: '1', host: 'jetbrains' });
+    const ctx = await shim.createContext({ storageDir: dir, extensionDir: '/app', version: '1', host: 'jetbrains' });
     const big = 'x'.repeat(200_000);
     await Promise.all([ctx.globalState.update('a', big), ctx.globalState.update('b', 1), ctx.globalState.update('a', 'last'), ctx.globalState.update('c', big)]);
     const file = path.join(dir, 'global-state.json');
@@ -126,7 +126,7 @@ test('global state: updates at once are written one after another, whole, and th
     assert.deepEqual(fs.readdirSync(dir), ['global-state.json'], 'no half-written file is left beside it');
 
     // A write that fails rejects once, and the next one still goes through.
-    const blocked = shim.createContext({ storageDir: path.join(dir, 'x'), extensionDir: '/app', version: '1', host: 'jetbrains' });
+    const blocked = await shim.createContext({ storageDir: path.join(dir, 'x'), extensionDir: '/app', version: '1', host: 'jetbrains' });
     fs.rmSync(path.join(dir, 'x'), { recursive: true, force: true });
     fs.writeFileSync(path.join(dir, 'x'), 'a file where the folder was');
     await assert.rejects(blocked.globalState.update('k', 1));
@@ -170,7 +170,7 @@ test('global state: a key whose write failed is written with the next update, no
   try {
     const file = path.join(dir, 'global-state.json');
     fs.writeFileSync(file, JSON.stringify({ a: 1 }));
-    const ctx = shim.createContext({ storageDir: dir, extensionDir: '/app', version: '1', host: 'jetbrains' });
+    const ctx = await shim.createContext({ storageDir: dir, extensionDir: '/app', version: '1', host: 'jetbrains' });
     fs.chmodSync(dir, 0o500); // the file reads, but nothing new is written beside it: a full disk, say
     await assert.rejects(ctx.globalState.update('k', 1));
     fs.chmodSync(dir, 0o700);
@@ -209,16 +209,16 @@ test("the global state of several projects is one, kept by each without losing t
     fs.mkdirSync(projectA);
     fs.writeFileSync(path.join(projectA, 'global-state.json'), JSON.stringify({ hiddenAccounts: ['work'] }));
     const open = (storageDir: string) => shim.createContext({ storageDir, globalStorageDir: shared, extensionDir: '/app', version: '1', host: 'jetbrains' });
-    const a = open(projectA);
-    const b = open(path.join(dir, 'b'));
+    const a = await open(projectA);
+    const b = await open(path.join(dir, 'b'));
     assert.deepEqual(a.globalState.get('hiddenAccounts'), ['work'], 'the first time, it starts from what the project kept');
     await a.globalState.update('limits', { pct: 31 });
     await b.globalState.update('seen', 3);
     await a.workspaceState.update('port', 4321);
-    const later = open(path.join(dir, 'c'));
+    const later = await open(path.join(dir, 'c'));
     assert.deepEqual([later.globalState.get('limits'), later.globalState.get('seen'), later.globalState.get('hiddenAccounts')], [{ pct: 31 }, 3, ['work']], 'both kept');
     assert.equal(later.workspaceState.get('port'), undefined, "a project's own state is not another's");
-    assert.equal(open(projectA).workspaceState.get('port'), 4321);
+    assert.equal((await open(projectA)).workspaceState.get('port'), 4321);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

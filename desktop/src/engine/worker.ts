@@ -82,7 +82,7 @@ async function start(msg: Extract<ToEngine, { type: 'init' }>): Promise<Started>
   // The Claudestrator directory: the one chosen in Settings, else the default, made on first use.
   if (!settings.all()['claudestrator.workspaceFolder']) await fs.mkdir(msg.defaultRoot, { recursive: true });
   shim.setWorkspaceFolders([msg.defaultRoot]);
-  const context = shim.createContext({ storageDir: msg.storageDir, extensionDir: import.meta.dir, version: msg.version, host: 'desktop' });
+  const context = await shim.createContext({ storageDir: msg.storageDir, extensionDir: import.meta.dir, version: msg.version, host: 'desktop' });
   const orch = new Orchestrator(vscodeContext(context));
 
   // What VS Code's output channel shows, in a file (Help → Show Log), and what it shows as notifications.
