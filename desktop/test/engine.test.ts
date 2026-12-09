@@ -11,7 +11,7 @@ import { terminalScript } from '../src/engine/terminal';
 import { reportUncaught } from '../src/engine/uncaught';
 import { createShimHost, shellRunning, type SecretStore } from '../src/engine/host';
 import type { EngineEvent } from '../../core/src/wire';
-import type { MainRequest } from '../src/shared/protocol';
+import { isWebLink, type MainRequest } from '../src/shared/protocol';
 import type { TerminalSpec, Terminals } from '../src/engine/terminal';
 
 const temp = () => mkdtempSync(join(tmpdir(), 'cs-desktop-'));
@@ -168,6 +168,9 @@ describe('what the engine asks of an editor', () => {
     await t.h.request<unknown>('openExternal', { url: 'file:///etc/passwd' });
     await t.h.request<unknown>('openExternal', { url: 'https://github.com/acme/api/pull/1' });
     expect(t.asked).toEqual([{ method: 'openExternal', url: 'https://github.com/acme/api/pull/1' }]);
+    // The main thread checks the same before it hands a link to the OS.
+    expect(['https://x.io', 'HTTP://x.io'].map(isWebLink)).toEqual([true, true]);
+    expect(['file:///etc/passwd', 'javascript:alert(1)', 'vscode://x', ' https://x.io', 'smb://host/share'].map(isWebLink)).toEqual([false, false, false, false, false]);
   });
 
   test('secrets stay in the worker\'s keychain; settings go to the store', async () => {

@@ -6,7 +6,7 @@ import { execFile } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import type { ShimHost } from '../../../core/src/vscode-shim';
-import type { MainRequest } from '../shared/protocol';
+import { isWebLink, type MainRequest } from '../shared/protocol';
 import type { SettingsStore } from './settings';
 import type { TerminalSpec, Terminals } from './terminal';
 
@@ -94,7 +94,7 @@ export function createShimHost(deps: HostDeps): ShimHost {
     async openExternal(p) {
       // Links come from the engine's own data (a PR address, a docs link); only web links leave the app.
       const url = need(p, 'url');
-      if (/^https?:\/\//i.test(url)) await deps.main({ method: 'openExternal', url });
+      if (isWebLink(url)) await deps.main({ method: 'openExternal', url });
       return null;
     },
     async clipboard(p) {

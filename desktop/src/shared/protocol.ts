@@ -46,6 +46,9 @@ export interface Notice {
   whenAway: boolean;
 }
 
+/** Whether a link may leave the app for the OS: a web link only, never `file:` or an app's own scheme. */
+export const isWebLink = (url: string): boolean => /^https?:\/\//i.test(url);
+
 /** What only the main thread can do: native dialogs, the clipboard, handing a path or a link to the OS. */
 export type MainRequest =
   /** A modal message box; the answer is the button picked, or null for Cancel. */

@@ -2,7 +2,7 @@
 // synchronous call: this thread waits while it is open, the engine's does not.
 import { homedir } from 'node:os';
 import * as Utils from 'electrobun/bun/utils';
-import type { MainRequest } from '../shared/protocol';
+import { isWebLink, type MainRequest } from '../shared/protocol';
 
 /**
  * Electrobun joins a message box's buttons with commas, so a label with one would split in two; a look-alike
@@ -42,6 +42,8 @@ export async function answer(request: MainRequest): Promise<unknown> {
       Utils.showItemInFolder(request.path);
       return null;
     case 'openExternal':
+      // The engine sends web links only; checked again here, where the OS is handed it, whatever asked.
+      if (!isWebLink(request.url)) throw new Error('Only web links open outside the app');
       if (!Utils.openExternal(request.url)) throw new Error(`Could not open ${request.url}`);
       return null;
     case 'clipboard':
