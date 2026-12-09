@@ -31,15 +31,24 @@ function botIdOf(token: string): number | null {
   return m ? Number(m[1]) : null;
 }
 
-/** The Bot API over `fetch`. A network failure says what failed, never the URL (which holds the token). */
-function httpTelegram(token: string, fetchFn: typeof fetch = fetch): TelegramApi {
+/** How long a call may take before it is given up, past the long poll it asks Telegram to hold (`getUpdates`). */
+const CALL_TIMEOUT_MS = 30_000;
+
+/**
+ * The Bot API over `fetch`. A network failure says what failed, never the URL (which holds the token). A call that
+ * hangs (a stalled connection) is given up after a while, so the bot's next ones are not held behind it.
+ */
+function httpTelegram(token: string, { fetch: fetchFn = fetch, timeoutMs = CALL_TIMEOUT_MS }: { fetch?: typeof fetch; timeoutMs?: number } = {}): TelegramApi {
   return {
     async call(method, params, signal) {
+      const poll = typeof params.timeout === 'number' ? params.timeout * 1000 : 0;
+      const timeout = AbortSignal.timeout(timeoutMs + poll);
       let res: Response;
       try {
-        res = await fetchFn(`${BASE}/bot${token}/${method}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(params), ...(signal && { signal }) });
+        res = await fetchFn(`${BASE}/bot${token}/${method}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(params), signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
       } catch (e) {
         if (signal?.aborted) throw e;
+        if (timeout.aborted) throw new Error(`Telegram did not answer ${method} in ${Math.round((timeoutMs + poll) / 1000)} s`);
         const cause = (e as { cause?: { code?: unknown } }).cause;
         throw new Error(`Telegram is not reachable${cause && typeof cause.code === 'string' ? ` (${cause.code})` : ''}`);
       }

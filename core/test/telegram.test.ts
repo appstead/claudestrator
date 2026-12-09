@@ -42,15 +42,35 @@ test('telegram: updates are narrowed to private messages and button presses; the
 test('telegram: an error says what Telegram said, never the token', async () => {
   const token = '123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw0';
   const answering = (status: number, body: unknown): typeof fetch => async () => new Response(JSON.stringify(body), { status });
-  const ok = await httpTelegram(token, answering(200, { ok: true, result: { id: 1, username: 'b' } })).call('getMe', {});
+  const ok = await httpTelegram(token, { fetch: answering(200, { ok: true, result: { id: 1, username: 'b' } }) }).call('getMe', {});
   assert.deepEqual(ok, { id: 1, username: 'b' });
 
-  await assert.rejects(httpTelegram(token, answering(429, { ok: false, error_code: 429, description: 'Too Many Requests', parameters: { retry_after: 3 } })).call('sendMessage', {}), (e: unknown) => e instanceof TelegramError && e.code === 429 && e.retryAfter === 3);
-  await assert.rejects(httpTelegram(token, answering(409, { ok: false, error_code: 409, description: 'Conflict' })).call('getUpdates', {}), (e: unknown) => e instanceof TelegramError && e.code === 409 && e.retryAfter === null);
+  await assert.rejects(httpTelegram(token, { fetch: answering(429, { ok: false, error_code: 429, description: 'Too Many Requests', parameters: { retry_after: 3 } }) }).call('sendMessage', {}), (e: unknown) => e instanceof TelegramError && e.code === 429 && e.retryAfter === 3);
+  await assert.rejects(httpTelegram(token, { fetch: answering(409, { ok: false, error_code: 409, description: 'Conflict' }) }).call('getUpdates', {}), (e: unknown) => e instanceof TelegramError && e.code === 409 && e.retryAfter === null);
   const offline: typeof fetch = async (url) => {
     throw Object.assign(new TypeError(`fetch failed ${String(url)}`), { cause: { code: 'ENOTFOUND' } });
   };
-  await assert.rejects(httpTelegram(token, offline).call('getMe', {}), (e: Error) => !e.message.includes(token) && /not reachable \(ENOTFOUND\)/.test(e.message));
+  await assert.rejects(httpTelegram(token, { fetch: offline }).call('getMe', {}), (e: Error) => !e.message.includes(token) && /not reachable \(ENOTFOUND\)/.test(e.message));
+});
+
+test('telegram: a call that hangs is given up, past the long poll it asked for; one the bot stops is stopped', async () => {
+  const token = '123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw0';
+  const waits: number[] = [];
+  // A connection that stalled: nothing comes until the request is aborted.
+  const stalled: typeof fetch = (_url, init) =>
+    new Promise((_resolve, reject) => {
+      const started = Date.now();
+      init?.signal?.addEventListener('abort', () => (waits.push(Date.now() - started), reject(init.signal?.reason)));
+    });
+  const api = httpTelegram(token, { fetch: stalled, timeoutMs: 50 });
+  await assert.rejects(api.call('sendMessage', {}), /Telegram did not answer sendMessage/);
+  await assert.rejects(api.call('getUpdates', { timeout: 0.2 }), /did not answer getUpdates/);
+  assert.ok(waits[1]! >= 200, `the long poll is waited for: ${waits[1]} ms`);
+
+  const stop = new AbortController();
+  const stopped = api.call('getUpdates', { timeout: 50 }, stop.signal);
+  stop.abort();
+  await assert.rejects(stopped, (e: Error) => !/did not answer/.test(e.message));
 });
 
 // ---------- pairing ----------
