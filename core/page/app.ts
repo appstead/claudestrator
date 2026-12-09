@@ -1811,7 +1811,6 @@ interface ToolArgs {
     },
   };
 
-  /** `2 critical · 1 high · …`, skipping zeros. */
   /**
    * A Loop's rule in words: when it stops and what its fix rounds fix. Without its own, no blocker or major, and
    * those are fixed (core/src/review-rules.ts).
@@ -1826,6 +1825,7 @@ interface ToolArgs {
     return `${parts.length ? `until ${parts.join(', ')}` : 'one review, nothing counted'} · fixes ${fix.join(' and ')}`;
   }
 
+  /** `2 critical · 1 high · …`, skipping zeros. */
   function sevCounts(counts: Record<string, number>) {
     return `<span class="sev-counts">${['critical', 'high', 'medium', 'low'].filter((s) => counts[s]).map((s) => `<span class="sev-n sev-${s}" title="${counts[s]} ${s}">${counts[s]} ${s}</span>`).join('')}</span>`;
   }
