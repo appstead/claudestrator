@@ -6,7 +6,8 @@ import * as os from 'os';
 import * as path from 'path';
 import { spawnSync } from 'child_process';
 
-import { TaskService, withLock } from '../src/store';
+import { TaskService } from '../src/store';
+import { withLock } from '../src/file-lock';
 import { workspaceLayout } from '../src/state';
 
 /** Waits for what a timer or another process brings about, up to a deadline a loaded machine still meets. */

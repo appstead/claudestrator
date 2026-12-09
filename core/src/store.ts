@@ -1,7 +1,6 @@
 // Task storage: `tasks/<id>/events.ndjson` of the project's state folder (state.ts) is the source of truth and the
 // state is rebuilt from it. Same layout as the claudestrator CLI and plugin, so either can pick a task up.
 import { readIntent } from './handoff-intent';
-import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { INFO_EVENTS, STATE_EVENTS, TASK_ID } from './protocol';
@@ -13,49 +12,10 @@ import type { Config, Effort, EventBody, IntakeSettings, EventOf, OrchEvent, New
 import type { TranscriptItem } from './wire';
 import type { StateLayout } from './state';
 import { EngineError } from './errors';
+import { alive, holderGone, holderLine, pidOf, readHolder, removeIfHeld, renew, tryTake, withLock } from './file-lock';
 
 /** How many tasks' events the cache holds: the running ones and the ones on screen are always among them. */
 const EVENT_TASKS = 40;
-
-
-/**
- * What a lock or lease file holds: the pid of the process that took it, then a token of that take. The pid says which
- * process holds it (`run.lease` names the window); the token tells one take from the next, also within one process.
- */
-const holderLine = (): string => `${process.pid} ${crypto.randomBytes(8).toString('hex')}\n`;
-const pidOf = (text: string): number => Number(text.trim().split(/\s+/)[0]);
-
-/** Whether the process a lock file names is gone (it crashed holding the lock). */
-function holderGone(text: string): boolean {
-  const pid = pidOf(text);
-  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false;
-  try {
-    process.kill(pid, 0);
-    return false;
-  } catch (e) {
-    return (e as NodeJS.ErrnoException).code === 'ESRCH';
-  }
-}
-
-/** A lock or lease file's text and age, or null when it is gone. */
-async function readHolder(file: string): Promise<{ text: string; ageMs: number } | null> {
-  try {
-    const [text, st] = await Promise.all([fs.promises.readFile(file, 'utf8'), fs.promises.stat(file)]);
-    return { text, ageMs: Date.now() - st.mtimeMs };
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Removes a lock or lease file only while it still holds `text`: what this process took, or the stale take it judged.
- * Another process that took it meanwhile keeps its own. What is left open is the moment between this read and the
- * removal, not the whole length of a run as before.
- */
-async function removeIfHeld(file: string, text: string): Promise<void> {
-  const now = await fs.promises.readFile(file, 'utf8').catch(() => null);
-  if (now === text) await fs.promises.rm(file, { force: true });
-}
 
 /** How often a running task's lease is renewed, and how long one goes unrenewed before it counts as abandoned. */
 const LEASE_RENEW_MS = 10000;
@@ -87,27 +47,16 @@ async function startMoving(root: string): Promise<() => Promise<void>> {
   const mine = holderLine();
   for (;;) {
     try {
-      await fs.promises.writeFile(file, mine, { flag: 'wx' });
-      return () => removeIfHeld(file, mine);
+      if (await tryTake(file, mine)) return () => removeIfHeld(file, mine);
     } catch (e) {
       // No `.orch`: nothing there to move, and nothing to mark.
       if ((e as NodeJS.ErrnoException).code === 'ENOENT') return async () => undefined;
-      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
-      const held = await readHolder(file);
-      if (held === null) continue;
-      if (!holderGone(held.text)) throw new EngineError('busy', "This project's tasks are being moved already, here or in another window");
-      await removeIfHeld(file, held.text);
+      throw e;
     }
-  }
-}
-
-/** Whether a process with this pid is there (EPERM: it is, under another user). */
-function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    return (e as NodeJS.ErrnoException).code === 'EPERM';
+    const held = await readHolder(file);
+    if (held === null) continue;
+    if (!holderGone(held.text)) throw new EngineError('busy', "This project's tasks are being moved already, here or in another window");
+    await removeIfHeld(file, held.text);
   }
 }
 
@@ -130,40 +79,6 @@ function liveHolder({ text, ageMs }: { text: string; ageMs: number }): number | 
   const pid = pidOf(text);
   if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return null;
   return ageMs < LEASE_STALE_MS && alive(pid) ? pid : null;
-}
-
-/**
- * Cross-process mutex on a lock file (O_EXCL create), held for a read-transition-append. Only the claudestrator CLI or
- * plugin can hold it besides this process; waiting for them is a timer, so the extension host keeps running meanwhile.
- * A lock left by a crashed process is taken over at once, one older than `staleMs` (a holder that hangs) as well.
- * The folder must be there: a task deleted while its run still ends does not come back as a folder with one event.
- */
-async function withLock<T>(file: string, fn: () => Promise<T>, { timeoutMs = 10000, staleMs = 10000 }: { timeoutMs?: number; staleMs?: number } = {}): Promise<T> {
-  const started = Date.now();
-  const mine = holderLine();
-  for (;;) {
-    try {
-      await fs.promises.writeFile(file, mine, { flag: 'wx' });
-      break;
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === 'ENOENT') throw new Error(`${path.dirname(file)} is gone (the task was deleted)`);
-      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
-      const held = await readHolder(file);
-      if (held === null) continue; // released between our open and the read
-      if (held.ageMs > staleMs || holderGone(held.text)) {
-        await removeIfHeld(file, held.text);
-        continue;
-      }
-      if (Date.now() - started > timeoutMs) throw new Error(`timed out after ${timeoutMs}ms waiting for ${file}`);
-      await new Promise((r) => setTimeout(r, 15));
-    }
-  }
-  try {
-    return await fn();
-  } finally {
-    // Ours only: one held past `staleMs` may have been taken over, and the new holder's stays.
-    await removeIfHeld(file, mine);
-  }
 }
 
 /**
@@ -713,59 +628,35 @@ class TaskService {
   async takeLease(taskId: string, onLost?: () => void): Promise<{ ok: true; release: () => Promise<void> } | { ok: false; pid: number }> {
     const file = path.join(this.dir(taskId), LEASE_FILE);
     const mine = holderLine();
-    for (;;) {
-      try {
-        await fs.promises.writeFile(file, mine, { flag: 'wx' });
-        break;
-      } catch (e) {
-        if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
-        const here = leasesHere.get(file);
-        if (here !== undefined) {
-          if (here !== this) return { ok: false, pid: process.pid };
-          // This service's own lease, left by a run of it: taken again.
-          await fs.promises.rm(file, { force: true });
-          continue;
-        }
-        const held = await readHolder(file);
-        if (held === null) continue;
-        const pid = liveHolder(held);
-        if (pid !== null) return { ok: false, pid };
-        // Stale or abandoned: taken over, unless another process took it over first.
-        await removeIfHeld(file, held.text);
+    while (!(await tryTake(file, mine))) {
+      const here = leasesHere.get(file);
+      if (here !== undefined) {
+        if (here !== this) return { ok: false, pid: process.pid };
+        // This service's own lease, left by a run of it: taken again.
+        await fs.promises.rm(file, { force: true });
+        continue;
       }
+      const held = await readHolder(file);
+      if (held === null) continue;
+      const pid = liveHolder(held);
+      if (pid !== null) return { ok: false, pid };
+      // Stale or abandoned: taken over, unless another process took it over first.
+      await removeIfHeld(file, held.text);
     }
     leasesHere.set(file, this);
-    // One check at a time, and none once the lease is lost or released: a slow read must not let two checks both
-    // find the lease gone (told twice), nor one in flight at `release` take the file it removed for a loss.
-    let checking = false;
-    let over = false;
-    const renew = setInterval(() => {
-      if (checking || over) return;
-      checking = true;
-      void (async () => {
-        try {
-          if ((await fs.promises.readFile(file, 'utf8').catch(() => null)) !== mine) {
-            if (over) return;
-            over = true;
-            clearInterval(renew);
-            if (leasesHere.get(file) === this) leasesHere.delete(file);
-            onLost?.();
-            return;
-          }
-          if (over) return;
-          const now = new Date();
-          await fs.promises.utimes(file, now, now).catch(() => undefined);
-        } finally {
-          checking = false;
-        }
-      })();
-    }, this.#leaseRenewMs);
-    renew.unref();
+    const stop = renew({
+      file,
+      text: mine,
+      everyMs: this.#leaseRenewMs,
+      onLost: () => {
+        if (leasesHere.get(file) === this) leasesHere.delete(file);
+        onLost?.();
+      },
+    });
     return {
       ok: true,
       release: async () => {
-        over = true;
-        clearInterval(renew);
+        stop();
         if (leasesHere.get(file) === this) leasesHere.delete(file);
         await removeIfHeld(file, mine).catch(() => undefined);
       },
@@ -1024,4 +915,4 @@ const signatureAsync = (file: string): Promise<string> =>
     () => ''
   );
 
-export { withLock, startMoving, EventStore, TaskService, LEASE_FILE, LOCK_FILE };
+export { startMoving, EventStore, TaskService, LEASE_FILE, LOCK_FILE };
