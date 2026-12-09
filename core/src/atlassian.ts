@@ -1,7 +1,7 @@
 // Atlassian's REST API, as much of it as a task reads and writes: Jira Cloud v3 (an issue, its children, a comment)
 // and Confluence Cloud v2 (a page). What it answers is read a field at a time, and an error never carries the token.
 import { adfToText, storageToText } from './adf';
-import { ATTEMPTS, RETRY_STATUS, RETRY_STATUS_POST, retryAfterMs } from './http';
+import { redact, send, timedOut } from './http';
 import type { ChildIssue } from './types';
 
 /** A Jira issue key: a project key (a capital letter, then capitals, digits or `_`) and a number, `CP-12`, `MY_PROJ-3`. */
@@ -129,53 +129,24 @@ class AtlassianClient {
     return this.base.slice('https://'.length);
   }
 
-  /**
-   * One REST call with a timeout. A GET is tried again after a network error, a timeout or a "try later" status;
-   * a POST only after a status that says the server did not handle it.
-   */
+  /** One REST call (http.ts `send`): its JSON, or an error that says what went wrong and never carries the token. */
   async request({ method, pathAndQuery, body }: RequestArgs): Promise<unknown> {
-    const retryable = method === 'GET' ? RETRY_STATUS : RETRY_STATUS_POST;
     const credentials = Buffer.from(`${this.auth.email}:${this.auth.token}`).toString('base64');
-    // What goes into an error never carries the token, whatever a server or a library put in its text (an API token is
-    // long: a short one is a test's, and hiding every "t" would garble the message).
-    const fail = (what: string, status: number | null): AtlassianError =>
-      new AtlassianError(`${method} ${pathAndQuery}: ${[this.auth.token, credentials].reduce((m, secret) => (secret.length >= 8 ? m.split(secret).join('***') : m), what)}`, status);
-    for (let attempt = 1; ; attempt++) {
-      const backoff = 1000 * 2 ** (attempt - 1);
-      let res: Response;
-      let data: unknown;
-      try {
-        res = await this.fetch(`${this.base}${pathAndQuery}`, {
-          method,
-          headers: {
-            Authorization: `Basic ${credentials}`,
-            Accept: 'application/json',
-            ...(body !== undefined && { 'Content-Type': 'application/json' }),
-          },
-          ...(body !== undefined && { body: JSON.stringify(body) }),
-          signal: AbortSignal.timeout(this.timeoutMs),
-        });
-        // The body is read under the same timeout as the request: a server that stops mid-answer fails here, like any other.
-        if (res.ok) data = await res.json();
-      } catch (e) {
-        const timedOut = (e as Error).name === 'TimeoutError' || (e as Error).name === 'AbortError';
-        if (method === 'GET' && attempt < ATTEMPTS) {
-          await this.sleep(backoff);
-          continue;
-        }
-        if (e instanceof SyntaxError) throw fail(`${this.site} answered with something that is not JSON`, null);
-        throw fail(timedOut ? `${this.site} gave no answer in ${Math.round(this.timeoutMs / 1000)}s` : unreachable(e as Error, this.site), null);
-      }
-      if (!res.ok && retryable.has(res.status) && attempt < ATTEMPTS) {
-        await this.sleep(retryAfterMs(res.headers.get('retry-after'), backoff));
-        continue;
-      }
-      if (!res.ok) {
-        const hint = refusal(res.status, this.site);
-        throw fail(`${res.status}${res.statusText ? ` ${res.statusText}` : ''}${hint ? `: ${hint}` : ''}`, res.status);
-      }
-      return data;
+    // Whatever a server or a library put in its text.
+    const fail = (what: string, status: number | null): AtlassianError => new AtlassianError(`${method} ${pathAndQuery}: ${redact(what, [this.auth.token, credentials])}`, status);
+    let answer: { res: Response; data: unknown };
+    try {
+      answer = await send({ fetch: this.fetch, url: `${this.base}${pathAndQuery}`, method, headers: { Authorization: `Basic ${credentials}`, Accept: 'application/json' }, body, timeoutMs: this.timeoutMs, sleep: this.sleep });
+    } catch (e) {
+      if (e instanceof SyntaxError) throw fail(`${this.site} answered with something that is not JSON`, null);
+      throw fail(timedOut(e) ? `${this.site} gave no answer in ${Math.round(this.timeoutMs / 1000)}s` : unreachable(e as Error, this.site), null);
     }
+    const { res, data } = answer;
+    if (!res.ok) {
+      const hint = refusal(res.status, this.site);
+      throw fail(`${res.status}${res.statusText ? ` ${res.statusText}` : ''}${hint ? `: ${hint}` : ''}`, res.status);
+    }
+    return data;
   }
 
   async myself(): Promise<{ name: string | undefined; email: string | undefined }> {
