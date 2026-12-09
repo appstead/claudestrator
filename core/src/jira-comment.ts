@@ -1,7 +1,8 @@
 // Comments on a task's Jira issue: over REST with an API token, else through the account's Atlassian MCP server in a
 // short agent session that may call only the add-comment tool, on that issue, with that text.
 import { lastJsonBlock } from './prompt';
-import { otherSite, type AtlassianClient } from './intake';
+import { otherSite } from './intake';
+import type { AtlassianClient } from './atlassian';
 import { hostOf, mcpAction } from './tool-policy';
 import type { Decide } from './hookserver';
 import type { ClaudeSession, SessionRequest, TurnResult } from './runner';

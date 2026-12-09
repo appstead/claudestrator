@@ -1,7 +1,8 @@
 // A task's ticket: its source read (a description, a GitHub or GitLab issue, a Jira issue or Confluence page over REST or
 // through an MCP server, a Linear issue, a pull request), written down, and split into tasks when it has sub-tasks.
 import type { Run } from './forge';
-import { runIntake, renderTicket, IntakeError, extractAcceptanceCriteria, otherSite, capSpec, projectAllowed, sourceName, sourceRef, childIssues, parseInvocation, type AtlassianClient } from './intake';
+import { runIntake, renderTicket, IntakeError, extractAcceptanceCriteria, otherSite, capSpec, projectAllowed, sourceName, sourceRef, parseInvocation } from './intake';
+import { childIssues, type AtlassianClient } from './atlassian';
 import { TASK_FILES } from './machine';
 import { lastJsonBlock } from './prompt';
 import { CLAUDE_AUTH } from './jira-comment';
