@@ -112,6 +112,8 @@ function renew({ file, text, everyMs, onLost }: RenewArgs): () => void {
  * Cross-process mutex on a lock file (O_EXCL create), held for a read-transition-append. Only the claudestrator CLI or
  * plugin can hold it besides this process; waiting for them is a timer, so the extension host keeps running meanwhile.
  * A lock left by a crashed process is taken over at once, one older than `staleMs` (a holder that hangs) as well.
+ * While `fn` runs its lock is renewed, so a long one (a move that copies a worktree across volumes, a handoff that
+ * copies every transcript) holds it to the end: a write that came meanwhile would land in what was copied already.
  * The folder must be there: a task deleted while its run still ends does not come back as a folder with one event.
  */
 async function withLock<T>(file: string, fn: () => Promise<T>, { timeoutMs = 10000, staleMs = 10000 }: { timeoutMs?: number; staleMs?: number } = {}): Promise<T> {
@@ -135,9 +137,11 @@ async function withLock<T>(file: string, fn: () => Promise<T>, { timeoutMs = 100
     if (Date.now() - started > timeoutMs) throw new Error(`timed out after ${timeoutMs}ms waiting for ${file}`);
     await new Promise((r) => setTimeout(r, 15));
   }
+  const stop = renew({ file, text: mine, everyMs: Math.max(1, Math.floor(staleMs / 3)) });
   try {
     return await fn();
   } finally {
+    stop();
     // Ours only: one held past `staleMs` may have been taken over, and the new holder's stays.
     await removeIfHeld(file, mine);
   }
