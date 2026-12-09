@@ -552,7 +552,7 @@ class TelegramBot {
       return;
     }
     if (pending) {
-      if (r.state !== state) await this.#a.pairing.write(r.state);
+      if (r.state !== state) await this.#endPending(pending.code);
       else {
         if (this.#tries.code !== pending.code) this.#tries = { code: pending.code, byUser: new Map() };
         const mine = (this.#tries.byUser.get(u.userId) ?? 0) + 1;
@@ -560,12 +560,18 @@ class TelegramBot {
         const all = [...this.#tries.byUser.values()].reduce((sum, n) => sum + n, 0);
         if (mine >= PAIR_TRIES || all >= PAIR_TRIES_ALL) {
           this.#a.log('warn', 'Telegram: too many wrong pairing codes; the pending code is ended');
-          await this.#a.pairing.write({ ...state, pending: null });
+          await this.#endPending(pending.code);
           this.#tries = { code: null, byUser: new Map() };
         }
       }
     }
     await this.#send({ chatId: u.chatId, text: 'That code is wrong or expired. Make a new one in Claudestrator’s settings.' });
+  }
+
+  /** Ends the pending code `code` as the file has it now: a new one the settings wrote since it was read stays. */
+  async #endPending(code: string): Promise<void> {
+    const now = await this.#a.pairing.read();
+    if (now.pending?.code === code) await this.#a.pairing.write({ ...now, pending: null });
   }
 
   async #press({ chat, callbackId, messageId, data }: PressArgs): Promise<void> {
