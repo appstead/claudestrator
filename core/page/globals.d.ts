@@ -1,5 +1,5 @@
 // What the dashboard scripts share. They are plain scripts loaded one after the other (markdown.js, stream.js, app.js,
-// task.js, diagram-model.js, diagram-canvas.js, diagram-side.js, diagram.js, start.js, config.js), not modules: markdown.js and
+// home.js, scenarios.js, setup.js, task.js, diagram-model.js, diagram-canvas.js, diagram-side.js, diagram.js, start.js, config.js), not modules: markdown.js and
 // stream.js set functions on `window`, app.js publishes the shell API on `window.CS`, the diagram-*.js scripts each a
 // `const` the next ones read (dgModel, dgCanvas, dgSide), and the views register themselves there. The page is built from HTML strings and DOM events.
 // What the host sends comes through the types of src/wire.ts.
@@ -334,7 +334,8 @@ interface CSApi {
   pipeRowHtml(id: string, opts: PipeRowOptions): string;
   libraryMove(kind: 'agent' | 'scenario', id: string, libs: LibraryView[]): string;
   pipeEditors: Record<string, PipeEditor | undefined>;
-  pipeDragging(): boolean;
+  /** Whether a chip of a pipeline (of the one `id` names, when given) is being dragged. */
+  pipeDragging(id?: string): boolean;
   go(route: Route): Promise<void>;
   patch(name: string | HTMLElement, html: string): boolean;
   debounce(key: string, fn: () => unknown, ms?: number): void;
@@ -360,6 +361,20 @@ interface CSApi {
   actions: Record<string, ActionFn>;
   changes: Record<string, FieldFn>;
   inputs: Record<string, FieldFn>;
+  EFFORT_LEVELS: Effort[];
+  GROUP_TYPES: Record<GroupType, string>;
+  /** The config when it is valid; the dashboard offers nothing to change in a broken one. */
+  okConfig(): Extract<ConfigSummary, { ok: true }> | null;
+  /** The task's status as one icon: the cards and the rail's tree draw the same. */
+  statusIcon(t: Card): string;
+  /** A finished task whose result you have not opened since: a dot, as an unread message has. */
+  newDot(t: Pick<Card, 'unseen'>): string;
+  /** The health line for home: only when something needs you. */
+  homeHealth(h: HealthSummary | null | undefined): string;
+  /** After a scenario changed: the screen that shows scenarios draws them again. */
+  scRefresh(): void;
+  /** Whether the screen is the one shown: one left while it loaded does not draw over the next. */
+  onScreen(v: View): boolean;
   boot(): Promise<void>;
 }
 
