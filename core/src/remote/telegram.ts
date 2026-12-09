@@ -1,6 +1,7 @@
 // Telegram's Bot API, as much of it as the bot uses: a POST of JSON per method, an answer of `{ ok, result }`. What it
 // answers is untyped: an update is narrowed here, once, to what the bot reads of it, and everything else is dropped.
 // The token is in the URL only, never in an error or a log line.
+import { isRecord } from '../narrow';
 
 /** The one edge to Telegram: a method and its parameters, its `result` back. A test gives a fake. */
 interface TelegramApi {
@@ -19,7 +20,6 @@ class TelegramError extends Error {
   }
 }
 
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const BASE = 'https://api.telegram.org';
 
 /** A bot token as @BotFather gives it: the bot's numeric id, a colon, its secret. */

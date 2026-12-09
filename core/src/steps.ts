@@ -3,6 +3,7 @@
 
 import { checksOf, sameBranch } from './conditions';
 import type { Condition, Effort, LoopRule, StepWhen } from './types';
+import { isRecord } from './narrow';
 
 /** An agent step: its name, or the agent with what it runs with and does in this scenario. */
 type AgentStepLayer = string | { agent: string; model?: string; effort?: Effort; instructions?: string | { file: string } };
@@ -36,11 +37,10 @@ interface FlatStep<S = AgentStepLayer> {
   approve?: { text?: string };
 }
 
-const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
-const isParallel = (s: unknown): s is ParallelLayer => isObject(s) && Array.isArray(s.parallel);
-const isBranch = (s: unknown): s is BranchLayer => isObject(s) && isObject(s.branch);
-const isLoop = (s: unknown): s is LoopLayer => isObject(s) && isObject(s.loop);
-const isApprove = (s: unknown): s is ApproveLayer => isObject(s) && 'approve' in s;
+const isParallel = (s: unknown): s is ParallelLayer => isRecord(s) && Array.isArray(s.parallel);
+const isBranch = (s: unknown): s is BranchLayer => isRecord(s) && isRecord(s.branch);
+const isLoop = (s: unknown): s is LoopLayer => isRecord(s) && isRecord(s.loop);
+const isApprove = (s: unknown): s is ApproveLayer => isRecord(s) && 'approve' in s;
 const approveOf = (a: ApproveLayer): { text?: string } => (typeof a.approve === 'string' ? { text: a.approve } : {});
 const approveLayer = (a: { text?: string }): ApproveLayer => ({ approve: a.text || true });
 const agentOf = (s: AgentStepLayer): string => (typeof s === 'string' ? s : s.agent);

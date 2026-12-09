@@ -13,6 +13,7 @@ import { PUBLISHING_ANSWERS, publishes } from '../protocol';
 import type { Rpc } from '../wire';
 import { checkInitData, MAX_AGE_S } from './initdata';
 import type { Workspace, WorkspaceProvider } from './hub';
+import { isRecord } from '../narrow';
 
 /** A page session the host made for one phone: its requests in, and its end. */
 interface PageHandle {
@@ -78,8 +79,6 @@ const TELEGRAM_SCRIPT = 'https://telegram.org/js/telegram-web-app.js';
 const TYPES: Record<string, string> = { '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png' };
 const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const WS_ID = /^[0-9a-f]{12}$/;
-
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 const COMMON_HEADERS = { 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' };
 const CSP = [

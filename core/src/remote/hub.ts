@@ -13,6 +13,7 @@ import { writeReplacing } from '../files';
 import type { EngineEvent, Route } from '../wire';
 import type { BotEngine, BotOps } from './bot';
 import type { PageHandle } from './server';
+import { isRecord } from '../narrow';
 
 /** A folder Claudestrator works in, as the phone and the bot name it: an id made from its path, and its name. */
 interface Workspace {
@@ -74,7 +75,6 @@ type FromHub =
   | { t: 'shown'; session: string }
   | { t: 'dispose'; session: string };
 
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isWorkspace = (v: unknown): v is Workspace => isRecord(v) && typeof v.id === 'string' && /^[0-9a-f]{12}$/.test(v.id) && typeof v.name === 'string';
 
 /** A line from a peer, narrowed; null for anything else. */

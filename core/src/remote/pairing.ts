@@ -6,6 +6,7 @@ import * as path from 'node:path';
 import * as crypto from 'node:crypto';
 import { sameToken } from '../daemon/discovery';
 import { writeReplacing } from '../files';
+import { isRecord } from '../narrow';
 
 /** How long a code may be sent. */
 const CODE_TTL_MS = 10 * 60_000;
@@ -32,7 +33,6 @@ interface PairingState {
 }
 
 const EMPTY: PairingState = { paired: null, pending: null };
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const int = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v);
 
 function parsePairing(v: unknown): PairingState {

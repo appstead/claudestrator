@@ -20,6 +20,7 @@ import { BUILTIN, builtinScenarioIds } from './config-builtin';
 import { expandHome, loadLayers, mergeLayers, readProjectLayer } from './config-layers';
 import { loadConfig, projectInstructionsProblem } from './config-resolve';
 import { approveEdit, approveProjectConfig, writtenLoosenings } from './config-approval';
+import { isRecord } from './narrow';
 
 /**
  * In a change `withConfigRollback` runs: the files it edits or writes, each with the text it last wrote there
@@ -236,7 +237,6 @@ function pruneEmpty(doc: YAML.Document, at: string[]): void {
   }
 }
 
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const keyOf = (pair: YAML.Pair): string => String(YAML.isScalar(pair.key) ? pair.key.value : pair.key);
 
 interface MergeNodeArgs {

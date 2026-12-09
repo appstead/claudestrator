@@ -14,6 +14,7 @@ import { validateConfigLayer } from './protocol';
 import { writeBelow } from './files';
 import type { AgentLayer, ConfigLayer } from './config';
 import type { ScenarioStep } from './types';
+import { isRecord } from './narrow';
 
 /** The key that marks a file as a backup; its value is the format version. */
 const MARKER = 'claudestrator-backup';
@@ -135,10 +136,6 @@ async function createBackup({ workspace, home, now }: { workspace: string; home?
     },
   });
   return { text: doc.toString({ lineWidth: 0 }), ...counts };
-}
-
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
 function parseBackup(text: string): ParsedBackup {

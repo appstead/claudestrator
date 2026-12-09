@@ -4,6 +4,7 @@
 import * as http from 'http';
 import * as crypto from 'crypto';
 import { READS_BODY, TERM_EVENTS, isTermEvent, parseNotification, type TermEvent } from './terminals';
+import { isRecord } from './narrow';
 
 /** What an agent asked to do, and the policy's answer. */
 interface ToolCall {
@@ -40,8 +41,6 @@ const TERMINAL_PATH = '/terminal/';
 const MAX_TERMINAL_BODY = 16 * 1024;
 /** A state hook that does not answer at once is not waited for: the session goes on, its state shows a moment late. */
 const TERMINAL_TIMEOUT_S = 5;
-
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 /**
  * The hook's input as Claude Code sends it: `{ tool_name, tool_input, cwd, … }`. Null when it is not that shape: the

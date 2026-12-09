@@ -9,6 +9,7 @@ import { publishes } from './protocol';
 import { scenarioLines, type ScenarioLine, type TaskLine } from './terminal';
 import * as view from './view';
 import type { Started } from './wire';
+import { isRecord } from './narrow';
 
 /** A task as task_status answers: where it is, what it waits for, and where its files are. */
 interface TaskReport {
@@ -252,8 +253,6 @@ const TOOLS: readonly ToolDef[] = [
     },
   },
 ];
-
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 interface StrArgs {
   args: Record<string, unknown>;

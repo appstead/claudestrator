@@ -4,6 +4,7 @@
 import type { PermissionRequest, Started } from '../wire';
 import type { TaskReport, WaitUntil } from '../bridge';
 import type { ScenarioLine, TaskLine } from '../terminal';
+import { isRecord } from '../narrow';
 
 /** The protocol this build speaks. An engine of another one only drains: it finishes its tasks and exits. */
 export const DAEMON_PROTOCOL = 1;
@@ -84,7 +85,6 @@ export type FromDaemon =
 export type Parsed<T> = { ok: true; msg: T } | { ok: false; error: string };
 
 type Obj = Record<string, unknown>;
-const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
 const str = (v: unknown): v is string => typeof v === 'string';
 const nonEmpty = (v: unknown): v is string => typeof v === 'string' && v.length > 0;
 const CLIENTS: readonly string[] = ['vscode', 'jetbrains', 'cli'];
@@ -93,7 +93,7 @@ const LEVELS: readonly string[] = ['info', 'warn', 'error'];
 /** Strings only, as a secret is. */
 function secretsOf(v: unknown): Secrets | null {
   if (v === undefined) return {};
-  if (!isObj(v)) return null;
+  if (!isRecord(v)) return null;
   const out: Secrets = {};
   for (const [k, x] of Object.entries(v)) {
     if (!str(x)) return null;
@@ -123,7 +123,7 @@ const PARAMS: { [M in DaemonMethod]: (p: Obj) => DaemonCalls[M]['params'] | stri
   },
   settings: (p) => {
     const secrets = secretsOf(p.secrets);
-    if (!isObj(p.settings)) return 'settings is not an object';
+    if (!isRecord(p.settings)) return 'settings is not an object';
     if (!secrets) return 'secrets is not an object of text';
     return { settings: p.settings, secrets };
   },
@@ -169,42 +169,42 @@ export function parseToDaemon(line: string): Parsed<ToDaemon> {
   const r = json(line);
   if (!r.ok) return r;
   const m = r.msg;
-  if (!isObj(m)) return { ok: false, error: 'not an object' };
+  if (!isRecord(m)) return { ok: false, error: 'not an object' };
   if (m.type === 'hello') {
     if (!nonEmpty(m.token)) return { ok: false, error: 'hello has no token' };
     if (typeof m.protocol !== 'number' || !Number.isInteger(m.protocol)) return { ok: false, error: 'hello has no protocol' };
     if (!str(m.client) || !CLIENTS.includes(m.client)) return { ok: false, error: 'hello names no known client' };
     const hello: Hello = { type: 'hello', token: m.token, protocol: m.protocol, client: m.client as DaemonClientKind };
     if (m.host === undefined) return { ok: true, msg: hello };
-    const host = isObj(m.host) ? m.host : {};
+    const host = isRecord(m.host) ? m.host : {};
     const secrets = secretsOf(host.secrets);
-    if (!isObj(host.settings)) return { ok: false, error: 'hello has host settings that are not an object' };
+    if (!isRecord(host.settings)) return { ok: false, error: 'hello has host settings that are not an object' };
     if (!secrets) return { ok: false, error: 'hello has secrets that are not text' };
     return { ok: true, msg: { ...hello, host: { settings: host.settings, secrets } } };
   }
   if (m.type !== 'req') return { ok: false, error: `unknown message type ${String(m.type)}` };
   if (typeof m.id !== 'number' || !Number.isInteger(m.id)) return { ok: false, error: 'a request has no id' };
   if (!isMethod(m.method)) return { ok: false, error: `unknown method ${String(m.method)}` };
-  const params = PARAMS[m.method](isObj(m.params) ? m.params : {});
+  const params = PARAMS[m.method](isRecord(m.params) ? m.params : {});
   if (typeof params === 'string') return { ok: false, error: `${m.method}: ${params}` };
   return { ok: true, msg: { type: 'req', id: m.id, method: m.method, params } as DaemonRequest };
 }
 
-const isPermission = (v: unknown): v is PermissionRequest => isObj(v) && nonEmpty(v.requestId) && nonEmpty(v.taskId) && str(v.agent) && str(v.tool) && typeof v.at === 'number';
+const isPermission = (v: unknown): v is PermissionRequest => isRecord(v) && nonEmpty(v.requestId) && nonEmpty(v.taskId) && str(v.agent) && str(v.tool) && typeof v.at === 'number';
 
 /** A line from the engine, narrowed; a `res` value stays unknown for its caller to narrow. */
 export function parseFromDaemon(line: string): Parsed<FromDaemon> {
   const r = json(line);
   if (!r.ok) return r;
   const m = r.msg;
-  if (!isObj(m)) return { ok: false, error: 'not an object' };
+  if (!isRecord(m)) return { ok: false, error: 'not an object' };
   switch (m.type) {
     case 'welcome':
       return typeof m.pid === 'number' && str(m.version) && typeof m.protocol === 'number' ? { ok: true, msg: { type: 'welcome', pid: m.pid, version: m.version, protocol: m.protocol } } : { ok: false, error: 'a welcome without its pid, version or protocol' };
     case 'res': {
       if (typeof m.id !== 'number') return { ok: false, error: 'a response has no id' };
       if (m.ok === true) return { ok: true, msg: { type: 'res', id: m.id, ok: true, value: m.value } };
-      const e = isObj(m.error) ? m.error : {};
+      const e = isRecord(m.error) ? m.error : {};
       return { ok: true, msg: { type: 'res', id: m.id, ok: false, error: { code: str(e.code) ? e.code : 'failed', message: str(e.message) ? e.message : 'the request failed' } } };
     }
     case 'permission':
