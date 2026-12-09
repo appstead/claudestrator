@@ -503,7 +503,8 @@ function fileMemento(file: string, seed?: string): Memento {
       const run = queue.then(async () => {
         const now = await fs.promises.readFile(file, 'utf8').then(stateIn, () => null);
         if (now) data = { ...now, ...Object.fromEntries(pending) };
-        pending.clear();
+        // Kept until the file has them: a write that fails leaves them for the next, which reads the file afresh.
+        const written = new Map(pending);
         // Whole or not at all: written beside the file, then moved over it. What is written is the newest data.
         const tmp = `${file}.${process.pid}.${writes++}.tmp`;
         await fs.promises.mkdir(path.dirname(file), { recursive: true });
@@ -514,6 +515,7 @@ function fileMemento(file: string, seed?: string): Memento {
           await fs.promises.rm(tmp, { force: true });
           throw e;
         }
+        for (const [key, value] of written) if (pending.get(key) === value) pending.delete(key);
       });
       queue = run.catch(() => undefined);
       return run;

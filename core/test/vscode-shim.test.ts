@@ -165,6 +165,24 @@ test("a file watcher: a task's folder renamed away (Move) is a folder deleted, n
   }
 });
 
+test('global state: a key whose write failed is written with the next update, not lost to the file read then', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shim-'));
+  try {
+    const file = path.join(dir, 'global-state.json');
+    fs.writeFileSync(file, JSON.stringify({ a: 1 }));
+    const ctx = shim.createContext({ storageDir: dir, extensionDir: '/app', version: '1', host: 'jetbrains' });
+    fs.chmodSync(dir, 0o500); // the file reads, but nothing new is written beside it: a full disk, say
+    await assert.rejects(ctx.globalState.update('k', 1));
+    fs.chmodSync(dir, 0o700);
+    await ctx.globalState.update('j', 2);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { a: 1, k: 1, j: 2 });
+    assert.equal(ctx.globalState.get('k'), 1);
+  } finally {
+    fs.chmodSync(dir, 0o700);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("a listener's error stays in that listener: the others still hear the event, as in VS Code", async (t) => {
   const errors: unknown[] = [];
   t.mock.method(console, 'error', (...args: unknown[]) => void errors.push(args));
