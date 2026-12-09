@@ -2,7 +2,8 @@
 import test from 'node:test';
 import * as assert from 'node:assert/strict';
 
-import { adfToText, classifyInput, extractAcceptanceCriteria, planFromTicket, projectAllowed, runIntake, storageToText } from '../src/intake';
+import { classifyInput, extractAcceptanceCriteria, planFromTicket, projectAllowed, runIntake } from '../src/intake';
+import { adfToText, storageToText } from '../src/adf';
 import { branchName } from '../src/machine';
 import { commitSubject, prTitle } from '../src/pr';
 import { validateConfigLayer } from '../src/protocol';

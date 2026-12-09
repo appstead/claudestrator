@@ -3,10 +3,10 @@
 // the clipboard, handing a path or a link to the OS). The requests are the ones the JetBrains plugin answers
 // (jetbrains/…/engine/HostRequests.kt); their parameters arrive untyped and are narrowed here.
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import type { ShimHost } from '../../../core/src/vscode-shim';
-import type { MainRequest } from '../shared/protocol';
+import { isWebLink, type MainRequest } from '../shared/protocol';
 import type { SettingsStore } from './settings';
 import type { TerminalSpec, Terminals } from './terminal';
 
@@ -94,7 +94,7 @@ export function createShimHost(deps: HostDeps): ShimHost {
     async openExternal(p) {
       // Links come from the engine's own data (a PR address, a docs link); only web links leave the app.
       const url = need(p, 'url');
-      if (/^https?:\/\//i.test(url)) await deps.main({ method: 'openExternal', url });
+      if (isWebLink(url)) await deps.main({ method: 'openExternal', url });
       return null;
     },
     async clipboard(p) {
@@ -175,9 +175,10 @@ export function createShimHost(deps: HostDeps): ShimHost {
 }
 
 /** macOS's own save panel, from another process: this thread never waits on it, nor does the window's. */
-function saveDialogMac({ title, wanted }: { title: string; wanted: string }): Promise<string | null> {
+async function saveDialogMac({ title, wanted }: { title: string; wanted: string }): Promise<string | null> {
   const folder = path.dirname(wanted);
-  const script = ['on run argv', `set f to choose file name with prompt (item 1 of argv) default name (item 2 of argv)${existsSync(folder) ? ' default location (POSIX file (item 3 of argv))' : ''}`, 'return POSIX path of f', 'end run'];
+  const there = await fs.stat(folder).then(() => true, () => false);
+  const script = ['on run argv', `set f to choose file name with prompt (item 1 of argv) default name (item 2 of argv)${there ? ' default location (POSIX file (item 3 of argv))' : ''}`, 'return POSIX path of f', 'end run'];
   return new Promise((resolve) => {
     execFile('osascript', [...script.flatMap((l) => ['-e', l]), title, path.basename(wanted) || 'claudestrator', folder], (e, out) => resolve(e ? null : out.trim() || null));
   });

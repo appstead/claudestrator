@@ -13,6 +13,7 @@ import { PUBLISHING_ANSWERS, publishes } from '../protocol';
 import type { Rpc } from '../wire';
 import { checkInitData, MAX_AGE_S } from './initdata';
 import type { Workspace, WorkspaceProvider } from './hub';
+import { isRecord } from '../narrow';
 
 /** A page session the host made for one phone: its requests in, and its end. */
 interface PageHandle {
@@ -33,7 +34,8 @@ interface PageServerArgs {
   /** The folders open now, this process's first: a session is of one of those with a page. */
   workspaces: () => readonly WorkspaceProvider[];
   botToken: string;
-  /** The Telegram user the bot is paired with, now; null: no one, so no one signs in. */
+  /** The Telegram user the bot is paired with, now; null: no one, so no one signs in, and a session of someone the
+   * bot is no longer paired with (unpaired, paired anew) ends. */
   owner: () => Promise<number | null>;
   now?: () => number;
   log: (level: 'info' | 'warn', message: string) => void;
@@ -77,8 +79,6 @@ const TELEGRAM_SCRIPT = 'https://telegram.org/js/telegram-web-app.js';
 const TYPES: Record<string, string> = { '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png' };
 const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const WS_ID = /^[0-9a-f]{12}$/;
-
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 const COMMON_HEADERS = { 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' };
 const CSP = [
@@ -166,7 +166,7 @@ class PageServer {
       server.once('error', reject);
       server.listen(0, '127.0.0.1', () => {
         this.#server = server;
-        this.#sweep = setInterval(() => this.#sweepSessions(), SWEEP_MS);
+        this.#sweep = setInterval(() => void this.#sweepSessions().catch((e: Error) => this.#a.log('warn', `The phone's page: ${e.message}`)), SWEEP_MS);
         this.#heartbeat = setInterval(() => this.#beat(), HEARTBEAT_MS);
         this.#sweep.unref?.();
         this.#heartbeat.unref?.();
@@ -226,7 +226,7 @@ class PageServer {
     const initData = isRecord(body) && typeof body.initData === 'string' ? body.initData : '';
     const before = isRecord(body) && typeof body.session === 'string' ? body.session : '';
     // Who it is: the page's own session while it holds (switching folders, a reload), else what Telegram signed, once.
-    const previous = before ? this.#session(before) : null;
+    const previous = before ? await this.#session(before) : null;
     let userId: number;
     if (previous) userId = previous.userId;
     else {
@@ -265,21 +265,27 @@ class PageServer {
     res.writeHead(200, { ...COMMON_HEADERS, 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify({ token, workspace: provider.workspace.id, workspaces, publishing: PUBLISHING_ANSWERS, methods: [...REMOTE_METHODS] }));
   }
 
-  /** The session of a token, while it lasts; it counts as seen. */
-  #session(token: string): Session | null {
+  /** The session of a token, while it lasts and the bot is still paired with its person; it counts as seen. */
+  async #session(token: string): Promise<Session | null> {
     const s = token ? this.#sessions.get(token) : undefined;
     if (!s) return null;
     if (this.#now() - s.lastSeen > SESSION_IDLE_MS) {
       this.#end(token);
       return null;
     }
+    // Unpaired or paired anew (in this process or another): the page signed in for someone the bot no longer answers.
+    if ((await this.#a.owner()) !== s.userId) {
+      this.#end(token);
+      return null;
+    }
+    if (this.#sessions.get(token) !== s) return null;
     s.lastSeen = this.#now();
     return s;
   }
 
   async #rpc(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     const header = req.headers['x-cs-session'];
-    const s = this.#session(typeof header === 'string' ? header : '');
+    const s = await this.#session(typeof header === 'string' ? header : '');
     if (!s) return void res.writeHead(401, COMMON_HEADERS).end();
     const msg = parseJson(await readBody(req, MAX_RPC_BODY));
     res.writeHead(204, COMMON_HEADERS).end();
@@ -297,9 +303,9 @@ class PageServer {
   }
 
   /** The stream of a session: its token comes in a header, never in the address (which tunnels and proxies log). */
-  #events(req: http.IncomingMessage, res: http.ServerResponse): void {
+  async #events(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     const header = req.headers['x-cs-session'];
-    const s = this.#session(typeof header === 'string' ? header : '');
+    const s = await this.#session(typeof header === 'string' ? header : '');
     if (!s) return void res.writeHead(401, COMMON_HEADERS).end();
     res.writeHead(200, { ...COMMON_HEADERS, 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive', 'x-accel-buffering': 'no' });
     res.write('retry: 3000\n\n');
@@ -341,10 +347,15 @@ class PageServer {
     for (const s of this.#sessions.values()) for (const res of [...s.streams]) this.#write({ s, res, data: ': \n\n' });
   }
 
-  #sweepSessions(): void {
+  /** Ends the sessions gone idle, and those of someone the bot is no longer paired with: a page that only listens
+   * asks nothing that would end it. */
+  async #sweepSessions(): Promise<void> {
     const now = this.#now();
     for (const [token, s] of this.#sessions) if (now - s.lastSeen > SESSION_IDLE_MS || (!s.streams.size && now - s.lastSeen > IDLE_MS)) this.#end(token);
     for (const [hash, until] of this.#launches) if (until <= now) this.#launches.delete(hash);
+    if (!this.#sessions.size) return;
+    const owner = await this.#a.owner();
+    for (const [token, s] of this.#sessions) if (s.userId !== owner) this.#end(token);
   }
 
   #end(token: string): void {

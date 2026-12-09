@@ -25,7 +25,7 @@ import { ClaudeRunner, parseFlags } from '../../src/runner';
 import type { ClaudeSession } from '../../src/runner';
 import { HookServer } from '../../src/hookserver';
 import { setChildEnv } from '../../src/git';
-import { AtlassianClient } from '../../src/intake';
+import { AtlassianClient } from '../../src/atlassian';
 import type { TranscriptItem } from '../../src/wire';
 import type { Audit, CheckpointId, Readiness, TaskState } from '../../src/types';
 import { workspaceLayout } from '../../src/state';

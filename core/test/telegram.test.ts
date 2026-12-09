@@ -42,15 +42,35 @@ test('telegram: updates are narrowed to private messages and button presses; the
 test('telegram: an error says what Telegram said, never the token', async () => {
   const token = '123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw0';
   const answering = (status: number, body: unknown): typeof fetch => async () => new Response(JSON.stringify(body), { status });
-  const ok = await httpTelegram(token, answering(200, { ok: true, result: { id: 1, username: 'b' } })).call('getMe', {});
+  const ok = await httpTelegram(token, { fetch: answering(200, { ok: true, result: { id: 1, username: 'b' } }) }).call('getMe', {});
   assert.deepEqual(ok, { id: 1, username: 'b' });
 
-  await assert.rejects(httpTelegram(token, answering(429, { ok: false, error_code: 429, description: 'Too Many Requests', parameters: { retry_after: 3 } })).call('sendMessage', {}), (e: unknown) => e instanceof TelegramError && e.code === 429 && e.retryAfter === 3);
-  await assert.rejects(httpTelegram(token, answering(409, { ok: false, error_code: 409, description: 'Conflict' })).call('getUpdates', {}), (e: unknown) => e instanceof TelegramError && e.code === 409 && e.retryAfter === null);
+  await assert.rejects(httpTelegram(token, { fetch: answering(429, { ok: false, error_code: 429, description: 'Too Many Requests', parameters: { retry_after: 3 } }) }).call('sendMessage', {}), (e: unknown) => e instanceof TelegramError && e.code === 429 && e.retryAfter === 3);
+  await assert.rejects(httpTelegram(token, { fetch: answering(409, { ok: false, error_code: 409, description: 'Conflict' }) }).call('getUpdates', {}), (e: unknown) => e instanceof TelegramError && e.code === 409 && e.retryAfter === null);
   const offline: typeof fetch = async (url) => {
     throw Object.assign(new TypeError(`fetch failed ${String(url)}`), { cause: { code: 'ENOTFOUND' } });
   };
-  await assert.rejects(httpTelegram(token, offline).call('getMe', {}), (e: Error) => !e.message.includes(token) && /not reachable \(ENOTFOUND\)/.test(e.message));
+  await assert.rejects(httpTelegram(token, { fetch: offline }).call('getMe', {}), (e: Error) => !e.message.includes(token) && /not reachable \(ENOTFOUND\)/.test(e.message));
+});
+
+test('telegram: a call that hangs is given up, past the long poll it asked for; one the bot stops is stopped', async () => {
+  const token = '123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw0';
+  const waits: number[] = [];
+  // A connection that stalled: nothing comes until the request is aborted.
+  const stalled: typeof fetch = (_url, init) =>
+    new Promise((_resolve, reject) => {
+      const started = Date.now();
+      init?.signal?.addEventListener('abort', () => (waits.push(Date.now() - started), reject(init.signal?.reason)));
+    });
+  const api = httpTelegram(token, { fetch: stalled, timeoutMs: 50 });
+  await assert.rejects(api.call('sendMessage', {}), /Telegram did not answer sendMessage/);
+  await assert.rejects(api.call('getUpdates', { timeout: 0.2 }), /did not answer getUpdates/);
+  assert.ok(waits[1]! >= 200, `the long poll is waited for: ${waits[1]} ms`);
+
+  const stop = new AbortController();
+  const stopped = api.call('getUpdates', { timeout: 50 }, stop.signal);
+  stop.abort();
+  await assert.rejects(stopped, (e: Error) => !/did not answer/.test(e.message));
 });
 
 // ---------- pairing ----------
@@ -191,6 +211,8 @@ const checkpoint = ({ id, options, at = '2026-12-01T10:00:00.000Z' }: Checkpoint
 const WS = { id: 'aaaaaaaaaaaa', name: 'shop' };
 
 function setup({ paired = true, more = [], permissionReply }: { paired?: boolean; more?: WorkspaceProvider[]; permissionReply?: BotEngine['permissionReply'] } = {}) {
+  /** Runs once, right after a later read of the pairing (`skip` reads on): another window's write in between. */
+  const meanwhile: { skip: number; next: (() => void) | null } = { skip: 0, next: null };
   const api = new FakeTelegram();
   let state: PairingState = paired ? { paired: { botId: BOT, userId: 42, chatId: 42, name: 'Ada' }, pending: null } : { paired: null, pending: { botId: BOT, code: '123456', expiresAt: 2_000_000 } };
   const did: string[] = [];
@@ -210,12 +232,23 @@ function setup({ paired = true, more = [], permissionReply }: { paired?: boolean
     api,
     botId: BOT,
     workspaces: () => [{ workspace: WS, engine: { ops, permissionReply: permissionReply ?? ((requestId, allow) => (replies.push([requestId, allow]), true)) }, page: null }, ...more],
-    pairing: { read: async () => state, write: async (s) => void (state = s) },
+    pairing: {
+      read: async () => {
+        const read = state;
+        if (meanwhile.next && meanwhile.skip-- === 0) {
+          const then = meanwhile.next;
+          meanwhile.next = null;
+          then();
+        }
+        return read;
+      },
+      write: async (s) => void (state = s),
+    },
     clock: { now: () => 1_000_000, sleep: async () => undefined },
     log: (_level, message) => logs.push(message),
   });
   const running = bot.run();
-  return { api, bot, ops, did, answers, replies, logs, running, state: () => state };
+  return { api, bot, ops, did, answers, replies, logs, running, state: () => state, meanwhile, setState: (s: PairingState) => void (state = s) };
 }
 
 test('bot: /start with the code pairs the person; a stranger is not answered after', async () => {
@@ -258,6 +291,32 @@ test('bot: a wrong code gets one answer, pending or not, and leaves the pending 
   const answers = t.api.sent().map((c) => String(c.params.text));
   assert.ok(answers.every((a) => a === answers[0]), 'the same words whether a code was pending or not');
   t.bot.stop();
+});
+
+test('bot: a code the settings make while the bot ends the old one stays', async () => {
+  const t = setup({ paired: false });
+  for (let i = 0; i < 4; i++) t.api.text({ text: `/start 00000${i}`, from: { ...ME, id: 7 } });
+  await settle();
+  const fresh = { botId: BOT, code: '654321', expiresAt: 2_000_000 };
+  // After the read of the update, and the bot's own read of the code it judges.
+  t.meanwhile.skip = 1;
+  t.meanwhile.next = () => t.setState({ paired: null, pending: fresh });
+  t.api.text({ text: '/start 000009', from: { ...ME, id: 7 } });
+  await settle();
+  assert.deepEqual(t.state().pending, fresh, 'the fifth wrong one ends the code it was a guess at, not the new one');
+  t.api.text({ text: '/start 654321' });
+  await settle();
+  assert.equal(t.state().paired?.userId, 42);
+  t.bot.stop();
+});
+
+test('pairing: two writes at once in one process both land whole', async () => {
+  const file = new PairingFile(socketHome('cs-tg-'));
+  const a: PairingState = { paired: null, pending: { botId: BOT, code: '111111', expiresAt: 1 } };
+  const b: PairingState = { paired: null, pending: { botId: BOT, code: '222222', expiresAt: 1 } };
+  await Promise.all([file.write(a), file.write(b)]);
+  assert.ok(['111111', '222222'].includes((await file.read()).pending?.code ?? ''));
+  assert.deepEqual((await fs.readdir(path.dirname(file.file))).filter((n) => n.endsWith('.tmp')), [], 'no temporary file left');
 });
 
 test('bot: two people sending the code at once pair only the first', async () => {

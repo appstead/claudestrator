@@ -13,7 +13,7 @@ import { probeSandbox, sandboxFix, sandboxLauncher, sandboxProblem, type Launche
 import { sessionSettings, credentialVars, REGISTRIES, SECRET_PATHS } from './settings';
 import { hostOf } from './tool-policy';
 import { EngineError } from './errors';
-import type { AtlassianClient } from './intake';
+import type { AtlassianClient } from './atlassian';
 import type { Config, TaskState } from './types';
 import type { McpIntake, Tracker } from './engine-shared';
 

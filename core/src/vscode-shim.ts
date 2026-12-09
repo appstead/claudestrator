@@ -482,15 +482,9 @@ const stateIn = (text: string): Record<string, unknown> | null => {
  * write takes what the file holds now and changes only the keys updated here since the last one. `seed` is what it
  * starts from when the file is not there yet.
  */
-function fileMemento(file: string, seed?: string): Memento {
-  const read = (f: string): Record<string, unknown> | null => {
-    try {
-      return stateIn(fs.readFileSync(f, 'utf8'));
-    } catch {
-      return null;
-    }
-  };
-  let data: Record<string, unknown> = read(file) ?? (seed !== undefined ? read(seed) : null) ?? {};
+async function fileMemento(file: string, seed?: string): Promise<Memento> {
+  const read = (f: string): Promise<Record<string, unknown> | null> => fs.promises.readFile(f, 'utf8').then(stateIn, () => null);
+  let data: Record<string, unknown> = (await read(file)) ?? (seed !== undefined ? await read(seed) : null) ?? {};
   /** Writes run one after another: two at once would interleave their bytes in the file. */
   let queue: Promise<void> = Promise.resolve();
   let writes = 0;
@@ -503,7 +497,8 @@ function fileMemento(file: string, seed?: string): Memento {
       const run = queue.then(async () => {
         const now = await fs.promises.readFile(file, 'utf8').then(stateIn, () => null);
         if (now) data = { ...now, ...Object.fromEntries(pending) };
-        pending.clear();
+        // Kept until the file has them: a write that fails leaves them for the next, which reads the file afresh.
+        const written = new Map(pending);
         // Whole or not at all: written beside the file, then moved over it. What is written is the newest data.
         const tmp = `${file}.${process.pid}.${writes++}.tmp`;
         await fs.promises.mkdir(path.dirname(file), { recursive: true });
@@ -514,6 +509,7 @@ function fileMemento(file: string, seed?: string): Memento {
           await fs.promises.rm(tmp, { force: true });
           throw e;
         }
+        for (const [key, value] of written) if (pending.get(key) === value) pending.delete(key);
       });
       queue = run.catch(() => undefined);
       return run;
@@ -530,11 +526,11 @@ interface ExtensionContext {
   globalState: Memento;
   /** One window per process here: its workspace's state is the global one. */
   workspaceState: Memento;
+  /** Secrets (the Atlassian token) go to the IDE's password safe, not to a file. */
   secrets: { get(key: string): Promise<string | undefined>; store(key: string, value: string): Promise<void>; delete(key: string): Promise<void> };
   subscriptions: Disposable[];
 }
 
-/** Secrets (the Atlassian token) go to the IDE's password safe, not to a file. */
 /** `host` names the application (`jetbrains`, `desktop`): the extension's name is `claudestrator-<host>` there. */
 interface ContextOptions {
   /** The window's own folder: its state, and its files. */
@@ -549,12 +545,12 @@ interface ContextOptions {
   host: string;
 }
 
-function createContext(options: ContextOptions): ExtensionContext {
-  fs.mkdirSync(options.storageDir, { recursive: true });
+async function createContext(options: ContextOptions): Promise<ExtensionContext> {
+  await fs.promises.mkdir(options.storageDir, { recursive: true });
   const own = path.join(options.storageDir, 'global-state.json');
-  const workspaceState = fileMemento(own);
+  const workspaceState = await fileMemento(own);
   // The first time, the global state starts from what this window kept as its own before there was one.
-  const globalState = options.globalStorageDir ? fileMemento(path.join(options.globalStorageDir, 'global-state.json'), own) : workspaceState;
+  const globalState = options.globalStorageDir ? await fileMemento(path.join(options.globalStorageDir, 'global-state.json'), own) : workspaceState;
   return {
     globalStorageUri: Uri.file(options.storageDir),
     extensionPath: options.extensionDir,

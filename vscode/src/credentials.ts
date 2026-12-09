@@ -1,7 +1,7 @@
 // The trackers' and forges' credentials the window keeps: Atlassian's and Bitbucket's API tokens in the secret
 // storage, their site and email in the settings, the environment's when neither is set.
 import * as vscode from 'vscode';
-import { AtlassianClient } from '../../core/src/intake';
+import { AtlassianClient } from '../../core/src/atlassian';
 import { BitbucketClient } from '../../core/src/bitbucket';
 import { settings } from './settings';
 

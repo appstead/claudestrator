@@ -525,6 +525,7 @@
           "description": "When the dashboard plays a sound. It plays while the dashboard is open, also in the background."
         },
         "claudestrator.telegramTunnel": {
+          "scope": "machine",
           "type": "string",
           "enum": [
             "cloudflared",
@@ -540,16 +541,19 @@
           "markdownDescription": "The tunnel the Telegram bot's dashboard reaches your phone through: Telegram opens a Mini App only from an https address. The program must be installed."
         },
         "claudestrator.telegramTunnelHost": {
+          "scope": "machine",
           "type": "string",
           "default": "",
           "markdownDescription": "With `#claudestrator.telegramTunnel#` set to `ssh`: your server as `ssh` reaches it, `user@host` or a `Host` of `~/.ssh/config`. It must let you in with a key, without a password."
         },
         "claudestrator.telegramTunnelUrl": {
+          "scope": "machine",
           "type": "string",
           "default": "",
           "markdownDescription": "With `#claudestrator.telegramTunnel#` set to `ssh`: the https address your server serves the dashboard at, e.g. `https://cs.example.com`."
         },
         "claudestrator.telegramTunnelPort": {
+          "scope": "machine",
           "type": "integer",
           "default": 8787,
           "minimum": 1024,

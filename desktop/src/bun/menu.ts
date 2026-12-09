@@ -2,6 +2,7 @@
 // without which the page's text fields get no copy and paste on macOS.
 import type { ApplicationMenuItemConfig } from 'electrobun/bun/app-menu';
 import type { Command } from '../shared/protocol';
+import { isRecord } from '../../../core/src/narrow';
 
 /** What a menu item does. Shortcuts are single keys: with ⌘ on macOS, Ctrl elsewhere. */
 export type MenuAction =
@@ -97,4 +98,3 @@ export function clickedAction(event: unknown): MenuAction | null {
   }
 }
 
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;

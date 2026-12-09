@@ -84,11 +84,12 @@ async function served(owner: number | null = 42) {
   const { files, folders, opened } = await endpoint();
   const logs: string[] = [];
   const clock = { now: NOW };
-  const server = new PageServer({ files, workspaces: () => folders, botToken: TOKEN, owner: async () => owner, now: () => clock.now, log: (_l, m) => logs.push(m) });
+  const pairing = { owner };
+  const server = new PageServer({ files, workspaces: () => folders, botToken: TOKEN, owner: async () => pairing.owner, now: () => clock.now, log: (_l, m) => logs.push(m) });
   const base = `http://127.0.0.1:${await server.listen()}`;
   const auth = ({ initData, task, workspace, session }: { initData: string; task?: string; workspace?: string; session?: string }) => fetch(`${base}/auth`, { method: 'POST', body: JSON.stringify({ initData, ...(session && { session }), ...(task && { task }), ...(workspace && { workspace }) }) });
   const rpc = (session: string, msg: unknown) => fetch(`${base}/rpc`, { method: 'POST', headers: { 'x-cs-session': session }, body: JSON.stringify(msg) });
-  return { server, base, opened, folders, logs, auth, rpc, clock };
+  return { server, base, opened, folders, logs, auth, rpc, clock, pairing };
 }
 
 interface EventsArgs {
@@ -311,6 +312,39 @@ test('mini app: a session ends after two idle hours, and at most five phones are
     assert.equal((await t.rpc(tokens[5]!, { type: 'req', id: 1, method: 'overview' })).status, 204);
   } finally {
     t.server.close();
+  }
+});
+
+test('mini app: unpaired or paired with someone else, the bot’s old person loses their sessions: asking, listening or neither', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const s = await served();
+  try {
+    const signIn = async (): Promise<string> => ((await (await s.auth({ initData: launch({ authDate: s.clock.now / 1000 }) })).json()) as { token: string }).token;
+    const asking = await signIn();
+    const listening = await signIn();
+    const stream = await fetch(`${s.base}/events`, { headers: { 'x-cs-session': listening } });
+    assert.equal(stream.status, 200);
+    assert.equal(s.server.sessions, 2);
+
+    s.pairing.owner = null;
+    assert.equal((await s.rpc(asking, { type: 'req', id: 1, method: 'overview' })).status, 401, 'unpaired: its next request is refused');
+    assert.equal((await fetch(`${s.base}/events`, { headers: { 'x-cs-session': asking } })).status, 401);
+    assert.equal(s.opened[0]!.disposed, true);
+    assert.equal(s.server.sessions, 1, 'the one that only listens is still there, until the sweep');
+    t.mock.timers.tick(60_000);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(s.server.sessions, 0, 'the sweep ends it too');
+    assert.equal(s.opened[1]!.disposed, true);
+    assert.equal((await stream.text()).startsWith('retry:'), true, 'its stream is closed');
+
+    s.pairing.owner = 42;
+    const before = await signIn();
+    s.pairing.owner = 7;
+    assert.equal((await s.rpc(before, { type: 'req', id: 1, method: 'overview' })).status, 401, 'paired with someone else');
+    assert.equal((await s.auth({ initData: launch({ authDate: s.clock.now / 1000 }), session: before })).status, 403, 'nor does it sign in with its old session');
+    assert.equal(s.server.sessions, 0);
+  } finally {
+    s.server.close();
   }
 });
 

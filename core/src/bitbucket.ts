@@ -1,7 +1,7 @@
 // Bitbucket Cloud: its pull requests over the REST API (it has no CLI of its own like gh or glab), with an Atlassian
 // API token kept in VS Code's secret storage. Only Claudestrator calls it, never an agent.
 import * as fs from 'fs';
-import { ATTEMPTS, RETRY_STATUS, RETRY_STATUS_POST, retryAfterMs } from './http';
+import { redact, send, timedOut } from './http';
 import type { ChangeRequestItem, ChangeRequests, ForgePullRequest, Posted, Remote } from './forge';
 import type { InlineComment, ReviewPost } from './review';
 
@@ -69,53 +69,31 @@ class BitbucketClient {
     this.sleep = sleep;
   }
 
-  /**
-   * One call with a timeout. A GET is tried again after a network error, a timeout or a "try later" status; a POST or
-   * PUT only after a status that says the server did not handle it (a PR would be opened twice). No error carries the token.
-   */
+  /** One call (http.ts `send`): its JSON (null for a 204), or an error that says why and never carries the token. */
   async request({ method, pathAndQuery, body, signal }: BitbucketRequest): Promise<unknown> {
-    const retryable = method === 'GET' ? RETRY_STATUS : RETRY_STATUS_POST;
     const credentials = Buffer.from(`${this.auth.email}:${this.auth.token}`).toString('base64');
-    const fail = (what: string, status: number | null): BitbucketError =>
-      new BitbucketError(`${method} ${pathAndQuery.split('?')[0]}: ${[this.auth.token, credentials].reduce((m, secret) => (secret.length >= 8 ? m.split(secret).join('***') : m), what)}`, status);
-    for (let attempt = 1; ; attempt++) {
-      const backoff = 1000 * 2 ** (attempt - 1);
-      let res: Response;
-      try {
-        const timeout = AbortSignal.timeout(this.timeoutMs);
-        res = await this.fetch(`${API}${pathAndQuery}`, {
-          method,
-          headers: { Authorization: `Basic ${credentials}`, Accept: 'application/json', ...(body !== undefined && { 'Content-Type': 'application/json' }) },
-          ...(body !== undefined && { body: JSON.stringify(body) }),
-          signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-        });
-      } catch (e) {
-        if (signal && signal.aborted) throw fail('stopped', null);
-        const timedOut = (e as Error).name === 'TimeoutError' || (e as Error).name === 'AbortError';
-        if (method === 'GET' && attempt < ATTEMPTS) {
-          await this.sleep(backoff);
-          continue;
-        }
-        throw fail(timedOut ? `Bitbucket gave no answer in ${Math.round(this.timeoutMs / 1000)}s` : `the connection to api.bitbucket.org failed: ${(e as Error).message}`, null);
-      }
-      if (!res.ok && retryable.has(res.status) && attempt < ATTEMPTS) {
-        await this.sleep(retryAfterMs(res.headers.get('retry-after'), backoff));
-        continue;
-      }
-      if (!res.ok) {
-        // Bitbucket says why in `error.message` (a branch that is not there, a PR that exists already).
-        let detail = '';
-        try {
-          const data = obj(await res.json());
-          detail = str(obj(data.error).message);
-        } catch {
-          // no JSON
-        }
-        const hint = refusal(res.status);
-        throw fail(`${res.status}${res.statusText ? ` ${res.statusText}` : ''}${detail ? `: ${detail}` : ''}${hint ? `: ${hint}` : ''}`, res.status);
-      }
-      return res.status === 204 ? null : res.json();
+    const fail = (what: string, status: number | null): BitbucketError => new BitbucketError(`${method} ${pathAndQuery.split('?')[0]}: ${redact(what, [this.auth.token, credentials])}`, status);
+    let answer: { res: Response; data: unknown };
+    try {
+      answer = await send({ fetch: this.fetch, url: `${API}${pathAndQuery}`, method, headers: { Authorization: `Basic ${credentials}`, Accept: 'application/json' }, body, timeoutMs: this.timeoutMs, signal, sleep: this.sleep });
+    } catch (e) {
+      if (signal && signal.aborted) throw fail('stopped', null);
+      if (e instanceof SyntaxError) throw fail('Bitbucket answered with something that is not JSON', null);
+      throw fail(timedOut(e) ? `Bitbucket gave no answer in ${Math.round(this.timeoutMs / 1000)}s` : `the connection to api.bitbucket.org failed: ${(e as Error).message}`, null);
     }
+    const { res, data } = answer;
+    if (!res.ok) {
+      // Bitbucket says why in `error.message` (a branch that is not there, a PR that exists already).
+      let detail = '';
+      try {
+        detail = str(obj(obj(await res.json()).error).message);
+      } catch {
+        // no JSON
+      }
+      const hint = refusal(res.status);
+      throw fail(`${res.status}${res.statusText ? ` ${res.statusText}` : ''}${detail ? `: ${detail}` : ''}${hint ? `: ${hint}` : ''}`, res.status);
+    }
+    return res.status === 204 ? null : data;
   }
 
   /** Who the token is: for the connection test. */

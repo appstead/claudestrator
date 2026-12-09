@@ -1,8 +1,6 @@
+import { isRecord } from '../../../core/src/narrow';
 import type { Incoming, Settings } from './protocol';
 
-type Obj = Record<string, unknown>;
-
-const isObject = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isStrings = (v: unknown): v is string[] => Array.isArray(v) && v.every((s) => typeof s === 'string');
 
 /** One line from the plugin, narrowed once here: a line that is not a message of the protocol is dropped, not thrown on. */
@@ -13,21 +11,21 @@ export function parseIncoming(line: string): Incoming | null {
   } catch {
     return null;
   }
-  if (!isObject(raw) || typeof raw.type !== 'string') return null;
+  if (!isRecord(raw) || typeof raw.type !== 'string') return null;
   switch (raw.type) {
     case 'init':
-      if (!isStrings(raw.workspaceFolders) || !isObject(raw.settings)) return null;
+      if (!isStrings(raw.workspaceFolders) || !isRecord(raw.settings)) return null;
       if (typeof raw.storageDir !== 'string' || typeof raw.globalStorageDir !== 'string' || typeof raw.extensionDir !== 'string' || typeof raw.version !== 'string') return null;
       return { type: 'init', workspaceFolders: raw.workspaceFolders, settings: raw.settings as Settings, storageDir: raw.storageDir, globalStorageDir: raw.globalStorageDir, extensionDir: raw.extensionDir, version: raw.version };
     case 'settings':
-      if (!isObject(raw.settings) || !isStrings(raw.changed)) return null;
+      if (!isRecord(raw.settings) || !isStrings(raw.changed)) return null;
       return { type: 'settings', settings: raw.settings as Settings, changed: raw.changed };
     case 'page':
       return { type: 'page', msg: raw.msg };
     case 'dashboard':
       return {
         type: 'dashboard',
-        ...(isObject(raw.route) && typeof raw.route.name === 'string' ? { route: raw.route } : {}),
+        ...(isRecord(raw.route) && typeof raw.route.name === 'string' ? { route: raw.route } : {}),
         ...(typeof raw.reveal === 'boolean' ? { reveal: raw.reveal } : {}),
       };
     case 'dashboardClosed':
@@ -37,7 +35,7 @@ export function parseIncoming(line: string): Incoming | null {
       return { type: 'taskList', shown: raw.shown };
     case 'call':
       if (typeof raw.id !== 'number' || typeof raw.method !== 'string') return null;
-      return { type: 'call', id: raw.id, method: raw.method, ...(isObject(raw.params) ? { params: raw.params } : {}) };
+      return { type: 'call', id: raw.id, method: raw.method, ...(isRecord(raw.params) ? { params: raw.params } : {}) };
     case 'res':
       if (typeof raw.id !== 'number' || typeof raw.ok !== 'boolean') return null;
       return {

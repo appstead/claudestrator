@@ -3,6 +3,7 @@
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import { validateSetting } from '../../../core/src/protocol';
+import { isRecord } from '../../../core/src/narrow';
 import type { Settings } from '../../../core/src/vscode-shim';
 
 const PREFIX = 'claudestrator.';
@@ -82,4 +83,3 @@ async function writeAtomically(file: string, text: string): Promise<void> {
   await fs.rename(tmp, file);
 }
 
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);

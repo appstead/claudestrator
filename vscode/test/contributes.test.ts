@@ -5,11 +5,12 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 // Runs from dist/vscode/test: the extension folder is three up.
-test('settings: a workspace cannot point the Atlassian token or the Claude Code CLI somewhere else', async () => {
-  // A cloned repo's .vscode/settings.json could otherwise send the API token to its own host, or run its own binary.
+test('settings: a workspace cannot point the Atlassian token, the Claude Code CLI or the phone\'s tunnel somewhere else', async () => {
+  // A cloned repo's .vscode/settings.json could otherwise send the API token to its own host, run its own binary, or
+  // open the Mini App (and the session it signs in to) on its own server.
   const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', '..', 'package.json'), 'utf8')) as { contributes: { configuration: { properties: Record<string, { scope?: string }> } } };
   const props = pkg.contributes.configuration.properties;
-  for (const key of ['claudestrator.claudePath', 'claudestrator.claudeConfigDir', 'claudestrator.atlassian.site', 'claudestrator.atlassian.email']) assert.equal(props[key]!.scope, 'machine', key);
+  for (const key of ['claudestrator.claudePath', 'claudestrator.claudeConfigDir', 'claudestrator.atlassian.site', 'claudestrator.atlassian.email', 'claudestrator.telegramTunnel', 'claudestrator.telegramTunnelHost', 'claudestrator.telegramTunnelUrl', 'claudestrator.telegramTunnelPort']) assert.equal(props[key]!.scope, 'machine', key);
 });
 
 test('menus: Open in Tab is a command of its own, right after Open Task in the sidebar\'s menu and in the dashboard\'s, and not in the palette', async () => {

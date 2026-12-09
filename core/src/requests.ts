@@ -3,6 +3,7 @@
 import * as path from 'path';
 import { T, CONDITION, EFFORTS, GROUP_TYPES, OUTPUTS, type Check } from './protocol';
 import { MODEL_ID } from './fix';
+import { realpathLoose } from './files';
 import type { Rpc } from './wire';
 
 /** A request from the page, checked: its id, its method and parameters of the shape that method takes. */
@@ -198,13 +199,11 @@ const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/;
 /**
  * Whether the page may open a file the host did not name itself: one inside the workspace, a configured repo or the
  * config's own files. The page shows paths agents wrote (their tool calls), so a click must not open just anything.
+ * Links are followed first: an agent's `docs/x -> ~/.ssh/id_ed25519` in a repo is where it points, outside.
  */
-function openable(file: string, roots: string[]): boolean {
-  const abs = path.resolve(file);
-  return roots.some((root) => {
-    const r = path.resolve(root);
-    return abs === r || abs.startsWith(r + path.sep);
-  });
+async function openable(file: string, roots: string[]): Promise<boolean> {
+  const [abs, ...real] = await Promise.all([file, ...roots].map(realpathLoose));
+  return real.some((r) => abs === r || abs!.startsWith(r + path.sep));
 }
 
 /**

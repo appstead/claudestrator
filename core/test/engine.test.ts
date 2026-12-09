@@ -9,7 +9,7 @@ import { execFileSync } from 'child_process';
 import { setChildEnv, getChildEnv } from '../src/git';
 import { buildArgs } from '../src/runner';
 import { configuredMcpServers, writeUserMcpConfig } from '../src/mcp';
-import { AtlassianClient } from '../src/intake';
+import { AtlassianClient } from '../src/atlassian';
 import * as view from '../src/view';
 import { TaskService } from '../src/store';
 import { workspaceLayout } from '../src/state';

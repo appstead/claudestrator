@@ -6,7 +6,8 @@ import * as os from 'os';
 import * as path from 'path';
 import { spawnSync } from 'child_process';
 
-import { TaskService, withLock } from '../src/store';
+import { TaskService } from '../src/store';
+import { withLock } from '../src/file-lock';
 import { workspaceLayout } from '../src/state';
 
 /** Waits for what a timer or another process brings about, up to a deadline a loaded machine still meets. */
@@ -225,6 +226,25 @@ test('store: a lock held past its staleness and taken over is not removed by its
   hold();
   assert.equal(await fast, 'fast');
   assert.ok(!fs.existsSync(lock), 'and that one goes with its own end');
+});
+
+test('store: a lock held longer than its staleness by a live holder is renewed, and the next waits for its end', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-lock-'));
+  const lock = path.join(dir, '.lock');
+  const order: string[] = [];
+  // A move or a handoff: far longer than the lock's staleness.
+  const long = withLock(lock, async () => {
+    order.push('long starts');
+    await new Promise((r) => setTimeout(r, 900));
+    order.push('long ends');
+  }, { timeoutMs: 5000, staleMs: 300 });
+  await until(() => order.length > 0);
+  await new Promise((r) => setTimeout(r, 400));
+  // An answer, a stop: it waits, rather than take the lock as stale and write into a log already copied.
+  await withLock(lock, async () => void order.push('write'), { timeoutMs: 5000, staleMs: 300 });
+  await long;
+  assert.deepEqual(order, ['long starts', 'long ends', 'write']);
+  assert.ok(!fs.existsSync(lock));
 });
 
 test('store: a task whose events left the cache reads them again, as they are', async () => {

@@ -5,6 +5,8 @@ import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import * as crypto from 'node:crypto';
 import { sameToken } from '../daemon/discovery';
+import { writeReplacing } from '../files';
+import { isRecord } from '../narrow';
 
 /** How long a code may be sent. */
 const CODE_TTL_MS = 10 * 60_000;
@@ -31,7 +33,6 @@ interface PairingState {
 }
 
 const EMPTY: PairingState = { paired: null, pending: null };
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const int = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v);
 
 function parsePairing(v: unknown): PairingState {
@@ -44,7 +45,7 @@ function parsePairing(v: unknown): PairingState {
   };
 }
 
-/** The pairing file: read whole, written whole (a temporary file renamed over it). */
+/** The pairing file: read whole, written whole (a temporary file of its own name renamed over it). */
 class PairingFile {
   readonly file: string;
   constructor(home: string) {
@@ -63,9 +64,7 @@ class PairingFile {
 
   async write(state: PairingState): Promise<void> {
     await fs.mkdir(path.dirname(this.file), { recursive: true, mode: 0o700 });
-    const tmp = `${this.file}.${process.pid}.tmp`;
-    await fs.writeFile(tmp, JSON.stringify(state), { mode: 0o600 });
-    await fs.rename(tmp, this.file);
+    await writeReplacing(this.file, JSON.stringify(state), { mode: 0o600 });
   }
 }
 

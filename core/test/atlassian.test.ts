@@ -6,7 +6,8 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-import { AtlassianClient, AtlassianError, IntakeError, childIssues, classifyInput, otherSite, runIntake } from '../src/intake';
+import { IntakeError, classifyInput, otherSite, runIntake } from '../src/intake';
+import { AtlassianClient, AtlassianError, childIssues } from '../src/atlassian';
 import { Engine, type EngineOptions } from '../src/engine';
 import type { Source, TaskState } from '../src/types';
 import { workspaceLayout } from '../src/state';

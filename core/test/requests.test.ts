@@ -1,6 +1,9 @@
 // Requests from the dashboard page are checked at the boundary before any handler runs.
 import test from 'node:test';
 import * as assert from 'node:assert/strict';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 
 import { parsePageRequest, openable, commandTaskId, SESSION_ID } from '../src/requests';
 
@@ -43,10 +46,33 @@ test('requests: the page opens only web links outside the editor', async () => {
 
 test('requests: a path from the page opens only inside the workspace, its repos or the config, and a session id is only one', async () => {
   const roots = ['/ws', '/elsewhere/billing', '/home/u/libs/agents/library.yaml'];
-  for (const file of ['/ws/api/src/a.ts', '/elsewhere/billing/go.mod', '/home/u/libs/agents/library.yaml', '/ws/./api/../web/x']) assert.equal(openable(file, roots), true, file);
-  for (const file of ['/etc/passwd', '/home/u/.ssh/id_rsa', '/ws/../etc/hosts', '/wsx/a', '/home/u/libs/agents/other.yaml']) assert.equal(openable(file, roots), false, file);
+  for (const file of ['/ws/api/src/a.ts', '/elsewhere/billing/go.mod', '/home/u/libs/agents/library.yaml', '/ws/./api/../web/x']) assert.equal(await openable(file, roots), true, file);
+  for (const file of ['/etc/passwd', '/home/u/.ssh/id_rsa', '/ws/../etc/hosts', '/wsx/a', '/home/u/libs/agents/other.yaml']) assert.equal(await openable(file, roots), false, file);
   assert.ok(SESSION_ID.test('3f1c2a4e-9b7d-4c1e-8f2a-1234567890ab'));
   for (const id of ['x; rm -rf ~', '$(curl evil)', '', 'a b']) assert.equal(SESSION_ID.test(id), false, id);
+});
+
+test('requests: a link in the workspace opens only when it leads inside; a workspace that is a link itself opens', { skip: process.platform === 'win32' }, async () => {
+  const dir = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'cs-openable-')));
+  try {
+    const ws = path.join(dir, 'ws');
+    const secret = path.join(dir, 'home', '.ssh', 'id_ed25519');
+    await fs.promises.mkdir(path.join(ws, 'docs'), { recursive: true });
+    await fs.promises.mkdir(path.dirname(secret), { recursive: true });
+    await fs.promises.writeFile(secret, 'key');
+    await fs.promises.writeFile(path.join(ws, 'README.md'), 'hi');
+    await fs.promises.symlink(secret, path.join(ws, 'docs', 'x'));
+    await fs.promises.symlink(path.dirname(secret), path.join(ws, 'keys'));
+    await fs.promises.symlink(path.join(ws, 'README.md'), path.join(ws, 'docs', 'readme'));
+    await fs.promises.symlink(ws, path.join(dir, 'linked'));
+    assert.equal(await openable(path.join(ws, 'docs', 'x'), [ws]), false, 'a link to a file outside');
+    assert.equal(await openable(path.join(ws, 'keys', 'id_ed25519'), [ws]), false, 'through a linked folder');
+    assert.equal(await openable(path.join(ws, 'docs', 'readme'), [ws]), true, 'a link that stays inside');
+    assert.equal(await openable(path.join(dir, 'linked', 'README.md'), [path.join(dir, 'linked')]), true, 'a workspace opened through a link');
+    assert.equal(await openable(path.join(ws, 'docs', 'new.md'), [ws]), true, 'a file not written yet');
+  } finally {
+    await fs.promises.rm(dir, { recursive: true, force: true });
+  }
 });
 
 test('requests: a task command takes its task from an id, the sidebar row or the dashboard row right-clicked', () => {

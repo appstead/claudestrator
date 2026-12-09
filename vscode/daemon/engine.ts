@@ -153,11 +153,13 @@ export class BackgroundEngine implements DaemonTarget {
   #orchestrator(): Promise<Orchestrator> {
     if (this.#orch) return this.#orch;
     const { paths, extensionDir, version, host } = this.#args;
-    const context = shim.createContext({ storageDir: path.join(paths.dir, 'storage'), extensionDir, version, host });
-    const orch = new Orchestrator(toVscodeContext(context));
-    orch.onEngine((e) => this.#onEngine(e));
-    orch.onDidChange(() => this.#args.changed());
-    const run = (this.#heard ? Promise.resolve() : this.#loadCached()).then(() => orch.init()).then(() => {
+    let made: Orchestrator | null = null;
+    const run = shim.createContext({ storageDir: path.join(paths.dir, 'storage'), extensionDir, version, host }).then(async (context) => {
+      const orch = (made = new Orchestrator(toVscodeContext(context)));
+      orch.onEngine((e) => this.#onEngine(e));
+      orch.onDidChange(() => this.#args.changed());
+      if (!this.#heard) await this.#loadCached();
+      await orch.init();
       this.#started = orch;
       this.#args.log('info', `the engine runs for ${this.#args.workspace}`);
       return orch;
@@ -168,7 +170,7 @@ export class BackgroundEngine implements DaemonTarget {
       // Set up again on the next call: a failure (a config being written, a folder not there yet) is not for good,
       // and what this one opened (its hook server, its settings listener) goes.
       if (this.#orch === run) this.#orch = null;
-      orch.dispose();
+      made?.dispose();
     });
     return run;
   }
