@@ -5,7 +5,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-import { ownTemp, ownTempRoot, writeAtomic } from '../src/files';
+import { ownTemp, ownTempRoot, writeAtomic, writeReplacing } from '../src/files';
 
 /** Runs `body` with the temp folder and the runtime folder pointed at a new folder of the test's own. */
 async function inTempFolder(body: (tmp: string) => Promise<void>): Promise<void> {
@@ -110,4 +110,22 @@ test('files: writeAtomic that fails midway leaves the file as it was, no tempora
   assert.deepEqual(modes, [0o600], 'the temporary file had its mode before it took the name');
   assert.equal(fs.statSync(file).mode & 0o777, 0o600);
   assert.equal(fs.readFileSync(file, 'utf8'), '{"new":2}');
+});
+
+test('files: writeReplacing with a mode writes a secret private from the start, and replaces a link at its name', { skip: !posix }, async () => {
+  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'cs-replacing-'));
+  try {
+    const elsewhere = path.join(dir, 'elsewhere');
+    await fs.promises.writeFile(elsewhere, 'theirs');
+    const token = path.join(dir, 'token');
+    await fs.promises.symlink(elsewhere, token);
+    await writeReplacing(token, 'secret', { mode: 0o600 });
+    assert.equal((await fs.promises.lstat(token)).isSymbolicLink(), false);
+    assert.equal(await fs.promises.readFile(token, 'utf8'), 'secret');
+    assert.equal((await fs.promises.stat(token)).mode & 0o777, 0o600);
+    assert.equal(await fs.promises.readFile(elsewhere, 'utf8'), 'theirs', 'the file the link named is untouched');
+    assert.deepEqual((await fs.promises.readdir(dir)).sort(), ['elsewhere', 'token'], 'no temporary file left');
+  } finally {
+    await fs.promises.rm(dir, { recursive: true, force: true });
+  }
 });

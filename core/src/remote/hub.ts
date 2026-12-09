@@ -9,6 +9,7 @@ import * as path from 'node:path';
 import { promises as fs } from 'node:fs';
 import { ensurePrivateDir, sameToken, socketPath } from '../daemon/discovery';
 import { lineReader } from '../daemon/protocol';
+import { writeReplacing } from '../files';
 import type { EngineEvent, Route } from '../wire';
 import type { BotEngine, BotOps } from './bot';
 import type { PageHandle } from './server';
@@ -236,8 +237,7 @@ class HubServer {
       await fs.rm(socket, { force: true });
     }
     const token = crypto.randomBytes(32).toString('hex');
-    await fs.writeFile(`${tokenFile}.tmp`, token, { mode: 0o600 });
-    await fs.rename(`${tokenFile}.tmp`, tokenFile);
+    await writeReplacing(tokenFile, token, { mode: 0o600 });
     await new Promise<void>((resolve, reject) => {
       const server = net.createServer((s) => this.#accept(s, token));
       server.once('error', reject);
