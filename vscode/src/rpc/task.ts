@@ -194,7 +194,7 @@ function taskRpc(ctx: RpcContext) {
 
     async $openFile({ taskId, file, preview }: { taskId?: string; file: string; preview?: boolean }): Promise<unknown> {
       const abs = taskId ? ctx.engine.svc.artifactFile(taskId, file) : file;
-      if (!taskId && !openable(abs, await openableRoots())) throw new Error(`${file} is outside the workspace and its repos; open it yourself if you need it`);
+      if (!taskId && !(await openable(abs, await openableRoots()))) throw new Error(`${file} is outside the workspace and its repos; open it yourself if you need it`);
       if (!(await exists(abs))) throw new Error(`${path.basename(abs)} does not exist (yet)`);
       const uri = vscode.Uri.file(abs);
       // An agent's report that would load images from the web opens as text: the preview would fetch them.
