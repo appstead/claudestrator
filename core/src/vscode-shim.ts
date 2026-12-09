@@ -526,11 +526,11 @@ interface ExtensionContext {
   globalState: Memento;
   /** One window per process here: its workspace's state is the global one. */
   workspaceState: Memento;
+  /** Secrets (the Atlassian token) go to the IDE's password safe, not to a file. */
   secrets: { get(key: string): Promise<string | undefined>; store(key: string, value: string): Promise<void>; delete(key: string): Promise<void> };
   subscriptions: Disposable[];
 }
 
-/** Secrets (the Atlassian token) go to the IDE's password safe, not to a file. */
 /** `host` names the application (`jetbrains`, `desktop`): the extension's name is `claudestrator-<host>` there. */
 interface ContextOptions {
   /** The window's own folder: its state, and its files. */
