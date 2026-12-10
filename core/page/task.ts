@@ -543,7 +543,19 @@ interface FixReviewTextArgs {
       handoff: async (el) => {
         el.closest('.menu-wrap')?.classList.remove('open');
         const machine = el.dataset.machine!;
-        if ((await attempt('handoffTask', { taskId: T.taskId, machine }, `${T.taskId} handed to ${machine}`)) !== undefined) views.task.refresh();
+        const taskId = T.taskId!;
+        if (handing.has(taskId)) return;
+        handing.set(taskId, machine);
+        views.task.refresh();
+        try {
+          const r = await attempt('handoffTask', { taskId, machine });
+          if (r && r.problem) toast(`${taskId} is on ${machine}, stopped: it could not be resumed there (${r.problem}). Resume it from Tasks, under Other machines.`, 'error');
+          else if (r) toast(r.goesOn ? `${taskId} goes on at ${machine}` : `${taskId} is on ${machine}, stopped: resume it from Tasks, under Other machines`, 'ok');
+        } finally {
+          handing.delete(taskId);
+          // You may have left its screen meanwhile.
+          if (T.taskId === taskId) views.task.refresh();
+        }
       },
       'delete-task': async () => {
         const r = await attempt('deleteTask', { taskId: T.taskId });
@@ -762,6 +774,20 @@ interface FixReviewTextArgs {
 
   // ---------- header, alerts, aside ----------
 
+  /** The tasks on their way to another machine, and which: stopping and sending one takes a while. */
+  const handing = new Map<string, string>();
+
+  /** Hands the task to one of your other machines, at whatever it is doing; a finished one has nothing left to go on with. */
+  function handoffHtml(d: TaskScreen) {
+    const machines = (S.overview && S.overview.machines) || [];
+    const to = handing.get(d.taskId);
+    if (to) return `<button class="btn" disabled><span class="spinner xs"></span>Handing to ${esc(to)}…</button>`;
+    if (!machines.length || d.handoffPending || ['done', 'handed', 'corrupt'].includes(d.status.key)) return '';
+    const button = (m: (typeof machines)[number], cls: string) => `<button${cls} data-action="handoff" data-machine="${esc(m.name)}"${m.state === 'connected' ? ' title="It goes on there, from where it is now"' : ' disabled title="This machine is not reachable now"'}>${icon('send')}Hand to ${esc(m.name)}</button>`;
+    if (machines.length === 1) return button(machines[0]!, ' class="btn"');
+    return `<div class="menu-wrap"><button class="btn" data-action="task-menu" title="It goes on at another machine, from where it is now">${icon('send')}Hand to…</button><div class="menu">${machines.map((m) => button(m, '')).join('')}</div></div>`;
+  }
+
   function headerHtml(d: TaskScreen) {
     const k = d.status.key;
     const canResume = d.status.resumable;
@@ -788,6 +814,7 @@ interface FixReviewTextArgs {
         ${canResume ? `<button class="btn primary" data-action="run">${icon('play')}${k === 'failed' ? 'Retry' : k === 'ready' && d.phase === 'intake' ? 'Start' : 'Resume'}</button>` : ''}
         ${k === 'running' ? `<button class="btn" data-action="stop">${icon('stop')}Stop</button>` : ''}
         ${Object.keys(d.prs || {}).length ? Object.entries(d.prs).map(([r, u]) => `<button class="btn" data-action="open-url" data-url="${esc(u)}">${icon('pr')}${esc(r)} PR</button>`).join('') : ''}
+        ${handoffHtml(d)}
         <div class="menu-wrap">
           <button class="icon-btn" data-action="task-menu" title="More">${icon('dots')}</button>
           <div class="menu">
@@ -795,7 +822,6 @@ interface FixReviewTextArgs {
             ${d.files.some((f) => f.path === 'report.md') ? `<button data-action="open-artifact" data-file="report.md" data-preview="1">${icon('doc')}Open report</button>` : ''}
             <button data-action="open-artifact" data-file="ticket.md" data-preview="1">${icon('doc')}Open ticket</button>
             <button data-action="reveal">${icon('folder')}Reveal task folder</button>
-            ${k === 'stopped' && !d.handoffPending ? ((S.overview && S.overview.machines) || []).map((m) => `<button data-action="handoff" data-machine="${esc(m.name)}"${m.state === 'connected' ? '' : ' disabled title="This machine is not reachable now"'}>${icon('send')}Hand to ${esc(m.name)}…</button>`).join('') : ''}
             ${(d.gitMode === 'worktree' || (d.source && d.source.kind === 'pr')) && d.repos.length && k !== 'running' ? `<button data-action="cleanup">${icon('trash')}Remove worktrees</button>` : ''}
             ${k !== 'running' ? `<button class="danger" data-action="delete-task">${icon('trash')}Delete task…</button>` : ''}
           </div>
@@ -877,7 +903,8 @@ interface FixReviewTextArgs {
           : `<div class="banner muted">${icon('info')}<div class="grow"><b>This task runs in another VS Code window</b> on this workspace. Its steps, decisions and output show up here as they are recorded; Stop here stops it there too.</div></div>`
       );
     }
-    if (d.handoffPending) {
+    // On its way now, the answer is not late yet.
+    if (d.handoffPending && !handing.has(d.taskId)) {
       parts.push(`<div class="banner warn">${icon('alert')}<div class="grow"><b>This task was being handed to ${esc(d.handoffPending)}, and the link dropped before the answer.</b> It is not known whether it arrived. ${esc(d.handoffPending)} is asked again each time this task is opened; until it answers, the task cannot be run here.</div></div>`);
     }
     if (d.status.key === 'interrupted') {

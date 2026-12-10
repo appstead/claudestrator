@@ -411,3 +411,11 @@ export type Preview =
       problem?: string;
       outline?: Chip[];
     };
+
+// ---------- a task handed to another machine ----------
+
+/** The task is over there. `goesOn`: it runs or asks there as it did here; `problem`: why it does not, though it did here. */
+export interface Moved {
+  goesOn: boolean;
+  problem: string | null;
+}

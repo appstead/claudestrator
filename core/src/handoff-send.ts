@@ -66,7 +66,24 @@ async function handedOff({ store, taskId, handoffId, to }: { store: SendingStore
   await clearIntent(store.dir(taskId));
 }
 
-export async function sendTask({ taskId, store, repos, layout, workspace, machine, to, receiver, now }: SendArgs): Promise<SendResult> {
+/**
+ * The tasks this process is sending now, by folder. Their lease keeps other processes away, not this one (a store takes
+ * its own lease again), and asking the receiver about a handoff still on its way stops it there.
+ */
+const sending = new Set<string>();
+
+export async function sendTask(args: SendArgs): Promise<SendResult> {
+  const dir = args.store.dir(args.taskId);
+  if (sending.has(dir)) return refused('not_stopped', `task ${args.taskId} is being handed over already`);
+  sending.add(dir);
+  try {
+    return await sendNow(args);
+  } finally {
+    sending.delete(dir);
+  }
+}
+
+async function sendNow({ taskId, store, repos, layout, workspace, machine, to, receiver, now }: SendArgs): Promise<SendResult> {
   const lease = await store.takeLease(taskId);
   if (!lease.ok) return refused('not_stopped', `task ${taskId} is being run by process ${lease.pid}; stop it first`);
   try {
@@ -141,6 +158,7 @@ export type ReconcileResult =
 
 /** Finishes a handoff that was left half done: opening a task that has an intent file calls this. */
 export async function reconcileHandoff({ taskId, store, receiver }: { taskId: string; store: SendingStore; receiver: Receiver }): Promise<ReconcileResult> {
+  if (sending.has(store.dir(taskId))) return { status: 'busy' };
   const intent = await readIntent(store.dir(taskId));
   if (!intent) return { status: 'none' };
   const lease = await store.takeLease(taskId);

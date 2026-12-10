@@ -378,6 +378,16 @@ With **`claudestrator.background`** on, a task you start, resume or answer runs 
 - **Off again.** New tasks run in the window; those the engine runs go on there until they stop or wait for you.
 - **Remote-SSH.** The engine runs on the remote machine, so a dropped connection does not stop the tasks: the window that reconnects sees them.
 
+### Other machines
+
+List the machines you reach over ssh in `~/.claudestrator/machines.yaml` (the fields and what each machine needs: [desktop/README.md, Other machines](https://github.com/appstead/claudestrator/blob/main/desktop/README.md#other-machines)). A window connects to them when its dashboard first opens, and Tasks lists their tasks under *Other machines*.
+
+*Hand to &lt;machine&gt;*, at the top of a task's screen, moves the task there at any point before it is finished:
+
+- One that runs is stopped first, with its work not committed yet saved as a commit, and its step starts again there. A question it waits at is asked there. One that was stopped, failed or not started arrives stopped, to resume from Tasks.
+- If the machine does not take it (Claude Code signed out there, a repo not cloned, what looks like a credential in the work not committed), the reason is shown and the task goes on here.
+- If the link drops before the answer, the task stays stopped here until the machine says whether it arrived: it is asked each time the task is opened.
+
 ### The command line
 
 **Claudestrator: Install the Command-Line Tool** puts `claudestrator` in `~/.local/bin` (`%LOCALAPPDATA%\claudestrator` on Windows): a launcher that runs this version's command line with VS Code's own Node, rewritten as the extension updates. It talks to the folder's background engine (it starts one, with the settings a window last gave it, and your environment's `ATLASSIAN_API_TOKEN` and the like for tokens), so a task it starts shows on the dashboard, and the other way round.

@@ -9,7 +9,7 @@ import type { SoundKind } from './sounds';
 import type { DiffLine } from './lines';
 import type { Account, AccountEntry, AddedRepo, AwakeChoice, AwakeTool, BackupRestoreResult, ConfigData, Deleted, DetectData, GateConfig, HealthSummary, McpData, Overview, PickedRepos, PluginRunView, RepoGates, ReposData, SaveGroupParams, SaveInstructionParams, SaveScenarioParams, SetupParams, SkillScope, SkillView, StoredLimits, SyncRun } from './wire-config';
 import type { AtlassianUser, SettingsData, TelegramCode } from './wire-settings';
-import type { BlockedRepo, CommentResult, ComposerArgs, Live, PermissionRequest, Preview, ReviewStart, TaskScreen, TranscriptItem, WorktreeResult } from './wire-task';
+import type { BlockedRepo, CommentResult, ComposerArgs, Live, Moved, PermissionRequest, Preview, ReviewStart, TaskScreen, TranscriptItem, WorktreeResult } from './wire-task';
 
 export type * from './wire-task';
 export type * from './wire-config';
@@ -200,7 +200,7 @@ export interface Rpc {
   machineStop: { params: { machine: string; taskId: string }; result: Void };
   machineResume: { params: { machine: string; taskId: string }; result: Void };
   /** Hands a stopped task, with its branches and history, to another machine (after your yes); it goes on there and no longer runs here. */
-  handoffTask: { params: { taskId: string; machine: string }; result: Void };
+  handoffTask: { params: { taskId: string; machine: string }; result: Moved };
   setAwake: { params: { taskId: string; awake: AwakeChoice | null }; result: Void };
   skills: { params: void; result: SkillView[] };
   /** Writes the skill into the scope's skills folder, over an older version. */

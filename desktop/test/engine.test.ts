@@ -211,36 +211,6 @@ describe('what the engine asks of an editor', () => {
   });
 });
 
-describe('other machines', () => {
-  test('machines.yaml is read at start and again as it changes; a mistake goes to the log and the rest connect', async () => {
-    const home = temp();
-    const { mkdirSync } = await import('node:fs');
-    const { openMachines, machinesFile } = await import('../src/engine/machines');
-    mkdirSync(join(home, '.claudestrator'));
-    writeFileSync(machinesFile(home), 'machines:\n  - { name: box, ssh: build, workspace: ~/app }\n  - { name: bad, ssh: -oProxyCommand=x, workspace: /x }\n');
-    const logged: string[] = [];
-    const ran: string[] = [];
-    const ssh = {
-      run: async (host: string) => (ran.push(host), { code: 255, stdout: '', stderr: `ssh: connect to host ${host} port 22: Connection refused` }),
-      forward: () => ({ ready: Promise.resolve(), onExit: () => {}, close: () => {} }),
-    };
-    const m = openMachines({ home, ssh, onChange: () => {}, log: (_level, message) => logged.push(message) });
-    try {
-      await m.reload();
-      await Bun.sleep(50);
-      expect(m.machines.list().map((x) => [x.name, x.state, x.error])).toEqual([['box', 'unreachable', 'ssh: connect to host build port 22: Connection refused']]);
-      expect(logged).toEqual([`${machinesFile(home)}: bad: ssh is a host of ~/.ssh/config or user@host`]);
-      writeFileSync(machinesFile(home), 'machines:\n  - { name: gpu, ssh: gpu, workspace: /srv/app }\n');
-      for (let i = 0; i < 100 && m.machines.list()[0]?.name !== 'gpu'; i++) await Bun.sleep(20);
-      expect(m.machines.list().map((x) => x.name)).toEqual(['gpu']);
-      expect(ran).toEqual(['build', 'gpu']);
-    } finally {
-      m.dispose();
-      rmSync(home, { recursive: true, force: true });
-    }
-  });
-});
-
 interface RunArgs {
   args: string[];
   cwd: string;

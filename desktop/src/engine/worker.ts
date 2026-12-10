@@ -17,7 +17,6 @@ import { noticeFor, noticeLevel } from './notices';
 import { reportUncaught } from './uncaught';
 import { defaultsFrom, openSettings } from './settings';
 import { createTerminals, type Terminals } from './terminal';
-import { openMachines } from './machines';
 import { serveEngine, type EngineSocket } from './serve';
 import { installLauncher, refreshLauncher } from '../../../vscode/src/cli-install';
 
@@ -100,10 +99,6 @@ async function start(msg: Extract<ToEngine, { type: 'init' }>): Promise<Started>
     if (count !== running) send({ type: 'running', count: (running = count) });
   });
   await orch.init();
-  // Your other machines, over ssh: their tasks on the dashboard's home.
-  const other = openMachines({ onChange: () => orch.fire(), log: (level, message) => log({ level, message }) });
-  orch.machines = other.machines;
-  void other.reload();
   // `claudestrator` from a shell reaches this app's tasks; a launcher installed from here follows its directory.
   const socket = serveEngine({ orch, version: msg.version, log: (level, message) => log({ level, message }) });
   const follow = (): void =>
@@ -183,8 +178,6 @@ async function handle(s: Started, msg: Exclude<ToEngine, { type: 'init' | 'res' 
       // Agents stopped cleanly resume from the same step next time. Terminals are the user's: they stay open.
       // The phone's tunnel ends with it too.
       await s.orch.shutdown('the app quit').catch((e: Error) => console.error('[engine] stopping failed', e.message));
-      // The ssh links to other machines end with the app; their tasks go on there.
-      s.orch.machines?.dispose();
       await s.socket.dispose();
       // What else it holds (its hook and bridge servers, watchers, timers) goes with it.
       s.orch.dispose();
