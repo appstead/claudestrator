@@ -482,6 +482,11 @@ interface IntegrationHeadArgs {
       'plugin-setting': async (el) => {
         const input = el as HTMLInputElement;
         const type = el.dataset.kind;
+        // An emptied number is no 0: it goes back to what it was (Reset takes yours away).
+        if (type === 'number' && !input.value.trim()) {
+          input.value = input.defaultValue;
+          return;
+        }
         const value =
           type === 'boolean' ? input.checked
           : type === 'number' ? Number(input.value)

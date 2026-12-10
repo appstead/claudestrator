@@ -411,6 +411,10 @@ test("plugins page: a plugin's version, what it lacks, what starts it, and its s
     ['setPluginSetting', { file: LIB.file, path: 'scenarios.pr-check.agents.0.loop.fix', value: ['blocker', 'minor'] }],
   ]);
   attempts.length = 0;
+  const emptied = { value: '', defaultValue: '2', dataset: { file: LIB.file, path: ROUNDS, kind: 'number' } };
+  await view.changes['plugin-setting']!(emptied);
+  assert.equal(emptied.value, '2');
+  assert.equal(attempts.length, 0, 'an emptied number is not written as 0');
   await view.actions['plugin-setting-reset']!({ dataset: { file: LIB.file, path: PUSH } });
   assert.deepEqual(JSON.parse(JSON.stringify(attempts)), [['resetPluginSetting', { file: LIB.file, path: PUSH }]]);
 });
