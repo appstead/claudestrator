@@ -15,7 +15,7 @@ import { fixProblem } from '../../../core/src/fix';
 import { readIntent } from '../../../core/src/handoff-intent';
 import { reconcileHandoff, type Receiver } from '../../../core/src/handoff-send';
 import { startReviews } from '../../../core/src/review-links';
-import { handOverTask, sendFailure } from '../../../core/src/handoff-task';
+import { handOverTask, moveTask } from '../../../core/src/handoff-task';
 import { sshPipe, sshReceiver } from '../../../core/src/handoff-ssh';
 import type { Engine } from '../../../core/src/engine';
 import type { ComposerArgs, Preview, Rpc, RpcHandlers, TaskScreen } from '../../../core/src/wire';
@@ -23,7 +23,7 @@ import { type RpcContext, type Question, askModal } from './context';
 
 function taskRpc(ctx: RpcContext) {
 
-  // ---------- other machines (the desktop app's) ----------
+  // ---------- other machines ----------
 
   const machines = () => {
     if (!ctx.orch.machines) throw new Error('This app reaches no other machine');
@@ -45,7 +45,8 @@ function taskRpc(ctx: RpcContext) {
     const intent = await readIntent(dir);
     if (!intent) return null;
     try {
-      await reconcileHandoff({ taskId, store: ctx.engine.svc, receiver: receiverOf(intent.to) });
+      // Busy: it is on its way now, from here or from another window, which settles it.
+      if ((await reconcileHandoff({ taskId, store: ctx.engine.svc, receiver: receiverOf(intent.to) })).status === 'busy') return null;
     } catch {
       // That machine is not configured now, or not reachable: still pending.
     }
@@ -126,14 +127,19 @@ function taskRpc(ctx: RpcContext) {
       const receiver = receiverOf(machine);
       const go = await ctx.confirm({
         message: `Hand ${taskId} to ${machine}?`,
-        detail: 'The task goes there with its history and its branches, the work not committed yet saved as a commit. It goes on there; it can no longer be run from this machine.',
+        detail: 'The task goes there with its history and its branches, the work not committed yet saved as a commit. If it runs now, it is stopped first, and its step starts again there; a question it waits at is asked there. It can no longer be run from this machine.',
         action: 'Hand Over',
       });
       if (!go) throw Object.assign(new Error('cancelled'), { code: 'cancelled' });
-      const engine = ctx.engine;
-      const result = await handOverTask({ taskId, store: engine.svc, config: await engine.config(), layout: engine.layout, workspace: engine.workspace, machine: os.hostname(), to: machine, receiver });
-      const failed = sendFailure({ result, to: machine });
-      if (failed) throw new Error(failed);
+      // A task of a replaced engine (the workspace folder changed) still runs there.
+      const engine = ctx.orch.engineOf(taskId) ?? ctx.engine;
+      return moveTask({
+        taskId,
+        engine,
+        to: machine,
+        send: async () => handOverTask({ taskId, store: engine.svc, config: await engine.config(), layout: engine.layout, workspace: engine.workspace, machine: os.hostname(), to: machine, receiver }),
+        resumeThere: () => machines().resume(machine, taskId),
+      });
     },
 
     async $setAwake({ taskId, awake }: Rpc['setAwake']['params']) {

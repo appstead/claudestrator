@@ -23,6 +23,7 @@ class DashboardPanel extends PageSession {
       if (route) DashboardPanel.current.navigate(route);
       return DashboardPanel.current;
     }
+    orch.reachMachines();
     DashboardPanel.current = new DashboardPanel(context, orch, route);
     return DashboardPanel.current;
   }

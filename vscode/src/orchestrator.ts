@@ -8,6 +8,7 @@ import { sameWindows } from '../../core/src/runner';
 import { HookServer } from '../../core/src/hookserver';
 import { TerminalSessions } from './terminals';
 import type { Machines } from '../../core/src/machines';
+import { openMachines, type OpenMachines } from '../../core/src/machines-open';
 import { Credentials } from './credentials';
 import { McpService } from './mcp-service';
 import { HealthChecks } from './health';
@@ -78,8 +79,8 @@ class Orchestrator {
   readonly mcp: McpService;
   /** The background engine this window hands its tasks to (`claudestrator.background`), and the questions its agents wait on. */
   readonly background: BackgroundLink;
-  /** Your other machines, where the host reaches them over ssh (the desktop app); null elsewhere. */
-  machines: Machines | null = null;
+  /** Your other machines (~/.claudestrator/machines.yaml), reached over ssh from the first dashboard on (reachMachines). */
+  #reached: OpenMachines | null = null;
   /** The listener of the editor's settings (watchSettings). */
   configSub: vscode.Disposable | undefined;
   /** The refresh waiting to fire (fire): a burst of changes makes one. */
@@ -370,6 +371,17 @@ class Orchestrator {
     this.watchers = [];
   }
 
+  get machines(): Machines | null {
+    return this.#reached?.machines ?? null;
+  }
+
+  /** Reaches your other machines, once: a window whose dashboard was never opened holds no ssh link. */
+  reachMachines(): void {
+    if (this.#reached) return;
+    this.#reached = openMachines({ onChange: () => this.fire(), log: (level, message) => this._onEngine.fire({ name: 'log', data: { level, message } }) });
+    this.runAside(this.#reached.reload(), 'Reading machines.yaml');
+  }
+
   /** Coalesces bursts (streaming output, gate progress) into one UI refresh. */
   fire(): void {
     if (this.fireTimer) return;
@@ -478,6 +490,8 @@ class Orchestrator {
   }
 
   dispose(): void {
+    // The ssh links end with the window; the tasks of the other machines go on there.
+    this.#reached?.dispose();
     this.telegram.dispose();
     this.background.dispose();
     this.health.dispose();
