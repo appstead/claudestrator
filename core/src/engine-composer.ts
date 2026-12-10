@@ -4,7 +4,7 @@ import * as path from 'path';
 
 import { loadConfig, PR_REVIEW } from './config';
 import { EFFORTS, REPO_NAME, SCENARIOS } from './protocol';
-import { buildPipeline, scenarioKind, reposBeforePlan } from './pipeline';
+import { buildPipeline, scenarioKind, reposBeforePlan, takesPr } from './pipeline';
 import { branchName } from './machine';
 import { parseInvocation, classifyInput, detectScenario, planFromTicket, projectAllowed, type Classified, type Invocation } from './intake';
 import { prFetchRef, prRef } from './forge';
@@ -112,9 +112,7 @@ export class Composer {
    */
   async prProblem({ source, pipeline, scenario, config }: PrProblemArgs): Promise<string | null> {
     if (source.kind !== 'pr') return scenario === PR_REVIEW ? 'PR review takes a pull request: paste its link (or #12 for one of the repo the workspace has)' : null;
-    const loop = pipeline.reviewLoop;
-    const fixes = (st: (typeof pipeline.stages)[number], i: number): boolean => (st.output === 'code' || st.output === 'tests') && loop !== null && i >= loop.restartAt && i <= loop.end;
-    if (!pipeline.stages.some((st) => st.output === 'verdict') || pipeline.stages.some((st, i) => st.output !== 'verdict' && !fixes(st, i))) {
+    if (!takesPr(pipeline)) {
       return `${prRef(source)} is a pull request to review: choose PR review, or a scenario of reviewers (with steps that change code only in a Loop that ends with them, to fix what they find)`;
     }
     if (!(await this.ctx.repoOfPr(source, config))) return `no repo of this workspace has ${source.project} on ${source.host} as its origin: add it in Repos & checks to review its pull requests`;

@@ -126,6 +126,7 @@ const PARAMS: { [M in keyof Rpc]: Check } = {
   preview: composer,
   start: obj({ ...composerShape, 'awake?': awake }),
   startBranches: none,
+  startReviews: obj({ text: T.str(1, 20000), scenario: id, once: T.bool() }),
   setAwake: obj({ taskId: id, awake: nullable(awake) }),
   machineAnswer: obj({ machine: id, taskId: id, option: id }),
   machineStop: obj({ machine: id, taskId: id }),

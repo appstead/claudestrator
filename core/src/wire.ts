@@ -9,7 +9,7 @@ import type { SoundKind } from './sounds';
 import type { DiffLine } from './lines';
 import type { Account, AccountEntry, AddedRepo, AwakeChoice, AwakeTool, BackupRestoreResult, ConfigData, Deleted, DetectData, GateConfig, HealthSummary, McpData, Overview, PickedRepos, PluginRunView, RepoGates, ReposData, SaveGroupParams, SaveInstructionParams, SaveScenarioParams, SetupParams, SkillScope, SkillView, StoredLimits, SyncRun } from './wire-config';
 import type { AtlassianUser, SettingsData, TelegramCode } from './wire-settings';
-import type { BlockedRepo, CommentResult, ComposerArgs, Live, PermissionRequest, Preview, TaskScreen, TranscriptItem, WorktreeResult } from './wire-task';
+import type { BlockedRepo, CommentResult, ComposerArgs, Live, PermissionRequest, Preview, ReviewStart, TaskScreen, TranscriptItem, WorktreeResult } from './wire-task';
 
 export type * from './wire-task';
 export type * from './wire-config';
@@ -192,6 +192,8 @@ export interface Rpc {
   start: { params: ComposerArgs & { awake?: AwakeChoice }; result: { taskId: string; created: boolean } };
   /** The branches origin has in the configured repos, as last fetched: what the composer offers to start a task from. */
   startBranches: { params: void; result: string[] };
+  /** Starts a scenario on every pull request `text` links to: what became of each. */
+  startReviews: { params: { text: string; scenario: string; once: boolean }; result: ReviewStart[] };
   /** Keeps the computer awake while the task runs, or stops (null). */
   /** Answers, stops or resumes a task of another machine. */
   machineAnswer: { params: { machine: string; taskId: string; option: string }; result: Void };

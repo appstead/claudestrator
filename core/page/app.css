@@ -1387,6 +1387,11 @@ b.err, .lim-pct.err { color: var(--cs-status-err-text); }
 .plugin-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--cs-space-1); }
 .plugin-list li { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px; }
 .plugin-status.warn { color: var(--cs-status-warn-text); }
+.plugin-review { display: grid; gap: var(--cs-space-2); margin-top: var(--cs-space-3); }
+.plugin-review .row { margin-top: 0; }
+.plugin-review select.input { width: auto; max-width: 100%; }
+.plugin-review .check-line, .plugin-sevs .check-line { margin: 0; }
+.plugin-review-results li { flex-wrap: nowrap; margin: 0; }
 .plugin-settings { display: grid; gap: var(--cs-space-2); }
 .plugin-setting { display: flex; align-items: center; justify-content: space-between; gap: var(--cs-space-3); }
 .plugin-setting > span { display: grid; gap: 2px; }

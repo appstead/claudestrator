@@ -10,7 +10,7 @@ import * as vm from 'vm';
 import * as config from '../src/config';
 import * as libraries from '../src/library';
 import { validateConfigLayer, validateLibraryLayer } from '../src/protocol';
-import type { LibraryView, PluginRunView } from '../src/wire';
+import type { LibraryView, PluginRunView, ReviewStart } from '../src/wire';
 
 const tmp = (prefix: string): string => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
 process.env.HOME = tmp('cs-plug-home-');
@@ -85,7 +85,8 @@ interface PageView {
   enter(r: unknown): Promise<void>;
   load(): Promise<void>;
   changes: Record<string, (el: unknown) => Promise<void>>;
-  actions: Record<string, (el: unknown) => void>;
+  actions: Record<string, (el: unknown) => unknown>;
+  inputs: Record<string, (el: unknown) => void>;
   loadRuns(): Promise<void>;
 }
 
@@ -93,7 +94,7 @@ interface PageView {
  * `refused`: the computer answers the page's request with an error (the page's `attempt` then gives undefined).
  * `open`: the plugins opened by hand, by file; by default every one, to read what an open row shows.
  */
-async function pluginsPage({ libs, refused = false, open, runs = [] }: { libs: LibraryView[]; refused?: boolean; open?: Record<string, boolean>; runs?: PluginRunView[] }) {
+async function pluginsPage({ libs, refused = false, open, runs = [], prScenarios = [], reviews = [] }: { libs: LibraryView[]; refused?: boolean; open?: Record<string, boolean>; runs?: PluginRunView[]; prScenarios?: string[]; reviews?: ReviewStart[] }) {
   const S = { ui: { pluginsOpen: open ?? Object.fromEntries(libs.map((l) => [l.file, true])) } };
   const regions: Record<string, string> = {};
   const attempts: [string, unknown][] = [];
@@ -103,6 +104,7 @@ async function pluginsPage({ libs, refused = false, open, runs = [] }: { libs: L
     ok: true,
     root: '/ws',
     libraries: libs,
+    prScenarios,
     agents: [{ name: 'pr-reviewer', output: 'verdict', description: 'Reviews a PR.' }],
     config: { custom: { 'pr-check': { id: 'pr-check', label: 'PR check', description: 'One reviewer' } } },
   };
@@ -114,7 +116,7 @@ async function pluginsPage({ libs, refused = false, open, runs = [] }: { libs: L
     OUTPUT_INFO: { verdict: { label: 'review' } },
     patch: (region: string, html: string) => ((regions[region] = html), true),
     call: async (method: string, params: unknown) => (calls.push([method, params]), method === 'config' ? data : method === 'pluginRuns' ? runs : method === 'pluginRunLog' ? { text: 'round 2: fixer fixing\n', next: 22, reset: false } : blank),
-    attempt: async (method: string, params: unknown) => (attempts.push([method, params]), refused ? undefined : { changed: true }),
+    attempt: async (method: string, params: unknown) => (attempts.push([method, params]), refused ? undefined : method === 'startReviews' ? reviews : { changed: true }),
     toast: () => undefined,
     loadOverview: async () => undefined,
     S,
@@ -184,6 +186,28 @@ test('plugins page: the reviews plugins run by themselves, each with its log, St
   assert.deepEqual(JSON.parse(JSON.stringify(calls.filter(([m]) => m === 'pluginRunLog'))), [['pluginRunLog', { id: 'prowl-o-r-7', from: null }], ['pluginRunLog', { id: 'prowl-o-r-7', from: 22 }]]);
   assert.match(runsHtml(), /aria-pressed="true">[\s\S]*Hide log[\s\S]*<pre class="log plugin-run-log"/);
   assert.match((await pluginsPage({ libs: [], runs: [] }).then(async (p) => (await p.view.loadRuns(), p.runsHtml()))), /None now/);
+});
+
+test("plugins page: a plugin's review starts on the links pasted, with the scenario its trigger names; what did not start stays to mend", async () => {
+  const lib = { ...LIB, scenarios: ['pr-look', 'pr-check', 'other'], plugin: { name: 'review', requires: [], missing: [], triggers: [{ on: 'pr-created' as const, scenario: 'pr-check' }], settings: [] } };
+  const good = 'https://github.com/o/r/pull/7';
+  const bad = 'https://github.com/o/x/pull/1';
+  const { html, view, attempts } = await pluginsPage({ libs: [lib], prScenarios: ['pr-look', 'pr-check'], reviews: [{ link: good, ref: 'o/r#7', started: { taskId: 'r-7', created: true } }, { link: bad, ref: 'o/x#1', error: 'no <repo> here' }] });
+  assert.match(html(), /Review pull requests[\s\S]*<option value="pr-look" >pr-look<\/option><option value="pr-check" selected>PR check<\/option><\/select>/);
+  const on = { dataset: { file: LIB.file } };
+  await view.actions['plugin-review']!(on);
+  assert.equal(attempts.length, 0, 'nothing pasted, nothing started');
+
+  view.inputs['plugin-links']!({ ...on, value: `${good}\n${bad}` });
+  await view.changes['plugin-review-once']!({ ...on, checked: true });
+  await view.actions['plugin-review']!(on);
+  assert.deepEqual(JSON.parse(JSON.stringify(attempts)), [['startReviews', { text: `${good}\n${bad}`, scenario: 'pr-check', once: true }]]);
+  assert.match(html(), /o\/r#7<\/span>: started, <a data-action="open-task" data-id="r-7">r-7<\/a>/);
+  assert.match(html(), /o\/x#1<\/span>: no &lt;repo&gt; here/);
+  assert.match(html(), new RegExp(`<textarea [^>]*>${bad}</textarea>`));
+
+  assert.doesNotMatch((await pluginsPage({ libs: [lib] })).html(), /plugin-review/, 'no scenario of it takes a pull request');
+  assert.doesNotMatch((await pluginsPage({ libs: [{ ...lib, enabled: false }], prScenarios: ['pr-check'] })).html(), /plugin-review/, 'turned off');
 });
 
 test('plugins page: the switch turns a plugin off; one the computer would not turn off goes back as it was', async () => {

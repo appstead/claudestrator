@@ -470,6 +470,8 @@ export type ConfigData =
       pipeline: Pipeline;
       outline: Chip[];
       defaults: DefaultsView | null;
+      /** The scenarios of `config.custom` that take a pull request's link (pipeline.ts: takesPr). */
+      prScenarios: string[];
     })
   | (ConfigBase & { ok: false; errors: string[]; warnings: string[] });
 
