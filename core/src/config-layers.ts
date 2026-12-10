@@ -7,7 +7,8 @@ import type { Diagnostic } from './types';
 import type { ConfigLayer, Draft, Flags, InstructionOp, InstructionsInput, Layer, LibraryEntry, Merged } from './config-types';
 import { clone, defined, missing, projectConfigFile, readBounded, readIfThere, userConfigFile } from './config-util';
 import { builtinLayer } from './config-builtin';
-import { pluginOf } from './plugin';
+import { pluginOf, withSettings } from './plugin';
+import type { SettingValues } from './plugin';
 
 /** A missing file is not an error: that layer simply does not exist. */
 async function loadLayerFile(file: string, name: string): Promise<{ layer?: Layer; diagnostics: Diagnostic[] }> {
@@ -68,7 +69,7 @@ async function loadLayers({ workspace, home = os.homedir() }: { workspace: strin
       seen.add(file);
       let label = libraryLabel(file);
       for (let n = 2; libraries.some((l) => l.name === `${LIBRARY_PREFIX}${label}`); n++) label = `${libraryLabel(file)}-${n}`;
-      const r = await loadLibraryFile(file, label);
+      const r = await loadLibraryFile({ file, label, settings: entrySettings(listed), listedIn: layer.file });
       diagnostics.push(...r.diagnostics);
       if (r.layer) libraries.push({ ...r.layer, listedBy: layer.name === 'project' ? 'project' : 'user' });
     }
@@ -83,6 +84,8 @@ const LIBRARY_FILE = 'library.yaml';
 const entryPath = (e: LibraryEntry): string => (typeof e === 'string' ? e : e.path);
 /** Whether a `libraries:` entry loads: one turned off stays listed. */
 const entryEnabled = (e: LibraryEntry): boolean => typeof e === 'string' || e.enabled !== false;
+/** Your values of the settings of the plugin a `libraries:` entry names. */
+const entrySettings = (e: LibraryEntry): SettingValues => (typeof e === 'string' ? {} : e.settings ?? {});
 /** Layer names of libraries: `library:<folder name>`. */
 const LIBRARY_PREFIX = 'library:';
 const isLibraryLayer = (name: string): boolean => name.startsWith(LIBRARY_PREFIX);
@@ -104,12 +107,21 @@ function libraryLabel(file: string): string {
   return path.basename(file) === LIBRARY_FILE ? path.basename(path.dirname(file)) : path.basename(file).replace(/\.ya?ml$/i, '');
 }
 
+interface LoadLibraryArgs {
+  file: string;
+  label: string;
+  settings: SettingValues;
+  /** The config that lists it, and so holds the settings. */
+  listedIn: string | undefined;
+}
+
 /**
  * A library missing on this machine (a teammate's path, an unmounted disk) is a warning: the rest still loads, and a
  * scenario that needs its agents says so. A library that does not parse or holds more than agents and scenarios is an
- * error, as config.yaml would be.
+ * error, as config.yaml would be. Your values of its settings are part of its layer, so what they loosen waits for your
+ * approval as what the library says itself does; one that does not fit it (any more) is left out with a warning.
  */
-async function loadLibraryFile(file: string, label: string): Promise<{ layer?: Layer; diagnostics: Diagnostic[] }> {
+async function loadLibraryFile({ file, label, settings, listedIn }: LoadLibraryArgs): Promise<{ layer?: Layer; diagnostics: Diagnostic[] }> {
   let raw: unknown;
   try {
     raw = YAML.parse(await readBounded(file)) ?? {};
@@ -122,8 +134,10 @@ async function loadLibraryFile(file: string, label: string): Promise<{ layer?: L
   // A plugin that needs what this build cannot do is not loaded at all: half of it would run.
   const plugin = pluginOf(raw);
   if (plugin && plugin.missing.length) return { diagnostics: [{ level: 'warning', code: 'plugin_unsupported', source: file, message: `plugin "${plugin.name}" needs what this Claudestrator cannot do (${plugin.missing.join(', ')}): update Claudestrator; its agents and scenarios are not loaded` }] };
-  const { plugin: _manifest, ...config } = raw as ConfigLayer & { plugin?: unknown };
-  return { layer: { name: `${LIBRARY_PREFIX}${label}`, baseDir: path.dirname(file), config, file }, diagnostics: [] };
+  const set = withSettings(raw, settings);
+  const { plugin: _manifest, ...config } = set.raw as ConfigLayer & { plugin?: unknown };
+  const diagnostics = set.ignored.map(({ path: at, reason }): Diagnostic => ({ level: 'warning', code: 'plugin_setting_ignored', source: listedIn, message: `the setting ${at} of the plugin "${label}" is not applied: ${reason}; change it, or take it out of the plugin's entry under libraries` }));
+  return { layer: { name: `${LIBRARY_PREFIX}${label}`, baseDir: path.dirname(file), config, file }, diagnostics };
 }
 
 const expandHome = (p: string, home: string = os.homedir()): string => p.replace(/^~(?=$|[\\/])/, home);
@@ -211,4 +225,4 @@ function applyFlags({ merged, flags, diagnostics }: ApplyFlagsArgs): void {
 }
 
 export type { ProjectLayerRead };
-export { readProjectLayer, loadLayerFile, loadLayers, LIBRARY_FILE, entryPath, entryEnabled, LIBRARY_PREFIX, isLibraryLayer, libraryFile, libraryLabel, expandHome, mergeLayers, applyFlags };
+export { readProjectLayer, loadLayerFile, loadLayers, LIBRARY_FILE, entryPath, entryEnabled, entrySettings, LIBRARY_PREFIX, isLibraryLayer, libraryFile, libraryLabel, expandHome, mergeLayers, applyFlags };

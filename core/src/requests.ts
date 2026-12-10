@@ -156,6 +156,7 @@ const PARAMS: { [M in keyof Rpc]: Check } = {
   setLibraryEnabled: obj({ file: T.str(1), scope: T.oneOf(['user', 'project']), enabled: T.bool() }),
   // The value's type is the setting's, checked against its manifest where it is written.
   setPluginSetting: obj({ file: T.str(1), path: T.str(1) }),
+  resetPluginSetting: obj({ file: T.str(1), path: T.str(1) }),
   moveToLibrary: obj({ library: T.str(1), 'agents?': T.arr(T.str(1)), 'scenarios?': T.arr(T.str(1)) }),
   pluginRuns: none,
   pluginRunLog: obj({ id: T.str(1), from: nullable(T.int(0)) }),

@@ -230,6 +230,7 @@ export interface Rpc {
   removeLibrary: { params: { file: string; scope: 'user' | 'project' }; result: { removed: boolean } };
   setLibraryEnabled: { params: { file: string; scope: 'user' | 'project'; enabled: boolean }; result: { changed: boolean } };
   setPluginSetting: { params: { file: string; path: string; value: unknown }; result: { changed: boolean } };
+  resetPluginSetting: { params: { file: string; path: string }; result: { changed: boolean } };
   moveToLibrary: { params: { library: string; agents?: string[]; scenarios?: string[] }; result: { moved: boolean; agents: string[]; scenarios: string[] } };
   /** The reviews plugins run by themselves on this machine. */
   pluginRuns: { params: void; result: PluginRunView[] };

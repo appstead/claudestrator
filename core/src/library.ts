@@ -8,9 +8,10 @@ import * as path from 'path';
 import * as YAML from 'yaml';
 import { CONFIG_DIR, LIBRARY_FILE, PROMPTS_DIR, editProjectConfig, editYamlFile, libraryFile, libraryLabel, projectConfigFile, projectInstructionsProblem, projectSnapshotsDir, userConfigFile, userSnapshotsDir, validProjectLayer, withConfigRollback, withStepTexts, writeIn } from './config';
 import { exists, writeAtomic, writeBelow } from './files';
-import { entryEnabled, entryPath, expandHome } from './config-layers';
+import { entryEnabled, entryPath, entrySettings, expandHome } from './config-layers';
 import { agentOf, flattenSteps } from './steps';
-import { partsOf, pluginOf, settingIssue } from './plugin';
+import { pluginOf, withSettings } from './plugin';
+import type { SettingValues } from './plugin';
 import { validateConfigLayer, validateLibraryLayer } from './protocol';
 import type { AgentLayer, ConfigLayer, CustomScenarioLayer } from './config';
 import type { LibraryEntry } from './config-types';
@@ -68,7 +69,7 @@ async function listLibraries(where: Where): Promise<LibraryInfo[]> {
           const raw = (await readYaml(file)) as ConfigLayer;
           info.agents = Object.keys(raw.agents ?? {});
           info.scenarios = Object.keys(raw.scenarios ?? {});
-          const plugin = pluginOf(raw);
+          const plugin = pluginOf(raw, entrySettings(listed));
           if (plugin) info.plugin = plugin;
         } catch (e) {
           info.error = (e as Error).message;
@@ -159,6 +160,12 @@ interface NamesArgs {
 /** Whether a `libraries:` entry of `config` is the library at `file`. */
 const names = ({ entry, config, file, where }: NamesArgs): boolean => libraryFile({ entry: entryPath(entry), baseDir: path.dirname(config), home: homeOf(where.home) }) === file;
 
+/** A `libraries:` entry as short as it can be: the path alone, unless it is turned off or has settings of yours. */
+function entryOf({ path: at, enabled, settings }: { path: string; enabled: boolean; settings: SettingValues }): LibraryEntry {
+  const set = Object.keys(settings).length > 0;
+  return enabled && !set ? at : { path: at, ...(!enabled && { enabled }), ...(set && { settings }) };
+}
+
 /**
  * Turns a library on or off where a config lists it: one turned off stays listed (`{ path, enabled: false }`) and does
  * not load. Undone, with the reason, when the config no longer resolves (a scenario of the project runs its agents).
@@ -167,29 +174,69 @@ async function setLibraryEnabled({ file, scope, enabled, ...where }: Where & { f
   const config = configOf(scope, where);
   const entries = await entriesOf(config);
   if (!entries.some((e) => names({ entry: e, config, file, where }))) throw new Error(`${libraryLabel(file)} is not listed in ${config}`);
-  const next = entries.map((e) => (names({ entry: e, config, file, where }) ? (enabled ? entryPath(e) : { path: entryPath(e), enabled: false }) : e));
+  const next = entries.map((e) => (names({ entry: e, config, file, where }) ? entryOf({ path: entryPath(e), enabled, settings: entrySettings(e) }) : e));
   await withConfigRollback(where, async (remember) => {
     await remember(config);
     await editYamlFile(config, (doc) => writeIn({ doc, at: ['libraries'], value: next }), { validate: validateConfigLayer, what: config, snapshots: await snapshotsOf(scope, where) });
   });
 }
 
+interface EditSettingsArgs {
+  lib: LibraryInfo;
+  where: Where;
+  /** The settings the entry has, as they should be. */
+  edit: (settings: SettingValues) => SettingValues;
+}
+
 /**
- * Writes a value of a plugin's form into its library.yaml, at the path its manifest names for it: only there, and only
- * a value of that setting's type. Undone, with the reason, when the config no longer resolves.
+ * Changes your values of a plugin's settings, in the config that lists it. In the project's, what the change itself
+ * loosens is approved by it, as any edit of yours there (editProjectConfig). Undone, with the reason, when the config
+ * no longer resolves.
  */
-async function setPluginSetting({ file, path: at, value, ...where }: Where & { file: string; path: string; value: unknown }): Promise<void> {
-  const listed = await listLibraries(where);
-  const lib = listed.find((l) => l.file === file);
+async function editSettings({ lib, where, edit }: EditSettingsArgs): Promise<void> {
+  const config = configOf(lib.scope, where);
+  const isIt = (entry: LibraryEntry): boolean => names({ entry, config, file: lib.file, where });
+  await withConfigRollback(where, async (remember) => {
+    await remember(config);
+    const next = (await entriesOf(config)).map((e) => (isIt(e) ? entryOf({ path: entryPath(e), enabled: entryEnabled(e), settings: edit(entrySettings(e)) }) : e));
+    const mutate = (doc: YAML.Document): void => writeIn({ doc, at: ['libraries'], value: next });
+    if (lib.scope === 'project') await editProjectConfig(where.workspace, mutate, { home: where.home });
+    else await editYamlFile(config, mutate, { validate: validateConfigLayer, what: config, snapshots: await snapshotsOf(lib.scope, where) });
+  });
+}
+
+/** The plugin at `file` and the setting its manifest has at `at`. */
+async function settingOf({ file, at, where }: { file: string; at: string; where: Where }): Promise<{ lib: LibraryInfo; label: string }> {
+  const lib = (await listLibraries(where)).find((l) => l.file === file);
   if (!lib) throw new Error(`${libraryLabel(file)} is not a library of this project or of yours`);
   const setting = lib.plugin && lib.plugin.settings.find((s) => s.path === at);
-  if (!setting) throw new Error(`${libraryLabel(file)} has no setting at ${at}`);
-  const issue = settingIssue(setting.type, value);
-  if (issue) throw new Error(`${setting.label}: ${issue}`);
-  await withConfigRollback(where, async (remember) => {
-    await remember(file);
-    await editYamlFile(file, (doc) => doc.setIn(partsOf(at), value), { validate: validateLibraryLayer, what: file });
+  if (!setting) throw new Error(`${lib.label} has no setting at ${at}`);
+  return { lib, label: setting.label };
+}
+
+/**
+ * Keeps your value of a plugin's setting in the config that lists the plugin, whose own file stays as it is: one that
+ * is generated, or updated, would lose it. Only a setting its manifest names, and a value that fits it.
+ */
+async function setPluginSetting({ file, path: at, value, ...where }: Where & { file: string; path: string; value: unknown }): Promise<void> {
+  const { lib, label } = await settingOf({ file, at, where });
+  const raw = await readYaml(file);
+  await editSettings({
+    lib,
+    where,
+    edit: (settings) => {
+      const next = { ...settings, [at]: value };
+      const refused = withSettings(raw, next).ignored.find((i) => i.path === at);
+      if (refused) throw new Error(`${label}: ${refused.reason}`);
+      return next;
+    },
   });
+}
+
+/** Drops your value of a plugin's setting: the plugin's own counts again. */
+async function resetPluginSetting({ file, path: at, ...where }: Where & { file: string; path: string }): Promise<void> {
+  const { lib } = await settingOf({ file, at, where });
+  await editSettings({ lib, where, edit: ({ [at]: _dropped, ...rest }) => rest });
 }
 
 const defined = <T extends object>(obj: T): Partial<T> => Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined)) as Partial<T>;
@@ -290,4 +337,4 @@ async function moveToLibrary({ library, agents = [], scenarios = [], ...where }:
 }
 
 export type { LibraryInfo, Scope };
-export { listLibraries, addLibrary, removeLibrary, setLibraryEnabled, setPluginSetting, moveToLibrary };
+export { listLibraries, addLibrary, removeLibrary, setLibraryEnabled, setPluginSetting, resetPluginSetting, moveToLibrary };

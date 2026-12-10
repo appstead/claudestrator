@@ -434,14 +434,18 @@ export interface PluginRunView {
   last: string;
 }
 
-/** A setting of a plugin's form: a value of its library.yaml, at `path`. */
+/** A setting of a plugin's form: a value of its library.yaml, at `path`, or yours over it. */
 export interface PluginSettingView {
   label: string;
   path: string;
-  type: 'number' | 'text' | 'boolean' | 'severities' | 'model' | 'effort';
+  type: 'number' | 'text' | 'boolean' | 'severities' | 'model' | 'effort' | 'choice';
+  /** What a `choice` picks from. */
+  options?: string[];
   help?: string;
-  /** What library.yaml has there now; undefined: nothing. */
+  /** What counts now: yours, else what library.yaml has there; undefined: nothing. */
   value: unknown;
+  /** Set when the value is yours, from the config that lists the plugin: `base` is what library.yaml has there. */
+  own?: { base?: unknown };
 }
 
 /** A library's plugin manifest, as its page shows it. */

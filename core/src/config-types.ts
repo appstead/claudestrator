@@ -2,8 +2,11 @@
 import type { Config, Diagnostic, Effort, ForgeOverride, Gate, GitMode, Output, Policy, PrPost, PrPush, Runs, TaskGroup, TaskInstruction, WorktreeSetup } from './types';
 import type { ScenarioStepLayer } from './steps';
 
-/** A `libraries:` entry: its folder (or .yaml file), or that with `enabled: false` to keep it listed and not load it. */
-type LibraryEntry = string | { path: string; enabled?: boolean };
+/**
+ * A `libraries:` entry: its folder (or .yaml file), or that with `enabled: false` to keep it listed and not load it, and
+ * `settings`, your values of a plugin's settings by their paths (plugin.ts): its own file stays as it is.
+ */
+type LibraryEntry = string | { path: string; enabled?: boolean; settings?: Record<string, unknown> };
 
 type InstructionsInput = string | { mode?: string; file?: string; text?: string };
 

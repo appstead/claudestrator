@@ -182,7 +182,10 @@ interface IntegrationHeadArgs {
 
   const SEVERITY_NAMES = ['blocker', 'major', 'minor'];
 
-  /** A setting of a plugin's form, as its type shows it; a change writes it into the plugin's library.yaml. */
+  /** A setting's value in words: the plugin's own, next to yours. */
+  const settingText = (v: unknown): string => (v === undefined ? 'not set' : v === true ? 'on' : v === false ? 'off' : Array.isArray(v) ? v.join(', ') : String(v));
+
+  /** A setting of a plugin's form, as its type shows it; a change is kept in the config that lists the plugin. */
   function pluginSetting(l: LibraryView, s: PluginSettingView) {
     const data = `data-file="${esc(l.file)}" data-path="${esc(s.path)}" data-kind="${s.type}"`;
     const v = s.value;
@@ -192,13 +195,15 @@ interface IntegrationHeadArgs {
     else if (s.type === 'severities') {
       const on = Array.isArray(v) ? v : [];
       input = `<span class="plugin-sevs">${SEVERITY_NAMES.map((sev) => `<label class="check"><input type="checkbox" data-change="plugin-setting" ${data} value="${sev}" ${on.includes(sev) ? 'checked' : ''}>${sev}</label>`).join('')}</span>`;
-    } else if (s.type === 'model' || s.type === 'effort') {
-      const choices: [string, string][] = s.type === 'effort' ? ALL_EFFORTS.map((e) => [e, `${EFFORT_LABEL[e]} — ${EFFORT_HINT[e]}`]) : modelChoices(S.overview && S.overview.defaults).filter(([id]) => id !== 'inherit');
+    } else if (s.type === 'model' || s.type === 'effort' || s.type === 'choice') {
+      const choices: [string, string][] = s.type === 'choice' ? (s.options ?? []).map((o) => [o, o]) : s.type === 'effort' ? ALL_EFFORTS.map((e) => [e, `${EFFORT_LABEL[e]} — ${EFFORT_HINT[e]}`]) : modelChoices(S.overview && S.overview.defaults).filter(([id]) => id !== 'inherit');
       const cur = typeof v === 'string' ? v : '';
       const all = cur && !choices.some(([id]) => id === cur) ? [[cur, cur] as [string, string], ...choices] : choices;
       input = `<select class="input sm" data-change="plugin-setting" ${data} aria-label="${esc(s.label)}">${cur ? '' : '<option value="" selected>not set</option>'}${all.map(([id, name]) => `<option value="${esc(id)}" ${id === cur ? 'selected' : ''}>${esc(name)}</option>`).join('')}</select>`;
     } else input = `<input class="input sm" data-change="plugin-setting" ${data} value="${esc(typeof v === 'string' ? v : '')}" aria-label="${esc(s.label)}">`;
-    return `<div class="plugin-setting"><span>${esc(s.label)}${s.help ? `<small class="muted">${esc(s.help)}</small>` : ''}</span>${input}</div>`;
+    const base = s.own ? `<small class="muted">The plugin's own: ${esc(settingText(s.own.base))}</small>` : '';
+    const reset = s.own ? `<button class="btn ghost sm" data-action="plugin-setting-reset" data-file="${esc(l.file)}" data-path="${esc(s.path)}" title="Back to the plugin's own value" aria-label="Reset ${esc(s.label)}">${icon('refresh')}</button>` : '';
+    return `<div class="plugin-setting"><span>${esc(s.label)}${s.help ? `<small class="muted">${esc(s.help)}</small>` : ''}${base}</span><span class="plugin-value">${input}${reset}</span></div>`;
   }
 
   /** What a plugin's manifest says: what it needs and this build lacks, what starts it, and its settings. */
@@ -209,7 +214,7 @@ interface IntegrationHeadArgs {
     const triggers = p.triggers.length
       ? `<div><h4 class="sc-list-head">Starts</h4><ul class="plugin-list">${p.triggers.map((t) => `<li>when a pull request is opened${t.drafts ? ', drafts too' : ''}: <span class="mono">${esc(t.scenario)}</span></li>`).join('')}</ul><p class="muted small">Its hook starts it (<code>claudestrator start … --once</code>); Claudestrator watches nothing by itself.</p></div>`
       : '';
-    const settings = p.settings.length ? `<div><h4 class="sc-list-head">Settings</h4><div class="plugin-settings">${p.settings.map((s) => pluginSetting(l, s)).join('')}</div><p class="muted small">Saved in its <code>library.yaml</code>.</p></div>` : '';
+    const settings = p.settings.length ? `<div><h4 class="sc-list-head">Settings</h4><div class="plugin-settings">${p.settings.map((s) => pluginSetting(l, s)).join('')}</div><p class="muted small">What you change is kept in ${l.scope === 'user' ? 'your <code>~/.claudestrator/config.yaml</code>' : "this project's <code>config.yaml</code>"}; the plugin's own file stays as it is.</p></div>` : '';
     return `${missing}${triggers || settings ? `<div class="plugin-holds">${settings}${triggers}</div>` : ''}`;
   }
 
@@ -379,6 +384,9 @@ interface IntegrationHeadArgs {
       },
       'run-dismiss': async (el) => {
         if (await save({ method: 'dismissPluginRun', params: { id: el.dataset.id ?? '' }, ok: 'Dismissed' })) await views.plugins.loadRuns();
+      },
+      'plugin-setting-reset': async (el) => {
+        if (await save({ method: 'resetPluginSetting', params: { file: el.dataset.file ?? '', path: el.dataset.path ?? '' }, ok: "The plugin's own value again" })) await views.plugins.load();
       },
       'plugin-fold': (el) => {
         const file = el.dataset.file ?? '';
