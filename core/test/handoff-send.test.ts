@@ -177,3 +177,21 @@ test('handoff send: each way a try can end is told in a sentence, and a task tha
   assert.match(sendFailure({ result: { status: 'abandoned', reason: 'ssh: reset' }, to: 'droplet' })!, /droplet did not take the task \(ssh: reset\); it is here, as it was/);
   assert.match(sendFailure({ result: { status: 'pending', handoffId: 'x', reason: 'ssh: reset' }, to: 'droplet' })!, /not known whether the task arrived/);
 });
+
+test('handoff send: a task opened, or sent again, in this process while it is on its way leaves that handoff alone', async () => {
+  const s = scene();
+  const settled: string[] = [];
+  const receiver: Receiver = {
+    send: async (archive) => {
+      // The screen is drawn again as the task's log changes: it asks about a handoff it finds not settled.
+      assert.deepEqual(await reconcileHandoff({ taskId: 'T-1', store: s.store, receiver }), { status: 'busy' });
+      assert.equal((await sendTask({ ...s.args, receiver })).status, 'refused');
+      return s.receiver.send(archive);
+    },
+    settle: async (a) => (settled.push(a.taskId), s.receiver.settle(a)),
+  };
+  assert.equal((await sendTask({ ...s.args, receiver })).status, 'handed_off');
+  assert.deepEqual(settled, [], 'asking the receiver would have stopped the import');
+  assert.ok(arrived(s));
+  assert.deepEqual(await reconcileHandoff({ taskId: 'T-1', store: s.store, receiver }), { status: 'none' });
+});
