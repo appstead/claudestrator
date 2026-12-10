@@ -332,7 +332,7 @@ interface IntegrationHeadArgs {
         <span class="plugin-run-title" title="${esc(r.title)}">${esc(r.title)}</span>
         <span class="muted small">${esc(r.scenario)}${r.round !== null ? ` · round ${r.round}` : ''} · started ${ago(r.startedAt)}</span>
         <span class="grow"></span>
-        <button class="btn ghost sm" data-action="run-watch" data-id="${esc(r.id)}" aria-pressed="${watched}">${icon('eye')}${watched ? 'Hide log' : 'Log'}</button>
+        ${r.log || watched ? `<button class="btn ghost sm" data-action="run-watch" data-id="${esc(r.id)}" aria-pressed="${watched}">${icon('eye')}${watched ? 'Hide log' : 'Log'}</button>` : '<span class="muted small">in a terminal</span>'}
         ${live
           ? `<button class="btn ghost sm" data-action="run-stop" data-id="${esc(r.id)}" title="Stops it as Ctrl-C would: the agents stop and it cleans up">${icon('stop')}Stop</button>`
           : `<button class="btn ghost sm" data-action="run-again" data-id="${esc(r.id)}" title="Runs it again with --force, from ${esc(r.repoRoot)}">${icon('refresh')}Run again</button><button class="btn ghost sm" data-action="run-dismiss" data-id="${esc(r.id)}" title="Takes it off this list">${icon('x')}</button>`}

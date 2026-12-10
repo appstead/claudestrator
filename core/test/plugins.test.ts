@@ -170,7 +170,7 @@ test('plugins page: a plugin is one row, its name, what it holds and its descrip
   assert.doesNotMatch(html(), /plugin-more/);
 });
 
-const RUN: PluginRunView = { id: 'prowl-o-r-7', plugin: 'prowl', pr: 7, url: 'https://github.com/o/r/pull/7', title: 'Add two', repo: 'o/r', repoRoot: '/ws/r', scenario: 'review-fix', startedAt: new Date().toISOString(), state: 'running', round: 2, last: 'round 2: fixer fixing' };
+const RUN: PluginRunView = { id: 'prowl-o-r-7', plugin: 'prowl', pr: 7, url: 'https://github.com/o/r/pull/7', title: 'Add two', repo: 'o/r', repoRoot: '/ws/r', scenario: 'review-fix', startedAt: new Date().toISOString(), state: 'running', log: true, round: 2, last: 'round 2: fixer fixing' };
 
 test('plugins page: the reviews plugins run by themselves, each with its log, Stop while it runs, Run again and Dismiss after', async () => {
   const { runsHtml, view, calls } = await pluginsPage({ libs: [LIB], runs: [RUN, { ...RUN, id: 'ccpr-o-r-8', plugin: 'ccpr', pr: 8, state: 'stopped', round: null, last: '' }] });
@@ -185,6 +185,10 @@ test('plugins page: the reviews plugins run by themselves, each with its log, St
   await view.loadRuns();
   assert.deepEqual(JSON.parse(JSON.stringify(calls.filter(([m]) => m === 'pluginRunLog'))), [['pluginRunLog', { id: 'prowl-o-r-7', from: null }], ['pluginRunLog', { id: 'prowl-o-r-7', from: 22 }]]);
   assert.match(runsHtml(), /aria-pressed="true">[\s\S]*Hide log[\s\S]*<pre class="log plugin-run-log"/);
+  const terminal = await pluginsPage({ libs: [], runs: [{ ...RUN, log: false }] });
+  await terminal.view.loadRuns();
+  assert.match(terminal.runsHtml(), /in a terminal<\/span>[\s\S]*run-stop/);
+  assert.doesNotMatch(terminal.runsHtml(), /run-watch/);
   assert.match((await pluginsPage({ libs: [], runs: [] }).then(async (p) => (await p.view.loadRuns(), p.runsHtml()))), /None now/);
 });
 

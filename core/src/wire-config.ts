@@ -429,6 +429,8 @@ export interface PluginRunView {
   startedAt: string;
   endedAt?: string;
   state: 'running' | 'stopped' | 'ended';
+  /** Whether it has a log to follow: one started in a terminal writes there. */
+  log: boolean;
   /** The round its log last named, and its log's last line. */
   round: number | null;
   last: string;

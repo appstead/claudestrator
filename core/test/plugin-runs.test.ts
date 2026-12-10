@@ -47,7 +47,7 @@ test('plugin runs: running, stopped and ended ones, the running first; their rou
 
   const runs = await listRuns({ home: m.home, processes: m.processes });
   assert.deepEqual(runs.map((r) => [r.id, r.state]), [['prowl-o-r-7', 'running'], ['ccpr-o-r-8', 'stopped'], ['prowl-o-r-9', 'ended']]);
-  assert.deepEqual({ ...runs[0], repoRoot: '' }, { id: 'prowl-o-r-7', plugin: 'prowl', pr: 7, url: 'https://github.com/o/r/pull/7', title: 'Add two', repo: 'o/r', repoRoot: '', scenario: 'review-fix', startedAt: '2026-12-08T10:00:00.000Z', state: 'running', round: 2, last: '[prowl] round 2: fixer fixing 2 finding(s)' });
+  assert.deepEqual({ ...runs[0], repoRoot: '' }, { id: 'prowl-o-r-7', plugin: 'prowl', pr: 7, url: 'https://github.com/o/r/pull/7', title: 'Add two', repo: 'o/r', repoRoot: '', scenario: 'review-fix', startedAt: '2026-12-08T10:00:00.000Z', state: 'running', log: true, round: 2, last: '[prowl] round 2: fixer fixing 2 finding(s)' });
   assert.deepEqual(await listRuns({ home: path.join(m.home, 'nobody'), processes: m.processes }), [], 'no list: none');
 });
 
@@ -61,6 +61,24 @@ test('plugin runs: a log is read from where the last look ended, and from its st
   fs.writeFileSync(log, 'new\n');
   assert.deepEqual(await runLog({ home: m.home, id: 'prowl-o-r-7', from: 8 }), { text: 'new\n', next: 4, reset: true });
   await assert.rejects(runLog({ home: m.home, id: '../config', from: null }), /No run/);
+});
+
+test('plugin runs: one in a terminal has no log: it is listed all the same, stopped, and followed once it runs again with one', async (t) => {
+  const m = machine(t);
+  m.list('ccpr-o-r-7', { plugin: 'ccpr', log: null });
+  m.running.set(4242, `node ${SCRIPT} 7 --fg`);
+  const at = { home: m.home, id: 'ccpr-o-r-7', processes: m.processes };
+  const [run] = await listRuns(at);
+  assert.deepEqual([run!.state, run!.log, run!.round, run!.last], ['running', false, null, '']);
+  await stopRun(at);
+  assert.deepEqual(m.killed, [4242]);
+  const none = await runLog({ home: m.home, id: at.id, from: null });
+  assert.deepEqual(none, { text: '', next: 0, reset: false });
+  m.list('ccpr-o-r-7', { plugin: 'ccpr' }, 'round 1\n');
+  assert.deepEqual(await runLog({ home: m.home, id: at.id, from: none.next }), { text: 'round 1\n', next: 8, reset: false });
+
+  m.list('bad', { log: 5 });
+  assert.equal((await listRuns(at)).length, 1, 'a log that is no path is no run');
 });
 
 test('plugin runs: only a running one is stopped, and only its own process; one not running runs again with --force, or goes', async (t) => {
