@@ -49,6 +49,7 @@ machines:
 - **Down:** a machine that does not answer says why, and is tried again later and later (up to 5 minutes); the others go on. Its tasks go on there.
 - **Sending out:** an answer that pushes, opens PRs or posts to Jira asks you first, with what goes out.
 - A task's full screen (its steps and output) is that machine's own dashboard.
+- **Handing a task over:** *Hand to <machine>* at the top of a task's screen, at any point before it is finished (see the extension's README, *Other machines*).
 
 ## Claudestrator directory and work directories
 
