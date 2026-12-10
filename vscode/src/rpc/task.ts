@@ -14,6 +14,7 @@ import { openable } from '../../../core/src/requests';
 import { fixProblem } from '../../../core/src/fix';
 import { readIntent } from '../../../core/src/handoff-intent';
 import { reconcileHandoff, type Receiver } from '../../../core/src/handoff-send';
+import { startReviews } from '../../../core/src/review-links';
 import { handOverTask, sendFailure } from '../../../core/src/handoff-task';
 import { sshPipe, sshReceiver } from '../../../core/src/handoff-ssh';
 import type { Engine } from '../../../core/src/engine';
@@ -58,6 +59,16 @@ function taskRpc(ctx: RpcContext) {
     return [ctx.root, ...Object.values(r.config.repos).map((repo) => path.resolve(ctx.root, repo.path)), ...r.config.sources];
   };
 
+  /** Agents can run, or you said to create the task anyway; throws when you did not. */
+  const ensureClaude = async (): Promise<void> => {
+    await ctx.orch.health.ensureReady();
+    const health = ctx.orch.health.current;
+    if (health && health.claude.ok) return;
+    const problem = (health && health.claude.error) || 'Claude Code CLI was not found';
+    const go = await ctx.confirm({ message: `${problem}, so agents cannot run.`, detail: 'Install or update Claude Code, or set its path in Claudestrator → Settings. The task is created either way and you can run it later.', action: 'Create Task Anyway' });
+    if (!go) throw Object.assign(new Error(problem), { code: 'cancelled' });
+  };
+
   const rpc = {
 
     // ---------- tasks ----------
@@ -68,13 +79,7 @@ function taskRpc(ctx: RpcContext) {
     },
 
     async $start({ awake, ...p }: Rpc['start']['params']) {
-      await ctx.orch.health.ensureReady();
-      const health = ctx.orch.health.current;
-      if (!(health && health.claude.ok)) {
-        const problem = (health && health.claude.error) || 'Claude Code CLI was not found';
-        const go = await ctx.confirm({ message: `${problem}, so agents cannot run.`, detail: 'Install or update Claude Code, or set its path in Claudestrator → Settings. The task is created either way and you can run it later.', action: 'Create Task Anyway' });
-        if (!go) throw Object.assign(new Error(problem), { code: 'cancelled' });
-      }
+      await ensureClaude();
       const r = await ctx.engine.start(p);
       ctx.engine.launch(r.taskId);
       if (awake) ctx.orch.setAwake(r.taskId, awake);
@@ -83,6 +88,19 @@ function taskRpc(ctx: RpcContext) {
 
     async $startBranches() {
       return ctx.engine.startBranches();
+    },
+
+    async $startReviews(p: Rpc['startReviews']['params']) {
+      await ensureClaude();
+      return startReviews({
+        ...p,
+        start: async (args) => {
+          const r = await ctx.engine.start(args);
+          // One left be (`once`) is not run again.
+          if (!r.skipped) ctx.engine.launch(r.taskId);
+          return r;
+        },
+      });
     },
 
     async $machineAnswer({ machine, taskId, option }: Rpc['machineAnswer']['params']) {

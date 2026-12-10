@@ -698,6 +698,30 @@ test('panel: a task started to keep the computer awake does so, and the choice c
   assert.deepEqual(calls, [['setAwake', 'T-1', { minutes: 120 }], ['setAwake', 'T-1', { minutes: null }], ['setAwake', 'T-1', null]], 'a task started without it keeps nothing awake');
 });
 
+test('panel: reviews started from links run, but for one left be; without Claude Code you are asked once, before any starts', async () => {
+  const launched: string[] = [];
+  const engine = {
+    start: async ({ text }: { text: string }) => (text.endsWith('/1') ? { taskId: 'r-1', created: true } : { taskId: 'r-2', created: false, skipped: 'reviewed' }),
+    launch: (taskId: string) => void launched.push(taskId),
+  };
+  const params = { text: 'https://github.com/o/r/pull/1 https://github.com/o/r/pull/2', scenario: 'pr-check', once: true };
+  const p = integrationsPanel({ engine, health: { current: { claude: { ok: true } } } });
+  assert.deepEqual((await p.rpc.$startReviews(params)).map((r) => r.started?.taskId), ['r-1', 'r-2']);
+  assert.deepEqual(launched, ['r-1']);
+
+  const before = vscodeStub.window.showWarningMessage;
+  let asked = 0;
+  vscodeStub.window.showWarningMessage = async () => void asked++;
+  try {
+    const without = integrationsPanel({ engine, health: { current: { claude: { ok: false, error: 'Claude Code CLI was not found' } } } });
+    await assert.rejects(without.rpc.$startReviews(params), /was not found/);
+  } finally {
+    vscodeStub.window.showWarningMessage = before;
+  }
+  assert.equal(asked, 1);
+  assert.deepEqual(launched, ['r-1']);
+});
+
 test("panel: a skill goes into the account's skills folder or the project's, and leaves it once you confirm", async () => {
   const account = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-skill-acc-'));
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-skill-ws-'));

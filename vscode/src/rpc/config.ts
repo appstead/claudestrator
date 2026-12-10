@@ -7,7 +7,7 @@ import { exists } from '../../../core/src/files';
 import * as cfg from '../../../core/src/config';
 import * as backups from '../../../core/src/backup';
 import * as libraries from '../../../core/src/library';
-import { buildPipeline, outline, scenarioPipeline } from '../../../core/src/pipeline';
+import { buildPipeline, outline, scenarioPipeline, takesPr } from '../../../core/src/pipeline';
 import { snapshotTime } from '../../../core/src/snapshots';
 import { effectiveFor } from '../../../core/src/defaults';
 import { AGENT_COLORS, OUTPUTS, EFFORTS } from '../../../core/src/protocol';
@@ -54,7 +54,8 @@ function configRpc(ctx: RpcContext) {
         builtin: cfg.builtinAgentNames().includes(a.name),
       }));
       const defaults = ctx.orch.health.defaults ? { models: ctx.orch.health.defaults.models, byModel: ctx.orch.health.defaults.byModel } : null;
-      return { ...base, ok: true, warnings: [...r.warnings, ...pipeline.warnings].map((w) => w.message), config: { ...cfg.withoutServiceEnv(r.config), agents: undefined }, agents, pipeline, outline: outline(pipeline), defaults };
+      const prScenarios = Object.keys(r.config.custom).filter((scenario) => takesPr(buildPipeline(r.config, { scenario })));
+      return { ...base, ok: true, prScenarios, warnings: [...r.warnings, ...pipeline.warnings].map((w) => w.message), config: { ...cfg.withoutServiceEnv(r.config), agents: undefined }, agents, pipeline, outline: outline(pipeline), defaults };
     },
 
     async $updateAgent({ name, patch }: { name: string; patch: Record<string, unknown> }) {
