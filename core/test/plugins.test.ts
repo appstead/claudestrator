@@ -372,7 +372,7 @@ test("plugins page: a plugin's version, what it lacks, what starts it, and its s
   assert.match(html(), /Needs what this Claudestrator cannot do \(teleport\)/);
   assert.match(html(), /when a pull request is opened: <span class="mono">pr-check<\/span>/);
   assert.match(html(), /<input class="input sm" type="number" data-change="plugin-setting" data-file="[^"]+" data-path="scenarios\.pr-check\.agents\.0\.loop\.rounds" data-kind="number" value="2"/);
-  assert.match(html(), /value="blocker" checked>blocker<\/label><label class="check"><input [^>]*value="major" >major/);
+  assert.match(html(), /value="blocker" checked>blocker<\/label><label class="check-line inline"><input [^>]*value="major" >major/);
   assert.match(html(), /data-kind="boolean" checked/);
   assert.match(html(), /Push<small class="muted">The plugin's own: auto<\/small>[\s\S]*<option value="auto" >auto<\/option><option value="local" selected>local<\/option><\/select><button [^>]*data-action="plugin-setting-reset"/);
   assert.equal(html().match(/plugin-setting-reset/g)!.length, 1, 'only a value of yours goes back');
