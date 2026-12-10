@@ -1,3 +1,14 @@
+## [0.34.0](https://github.com/appstead/claudestrator/compare/claudestrator-v0.33.0...claudestrator-v0.34.0) (2026-12-10)
+
+### Features
+
+* **core:** a task is handed to another machine at whatever it is doing, from a button on its screen ([1a7650e](https://github.com/appstead/claudestrator/commit/1a7650e827994d6ffce22e23253ff77c4ca7b948))
+* **vscode:** the dashboard reaches your other machines and hands them tasks ([00e2ef1](https://github.com/appstead/claudestrator/commit/00e2ef1226ed6dfcd328364348755fd6b8275037))
+
+### Bug Fixes
+
+* **core:** a task's screen drawn again while the task is handed over does not call the handoff off ([6718aa0](https://github.com/appstead/claudestrator/commit/6718aa096fb7defe619de265c6d048f1b88f67e6))
+
 ## [0.33.0](https://github.com/appstead/claudestrator/compare/claudestrator-v0.32.1...claudestrator-v0.33.0) (2026-12-10)
 
 ### Features
