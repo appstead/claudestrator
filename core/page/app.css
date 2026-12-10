@@ -531,7 +531,8 @@ button.chip:hover, .link-chip:hover { border-color: var(--cs-border-focus); text
 .menu { display: none; position: absolute; right: 0; top: 32px; z-index: var(--cs-z-modal); min-width: 220px; background: var(--cs-menu-bg); color: var(--cs-menu-fg); border: 1px solid var(--cs-border-strong); border-radius: var(--cs-radius-md); padding: 4px; box-shadow: var(--cs-shadow); }
 .menu-wrap.open .menu { display: block; }
 .menu button { display: flex; width: 100%; align-items: center; gap: 8px; text-align: left; border: 0; background: transparent; color: inherit; font: inherit; padding: 6px 10px; border-radius: var(--cs-radius-sm); cursor: pointer; }
-.menu button:hover { background: var(--cs-menu-selected-bg); color: var(--cs-menu-selected-fg); }
+.menu button:not(:disabled):hover { background: var(--cs-menu-selected-bg); color: var(--cs-menu-selected-fg); }
+.menu button:disabled { opacity: 0.45; cursor: default; }
 
 /* ---------- toasts ---------- */
 #toasts { position: fixed; right: 16px; bottom: 16px; z-index: var(--cs-z-toast); display: flex; flex-direction: column; gap: 8px; max-width: 440px; }
