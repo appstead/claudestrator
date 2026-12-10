@@ -4,7 +4,7 @@
   "description": "Multi-agent Claude Code pipeline: a ticket in, reviewed draft PRs out, across several repos. Plan → your approval → code and tests per repo → parallel review with fix rounds → confirmed push. Plus readiness checks, audits, bug investigation, test coverage and refactoring.",
   "version": "0.32.1",
   "publisher": "bondevn",
-  "license": "MIT",
+  "license": "AGPL-3.0-or-later",
   "author": "Yurii Bondar",
   "repository": {
     "type": "git",

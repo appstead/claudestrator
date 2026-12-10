@@ -34,4 +34,8 @@ The script (`scripts/release.mjs`, `--help`) works out each target's next versio
 
 ## License
 
-[MIT](LICENSE)
+Copyright (C) 2026 Yurii Bondar
+
+[GNU AGPL-3.0-or-later](LICENSE). You may use, study, modify and share this code, but any modified version or
+larger work that includes it, including a service that people use over a network, must be released under the
+same license with its complete source code. Using it in closed-source software is not permitted.

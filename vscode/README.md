@@ -2,7 +2,7 @@
 
 **A team of Claude Code agents in VS Code: a ticket in, reviewed draft PRs out, across several repos.**
 
-[![Version](https://img.shields.io/visual-studio-marketplace/v/bondevn.claudestrator)](https://marketplace.visualstudio.com/items?itemName=bondevn.claudestrator) [![Installs](https://img.shields.io/visual-studio-marketplace/i/bondevn.claudestrator)](https://marketplace.visualstudio.com/items?itemName=bondevn.claudestrator) [![Rating](https://img.shields.io/visual-studio-marketplace/r/bondevn.claudestrator)](https://marketplace.visualstudio.com/items?itemName=bondevn.claudestrator) [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/appstead/claudestrator/blob/main/LICENSE)
+[![Version](https://img.shields.io/visual-studio-marketplace/v/bondevn.claudestrator)](https://marketplace.visualstudio.com/items?itemName=bondevn.claudestrator) [![Installs](https://img.shields.io/visual-studio-marketplace/i/bondevn.claudestrator)](https://marketplace.visualstudio.com/items?itemName=bondevn.claudestrator) [![Rating](https://img.shields.io/visual-studio-marketplace/r/bondevn.claudestrator)](https://marketplace.visualstudio.com/items?itemName=bondevn.claudestrator) [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue)](https://github.com/appstead/claudestrator/blob/main/LICENSE)
 
 ![A task from plain words to draft PRs: the plan, your approval, developers per repo, two reviewers at once, a fix round, and the push you confirm](https://raw.githubusercontent.com/appstead/claudestrator/main/vscode/media/screenshots/demo.gif)
 

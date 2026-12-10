@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.0.0",
   "description": "Runs the Claudestrator engine (../../core, with the host code of ../../vscode) outside VS Code. The JetBrains plugin starts it as a Node process and talks to it over stdio.",
-  "license": "MIT",
+  "license": "AGPL-3.0-or-later",
   "scripts": {
     "build": "node build.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json",
