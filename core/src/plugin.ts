@@ -72,6 +72,12 @@ function setAt({ raw, at, value }: { raw: unknown; at: string; value: unknown })
 
 const manifestOf = (raw: unknown): Manifest | null => (raw !== null && typeof raw === 'object' ? ((raw as { plugin?: Manifest }).plugin ?? null) : null);
 
+/** What a library's data says it needs that this engine lacks. Read before the data is validated: a newer manifest may not be valid here. */
+function lackingOf(raw: unknown): string[] {
+  const requires: unknown = manifestOf(raw)?.requires;
+  return Array.isArray(requires) ? requires.filter((r): r is string => typeof r === 'string' && !CAPABILITIES.includes(r)) : [];
+}
+
 /**
  * A library's data with your values of its settings over it, and those left out with why: a path its manifest does not
  * name (an update dropped it), a value not of the setting's type, or one the library would not be valid with.
@@ -103,7 +109,7 @@ function pluginOf(raw: unknown, values: SettingValues = {}): PluginView | null {
     ...(m.version !== undefined && { version: m.version }),
     ...(m.description !== undefined && { description: m.description }),
     requires,
-    missing: requires.filter((r) => !CAPABILITIES.includes(r)),
+    missing: lackingOf(raw),
     triggers: m.triggers ?? [],
     settings: (m.settings ?? []).map((s) => ({ ...s, value: valueAt(now, s.path), ...(isOwn(s.path) && { own: { base: valueAt(raw, s.path) } }) })),
   };
@@ -135,4 +141,4 @@ function settingIssue({ type, options = [] }: Pick<Setting, 'type' | 'options'>,
 }
 
 export type { SettingValues };
-export { CAPABILITIES, pluginOf, withSettings };
+export { CAPABILITIES, lackingOf, pluginOf, withSettings };

@@ -243,9 +243,10 @@ test('plugins: a manifest is checked: its name, what starts it (a scenario of it
 
 test('plugins: one that needs what this engine cannot do is not loaded, and says what; one it can is, as a library', async () => {
   const { ws, lib } = project();
-  fs.writeFileSync(lib, pluginYaml(MANIFEST.replace('[pr-fix, loop-until]', '[pr-fix, teleport]')));
+  // Written for a newer build: a setting of a type this one does not know is no error either.
+  fs.writeFileSync(lib, pluginYaml(`${MANIFEST.replace('[pr-fix, loop-until]', '[pr-fix, teleport]')}    - { label: Where, path: agents.pr-reviewer.model, type: place }\n`));
   const r = await config.loadConfig({ workspace: ws });
-  assert.ok(r.warnings.some((w) => w.code === 'plugin_unsupported' && /plugin "prowl" needs what this Claudestrator cannot do \(teleport\)/.test(w.message)), JSON.stringify(r.warnings));
+  assert.ok(r.warnings.some((w) => w.code === 'plugin_unsupported' && /plugin "review" needs what this Claudestrator cannot do \(teleport\)/.test(w.message)), JSON.stringify(r.warnings));
   assert.equal(passed(r).config.agents['pr-reviewer'], undefined);
   const [listed] = await libraries.listLibraries({ workspace: ws });
   assert.deepEqual(listed!.plugin!.missing, ['teleport']);

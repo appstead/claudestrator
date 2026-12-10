@@ -7,7 +7,7 @@ import type { Diagnostic } from './types';
 import type { ConfigLayer, Draft, Flags, InstructionOp, InstructionsInput, Layer, LibraryEntry, Merged } from './config-types';
 import { clone, defined, missing, projectConfigFile, readBounded, readIfThere, userConfigFile } from './config-util';
 import { builtinLayer } from './config-builtin';
-import { pluginOf, withSettings } from './plugin';
+import { lackingOf, withSettings } from './plugin';
 import type { SettingValues } from './plugin';
 
 /** A missing file is not an error: that layer simply does not exist. */
@@ -129,11 +129,12 @@ async function loadLibraryFile({ file, label, settings, listedIn }: LoadLibraryA
     if (missing(e)) return { diagnostics: [{ level: 'warning', code: 'library_missing', source: file, message: `library "${label}" is not at ${file}; its agents and scenarios are not loaded` }] };
     return { diagnostics: [{ level: 'error', code: 'yaml_invalid', source: file, message: `${file}: ${(e as Error).message}` }] };
   }
+  // A plugin that needs what this build cannot do is not loaded at all: half of it would run. Asked first: what such a
+  // plugin writes for a newer build may not validate here, and an error would stop every task.
+  const lacking = lackingOf(raw);
+  if (lacking.length) return { diagnostics: [{ level: 'warning', code: 'plugin_unsupported', source: file, message: `plugin "${label}" needs what this Claudestrator cannot do (${lacking.join(', ')}): update Claudestrator; its agents and scenarios are not loaded` }] };
   const issues = validateLibraryLayer(raw);
   if (issues.length) return { diagnostics: issues.map((m) => ({ level: 'error', code: 'library_invalid', source: file, message: `library "${label}": ${m}` })) };
-  // A plugin that needs what this build cannot do is not loaded at all: half of it would run.
-  const plugin = pluginOf(raw);
-  if (plugin && plugin.missing.length) return { diagnostics: [{ level: 'warning', code: 'plugin_unsupported', source: file, message: `plugin "${plugin.name}" needs what this Claudestrator cannot do (${plugin.missing.join(', ')}): update Claudestrator; its agents and scenarios are not loaded` }] };
   const set = withSettings(raw, settings);
   const { plugin: _manifest, ...config } = set.raw as ConfigLayer & { plugin?: unknown };
   const diagnostics = set.ignored.map(({ path: at, reason }): Diagnostic => ({ level: 'warning', code: 'plugin_setting_ignored', source: listedIn, message: `the setting ${at} of the plugin "${label}" is not applied: ${reason}; change it, or take it out of the plugin's entry under libraries` }));
