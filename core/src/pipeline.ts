@@ -283,5 +283,14 @@ function outline(pipeline: Pick<StoredPipeline, 'stages' | 'reviewLoop' | 'scena
   return out;
 }
 
+/**
+ * Whether a pipeline can review a pull request: it has reviewers, and any step that changes code is in the Loop that
+ * ends with them, where it runs in the fix rounds only.
+ */
+function takesPr({ stages, reviewLoop: loop }: Pick<Pipeline, 'stages' | 'reviewLoop'>): boolean {
+  const fixes = (output: Output, i: number): boolean => isWork(output) && loop !== null && i >= loop.restartAt && i <= loop.end;
+  return stages.some((st) => st.output === 'verdict') && stages.every((st, i) => st.output === 'verdict' || fixes(st.output, i));
+}
+
 export type { Chip, StageSource };
-export { buildPipeline, fixedFlow, scenarioPipeline, scenarioKind, taskPipeline, fitsScenario, onRepos, reposBeforePlan, outline };
+export { buildPipeline, fixedFlow, scenarioPipeline, scenarioKind, taskPipeline, fitsScenario, onRepos, reposBeforePlan, takesPr, outline };

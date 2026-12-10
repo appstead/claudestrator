@@ -46,6 +46,7 @@ type ConfigData = import('../src/wire').ConfigData;
 type LibraryView = import('../src/wire').LibraryView;
 type PluginRunView = import('../src/wire').PluginRunView;
 type PluginSettingView = import('../src/wire').PluginSettingView;
+type ReviewStart = import('../src/wire').ReviewStart;
 type Snapshot = import('../src/wire').ConfigSnapshot;
 type PendingService = import('../src/wire').PendingService;
 type DiffLine = import('../src/lines').DiffLine;

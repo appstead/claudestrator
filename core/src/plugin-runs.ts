@@ -21,7 +21,8 @@ interface RunEntry {
   url: string;
   title: string;
   scenario: string;
-  log: string;
+  /** Null: it runs in a terminal, where its output goes. */
+  log: string | null;
   startedAt: string;
   endedAt?: string;
   status: 'running' | 'stopped';
@@ -54,7 +55,7 @@ function parseEntry(raw: unknown): RunEntry | null {
   if (!raw || typeof raw !== 'object') return null;
   const e = raw as Record<string, unknown>;
   const { plugin, pid, node, script, argv, repoRoot, pr, url, title, scenario, log, startedAt, endedAt, status } = e;
-  if (!str(plugin) || !str(node) || !str(script) || !str(repoRoot) || !str(url) || !str(scenario) || !str(log) || !str(startedAt)) return null;
+  if (!str(plugin) || !str(node) || !str(script) || !str(repoRoot) || !str(url) || !str(scenario) || !(str(log) || log === null) || !str(startedAt)) return null;
   if (!Number.isInteger(pid) || (pid as number) <= 0 || !Number.isInteger(pr) || (pr as number) <= 0) return null;
   if (!Array.isArray(argv) || !argv.every((a): a is string => typeof a === 'string')) return null;
   if (status !== 'running' && status !== 'stopped') return null;
@@ -132,9 +133,9 @@ async function listRuns({ home, processes }: RunsWhere): Promise<PluginRunView[]
       return null;
     }
     const state = entry.status === 'stopped' ? 'stopped' : (await isRunning(entry, processes)) ? 'running' : 'ended';
-    const { text } = await readPart(entry.log, { from: null, bytes: TAIL });
+    const { text } = entry.log === null ? { text: '' } : await readPart(entry.log, { from: null, bytes: TAIL });
     const repo = new URL(entry.url, 'https://x').pathname.split('/').slice(1, 3).join('/');
-    return { id, plugin: entry.plugin, pr: entry.pr, url: entry.url, title: entry.title, repo, repoRoot: entry.repoRoot, scenario: entry.scenario, startedAt: entry.startedAt, ...(entry.endedAt && { endedAt: entry.endedAt }), state, ...summarize(text) };
+    return { id, plugin: entry.plugin, pr: entry.pr, url: entry.url, title: entry.title, repo, repoRoot: entry.repoRoot, scenario: entry.scenario, startedAt: entry.startedAt, ...(entry.endedAt && { endedAt: entry.endedAt }), state, log: entry.log !== null, ...summarize(text) };
   }));
   const rank = { running: 0, stopped: 1, ended: 2 } as const;
   return views.filter((v): v is PluginRunView => v !== null).sort((a, b) => rank[a.state] - rank[b.state] || b.startedAt.localeCompare(a.startedAt));
@@ -142,10 +143,12 @@ async function listRuns({ home, processes }: RunsWhere): Promise<PluginRunView[]
 
 /**
  * A run's log from `from` (a byte offset a previous look returned), or its end's last part without it. `reset`: the
- * log is shorter than `from`, so it was started over (a run again), and `text` is the end of the new one.
+ * log is shorter than `from`, so it was started over (a run again), and `text` is the end of the new one. A run with no
+ * log has nothing to read, until it runs again with one.
  */
 async function runLog({ home, id, from }: { home?: string | undefined; id: string; from: number | null }): Promise<{ text: string; next: number; reset: boolean }> {
   const entry = await readEntry({ home, id });
+  if (entry.log === null) return { text: '', next: 0, reset: false };
   const part = await readPart(entry.log, { from, bytes: from === null ? TAIL : CHUNK });
   return { text: part.text, next: part.size, reset: from !== null && part.start !== from };
 }

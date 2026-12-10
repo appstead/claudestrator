@@ -383,6 +383,15 @@ export interface Started {
   skipped?: 'running' | 'reviewed';
 }
 
+/** What became of one link of `startReviews`: the task it started (or left be), or why none. */
+export interface ReviewStart {
+  link: string;
+  /** `owner/name#12`; none when it is no pull request's link. */
+  ref?: string;
+  started?: Started;
+  error?: string;
+}
+
 /** What a composer input would do, without creating anything. */
 export type Preview =
   | { ok: false; error: string }

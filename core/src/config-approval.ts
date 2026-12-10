@@ -7,8 +7,9 @@ import { GITHUB_TOKENS } from './settings';
 import { ServiceApprovals } from './services';
 import type { Diagnostic, Policy } from './types';
 import type { AgentLayer, ConfigLayer, Layer, LibraryEntry } from './config-types';
+import type { SettingValues } from './plugin';
 import { CONFIG_DIR, CONFIG_FILE, clone, projectConfigFile } from './config-util';
-import { LIBRARY_PREFIX, entryEnabled, entryPath, libraryFile, loadLayers, mergeLayers, readProjectLayer } from './config-layers';
+import { LIBRARY_PREFIX, entryEnabled, entryPath, entrySettings, libraryFile, loadLayers, mergeLayers, readProjectLayer } from './config-layers';
 
 /**
  * One thing the project's config, or a library it lists, sets that the layers under it do not: a looser safety
@@ -25,6 +26,8 @@ interface Loosening {
   token: string;
   /** Where the project's config.yaml says it (`['policy', 'sandbox']`); a library's agents by the `libraries` that list it. */
   key: readonly string[];
+  /** A library's: where its own data says it, as the path of a plugin's setting does (`scenarios.<id>.pr.push`). */
+  setting?: string;
   /** Takes it out of a copy of its layer's config. */
   strip(config: ConfigLayer): void;
   /** The same setting of other agents, or the other checks of its repo, said with it in one line (`approvalLines`). */
@@ -121,7 +124,7 @@ function looseningsOf(layers: Layer[]): Loosening[] {
     const add = ({ name, token, field, message, say, strip }: AddArgs): void => {
       const group = { key: `agents.${token}`, name, say: (names: readonly string[]) => say(`the ${listed(names)} agents`) };
       const key = layer === project ? ['agents', name, field] : ['libraries'];
-      agents.push({ layer, kind: 'safety', token: `${layer.name}:agents.${name}.${token}`, key, message, strip: (c) => c.agents && c.agents[name] && strip(c.agents[name]!), group });
+      agents.push({ layer, kind: 'safety', token: `${layer.name}:agents.${name}.${token}`, key, setting: `agents.${name}.${field}`, message, strip: (c) => c.agents && c.agents[name] && strip(c.agents[name]!), group });
     };
     for (const [name, agent] of Object.entries(layer.config.agents ?? {})) {
       const was = under.agents.get(name);
@@ -154,7 +157,7 @@ function looseningsOf(layers: Layer[]): Loosening[] {
         };
         const key = layer === project ? ['scenarios', id, 'pr', field] : ['libraries'];
         const where = layer === project ? `its scenario "${id}"` : `the scenario "${id}" of the library`;
-        agents.push({ layer, kind: 'safety', token: `${layer.name}:scenarios.${id}.pr.${field}=${value}`, key, message: `${says} (${where}: pr.${field}: ${value})`, strip });
+        agents.push({ layer, kind: 'safety', token: `${layer.name}:scenarios.${id}.pr.${field}=${value}`, key, setting: `scenarios.${id}.pr.${field}`, message: `${says} (${where}: pr.${field}: ${value})`, strip });
       }
     }
   }
@@ -337,14 +340,18 @@ function valueAt(raw: unknown, key: readonly string[]): unknown {
   return v;
 }
 
-/** The library files a config as written lists and loads (one turned off is not loaded). */
-function librariesOf({ raw, workspace, home }: { raw: unknown; workspace: string; home: string | undefined }): string[] {
+/** The library files a config as written lists and loads (one turned off is not loaded), each with your values of its settings. */
+function librariesOf({ raw, workspace, home }: { raw: unknown; workspace: string; home: string | undefined }): Map<string, SettingValues> {
   const entries = valueAt(raw, ['libraries']);
   const baseDir = path.dirname(projectConfigFile(workspace));
-  if (!Array.isArray(entries)) return [];
+  if (!Array.isArray(entries)) return new Map();
   const loaded = entries.filter((e): e is LibraryEntry => typeof e === 'string' || (e !== null && typeof e === 'object' && typeof (e as { path?: unknown }).path === 'string')).filter(entryEnabled);
-  return loaded.map((e) => libraryFile({ entry: entryPath(e), baseDir, home }));
+  return new Map(loaded.map((e) => [libraryFile({ entry: entryPath(e), baseDir, home }), entrySettings(e)]));
 }
+
+/** Whether `now` sets a plugin's setting at `at`, or inside it (`agents.<id>.tools.0`), to what `was` did not. */
+const setsAnew = ({ was, now, at }: { was: SettingValues; now: SettingValues; at: string }): boolean =>
+  Object.entries(now).some(([k, v]) => (k === at || k.startsWith(`${at}.`)) && !isDeepStrictEqual(v, was[k]));
 
 interface ApproveEditArgs {
   workspace: string;
@@ -355,19 +362,25 @@ interface ApproveEditArgs {
 
 /**
  * An edit you made of the project's config (the dashboard's switches and pages) is approved for what it wrote: a
- * setting that loosens, new, at a key the edit changed, or a library the edit listed. What the file already said, and
- * what it says at a key the edit left alone, waits for your approval as it did; so does all of it when what the file
- * said before cannot be told.
+ * setting that loosens, new, at a key the edit changed, a library the edit listed, or a plugin's setting it set. What
+ * the file already said, and what it says at a key the edit left alone, waits for your approval as it did; so does all
+ * of it when what the file said before cannot be told.
  */
 async function approveEdit({ workspace, before, home }: ApproveEditArgs): Promise<void> {
   if (!before) return;
   const after = await writtenLoosenings({ workspace, home });
   if (!after) return;
   const listed = librariesOf({ raw: before.raw, workspace, home });
+  const lists = librariesOf({ raw: after.raw, workspace, home });
+  const wroteLibrary = ({ layer: { file }, setting }: Loosening): boolean => {
+    if (file === undefined) return false;
+    const was = listed.get(file);
+    return !was || (setting !== undefined && setsAnew({ was, now: lists.get(file) ?? {}, at: setting }));
+  };
   const approvals = approvalsOf(workspace, home);
   for (const [token, f] of after.found) {
     if (before.found.has(token)) continue;
-    const wrote = f.layer.name === 'project' ? !isDeepStrictEqual(valueAt(before.raw, f.key), valueAt(after.raw, f.key)) : f.layer.file !== undefined && !listed.includes(f.layer.file);
+    const wrote = f.layer.name === 'project' ? !isDeepStrictEqual(valueAt(before.raw, f.key), valueAt(after.raw, f.key)) : wroteLibrary(f);
     if (wrote) await approvals.add(hashOf(f));
   }
 }

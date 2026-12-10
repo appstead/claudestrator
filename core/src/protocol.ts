@@ -282,10 +282,21 @@ const scenariosLayer: Check = (v, p) => {
 
 /** What a library.yaml may hold: agents and scenarios, in the shape config.yaml has them. Nothing that is a project's own. */
 /** What a setting of a plugin's form holds, and so how the dashboard shows it. */
-const PLUGIN_SETTING_TYPES = ['number', 'text', 'boolean', 'severities', 'model', 'effort'] as const;
+const PLUGIN_SETTING_TYPES = ['number', 'text', 'boolean', 'severities', 'model', 'effort', 'choice'] as const;
 
 /** A setting's path into its library.yaml: `agents.<id>.<field>…` or `scenarios.<id>.…`, with list indexes as numbers. */
 const SETTING_PATH = /^(agents|scenarios)\.[a-z][a-z0-9-]*(\.([A-Za-z][\w-]*|\d+))+$/;
+
+const settingPath = T.re(SETTING_PATH, 'a path into library.yaml, as agents.<id>.<field> or scenarios.<id>.…');
+
+/** A setting of a plugin's form: a `choice` lists its `options`, and no other type has any. */
+const PLUGIN_SETTING: Check = (v, p) => {
+  const issues = T.obj({ label: T.str(1, 80), path: settingPath, type: T.oneOf(PLUGIN_SETTING_TYPES), 'options?': T.arr(T.str(1, 60), 2, 20), 'help?': T.str(0, 300) })(v, p);
+  if (issues.length) return issues;
+  const s = asRecord(v);
+  if ((s.type === 'choice') === (s.options !== undefined)) return [];
+  return [s.type === 'choice' ? `${at(p)}: a choice needs its options` : `${at(p)}: only a choice has options`];
+};
 
 const PLUGIN = T.obj({
   name: T.re(AGENT_NAME, 'a plugin name is lowercase kebab-case and starts with a letter'),
@@ -293,7 +304,7 @@ const PLUGIN = T.obj({
   'description?': T.str(0, 500),
   'requires?': T.arr(T.str(1, 60)),
   'triggers?': T.arr(T.obj({ on: T.oneOf(['pr-created']), scenario: T.str(1), 'drafts?': T.bool() })),
-  'settings?': T.arr(T.obj({ label: T.str(1, 80), path: T.re(SETTING_PATH, 'a path into library.yaml, as agents.<id>.<field> or scenarios.<id>.…'), type: T.oneOf(PLUGIN_SETTING_TYPES), 'help?': T.str(0, 300) })),
+  'settings?': T.arr(PLUGIN_SETTING),
 });
 
 /**
@@ -401,11 +412,14 @@ const BRANCH_PATTERN = /^(?!-)(?!.*\.\.)(?!.*\/\/)[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 const GROUP = T.obj({ type: T.oneOf(GROUP_TYPES), label: T.str(1, 80), 'jira?': T.re(JIRA_KEY, 'a Jira key looks like PROJ-123'), 'instructions?': T.str(1), 'defaultInstructions?': T.arr(entryId), 'baseBranch?': T.re(BRANCH_PATTERN, 'a branch name, e.g. feat/checkout-revamp') });
 const BRANCH = T.re(BRANCH_PATTERN, 'a branch name, e.g. main or release/2.x');
 
+/** A `libraries:` entry. What a value of its `settings` may be, the plugin's manifest says (plugin.ts). */
+const LIBRARY_ENTRY: Check = (v, p) => (kind(v) === 'object' ? T.obj({ path: T.str(1), 'enabled?': T.bool(), 'settings?': T.rec(settingPath, () => []) }) : T.str(1))(v, p);
+
 const CONFIG_LAYER = T.obj({
   'agents?': T.rec(agentName, agentLayer),
   'pipeline?': T.arr(agentName),
   'scenarios?': scenariosLayer,
-  'libraries?': T.arr(T.any(T.str(1), T.obj({ path: T.str(1), 'enabled?': T.bool() }))),
+  'libraries?': T.arr(LIBRARY_ENTRY),
   'limits?': T.obj({ 'reviewRounds?': T.int(0, 20), 'gateAttempts?': T.int(1, 20), 'budgetUsd?': T.nonNegative(), 'parallelTasks?': T.int(1, 20) }),
   'language?': T.str(1),
   'baseBranch?': BRANCH,

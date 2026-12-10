@@ -1,7 +1,7 @@
 {
   "name": "claudestrator-desktop",
   "private": true,
-  "version": "0.14.0",
+  "version": "0.14.1",
   "description": "Claudestrator as a desktop app: the engine (../core, with the host code of ../vscode) and the dashboard in an Electrobun window.",
   "license": "AGPL-3.0-or-later",
   "devDependencies": {

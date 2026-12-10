@@ -10,7 +10,7 @@ import * as vm from 'vm';
 import * as config from '../src/config';
 import * as libraries from '../src/library';
 import { validateConfigLayer, validateLibraryLayer } from '../src/protocol';
-import type { LibraryView, PluginRunView } from '../src/wire';
+import type { LibraryView, PluginRunView, ReviewStart } from '../src/wire';
 
 const tmp = (prefix: string): string => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
 process.env.HOME = tmp('cs-plug-home-');
@@ -85,7 +85,8 @@ interface PageView {
   enter(r: unknown): Promise<void>;
   load(): Promise<void>;
   changes: Record<string, (el: unknown) => Promise<void>>;
-  actions: Record<string, (el: unknown) => void>;
+  actions: Record<string, (el: unknown) => unknown>;
+  inputs: Record<string, (el: unknown) => void>;
   loadRuns(): Promise<void>;
 }
 
@@ -93,7 +94,7 @@ interface PageView {
  * `refused`: the computer answers the page's request with an error (the page's `attempt` then gives undefined).
  * `open`: the plugins opened by hand, by file; by default every one, to read what an open row shows.
  */
-async function pluginsPage({ libs, refused = false, open, runs = [] }: { libs: LibraryView[]; refused?: boolean; open?: Record<string, boolean>; runs?: PluginRunView[] }) {
+async function pluginsPage({ libs, refused = false, open, runs = [], prScenarios = [], reviews = [] }: { libs: LibraryView[]; refused?: boolean; open?: Record<string, boolean>; runs?: PluginRunView[]; prScenarios?: string[]; reviews?: ReviewStart[] }) {
   const S = { ui: { pluginsOpen: open ?? Object.fromEntries(libs.map((l) => [l.file, true])) } };
   const regions: Record<string, string> = {};
   const attempts: [string, unknown][] = [];
@@ -103,6 +104,7 @@ async function pluginsPage({ libs, refused = false, open, runs = [] }: { libs: L
     ok: true,
     root: '/ws',
     libraries: libs,
+    prScenarios,
     agents: [{ name: 'pr-reviewer', output: 'verdict', description: 'Reviews a PR.' }],
     config: { custom: { 'pr-check': { id: 'pr-check', label: 'PR check', description: 'One reviewer' } } },
   };
@@ -114,7 +116,7 @@ async function pluginsPage({ libs, refused = false, open, runs = [] }: { libs: L
     OUTPUT_INFO: { verdict: { label: 'review' } },
     patch: (region: string, html: string) => ((regions[region] = html), true),
     call: async (method: string, params: unknown) => (calls.push([method, params]), method === 'config' ? data : method === 'pluginRuns' ? runs : method === 'pluginRunLog' ? { text: 'round 2: fixer fixing\n', next: 22, reset: false } : blank),
-    attempt: async (method: string, params: unknown) => (attempts.push([method, params]), refused ? undefined : { changed: true }),
+    attempt: async (method: string, params: unknown) => (attempts.push([method, params]), refused ? undefined : method === 'startReviews' ? reviews : { changed: true }),
     toast: () => undefined,
     loadOverview: async () => undefined,
     S,
@@ -168,7 +170,7 @@ test('plugins page: a plugin is one row, its name, what it holds and its descrip
   assert.doesNotMatch(html(), /plugin-more/);
 });
 
-const RUN: PluginRunView = { id: 'prowl-o-r-7', plugin: 'prowl', pr: 7, url: 'https://github.com/o/r/pull/7', title: 'Add two', repo: 'o/r', repoRoot: '/ws/r', scenario: 'review-fix', startedAt: new Date().toISOString(), state: 'running', round: 2, last: 'round 2: fixer fixing' };
+const RUN: PluginRunView = { id: 'prowl-o-r-7', plugin: 'prowl', pr: 7, url: 'https://github.com/o/r/pull/7', title: 'Add two', repo: 'o/r', repoRoot: '/ws/r', scenario: 'review-fix', startedAt: new Date().toISOString(), state: 'running', log: true, round: 2, last: 'round 2: fixer fixing' };
 
 test('plugins page: the reviews plugins run by themselves, each with its log, Stop while it runs, Run again and Dismiss after', async () => {
   const { runsHtml, view, calls } = await pluginsPage({ libs: [LIB], runs: [RUN, { ...RUN, id: 'ccpr-o-r-8', plugin: 'ccpr', pr: 8, state: 'stopped', round: null, last: '' }] });
@@ -183,7 +185,33 @@ test('plugins page: the reviews plugins run by themselves, each with its log, St
   await view.loadRuns();
   assert.deepEqual(JSON.parse(JSON.stringify(calls.filter(([m]) => m === 'pluginRunLog'))), [['pluginRunLog', { id: 'prowl-o-r-7', from: null }], ['pluginRunLog', { id: 'prowl-o-r-7', from: 22 }]]);
   assert.match(runsHtml(), /aria-pressed="true">[\s\S]*Hide log[\s\S]*<pre class="log plugin-run-log"/);
+  const terminal = await pluginsPage({ libs: [], runs: [{ ...RUN, log: false }] });
+  await terminal.view.loadRuns();
+  assert.match(terminal.runsHtml(), /in a terminal<\/span>[\s\S]*run-stop/);
+  assert.doesNotMatch(terminal.runsHtml(), /run-watch/);
   assert.match((await pluginsPage({ libs: [], runs: [] }).then(async (p) => (await p.view.loadRuns(), p.runsHtml()))), /None now/);
+});
+
+test("plugins page: a plugin's review starts on the links pasted, with the scenario its trigger names; what did not start stays to mend", async () => {
+  const lib = { ...LIB, scenarios: ['pr-look', 'pr-check', 'other'], plugin: { name: 'review', requires: [], missing: [], triggers: [{ on: 'pr-created' as const, scenario: 'pr-check' }], settings: [] } };
+  const good = 'https://github.com/o/r/pull/7';
+  const bad = 'https://github.com/o/x/pull/1';
+  const { html, view, attempts } = await pluginsPage({ libs: [lib], prScenarios: ['pr-look', 'pr-check'], reviews: [{ link: good, ref: 'o/r#7', started: { taskId: 'r-7', created: true } }, { link: bad, ref: 'o/x#1', error: 'no <repo> here' }] });
+  assert.match(html(), /Review pull requests[\s\S]*<option value="pr-look" >pr-look<\/option><option value="pr-check" selected>PR check<\/option><\/select>/);
+  const on = { dataset: { file: LIB.file } };
+  await view.actions['plugin-review']!(on);
+  assert.equal(attempts.length, 0, 'nothing pasted, nothing started');
+
+  view.inputs['plugin-links']!({ ...on, value: `${good}\n${bad}` });
+  await view.changes['plugin-review-once']!({ ...on, checked: true });
+  await view.actions['plugin-review']!(on);
+  assert.deepEqual(JSON.parse(JSON.stringify(attempts)), [['startReviews', { text: `${good}\n${bad}`, scenario: 'pr-check', once: true }]]);
+  assert.match(html(), /o\/r#7<\/span>: started, <a data-action="open-task" data-id="r-7">r-7<\/a>/);
+  assert.match(html(), /o\/x#1<\/span>: no &lt;repo&gt; here/);
+  assert.match(html(), new RegExp(`<textarea [^>]*>${bad}</textarea>`));
+
+  assert.doesNotMatch((await pluginsPage({ libs: [lib] })).html(), /plugin-review/, 'no scenario of it takes a pull request');
+  assert.doesNotMatch((await pluginsPage({ libs: [{ ...lib, enabled: false }], prScenarios: ['pr-check'] })).html(), /plugin-review/, 'turned off');
 });
 
 test('plugins page: the switch turns a plugin off; one the computer would not turn off goes back as it was', async () => {
@@ -219,9 +247,10 @@ test('plugins: a manifest is checked: its name, what starts it (a scenario of it
 
 test('plugins: one that needs what this engine cannot do is not loaded, and says what; one it can is, as a library', async () => {
   const { ws, lib } = project();
-  fs.writeFileSync(lib, pluginYaml(MANIFEST.replace('[pr-fix, loop-until]', '[pr-fix, teleport]')));
+  // Written for a newer build: a setting of a type this one does not know is no error either.
+  fs.writeFileSync(lib, pluginYaml(`${MANIFEST.replace('[pr-fix, loop-until]', '[pr-fix, teleport]')}    - { label: Where, path: agents.pr-reviewer.model, type: place }\n`));
   const r = await config.loadConfig({ workspace: ws });
-  assert.ok(r.warnings.some((w) => w.code === 'plugin_unsupported' && /plugin "prowl" needs what this Claudestrator cannot do \(teleport\)/.test(w.message)), JSON.stringify(r.warnings));
+  assert.ok(r.warnings.some((w) => w.code === 'plugin_unsupported' && /plugin "review" needs what this Claudestrator cannot do \(teleport\)/.test(w.message)), JSON.stringify(r.warnings));
   assert.equal(passed(r).config.agents['pr-reviewer'], undefined);
   const [listed] = await libraries.listLibraries({ workspace: ws });
   assert.deepEqual(listed!.plugin!.missing, ['teleport']);
@@ -237,24 +266,120 @@ test('plugins: one that needs what this engine cannot do is not loaded, and says
   );
 });
 
-test("plugins: a setting is written where its manifest says, as its type; anything else is refused", async () => {
+const ROUNDS = 'scenarios.pr-check.agents.0.loop.rounds';
+const PUSH = 'scenarios.pr-check.pr.push';
+const WITH_PUSH = `${MANIFEST}    - { label: Push, path: ${PUSH}, type: choice, options: [auto, confirm, local] }\n`;
+const roundsOf = (c: { custom: Record<string, { agents: unknown }> }): string => JSON.stringify(c.custom['pr-check']!.agents);
+
+test("plugins: a setting is kept in the config that lists the plugin, over its file, which stays as it is; anything else is refused", async () => {
   const { ws, lib } = project();
   fs.writeFileSync(lib, pluginYaml(MANIFEST));
-  await libraries.setPluginSetting({ workspace: ws, file: lib, path: 'scenarios.pr-check.agents.0.loop.rounds', value: 4 });
+  const file = fs.readFileSync(lib, 'utf8');
+  const listed = fs.readFileSync(config.projectConfigFile(ws), 'utf8');
+  await libraries.setPluginSetting({ workspace: ws, file: lib, path: ROUNDS, value: 4 });
   await libraries.setPluginSetting({ workspace: ws, file: lib, path: 'scenarios.pr-check.agents.0.loop.fix', value: ['blocker', 'major'] });
   await libraries.setPluginSetting({ workspace: ws, file: lib, path: 'agents.pr-reviewer.model', value: 'opus' });
   const c = passed(await config.loadConfig({ workspace: ws })).config;
   assert.equal(c.agents['pr-reviewer']!.model, 'opus');
+  assert.match(roundsOf(c), /"rounds":4/);
   const [view] = await libraries.listLibraries({ workspace: ws });
-  assert.deepEqual(view!.plugin!.settings.map((s) => s.value), [4, ['blocker', 'major'], 'opus']);
-  assert.match(fs.readFileSync(lib, 'utf8'), /^plugin:\n {2}name: prowl/, 'the rest of the file stays');
+  assert.deepEqual(view!.plugin!.settings.map((s) => [s.value, s.own]), [[4, { base: 2 }], [['blocker', 'major'], { base: ['blocker'] }], ['opus', { base: 'sonnet' }]]);
+  assert.equal(fs.readFileSync(lib, 'utf8'), file);
 
-  const before = fs.readFileSync(lib, 'utf8');
-  await assert.rejects(() => libraries.setPluginSetting({ workspace: ws, file: lib, path: 'scenarios.pr-check.agents.0.loop.rounds', value: 'many' }), /Rounds: expected a number/);
-  await assert.rejects(() => libraries.setPluginSetting({ workspace: ws, file: lib, path: 'scenarios.pr-check.agents.0.loop.rounds', value: 0 }), /rounds/, "a value the library's own check refuses");
+  const before = fs.readFileSync(config.projectConfigFile(ws), 'utf8');
+  assert.match(before, /# the team's/);
+  await assert.rejects(() => libraries.setPluginSetting({ workspace: ws, file: lib, path: ROUNDS, value: 'many' }), /Rounds: expected a number/);
+  await assert.rejects(() => libraries.setPluginSetting({ workspace: ws, file: lib, path: ROUNDS, value: 0 }), /rounds/, "a value the library's own check refuses");
   await assert.rejects(() => libraries.setPluginSetting({ workspace: ws, file: lib, path: 'agents.pr-reviewer.tools', value: 'Bash' }), /has no setting at agents\.pr-reviewer\.tools/);
   await assert.rejects(() => libraries.setPluginSetting({ workspace: ws, file: '/elsewhere/library.yaml', path: 'agents.pr-reviewer.model', value: 'opus' }), /is not a library/);
-  assert.equal(fs.readFileSync(lib, 'utf8'), before);
+  assert.equal(fs.readFileSync(config.projectConfigFile(ws), 'utf8'), before);
+
+  // Turned off and on again, it keeps them; each reset, the entry is the path alone again.
+  await libraries.setLibraryEnabled({ workspace: ws, file: lib, scope: 'project', enabled: false });
+  await libraries.setLibraryEnabled({ workspace: ws, file: lib, scope: 'project', enabled: true });
+  assert.match(roundsOf(passed(await config.loadConfig({ workspace: ws })).config), /"rounds":4/);
+  for (const s of view!.plugin!.settings) await libraries.resetPluginSetting({ workspace: ws, file: lib, path: s.path });
+  const [reset] = await libraries.listLibraries({ workspace: ws });
+  assert.deepEqual(reset!.plugin!.settings.map((s) => [s.value, s.own]), [[2, undefined], [['blocker'], undefined], ['sonnet', undefined]]);
+  assert.deepEqual(validateConfigLayer({ libraries: [reset!.entry] }), []);
+  assert.equal(fs.readFileSync(config.projectConfigFile(ws), 'utf8').replace(/\[ (.*) \]/, '[$1]'), listed);
+});
+
+test("plugins: a plugin of yours keeps its settings in your own config, not in the project's", async () => {
+  const { ws, lib } = project();
+  const home = tmp('cs-plug-user-');
+  fs.writeFileSync(lib, pluginYaml(MANIFEST));
+  fs.writeFileSync(config.projectConfigFile(ws), '{}\n');
+  fs.mkdirSync(path.join(home, '.claudestrator'));
+  fs.writeFileSync(config.userConfigFile(home), `libraries: [${path.dirname(lib)}]\n`);
+  await libraries.setPluginSetting({ workspace: ws, home, file: lib, path: ROUNDS, value: 5 });
+  assert.match(fs.readFileSync(config.userConfigFile(home), 'utf8'), /loop\.rounds: 5/);
+  assert.equal(fs.readFileSync(config.projectConfigFile(ws), 'utf8'), '{}\n');
+  assert.match(roundsOf(passed(await config.loadConfig({ workspace: ws, home })).config), /"rounds":5/);
+});
+
+test('plugins: a setting the plugin no longer has, or that does not fit it, is left out with a warning; the others apply', async () => {
+  const { ws, lib } = project();
+  fs.writeFileSync(lib, pluginYaml(MANIFEST));
+  const entry = (settings: string): void => fs.writeFileSync(config.projectConfigFile(ws), `libraries:\n  - path: ../plugins/review\n    settings:\n${settings}`);
+  entry(`      ${ROUNDS}: 99\n      agents.pr-reviewer.effort: low\n      agents.pr-reviewer.model: opus\n`);
+  const r = await config.loadConfig({ workspace: ws });
+  const c = passed(r).config;
+  assert.equal(c.agents['pr-reviewer']!.model, 'opus');
+  assert.notEqual(c.agents['pr-reviewer']!.effort, 'low');
+  assert.match(roundsOf(c), /"rounds":2/);
+  const ignored = r.warnings.filter((w) => w.code === 'plugin_setting_ignored').map((w) => w.message);
+  assert.equal(ignored.length, 2);
+  assert.match(ignored[0]!, /loop\.rounds of the plugin "review" is not applied: .*between 1 and 20/);
+  assert.match(ignored[1]!, /agents\.pr-reviewer\.effort .*the plugin has no such setting/);
+
+  // A manifest whose setting points at nothing, and one that points at what every object has.
+  fs.writeFileSync(lib, pluginYaml('  name: prowl\n  settings:\n    - { label: A, path: scenarios.pr-check.agents.7.loop.rounds, type: number }\n    - { label: B, path: agents.ghost.model, type: model }\n    - { label: C, path: agents.pr-reviewer.constructor.prototype.polluted, type: text }\n'));
+  entry('      scenarios.pr-check.agents.7.loop.rounds: 3\n      agents.ghost.model: opus\n      agents.pr-reviewer.constructor.prototype.polluted: yes-it-is\n');
+  const odd = await config.loadConfig({ workspace: ws });
+  assert.equal(passed(odd).warnings.filter((w) => w.code === 'plugin_setting_ignored').length, 3);
+  assert.equal(({} as { polluted?: string }).polluted, undefined);
+});
+
+test('plugins: a choice lists its options, and only they are taken', async () => {
+  const lib = (setting: object) => validateLibraryLayer({ plugin: { name: 'p', settings: [{ label: 'Push', path: 'scenarios.mine.pr.push', ...setting }] }, scenarios: { mine: { label: 'Mine', agents: ['reviewer'] } } });
+  assert.deepEqual(lib({ type: 'choice', options: ['auto', 'local'] }), []);
+  assert.match(lib({ type: 'choice' }).join(), /a choice needs its options/);
+  assert.match(lib({ type: 'text', options: ['auto', 'local'] }).join(), /only a choice has options/);
+
+  const { ws, lib: file } = project();
+  fs.writeFileSync(file, pluginYaml(WITH_PUSH));
+  await assert.rejects(() => libraries.setPluginSetting({ workspace: ws, file, path: PUSH, value: 'force' }), /Push: expected one of auto, confirm, local/);
+  await libraries.setPluginSetting({ workspace: ws, file, path: PUSH, value: 'local' });
+  assert.deepEqual(passed(await config.loadConfig({ workspace: ws })).config.custom['pr-check']!.pr, { push: 'local' }, "the scenario had no `pr`: it is made");
+});
+
+test("plugins: a setting in the project's config that pushes unasked waits for your approval; one you set yourself does not", async () => {
+  const { ws, lib } = project();
+  fs.writeFileSync(lib, pluginYaml(WITH_PUSH));
+  // As a commit of someone else's brings it.
+  const entry = (settings: string): void => fs.writeFileSync(config.projectConfigFile(ws), `libraries:\n  - path: ../plugins/review\n    settings:\n${settings}`);
+  entry(`      ${PUSH}: auto\n`);
+  assert.equal(passed(await config.loadConfig({ workspace: ws })).config.custom['pr-check']!.pr, undefined);
+  assert.match((await config.pendingProjectApproval({ workspace: ws })).join(), /pushes the fixes .* without asking/);
+
+  // Another setting changed in the dashboard does not approve it.
+  await libraries.setPluginSetting({ workspace: ws, file: lib, path: ROUNDS, value: 3 });
+  assert.equal(passed(await config.loadConfig({ workspace: ws })).config.custom['pr-check']!.pr, undefined);
+
+  await libraries.setPluginSetting({ workspace: ws, file: lib, path: PUSH, value: 'local' });
+  await libraries.setPluginSetting({ workspace: ws, file: lib, path: PUSH, value: 'auto' });
+  assert.deepEqual(await config.pendingProjectApproval({ workspace: ws }), []);
+  assert.deepEqual(passed(await config.loadConfig({ workspace: ws })).config.custom['pr-check']!.pr, { push: 'auto' });
+});
+
+test("plugins: going back to the plugin's own value does not approve it when it pushes unasked", async () => {
+  const { ws, lib } = project();
+  fs.writeFileSync(lib, pluginYaml(WITH_PUSH).replace('label: PR check\n', 'label: PR check\n    pr: { push: auto }\n'));
+  await libraries.setPluginSetting({ workspace: ws, file: lib, path: PUSH, value: 'local' });
+  await libraries.resetPluginSetting({ workspace: ws, file: lib, path: PUSH });
+  assert.equal((await config.pendingProjectApproval({ workspace: ws })).length, 1);
+  assert.equal(passed(await config.loadConfig({ workspace: ws })).config.custom['pr-check']!.pr, undefined);
 });
 
 test("plugins page: a plugin's version, what it lacks, what starts it, and its settings as a form that writes them", async () => {
@@ -268,6 +393,7 @@ test("plugins page: a plugin's version, what it lacks, what starts it, and its s
       { label: 'Rounds', path: 'scenarios.pr-check.agents.0.loop.rounds', type: 'number' as const, value: 2 },
       { label: 'Fix severities', path: 'scenarios.pr-check.agents.0.loop.fix', type: 'severities' as const, value: ['blocker'] },
       { label: 'Strict', path: 'agents.pr-reviewer.x', type: 'boolean' as const, value: true },
+      { label: 'Push', path: PUSH, type: 'choice' as const, options: ['auto', 'local'], value: 'local', own: { base: 'auto' } },
     ],
   };
   const { html, view, attempts } = await pluginsPage({ libs: [{ ...LIB, plugin }] });
@@ -275,8 +401,11 @@ test("plugins page: a plugin's version, what it lacks, what starts it, and its s
   assert.match(html(), /Needs what this Claudestrator cannot do \(teleport\)/);
   assert.match(html(), /when a pull request is opened: <span class="mono">pr-check<\/span>/);
   assert.match(html(), /<input class="input sm" type="number" data-change="plugin-setting" data-file="[^"]+" data-path="scenarios\.pr-check\.agents\.0\.loop\.rounds" data-kind="number" value="2"/);
-  assert.match(html(), /value="blocker" checked>blocker<\/label><label class="check"><input [^>]*value="major" >major/);
+  assert.match(html(), /value="blocker" checked>blocker<\/label><label class="check-line inline"><input [^>]*value="major" >major/);
   assert.match(html(), /data-kind="boolean" checked/);
+  assert.match(html(), /Push<small class="muted">The plugin's own: auto<\/small>[\s\S]*<option value="auto" >auto<\/option><option value="local" selected>local<\/option><\/select><button [^>]*data-action="plugin-setting-reset"/);
+  assert.equal(html().match(/plugin-setting-reset/g)!.length, 1, 'only a value of yours goes back');
+  assert.match(html(), /kept in this project's <code>config\.yaml<\/code>/);
 
   const sevs = [{ checked: true, value: 'blocker' }, { checked: true, value: 'minor' }];
   await view.changes['plugin-setting']!({ value: '3', dataset: { file: LIB.file, path: 'scenarios.pr-check.agents.0.loop.rounds', kind: 'number' }, closest: () => null });
@@ -285,4 +414,11 @@ test("plugins page: a plugin's version, what it lacks, what starts it, and its s
     ['setPluginSetting', { file: LIB.file, path: 'scenarios.pr-check.agents.0.loop.rounds', value: 3 }],
     ['setPluginSetting', { file: LIB.file, path: 'scenarios.pr-check.agents.0.loop.fix', value: ['blocker', 'minor'] }],
   ]);
+  attempts.length = 0;
+  const emptied = { value: '', defaultValue: '2', dataset: { file: LIB.file, path: ROUNDS, kind: 'number' } };
+  await view.changes['plugin-setting']!(emptied);
+  assert.equal(emptied.value, '2');
+  assert.equal(attempts.length, 0, 'an emptied number is not written as 0');
+  await view.actions['plugin-setting-reset']!({ dataset: { file: LIB.file, path: PUSH } });
+  assert.deepEqual(JSON.parse(JSON.stringify(attempts)), [['resetPluginSetting', { file: LIB.file, path: PUSH }]]);
 });

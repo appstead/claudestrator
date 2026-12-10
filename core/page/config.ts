@@ -77,9 +77,21 @@ interface SyncView extends View {
   results(run: SyncRun): string;
 }
 
+/** What a plugin's card has in its *Review pull requests*: the links as typed, the choices, and what the last start did. */
+interface ReviewForm {
+  text: string;
+  /** Null until one is picked: the scenario the plugin's trigger starts, else its first. */
+  scenario: string | null;
+  once: boolean;
+  busy: boolean;
+  results: ReviewStart[];
+}
+
 /** The Plugins page: the libraries of agents and scenarios this project and you use, each to turn on or off. */
 interface PluginsView extends View {
   c: ConfigData | null;
+  /** By the plugin's file. */
+  reviews: Record<string, ReviewForm>;
   /** The reviews plugins run by themselves on this machine, as last read; null before the first look. */
   runs: PluginRunView[] | null;
   /** The run whose log shows, what of it was read, and where the next look starts. */
@@ -182,7 +194,10 @@ interface IntegrationHeadArgs {
 
   const SEVERITY_NAMES = ['blocker', 'major', 'minor'];
 
-  /** A setting of a plugin's form, as its type shows it; a change writes it into the plugin's library.yaml. */
+  /** A setting's value in words: the plugin's own, next to yours. */
+  const settingText = (v: unknown): string => (v === undefined ? 'not set' : v === true ? 'on' : v === false ? 'off' : Array.isArray(v) ? v.join(', ') : String(v));
+
+  /** A setting of a plugin's form, as its type shows it; a change is kept in the config that lists the plugin. */
   function pluginSetting(l: LibraryView, s: PluginSettingView) {
     const data = `data-file="${esc(l.file)}" data-path="${esc(s.path)}" data-kind="${s.type}"`;
     const v = s.value;
@@ -191,14 +206,16 @@ interface IntegrationHeadArgs {
     else if (s.type === 'number') input = `<input class="input sm" type="number" data-change="plugin-setting" ${data} value="${typeof v === 'number' ? v : ''}" aria-label="${esc(s.label)}">`;
     else if (s.type === 'severities') {
       const on = Array.isArray(v) ? v : [];
-      input = `<span class="plugin-sevs">${SEVERITY_NAMES.map((sev) => `<label class="check"><input type="checkbox" data-change="plugin-setting" ${data} value="${sev}" ${on.includes(sev) ? 'checked' : ''}>${sev}</label>`).join('')}</span>`;
-    } else if (s.type === 'model' || s.type === 'effort') {
-      const choices: [string, string][] = s.type === 'effort' ? ALL_EFFORTS.map((e) => [e, `${EFFORT_LABEL[e]} — ${EFFORT_HINT[e]}`]) : modelChoices(S.overview && S.overview.defaults).filter(([id]) => id !== 'inherit');
+      input = `<span class="plugin-sevs">${SEVERITY_NAMES.map((sev) => `<label class="check-line inline"><input type="checkbox" data-change="plugin-setting" ${data} value="${sev}" ${on.includes(sev) ? 'checked' : ''}>${sev}</label>`).join('')}</span>`;
+    } else if (s.type === 'model' || s.type === 'effort' || s.type === 'choice') {
+      const choices: [string, string][] = s.type === 'choice' ? (s.options ?? []).map((o) => [o, o]) : s.type === 'effort' ? ALL_EFFORTS.map((e) => [e, `${EFFORT_LABEL[e]} — ${EFFORT_HINT[e]}`]) : modelChoices(S.overview && S.overview.defaults).filter(([id]) => id !== 'inherit');
       const cur = typeof v === 'string' ? v : '';
       const all = cur && !choices.some(([id]) => id === cur) ? [[cur, cur] as [string, string], ...choices] : choices;
       input = `<select class="input sm" data-change="plugin-setting" ${data} aria-label="${esc(s.label)}">${cur ? '' : '<option value="" selected>not set</option>'}${all.map(([id, name]) => `<option value="${esc(id)}" ${id === cur ? 'selected' : ''}>${esc(name)}</option>`).join('')}</select>`;
     } else input = `<input class="input sm" data-change="plugin-setting" ${data} value="${esc(typeof v === 'string' ? v : '')}" aria-label="${esc(s.label)}">`;
-    return `<div class="plugin-setting"><span>${esc(s.label)}${s.help ? `<small class="muted">${esc(s.help)}</small>` : ''}</span>${input}</div>`;
+    const base = s.own ? `<small class="muted">The plugin's own: ${esc(settingText(s.own.base))}</small>` : '';
+    const reset = s.own ? `<button class="btn ghost sm" data-action="plugin-setting-reset" data-file="${esc(l.file)}" data-path="${esc(s.path)}" title="Back to the plugin's own value" aria-label="Reset ${esc(s.label)}">${icon('refresh')}</button>` : '';
+    return `<div class="plugin-setting"><span>${esc(s.label)}${s.help ? `<small class="muted">${esc(s.help)}</small>` : ''}${base}</span><span class="plugin-value">${input}${reset}</span></div>`;
   }
 
   /** What a plugin's manifest says: what it needs and this build lacks, what starts it, and its settings. */
@@ -209,8 +226,45 @@ interface IntegrationHeadArgs {
     const triggers = p.triggers.length
       ? `<div><h4 class="sc-list-head">Starts</h4><ul class="plugin-list">${p.triggers.map((t) => `<li>when a pull request is opened${t.drafts ? ', drafts too' : ''}: <span class="mono">${esc(t.scenario)}</span></li>`).join('')}</ul><p class="muted small">Its hook starts it (<code>claudestrator start … --once</code>); Claudestrator watches nothing by itself.</p></div>`
       : '';
-    const settings = p.settings.length ? `<div><h4 class="sc-list-head">Settings</h4><div class="plugin-settings">${p.settings.map((s) => pluginSetting(l, s)).join('')}</div><p class="muted small">Saved in its <code>library.yaml</code>.</p></div>` : '';
+    const settings = p.settings.length ? `<div><h4 class="sc-list-head">Settings</h4><div class="plugin-settings">${p.settings.map((s) => pluginSetting(l, s)).join('')}</div><p class="muted small">What you change is kept in ${l.scope === 'user' ? 'your <code>~/.claudestrator/config.yaml</code>' : "this project's <code>config.yaml</code>"}; the plugin's own file stays as it is.</p></div>` : '';
     return `${missing}${triggers || settings ? `<div class="plugin-holds">${settings}${triggers}</div>` : ''}`;
+  }
+
+  const reviewForm = (file: string): ReviewForm => (views.plugins.reviews[file] ??= { text: '', scenario: null, once: false, busy: false, results: [] });
+
+  /** The plugin's scenarios that take a pull request, and the one its form starts. */
+  function reviewScenarios(l: LibraryView, c: ConfigData): { ids: string[]; picked: string | undefined } {
+    const ids = c.ok && l.enabled ? l.scenarios.filter((id) => c.prScenarios.includes(id)) : [];
+    const wanted = [reviewForm(l.file).scenario, ...(l.plugin?.triggers ?? []).map((t) => t.scenario)];
+    return { ids, picked: wanted.find((id): id is string => id !== null && ids.includes(id)) ?? ids[0] };
+  }
+
+  /** What became of one link: its task, or why there is none. */
+  function reviewResult(r: ReviewStart): string {
+    const name = `<span class="mono">${esc(r.ref ?? r.link)}</span>`;
+    if (!r.started) return `<li class="plugin-status warn">${icon('alert')}<span>${name}: ${esc(r.error)}</span></li>`;
+    const { taskId, created, skipped } = r.started;
+    const what = skipped === 'running' ? 'already under review' : skipped === 'reviewed' ? 'this commit was reviewed' : created ? 'started' : 'goes on';
+    return `<li>${icon('check')}<span>${name}: ${what}, <a data-action="open-task" data-id="${esc(taskId)}">${esc(taskId)}</a></span></li>`;
+  }
+
+  /** Starts the plugin's review on pull requests by their links; nothing for a plugin with no scenario that takes one. */
+  function pluginReview(l: LibraryView, c: ConfigData) {
+    const { ids, picked } = reviewScenarios(l, c);
+    if (!c.ok || !picked || !window.CS.phoneMay('startReviews')) return '';
+    const f = reviewForm(l.file);
+    const data = `data-file="${esc(l.file)}"`;
+    const label = (id: string): string => esc(c.config.custom[id]?.label ?? id);
+    return `<div class="plugin-review">
+      <h4 class="sc-list-head">Review pull requests</h4>
+      <textarea class="input" rows="3" data-input="plugin-links" ${data} placeholder="Links to pull requests, one a line" aria-label="Links to pull requests for ${esc(l.label)}" ${f.busy ? 'disabled' : ''}>${esc(f.text)}</textarea>
+      <div class="row">
+        ${ids.length > 1 ? `<select class="input sm" data-change="plugin-review-scenario" ${data} aria-label="Scenario">${ids.map((id) => `<option value="${esc(id)}" ${id === picked ? 'selected' : ''}>${label(id)}</option>`).join('')}</select>` : `<span class="muted small">${label(picked)}</span>`}
+        <label class="check-line inline" title="Leaves be a pull request this scenario reviews now, or reviewed at the commit it is at"><input type="checkbox" data-change="plugin-review-once" ${data} ${f.once ? 'checked' : ''}>Skip what was reviewed</label>
+        <button class="btn primary sm" data-action="plugin-review" ${data} ${f.busy ? 'disabled' : ''}>${f.busy ? '<span class="spinner xs"></span>Starting' : `${icon('play')}Start`}</button>
+      </div>
+      ${f.results.length ? `<ul class="plugin-list plugin-review-results">${f.results.map(reviewResult).join('')}</ul>` : ''}
+    </div>`;
   }
 
   const pluginOpen = (file: string): boolean => Boolean(S.ui.pluginsOpen && S.ui.pluginsOpen[file]);
@@ -249,6 +303,7 @@ interface IntegrationHeadArgs {
       ${open ? `<div class="plugin-more">
         <p class="muted small mono plugin-entry" title="Listed as ${esc(l.entry)}">${esc(l.file)}</p>
         ${status ? `<p class="muted small plugin-status">${status}</p>` : ''}
+        ${healthy ? pluginReview(l, c) : ''}
         ${healthy ? pluginManifest(l) : ''}
         ${healthy ? `<div class="plugin-holds">
           <div><h4 class="sc-list-head">${plural(l.agents.length, 'agent')}</h4>${agentRows.length ? `<ul class="plugin-list">${agentRows.join('')}</ul>` : '<p class="muted small">None.</p>'}</div>
@@ -277,7 +332,7 @@ interface IntegrationHeadArgs {
         <span class="plugin-run-title" title="${esc(r.title)}">${esc(r.title)}</span>
         <span class="muted small">${esc(r.scenario)}${r.round !== null ? ` · round ${r.round}` : ''} · started ${ago(r.startedAt)}</span>
         <span class="grow"></span>
-        <button class="btn ghost sm" data-action="run-watch" data-id="${esc(r.id)}" aria-pressed="${watched}">${icon('eye')}${watched ? 'Hide log' : 'Log'}</button>
+        ${r.log || watched ? `<button class="btn ghost sm" data-action="run-watch" data-id="${esc(r.id)}" aria-pressed="${watched}">${icon('eye')}${watched ? 'Hide log' : 'Log'}</button>` : '<span class="muted small">in a terminal</span>'}
         ${live
           ? `<button class="btn ghost sm" data-action="run-stop" data-id="${esc(r.id)}" title="Stops it as Ctrl-C would: the agents stop and it cleans up">${icon('stop')}Stop</button>`
           : `<button class="btn ghost sm" data-action="run-again" data-id="${esc(r.id)}" title="Runs it again with --force, from ${esc(r.repoRoot)}">${icon('refresh')}Run again</button><button class="btn ghost sm" data-action="run-dismiss" data-id="${esc(r.id)}" title="Takes it off this list">${icon('x')}</button>`}
@@ -288,6 +343,7 @@ interface IntegrationHeadArgs {
 
   views.plugins = {
     c: null,
+    reviews: {},
     runs: null,
     watching: null,
     timer: null,
@@ -380,6 +436,29 @@ interface IntegrationHeadArgs {
       'run-dismiss': async (el) => {
         if (await save({ method: 'dismissPluginRun', params: { id: el.dataset.id ?? '' }, ok: 'Dismissed' })) await views.plugins.loadRuns();
       },
+      'plugin-setting-reset': async (el) => {
+        if (await save({ method: 'resetPluginSetting', params: { file: el.dataset.file ?? '', path: el.dataset.path ?? '' }, ok: "The plugin's own value again" })) await views.plugins.load();
+      },
+      // A task for each link; the links that started nothing stay in the field, to mend and start again.
+      'plugin-review': async (el) => {
+        const l = views.plugins.c?.libraries.find((x) => x.file === el.dataset.file);
+        if (!l || !views.plugins.c) return;
+        const f = reviewForm(l.file);
+        const { picked } = reviewScenarios(l, views.plugins.c);
+        if (!picked || f.busy) return;
+        if (!f.text.trim()) return toast('Paste the link of a pull request', 'warn');
+        f.busy = true;
+        f.results = [];
+        views.plugins.render();
+        const results = await attempt('startReviews', { text: f.text, scenario: picked, once: f.once });
+        f.busy = false;
+        if (results) {
+          f.results = results;
+          f.text = results.filter((r) => !r.started).map((r) => r.link).join('\n');
+          await window.CS.loadOverview();
+        }
+        views.plugins.render();
+      },
       'plugin-fold': (el) => {
         const file = el.dataset.file ?? '';
         S.ui.pluginsOpen = { ...S.ui.pluginsOpen, [file]: !pluginOpen(file) };
@@ -387,11 +466,27 @@ interface IntegrationHeadArgs {
         views.plugins.render();
       },
     },
+    inputs: {
+      'plugin-links': (el) => {
+        reviewForm(el.dataset.file ?? '').text = el.value;
+      },
+    },
     changes: {
+      'plugin-review-scenario': (el) => {
+        reviewForm(el.dataset.file ?? '').scenario = el.value;
+      },
+      'plugin-review-once': (el) => {
+        reviewForm(el.dataset.file ?? '').once = el.checked;
+      },
       // A value of a plugin's form, as its type reads it: severities are the ticked boxes of its row.
       'plugin-setting': async (el) => {
         const input = el as HTMLInputElement;
         const type = el.dataset.kind;
+        // An emptied number is no 0: it goes back to what it was (Reset takes yours away).
+        if (type === 'number' && !input.value.trim()) {
+          input.value = input.defaultValue;
+          return;
+        }
         const value =
           type === 'boolean' ? input.checked
           : type === 'number' ? Number(input.value)

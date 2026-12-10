@@ -4,7 +4,7 @@ import * as path from 'path';
 
 import { loadConfig, PR_REVIEW } from './config';
 import { EFFORTS, REPO_NAME, SCENARIOS } from './protocol';
-import { buildPipeline, scenarioKind, reposBeforePlan } from './pipeline';
+import { buildPipeline, scenarioKind, reposBeforePlan, takesPr } from './pipeline';
 import { branchName } from './machine';
 import { parseInvocation, classifyInput, detectScenario, planFromTicket, projectAllowed, type Classified, type Invocation } from './intake';
 import { prFetchRef, prRef } from './forge';
@@ -78,6 +78,9 @@ interface ExtrasArgs {
   instructions: string[];
 }
 
+/** What a task of this source is told about its pipeline: a pull request's review works in its repo, so it lacks no plan. */
+const warningsFor = (pipeline: Pick<Pipeline, 'warnings'>, source: Source): Pipeline['warnings'] => pipeline.warnings.filter((w) => source.kind !== 'pr' || w.code !== 'no_plan');
+
 export class Composer {
   constructor(private readonly ctx: ComposerContext) {}
 
@@ -109,9 +112,7 @@ export class Composer {
    */
   async prProblem({ source, pipeline, scenario, config }: PrProblemArgs): Promise<string | null> {
     if (source.kind !== 'pr') return scenario === PR_REVIEW ? 'PR review takes a pull request: paste its link (or #12 for one of the repo the workspace has)' : null;
-    const loop = pipeline.reviewLoop;
-    const fixes = (st: (typeof pipeline.stages)[number], i: number): boolean => (st.output === 'code' || st.output === 'tests') && loop !== null && i >= loop.restartAt && i <= loop.end;
-    if (!pipeline.stages.some((st) => st.output === 'verdict') || pipeline.stages.some((st, i) => st.output !== 'verdict' && !fixes(st, i))) {
+    if (!takesPr(pipeline)) {
       return `${prRef(source)} is a pull request to review: choose PR review, or a scenario of reviewers (with steps that change code only in a Loop that ends with them, to fix what they find)`;
     }
     if (!(await this.ctx.repoOfPr(source, config))) return `no repo of this workspace has ${source.project} on ${source.host} as its origin: add it in Repos & checks to review its pull requests`;
@@ -212,7 +213,7 @@ export class Composer {
     } catch (e) {
       problem = problem || (e as Error).message;
     }
-    return { ok: true, source, taskId, exists, scenario: sc.scenario, scenarioName: sc.name, scenarioDetected: sc.detected, pipeline, effort: taskEffort, warnings: [...r.warnings, ...pipeline.warnings].map((w) => w.message), ...(problem && { problem }) };
+    return { ok: true, source, taskId, exists, scenario: sc.scenario, scenarioName: sc.name, scenarioDetected: sc.detected, pipeline, effort: taskEffort, warnings: [...r.warnings, ...warningsFor(pipeline, source)].map((w) => w.message), ...(problem && { problem }) };
   }
 
   /**
@@ -326,7 +327,7 @@ export class Composer {
       ...((source.kind === 'jira' || source.kind === 'confluence' || source.kind === 'linear') && { intake: { ...config.intake, ...(config.custom[sc.name] && config.custom[sc.name]!.intake) } }),
       ...((key || inv.key) && { taskId: key || inv.key }),
     });
-    pipeline.warnings.forEach((w) => this.ctx.log('warn', w.message, started.taskId));
+    warningsFor(pipeline, source).forEach((w) => this.ctx.log('warn', w.message, started.taskId));
     return { taskId: started.taskId, created: started.created };
   }
 }

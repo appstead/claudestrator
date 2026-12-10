@@ -1,3 +1,19 @@
+## [0.14.1](https://github.com/appstead/claudestrator/compare/desktop-claudestrator-v0.14.0...desktop-claudestrator-v0.14.1) (2026-12-09)
+
+### Bug Fixes
+
+* **core:** end the phone's sessions once the bot is unpaired or paired anew ([5d7208d](https://github.com/appstead/claudestrator/commit/5d7208dbec301720ef2fe085a04fbba4503e4a7c))
+* **core:** follow links before a page path is judged openable ([4444af6](https://github.com/appstead/claudestrator/commit/4444af6dbd0e5f45e1cb7e41a1505789ceb30e86))
+* **core:** give up a Bot API call that hangs ([5bf3199](https://github.com/appstead/claudestrator/commit/5bf3199ed79944c005b83b7f398bb6288508097c))
+* **core:** keep a state key whose write failed until the file has it ([1399842](https://github.com/appstead/claudestrator/commit/139984208998104fd9459d2121d8f237d85619e0))
+* **core:** read the shim's state without blocking the host ([f341cc9](https://github.com/appstead/claudestrator/commit/f341cc9f567f2fc0bdfdbd1fe48314f88e243b71))
+* **core:** renew a task's lock while its holder works ([f53e91b](https://github.com/appstead/claudestrator/commit/f53e91b30cf7bf784ca860e726eb29159a19fd04))
+* **core:** write the pairing file under a name of its own, and end only the code judged ([d706426](https://github.com/appstead/claudestrator/commit/d706426e63c37d37e98facd4e12c8cd913afe2b5))
+* **desktop:** check the save dialog's folder without blocking the engine ([1bf6139](https://github.com/appstead/claudestrator/commit/1bf6139d9d10d097f621658dcf3d8a04acb2d828))
+* **desktop:** open only web links on the main thread ([96af39f](https://github.com/appstead/claudestrator/commit/96af39fbfe431fed6f3f9545e414aa5d97aed78c))
+* **vscode:** keep the phone's tunnel settings out of a repo's settings ([72eb8bf](https://github.com/appstead/claudestrator/commit/72eb8bf6f8b59701f21515f6b12ebafc43daa10f))
+* **vscode:** load the preview's page scripts from PAGE_SCRIPTS ([9f1b94a](https://github.com/appstead/claudestrator/commit/9f1b94abf997b188eb3ead1c21868e315604aadf))
+
 ## [0.14.0](https://github.com/appstead/claudestrator/compare/desktop-claudestrator-v0.13.0...desktop-claudestrator-v0.14.0) (2026-12-08)
 
 ### Features
