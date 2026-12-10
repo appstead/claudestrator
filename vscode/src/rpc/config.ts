@@ -212,9 +212,15 @@ function configRpc(ctx: RpcContext) {
       return { changed: true };
     },
 
-    /** A value of a plugin's form, into its library.yaml where its manifest says; undone like any change of config. */
+    /** Your value of a plugin's setting, into the config that lists it; undone like any change of config. */
     async $setPluginSetting({ file, path, value }: { file: string; path: string; value: unknown }) {
       await libraries.setPluginSetting({ workspace: ctx.root, file, path, value });
+      return { changed: true };
+    },
+
+    /** The plugin's own value again. */
+    async $resetPluginSetting({ file, path }: { file: string; path: string }) {
+      await libraries.resetPluginSetting({ workspace: ctx.root, file, path });
       return { changed: true };
     },
 
