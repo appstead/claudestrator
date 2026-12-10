@@ -1,3 +1,20 @@
+## [0.33.0](https://github.com/appstead/claudestrator/compare/claudestrator-v0.32.1...claudestrator-v0.33.0) (2026-12-10)
+
+### Features
+
+* **core:** a plugin's review starts on the pull requests whose links you paste ([f357fa3](https://github.com/appstead/claudestrator/commit/f357fa32126e4fae0873accb855434a9f089953b))
+* **core:** a plugin's settings are kept in the config that lists it, over its own file ([ef9906e](https://github.com/appstead/claudestrator/commit/ef9906e6dddc793402ede04302a7e92e190fc024))
+* **vscode:** the dashboard puts a plugin's setting back to the plugin's own value ([a3704e5](https://github.com/appstead/claudestrator/commit/a3704e5731fe0944585a3725ebbfd0a0073b8d72))
+* **vscode:** the dashboard starts a plugin's reviews from links ([598662f](https://github.com/appstead/claudestrator/commit/598662ffdb66b71cf15543e3a88284097b2e1055))
+
+### Bug Fixes
+
+* **core:** a plugin made for a newer Claudestrator is left out with a warning, whatever its manifest holds ([b83b61b](https://github.com/appstead/claudestrator/commit/b83b61b538193bb7000600201836e0f9f9911643))
+* **core:** a plugin's number emptied in its form is not saved as 0 ([ed220dd](https://github.com/appstead/claudestrator/commit/ed220ddf5802cc0a3cd4ba1b2df2954188c8672d))
+* **core:** a plugin's review running in a terminal is listed, with no log to follow ([923f06b](https://github.com/appstead/claudestrator/commit/923f06be1c36b4be926b7819d197180315a31cbb))
+* **core:** a pull request's review that fixes is not warned that it has no plan ([e2a4645](https://github.com/appstead/claudestrator/commit/e2a4645fcf158c7c3934a3d4253ee8f1239a94f5))
+* **core:** the severities of a plugin's setting stand next to their boxes ([66418e4](https://github.com/appstead/claudestrator/commit/66418e4e8d65e40d3ed8394ac0395fad8a99a8d2))
+
 ## [0.32.1](https://github.com/appstead/claudestrator/compare/claudestrator-v0.32.0...claudestrator-v0.32.1) (2026-12-09)
 
 ### Bug Fixes
