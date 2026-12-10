@@ -32,6 +32,7 @@ test('PR fix: the first round reviews, a fix round fixes on its own branch, the 
   try {
     const p = await previewOf(h.engine, { text: PR, scenario: 'pr-fix' });
     assert.equal(p.problem, undefined, 'a scenario of reviewers that fixes in its Loop takes a pull request');
+    assert.doesNotMatch(p.warnings.join(), /no plan stage/, 'it needs none: the fixes are on the pull request');
 
     const { taskId } = await h.engine.start({ text: PR, scenario: 'pr-fix' });
     let s = await runTask(h.engine, taskId);

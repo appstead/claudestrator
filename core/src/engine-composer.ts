@@ -78,6 +78,9 @@ interface ExtrasArgs {
   instructions: string[];
 }
 
+/** What a task of this source is told about its pipeline: a pull request's review works in its repo, so it lacks no plan. */
+const warningsFor = (pipeline: Pick<Pipeline, 'warnings'>, source: Source): Pipeline['warnings'] => pipeline.warnings.filter((w) => source.kind !== 'pr' || w.code !== 'no_plan');
+
 export class Composer {
   constructor(private readonly ctx: ComposerContext) {}
 
@@ -212,7 +215,7 @@ export class Composer {
     } catch (e) {
       problem = problem || (e as Error).message;
     }
-    return { ok: true, source, taskId, exists, scenario: sc.scenario, scenarioName: sc.name, scenarioDetected: sc.detected, pipeline, effort: taskEffort, warnings: [...r.warnings, ...pipeline.warnings].map((w) => w.message), ...(problem && { problem }) };
+    return { ok: true, source, taskId, exists, scenario: sc.scenario, scenarioName: sc.name, scenarioDetected: sc.detected, pipeline, effort: taskEffort, warnings: [...r.warnings, ...warningsFor(pipeline, source)].map((w) => w.message), ...(problem && { problem }) };
   }
 
   /**
@@ -326,7 +329,7 @@ export class Composer {
       ...((source.kind === 'jira' || source.kind === 'confluence' || source.kind === 'linear') && { intake: { ...config.intake, ...(config.custom[sc.name] && config.custom[sc.name]!.intake) } }),
       ...((key || inv.key) && { taskId: key || inv.key }),
     });
-    pipeline.warnings.forEach((w) => this.ctx.log('warn', w.message, started.taskId));
+    warningsFor(pipeline, source).forEach((w) => this.ctx.log('warn', w.message, started.taskId));
     return { taskId: started.taskId, created: started.created };
   }
 }
