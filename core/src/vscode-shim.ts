@@ -471,6 +471,8 @@ const env = {
     return true;
   },
   clipboard: { writeText: async (text: string): Promise<void> => void (await request('clipboard', { text })) },
+  /** The engine runs where the page is (the IDE, the desktop app): a local address is reached as it is. */
+  asExternalUri: async (uri: Uri): Promise<Uri> => uri,
 };
 
 // ---------- the extension context ----------
