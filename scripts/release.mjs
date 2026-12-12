@@ -65,7 +65,9 @@ const extension = (dir, name, label, ships = []) => ({
 });
 
 const TARGETS = {
-  vsix: extension('vscode', 'claudestrator', 'Claudestrator (VS Code)', ['app.js', 'task.js', 'diagram-model.js', 'diagram-canvas.js', 'diagram-side.js', 'diagram.js', 'start.js', 'config.js', 'markdown.js', 'stream.js', 'telegram.js', 'app.css', 'tab-icon-orchestra.svg'].map((f) => `extension/dist/page/${f}`)),
+  // The page's scripts as the extension loads them (the list the plugin and the desktop app are checked against), the
+  // phone's own, and the stylesheet and tab icon.
+  vsix: extension('vscode', 'claudestrator', 'Claudestrator (VS Code)', [...pageScripts(ROOT).vscode, 'telegram.js', 'app.css', 'tab-icon-orchestra.svg'].map((f) => `extension/dist/page/${f}`)),
   jetbrains: {
     kind: 'jetbrains',
     label: 'Claudestrator (JetBrains)',
