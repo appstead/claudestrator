@@ -28,10 +28,13 @@ class Emitter<T> {
     this.fns.clear();
   }
 }
+/** VS Code Remote's port forwarding, as a test sets it: none (local) by default. */
+let forwarded = (url: string): string => url;
 const vscodeStub = {
+  env: { asExternalUri: async (u: { toString(): string }) => ({ toString: () => forwarded(u.toString()) }) },
   window: { onDidCloseTerminal: () => ({ dispose() {} }) } as Record<string, unknown>,
   workspace: { onDidChangeConfiguration: (fn: (e: { affectsConfiguration(s: string): boolean }) => void) => (configListeners.add(fn), { dispose: () => void configListeners.delete(fn) }), getConfiguration: () => ({ get: (k: string) => settingValues.get(k), inspect: (k: string) => ({ key: k, globalValue: settingValues.get(k) }), update: async (k: string, v: unknown) => void settingValues.set(k, v) }) },
-  Uri: { file: (fsPath: string) => ({ fsPath }) },
+  Uri: { file: (fsPath: string) => ({ fsPath }), parse: (s: string) => ({ toString: () => s }) },
   ThemeIcon: class {},
   EventEmitter: Emitter,
   ConfigurationTarget: { Global: 1 },
@@ -1130,6 +1133,13 @@ test("panel: a plugin's pages are in the overview; its backend runs only after y
   await p.rpc.$allowPluginBackend({ file });
   assert.deepEqual(asked, ['Let the plugin githor run its program?', 'Let the plugin githor run its program?']);
   assert.deepEqual(await p.rpc.$pluginPage({ file, page: 'pulls' }), { url: 'http://127.0.0.1:4790/?token=tok-abcdefghijklmnop&embed=1&page=pulls' });
+  // In VS Code Remote the frame reaches the backend through the port VS Code forwards to it.
+  forwarded = (url) => url.replace('http://127.0.0.1:4790/', 'http://localhost:61234/');
+  try {
+    assert.deepEqual(await p.rpc.$pluginPage({ file, page: 'pulls' }), { url: 'http://localhost:61234/?token=tok-abcdefghijklmnop&embed=1&page=pulls' });
+  } finally {
+    forwarded = (url) => url;
+  }
 
   await assert.rejects(p.rpc.$pluginPage({ file: path.join(ws, 'other.yaml'), page: 'pulls' }), /lists no such plugin/);
 });

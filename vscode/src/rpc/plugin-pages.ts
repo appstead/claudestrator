@@ -2,6 +2,7 @@
 // you allowed it in the editor's own dialog. core/plugin-backends.ts runs them; this answers the page.
 import * as os from 'os';
 import * as path from 'path';
+import * as vscode from 'vscode';
 
 import * as libraries from '../../../core/src/library';
 import { fileApprovals, PluginBackends, type BackendSpec } from '../../../core/src/plugin-backends';
@@ -66,7 +67,13 @@ async function pluginMenus(root: string | null): Promise<PluginMenu[]> {
 
 function pluginPagesRpc(ctx: RpcContext) {
   return {
-    $pluginPage: async ({ file, page }: { file: string; page: string }) => backendsOf(ctx).open({ spec: await specOf(ctx, file), page }),
+    $pluginPage: async ({ file, page }: { file: string; page: string }) => {
+      const open = await backendsOf(ctx).open({ spec: await specOf(ctx, file), page });
+      if (!('url' in open)) return open;
+      // VS Code Remote (SSH, WSL, a container): the backend listens on the remote machine, the frame is on the one
+      // with the window, which reaches it through the port VS Code forwards. Locally the address stays as it is.
+      return { url: (await vscode.env.asExternalUri(vscode.Uri.parse(open.url))).toString() };
+    },
     $allowPluginBackend: async ({ file }: { file: string }) => {
       const spec = await specOf(ctx, file);
       await ctx.confirmRun({
