@@ -1068,3 +1068,39 @@ test('panel: the Config page of a config with errors says them, and has no layer
     assert.match(page.ok ? '' : page.errors.join('\n'), /(repos\.api|agents\.x): expected an object, got null/, text);
   }
 });
+
+test("panel: a plugin's pages are in the overview; its backend runs only after your yes in the editor's dialog", async (t) => {
+  const ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-pages-ws-')));
+  fs.mkdirSync(path.join(ws, '.claudestrator'));
+  const lib = path.join(ws, 'plugins', 'githor');
+  fs.mkdirSync(lib, { recursive: true });
+  fs.writeFileSync(path.join(lib, 'library.yaml'), 'plugin:\n  name: githor\n  requires: [plugin-pages]\n  backend: { script: cli.js, args: [serve] }\n  menu: { title: Git, icon: git }\n  pages:\n    - { id: pulls, title: Pull requests, icon: pr }\n');
+  const bare = path.join(ws, 'plugins', 'bare');
+  fs.mkdirSync(bare, { recursive: true });
+  fs.writeFileSync(path.join(bare, 'library.yaml'), 'plugin:\n  name: bare\n  requires: [plugin-pages]\n  backend: { script: cli.js }\n  pages:\n    - { id: home, title: Home }\n');
+  // Says where it listens, with what it was told, and stays until its stdin closes.
+  fs.writeFileSync(path.join(lib, 'cli.js'), "process.stdout.write(JSON.stringify({ port: 4790, token: 'tok-abcdefghijklmnop', ws: process.env.CLAUDESTRATOR_WORKSPACE }) + '\\n'); process.stdin.resume(); process.stdin.on('end', () => process.exit(0));\n");
+  fs.writeFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'libraries: [../plugins/githor, ../plugins/bare]\n');
+  const subscriptions: { dispose(): void }[] = [];
+  t.after(() => subscriptions.forEach((d) => d.dispose()));
+  const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { root: ws, background: { cliLauncher: () => null } }, context: { subscriptions } });
+  const file = path.join(lib, 'library.yaml');
+
+  const { pluginMenus } = require('../src/rpc/plugin-pages') as typeof import('../src/rpc/plugin-pages');
+  assert.deepEqual(await pluginMenus(ws), [
+    { file, plugin: 'githor', title: 'Git', icon: 'git', pages: [{ page: 'pulls', title: 'Pull requests', icon: 'pr' }] },
+    { file: path.join(bare, 'library.yaml'), plugin: 'bare', title: 'bare', pages: [{ page: 'home', title: 'Home' }] },
+  ], "each plugin's pages under its menu's item, or its name's");
+
+  assert.deepEqual(await p.rpc.$pluginPage({ file, page: 'pulls' }), { approve: { plugin: 'githor', dir: lib, script: 'cli.js', args: ['serve'] } });
+  const asked: string[] = [];
+  vscodeStub.window.showWarningMessage = async (m: string) => (asked.push(m), undefined);
+  await assert.rejects(p.rpc.$allowPluginBackend({ file }), /did not allow/);
+  assert.ok('approve' in (await p.rpc.$pluginPage({ file, page: 'pulls' })), 'still not allowed');
+  vscodeStub.window.showWarningMessage = async (m: string, _o: unknown, yes: string) => (asked.push(m), yes);
+  await p.rpc.$allowPluginBackend({ file });
+  assert.deepEqual(asked, ['Let the plugin githor run its program?', 'Let the plugin githor run its program?']);
+  assert.deepEqual(await p.rpc.$pluginPage({ file, page: 'pulls' }), { url: 'http://127.0.0.1:4790/?token=tok-abcdefghijklmnop&embed=1&page=pulls' });
+
+  await assert.rejects(p.rpc.$pluginPage({ file: path.join(ws, 'other.yaml'), page: 'pulls' }), /lists no such plugin/);
+});

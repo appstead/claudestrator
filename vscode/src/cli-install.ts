@@ -66,6 +66,17 @@ export async function installLauncher(args: LauncherArgs): Promise<{ file: strin
 }
 
 /**
+ * The command line a plugin's backend runs, installed or not: the same launcher, this build's, in the plugin folder of
+ * ~/.claudestrator and on no PATH. Rewritten each time, so it never runs another build.
+ */
+export async function pluginLauncher(args: LauncherArgs): Promise<string> {
+  const file = path.join(args.home, '.claudestrator', 'plugin-cli', args.platform === 'win32' ? 'claudestrator.cmd' : 'claudestrator');
+  const text = launcherText(args);
+  if ((await fs.promises.readFile(file, 'utf8').catch(() => null)) !== text) await write(file, text);
+  return file;
+}
+
+/**
  * Rewrites a launcher of ours that runs another build of this host; true when it did. None there, not ours, or one
  * installed from the other host (VS Code, a JetBrains IDE): nothing, as the last install chose.
  */
