@@ -174,6 +174,21 @@ describe('what the engine asks of an editor', () => {
     expect(['file:///etc/passwd', 'javascript:alert(1)', 'vscode://x', ' https://x.io', 'smb://host/share'].map(isWebLink)).toEqual([false, false, false, false, false]);
   });
 
+  test('a file the OS would run is shown in its folder, never opened: an app, a script, a link file, an executable', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cs-open-'));
+    const at = (name: string, mode = 0o644): string => {
+      const file = join(dir, name);
+      writeFileSync(file, 'x', { mode });
+      return file;
+    };
+    const t = host();
+    for (const file of [at('notes.terminal'), at('x.command'), at('go.webloc'), at('a.desktop'), at('run', 0o755), join(dir, 'missing.md'), dir]) await t.h.request<unknown>('openFile', { path: file });
+    const report = at('report.md');
+    await t.h.request<unknown>('openFile', { path: report });
+    expect(t.asked.slice(0, -1).every((r) => (r as { method: string }).method === 'reveal')).toBe(true);
+    expect(t.asked.at(-1)).toEqual({ method: 'openPath', path: report });
+  });
+
   test('secrets stay in the worker\'s keychain; settings go to the store', async () => {
     const t = host();
     await t.h.request<unknown>('secret', { op: 'store', key: 'claudestrator.atlassianToken', value: 't0k' });

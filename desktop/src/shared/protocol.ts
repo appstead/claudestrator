@@ -49,6 +49,13 @@ export interface Notice {
 /** Whether a link may leave the app for the OS: a web link only, never `file:` or an app's own scheme. */
 export const isWebLink = (url: string): boolean => /^https?:\/\//i.test(url);
 
+/**
+ * Files the OS runs, or follows to another program or address, when it opens them by their type: an app or a script
+ * (`.command`, `.terminal`, `.desktop`), a link of any scheme (`.webloc`, `.fileloc`, `.url`), an installer. Files an
+ * agent or git wrote carry no quarantine, so macOS would not warn before it ran one.
+ */
+export const RUNS_WHEN_OPENED = /\.(app|command|terminal|tool|scpt|workflow|action|webloc|inetloc|fileloc|desktop|jar|pkg|mpkg|dmg|appimage|exe|com|bat|cmd|ps1|vbs|vbe|js|jse|wsf|wsh|msi|lnk|url|scr|reg)$/i;
+
 /** What only the main thread can do: native dialogs, the clipboard, handing a path or a link to the OS. */
 export type MainRequest =
   /** A modal message box; the answer is the button picked, or null for Cancel. */
