@@ -90,6 +90,21 @@ test("daemon discovery: a record is believed while its process lives and its soc
   assert.equal(await takeLock({ lock: p.lock }, other), false, 'a lock that is not an engine\'s is held while its process lives');
   fs.rmSync(p.lock);
 
+  // Two that find the same lock of a process gone, at once: one of them holds it.
+  fs.writeFileSync(p.lock, String(dead));
+  const both = await Promise.all([takeLock(p), takeLock(p, process.ppid)]);
+  assert.equal(both.filter(Boolean).length, 1, JSON.stringify(both));
+  // The engine that exits leaves another's lock and record alone.
+  fs.writeFileSync(p.lock, String(process.ppid));
+  fs.writeFileSync(p.info, '{}');
+  await removeInfo(p);
+  assert.ok(fs.existsSync(p.lock) && fs.existsSync(p.info), 'another holds the folder');
+  fs.rmSync(p.lock);
+  // An empty lock a moment old is one being written.
+  fs.writeFileSync(p.lock, '');
+  assert.equal(await takeLock(p), false);
+  fs.rmSync(p.lock);
+
   await newToken(p);
   await removeInfo(p);
   assert.equal(fs.existsSync(p.info) || fs.existsSync(p.token) || fs.existsSync(p.lock), false);
