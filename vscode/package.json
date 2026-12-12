@@ -474,6 +474,7 @@
           "markdownDescription": "Claude Code account (config folder, used as `CLAUDE_CONFIG_DIR`) the agents run under, e.g. `~/.claude-alt`. Empty: your default account."
         },
         "claudestrator.settingSources": {
+          "scope": "machine",
           "type": "array",
           "items": {
             "type": "string",
@@ -490,6 +491,7 @@
           "markdownDescription": "Which Claude Code settings the agents load. `project` brings each repo's `CLAUDE.md` and `.claude/` rules; leaving out `user` keeps your personal plugins and hooks away from the pipeline."
         },
         "claudestrator.askPermissions": {
+          "scope": "machine",
           "type": "boolean",
           "default": false,
           "markdownDescription": "Ask you before an agent edits a file or runs a command. Off: the built-in guard decides (no force-push, no pushes before you confirm, edits only inside the stage's repo, no destructive `rm`/`git`)."
@@ -561,6 +563,7 @@
           "markdownDescription": "With `#claudestrator.telegramTunnel#` set to `ssh`: the port on your server's loopback that `ssh -R` forwards to this computer, and its web server proxies your address to."
         },
         "claudestrator.background": {
+          "scope": "machine",
           "type": "boolean",
           "default": false,
           "markdownDescription": "Run tasks in a background engine of this workspace folder, so they keep going after the window closes: its agents, checks, services and guard. A question for you then reaches any window open on the folder, or, with none, a notification of the operating system (an agent's question with no answer is denied after 14 minutes). Its log: `~/.claudestrator/engines/*/engine.log`. **Claudestrator: Stop the Background Engine** stops it; its tasks resume from the same step."
