@@ -78,6 +78,7 @@ interface HealthItemArgs {
     bell: 'M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.94 1.94 0 0 0 3.4 0',
     alert: 'M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0zM12 9v4M12 17h.01',
     info: 'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20M12 16v-4M12 8h.01',
+    git: 'M10.6 2.6a2 2 0 0 1 2.8 0l8 8a2 2 0 0 1 0 2.8l-8 8a2 2 0 0 1-2.8 0l-8-8a2 2 0 0 1 0-2.8zM8.5 7.5l3 3M12 11v5M12 11l3.5-3.5',
     branch: 'M6 3v12M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6M6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6M18 9a9 9 0 0 1-9 9',
     pr: 'M18 15a3 3 0 1 0 0 6 3 3 0 0 0 0-6M6 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6M6 9v12M13 6h3a2 2 0 0 1 2 2v7',
     commit: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6M3 12h6M15 12h6',
@@ -617,8 +618,26 @@ interface HealthItemArgs {
     const tree = taskTree(o);
     const tasks = NAV.find((n) => n.name === 'home')!;
     const root = tree ? item(tasks, `data-action="tasks-toggle" aria-expanded="${tasksOpen}"`) : item(tasks);
-    patch('nav', `${root}${tree && tasksOpen ? tree : ''}${NAV.filter((n) => n.group === 'setup').map((n) => item(n)).join('')}`);
-    patch('topbar-title', esc(NAV.find((n) => n.name === active)?.label || 'Claudestrator'));
+    // A plugin's pages, each served by its backend, under an item of the plugin's (Git) after the tasks, folded until you
+    // open it; the phone has none. A folded rail shows the pages' icons, not the item.
+    const menus = o && !PHONE ? o.pluginMenus : [];
+    const onPage = (m: PluginMenu, page: string) => S.route.name === 'plugin-page' && S.route.plugin === m.file && S.route.page === page;
+    const menuHtml = (m: PluginMenu) => {
+      const open = (S.ui.menuOpen ?? {})[m.plugin] === true;
+      const here = m.pages.some((p) => onPage(m, p.page));
+      const head = `<button class="nav-item nav-menu ${here && !open ? 'active' : ''}" data-action="plugin-menu" data-plugin="${esc(m.plugin)}" aria-expanded="${open}" title="${esc(`${m.title} · the plugin ${m.plugin}`)}">${icon(m.icon || 'puzzle')}<span class="nav-label">${esc(m.title)}</span></button>`;
+      const pages = m.pages.map((p) => {
+        const on = onPage(m, p.page);
+        const tip = `${m.title} · ${p.title}`;
+        return `<button class="nav-item nav-sub ${on ? 'active' : ''}" data-action="plugin-page" data-file="${esc(m.file)}" data-page="${esc(p.page)}"${on ? ' aria-current="page"' : ''} aria-label="${esc(tip)}" data-tip="${esc(tip)}" data-tip-when="rail-collapsed">${icon(p.icon || 'puzzle')}<span class="nav-label">${esc(p.title)}</span></button>`;
+      });
+      return `${head}<div class="nav-menu-pages ${open ? '' : 'folded'}">${pages.join('')}</div>`;
+    };
+    const setup = NAV.filter((n) => n.group === 'setup').map((n) => item(n)).join('');
+    patch('nav', `${root}${tree && tasksOpen ? tree : ''}${menus.map(menuHtml).join('')}${setup}`);
+    const shownMenu = menus.find((m) => m.pages.some((p) => onPage(m, p.page)));
+    const shownPage = shownMenu && shownMenu.pages.find((p) => onPage(shownMenu, p.page));
+    patch('topbar-title', esc(shownMenu && shownPage ? `${shownMenu.title} · ${shownPage.title}` : NAV.find((n) => n.name === active)?.label || 'Claudestrator'));
     // The editor's tab already says Claudestrator: the rail names the folder it works in (a repo's icon when it is one),
     // its path on hover.
     const kind = o && o.rootIsRepo ? 'repo' : 'folder';
@@ -1331,6 +1350,7 @@ interface HealthItemArgs {
       await attempt('run', { taskId: el.dataset.id || '' }, 'Running');
     },
     'open-url': (el) => call('openExternal', { url: el.dataset.url }),
+    'plugin-page': (el) => go({ name: 'plugin-page', plugin: el.dataset.file ?? '', page: el.dataset.page ?? '' }),
     'open-config': () => attempt('openConfig', { which: 'project' }),
     recheck: async () => {
       patch('health', healthLine({ checking: true }));
@@ -1664,6 +1684,12 @@ interface HealthItemArgs {
       sec.classList.toggle('collapsed', collapsed);
       S.ui[`group-${id}`] = collapsed;
       persist();
+    },
+    'plugin-menu': (el) => {
+      const name = el.dataset.plugin ?? '';
+      S.ui.menuOpen = { ...S.ui.menuOpen, [name]: el.getAttribute('aria-expanded') !== 'true' };
+      persist();
+      renderNav();
     },
     'tasks-toggle': () => {
       // A folded rail has no room for the tree: Tasks opens its page, as its icon says.

@@ -7,7 +7,7 @@ import type { Checkpoint, Effort, Output, Pipeline, ScenarioStep, TaskState } fr
 import type { Chip } from './pipeline';
 import type { SoundKind } from './sounds';
 import type { DiffLine } from './lines';
-import type { Account, AccountEntry, AddedRepo, AwakeChoice, AwakeTool, BackupRestoreResult, ConfigData, Deleted, DetectData, GateConfig, HealthSummary, McpData, Overview, PickedRepos, PluginRunView, RepoGates, ReposData, SaveGroupParams, SaveInstructionParams, SaveScenarioParams, SetupParams, SkillScope, SkillView, StoredLimits, SyncRun } from './wire-config';
+import type { Account, AccountEntry, AddedRepo, AwakeChoice, AwakeTool, BackupRestoreResult, ConfigData, Deleted, DetectData, GateConfig, HealthSummary, McpData, Overview, PickedRepos, PluginPageOpen, PluginRunView, RepoGates, ReposData, SaveGroupParams, SaveInstructionParams, SaveScenarioParams, SetupParams, SkillScope, SkillView, StoredLimits, SyncRun } from './wire-config';
 import type { AtlassianUser, SettingsData, TelegramCode } from './wire-settings';
 import type { BlockedRepo, CommentResult, ComposerArgs, Live, Moved, PermissionRequest, Preview, ReviewStart, TaskScreen, TranscriptItem, WorktreeResult } from './wire-task';
 
@@ -29,6 +29,9 @@ export interface Route {
   section?: string;
   /** A task's screen opened in a tab of its own ("Open in Tab"). */
   tab?: boolean;
+  /** A plugin's page (`plugin-page`): the plugin by its library file, and the page's id. */
+  plugin?: string;
+  page?: string;
 }
 
 export interface Boot {
@@ -236,6 +239,10 @@ export interface Rpc {
   moveToLibrary: { params: { library: string; agents?: string[]; scenarios?: string[] }; result: { moved: boolean; agents: string[]; scenarios: string[] } };
   /** The reviews plugins run by themselves on this machine. */
   pluginRuns: { params: void; result: PluginRunView[] };
+  /** A plugin's page: where its backend serves it (started if need be), or what you would allow to run first. */
+  pluginPage: { params: { file: string; page: string }; result: PluginPageOpen };
+  /** Lets a plugin's backend run, after the computer's own dialog says yes. */
+  allowPluginBackend: { params: { file: string }; result: Void };
   /** A run's log from `from` (the `next` of the last look), or its end without it; `reset`: it started over. */
   pluginRunLog: { params: { id: string; from: number | null }; result: { text: string; next: number; reset: boolean } };
   stopPluginRun: { params: { id: string }; result: Void };

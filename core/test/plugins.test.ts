@@ -157,7 +157,7 @@ test('plugins page: one turned off, one missing and one that does not parse each
 });
 
 test('plugins page: a plugin is one tile, its name, what it holds and its description; opened, its agents and scenarios', async () => {
-  const lib = { ...LIB, plugin: { name: 'review', description: 'Reviews pull requests', requires: [], missing: [], triggers: [], settings: [] } };
+  const lib = { ...LIB, plugin: { name: 'review', description: 'Reviews pull requests', requires: [], missing: [], triggers: [], settings: [], pages: [] } };
   const { html, view, S } = await pluginsPage({ libs: [lib], open: {} });
   assert.match(html(), /data-action="plugin-fold" data-file="\/ws\/plugins\/review\/library\.yaml" aria-expanded="false"/);
   assert.match(html(), /<h2>Tools<\/h2>[\s\S]*<span class="plugin-name">review<\/span>[\s\S]*<div class="plugin-meta"><span class="muted small">1 agent · 1 scenario<\/span>/);
@@ -195,7 +195,7 @@ test('plugins page: the reviews of plugins not listed, each with its log, Stop w
 });
 
 test("plugins page: a tool's own reviews run in its tile, with their log; the others go below", async () => {
-  const tool = { ...LIB, file: '/ws/prowl.yaml', label: 'prowl', plugin: { name: 'prowl', requires: [], missing: [], triggers: [], settings: [] } };
+  const tool = { ...LIB, file: '/ws/prowl.yaml', label: 'prowl', plugin: { name: 'prowl', requires: [], missing: [], triggers: [], settings: [], pages: [] } };
   const { html, runsHtml, view } = await pluginsPage({ libs: [LIB, tool], runs: [RUN, { ...RUN, id: 'ccpr-o-r-8', plugin: 'ccpr', pr: 8 }] });
   await view.loadRuns();
   assert.match(html(), /<h2>Scenarios<\/h2>[\s\S]*data-file="\/ws\/plugins\/review\/library\.yaml"[\s\S]*<h2>Tools<\/h2>[\s\S]*data-file="\/ws\/prowl\.yaml"[\s\S]*<div data-region="plugin-runs-prowl"><\/div>/);
@@ -217,7 +217,7 @@ test("plugins page: a tool's own reviews run in its tile, with their log; the ot
 });
 
 test("plugins page: a plugin's review starts on the links pasted, with the scenario its trigger names; what did not start stays to mend", async () => {
-  const lib = { ...LIB, scenarios: ['pr-look', 'pr-check', 'other'], plugin: { name: 'review', requires: [], missing: [], triggers: [{ on: 'pr-created' as const, scenario: 'pr-check' }], settings: [] } };
+  const lib = { ...LIB, scenarios: ['pr-look', 'pr-check', 'other'], plugin: { name: 'review', requires: [], missing: [], triggers: [{ on: 'pr-created' as const, scenario: 'pr-check' }], settings: [], pages: [] } };
   const good = 'https://github.com/o/r/pull/7';
   const bad = 'https://github.com/o/x/pull/1';
   const { html, view, attempts } = await pluginsPage({ libs: [lib], prScenarios: ['pr-look', 'pr-check'], reviews: [{ link: good, ref: 'o/r#7', started: { taskId: 'r-7', created: true } }, { link: bad, ref: 'o/x#1', error: 'no <repo> here' }] });
@@ -286,7 +286,7 @@ test('plugins: one that needs what this engine cannot do is not loaded, and says
   const [view] = await libraries.listLibraries({ workspace: ws });
   assert.deepEqual(
     { ...view!.plugin!, settings: view!.plugin!.settings.map((s) => [s.label, s.value]) },
-    { name: 'prowl', version: '1.4.0', requires: ['pr-fix', 'loop-until'], missing: [], triggers: [{ on: 'pr-created', scenario: 'pr-check' }], settings: [['Rounds', 2], ['Fix severities', ['blocker']], ['Reviewer model', 'sonnet']] }
+    { name: 'prowl', version: '1.4.0', requires: ['pr-fix', 'loop-until'], missing: [], triggers: [{ on: 'pr-created', scenario: 'pr-check' }], pages: [], settings: [['Rounds', 2], ['Fix severities', ['blocker']], ['Reviewer model', 'sonnet']] }
   );
 });
 
@@ -410,6 +410,7 @@ test("plugins page: a plugin's version, what it lacks, what starts it, and its s
   const plugin = {
     name: 'prowl',
     version: '1.4.0',
+    pages: [],
     requires: ['pr-fix', 'teleport'],
     missing: ['teleport'],
     triggers: [{ on: 'pr-created' as const, scenario: 'pr-check' }],

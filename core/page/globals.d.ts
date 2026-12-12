@@ -45,6 +45,8 @@ type AddedRepo = import('../src/wire').AddedRepo;
 type ConfigData = import('../src/wire').ConfigData;
 type LibraryView = import('../src/wire').LibraryView;
 type PluginRunView = import('../src/wire').PluginRunView;
+type PluginMenu = import('../src/wire').PluginMenu;
+type PluginPageOpen = import('../src/wire').PluginPageOpen;
 type PluginSettingView = import('../src/wire').PluginSettingView;
 type ReviewStart = import('../src/wire').ReviewStart;
 type Snapshot = import('../src/wire').ConfigSnapshot;
@@ -157,6 +159,8 @@ interface UiState {
   showFinished?: boolean;
   /** The rail lists the tasks under the Tasks item (else they are folded, as they are until you open them). */
   tasksOpen?: boolean;
+  /** A plugin's item in the rail opened by hand, by plugin name; the rest are folded, as they are until you open them. */
+  menuOpen?: Record<string, boolean>;
   /** The rail is folded to its icons (a wide panel; a narrow one opens it as a sheet anyway). */
   railCollapsed?: boolean;
   /** A scenario diagram's right column is hidden: the canvas takes the width. */
