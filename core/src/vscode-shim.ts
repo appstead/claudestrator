@@ -480,7 +480,6 @@ interface Memento {
   update(key: string, value: unknown): Promise<void>;
 }
 
-/** Small JSON file; what the engine keeps here (the last known usage limits) is cheap to lose. */
 /** A file's state as an object, or null: missing, unreadable, or not an object. */
 const stateIn = (text: string): Record<string, unknown> | null => {
   try {
