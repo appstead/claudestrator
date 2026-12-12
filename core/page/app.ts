@@ -2027,12 +2027,41 @@ interface HealthItemArgs {
     }
   }
 
+  /**
+   * A message the host posted, narrowed from what arrived; null for anything else. The host posts from the window
+   * around the page (VS Code's webview) or, in JCEF, the desktop app and the phone, dispatches it with no source: a
+   * plugin's page in its frame posts from its own window and is not heard here (it has its own channel, `plugin-page`).
+   */
+  function fromHost(source: unknown, data: unknown): HostMessage | null {
+    if (source !== null && source !== window.parent) return null;
+    if (typeof data !== 'object' || data === null) return null;
+    const m = data as Record<string, unknown>;
+    const str = (k: string): boolean => typeof m[k] === 'string';
+    const obj = (k: string): boolean => typeof m[k] === 'object' && m[k] !== null;
+    const fits: Record<string, () => boolean> = {
+      res: () => typeof m.id === 'number' && typeof m.ok === 'boolean' && (m.ok === true || str('error')),
+      navigate: () => obj('route') && typeof (m.route as Record<string, unknown>).name === 'string',
+      changed: () => true,
+      config: () => true,
+      toast: () => str('kind') && str('text') && (m.taskId === undefined || str('taskId')),
+      permission: () => obj('request'),
+      permissionDone: () => str('requestId'),
+      sound: () => str('kind'),
+      output: () => str('taskId') && str('key') && obj('item'),
+      live: () => str('taskId') && (m.live === null || obj('live')),
+    };
+    const type = m.type;
+    return typeof type === 'string' && Object.hasOwn(fits, type) && fits[type]!() ? (data as HostMessage) : null;
+  }
+  // (end of fromHost)
+
   /** Whether the page asked the host where to start and went there; a screen sent before that waits in `early`. */
   let booted = false;
   let early: Route | null = null;
 
-  window.addEventListener('message', (event: MessageEvent<HostMessage>) => {
-    const msg = event.data;
+  window.addEventListener('message', (event: MessageEvent<unknown>) => {
+    const msg = fromHost(event.source, event.data);
+    if (!msg) return;
     switch (msg.type) {
       case 'res': {
         const p = pending.get(msg.id);
