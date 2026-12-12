@@ -153,6 +153,8 @@ class EngineService(private val project: Project) : Disposable {
                     "globalStorageDir" to globalStorageDir().toString(),
                     "extensionDir" to engineDir.toString(),
                     "version" to pluginVersion(),
+                    // The IDE's terminals outlive the engine: each start numbers its own past the ones before.
+                    "firstTerminal" to gen * TERMINALS_PER_START + 1,
                 ),
             )
         } catch (e: Exception) {
@@ -485,6 +487,7 @@ class EngineService(private val project: Project) : Disposable {
     companion object {
         private const val STOP_GRACE_SECONDS = 10L
         private const val AGES_REFRESH_MS = 50_000L
+        private const val TERMINALS_PER_START = 100_000
 
         fun getInstance(project: Project): EngineService = project.service()
 
