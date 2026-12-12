@@ -15,7 +15,8 @@ import { LOG_FILE, type Command, type FromEngine, type MainRequest, type ToEngin
 import { createShimHost, keychain } from './host';
 import { noticeFor, noticeLevel } from './notices';
 import { reportUncaught } from './uncaught';
-import { defaultsFrom, openSettings } from './settings';
+import { openSettings } from './settings';
+import { settingDefaults } from '../../../core/src/setting-defaults';
 import { createTerminals, type Terminals } from './terminal';
 import { serveEngine, type EngineSocket } from './serve';
 import { installLauncher, refreshLauncher } from '../../../vscode/src/cli-install';
@@ -74,7 +75,7 @@ let started: Started | undefined;
 const vscodeContext = (c: shim.ExtensionContext): ConstructorParameters<typeof Orchestrator>[0] => c as unknown as ConstructorParameters<typeof Orchestrator>[0];
 
 async function start(msg: Extract<ToEngine, { type: 'init' }>): Promise<Started> {
-  const settings = await openSettings({ file: path.join(msg.storageDir, 'settings.json'), defaults: defaultsFrom(manifest) });
+  const settings = await openSettings({ file: path.join(msg.storageDir, 'settings.json'), defaults: settingDefaults(manifest) });
   const terminals = createTerminals({ dir: path.join(msg.storageDir, 'terminals'), onExit: (id, code) => shim.terminalClosed(id, code) });
   shim.setHost(createShimHost({ settings, terminals, secrets: keychain, main, post, revealDashboard: () => send({ type: 'revealDashboard' }) }));
   shim.setSettings(settings.all(), []);

@@ -1,28 +1,11 @@
 // The `claudestrator.*` settings, which VS Code keeps for the extension: here a JSON file in the app's data folder.
-// Their defaults are the extension's own (vscode/package.json, `contributes.configuration`), so the two never differ.
+// Their defaults are the extension's own (core/src/setting-defaults.ts), so the two never differ.
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import { validateSetting } from '../../../core/src/protocol';
 import { isRecord } from '../../../core/src/narrow';
+import { SETTING_PREFIX as PREFIX } from '../../../core/src/setting-defaults';
 import type { Settings } from '../../../core/src/vscode-shim';
-
-const PREFIX = 'claudestrator.';
-
-/** `{ 'claudestrator.notifications': 'all', … }` from an extension manifest; anything not shaped like one is skipped. */
-export function defaultsFrom(manifest: unknown): Settings {
-  const contributes = isRecord(manifest) ? manifest.contributes : undefined;
-  const configuration = isRecord(contributes) ? contributes.configuration : undefined;
-  const sections = Array.isArray(configuration) ? configuration : [configuration];
-  const out: Settings = {};
-  for (const section of sections) {
-    const properties = isRecord(section) ? section.properties : undefined;
-    if (!isRecord(properties)) continue;
-    for (const [key, spec] of Object.entries(properties)) {
-      if (key.startsWith(PREFIX) && isRecord(spec) && 'default' in spec) out[key] = spec.default;
-    }
-  }
-  return out;
-}
 
 interface SettingProblemArgs {
   defaults: Settings;

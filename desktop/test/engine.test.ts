@@ -5,7 +5,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import manifest from '../../vscode/package.json';
-import { defaultsFrom, openSettings, settingProblem } from '../src/engine/settings';
+import { openSettings, settingProblem } from '../src/engine/settings';
+import { settingDefaults } from '../../core/src/setting-defaults';
 import { noticeFor, noticeLevel } from '../src/engine/notices';
 import { terminalScript } from '../src/engine/terminal';
 import { reportUncaught } from '../src/engine/uncaught';
@@ -17,7 +18,7 @@ import type { TerminalSpec, Terminals } from '../src/engine/terminal';
 const temp = () => mkdtempSync(join(tmpdir(), 'cs-desktop-'));
 
 describe('settings', () => {
-  const defaults = defaultsFrom(manifest);
+  const defaults = settingDefaults(manifest);
 
   test('the defaults are the extension\'s own', () => {
     expect(defaults['claudestrator.notifications']).toBe('all');
