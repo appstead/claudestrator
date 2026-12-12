@@ -28,7 +28,7 @@ test('shell: words, redirections and what runs before the command', () => {
   assert.deepEqual(redirectTargets('echo x > a.txt 2>> b.txt'), ['a.txt', 'b.txt']);
   assert.equal(unquoted('echo "<<EOF"'), `echo ${' '.repeat(7)}`);
   assert.deepEqual(stripPrefixes(['FOO=1', 'timeout', '5', 'nice', '-n', '3', 'git', 'status']), ['git', 'status']);
-  assert.deepEqual(splitPrefixes(['xargs', '-a', 'list', 'rm']), { env: [], argv: ['rm'], fed: true, fromFile: true });
+  assert.deepEqual(splitPrefixes(['xargs', '-a', 'list', 'rm']), { env: [], argv: ['rm'], fed: true, fromFile: true, blind: null });
   assert.deepEqual(splitPrefixes(['xargs', '-I{}', 'rm', 'a/{}']).argv, ['rm', 'a/$INPUT']);
 });
 

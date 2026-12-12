@@ -161,6 +161,8 @@ async function checkSimple({ simple, dir, ctx }: CheckSimpleArgs): Promise<Verdi
   if ([...simple.words, ...simple.redirects].some((w) => w.includes(TOO_MANY_BRACES))) return deny('a brace list too long to expand ({,}{,}…) is not allowed: the guard cannot see the words it becomes; write them out');
   const split = splitPrefixes(simple.words);
   const [first, ...args] = split.argv;
+  // `env -iS 'cmd'` read wrongly would leave no command and pass as a bare redirection: what the guard cannot read is refused.
+  if (split.blind) return deny(`${split.blind}: the guard cannot see the command this runs; write the option with its value (--option=value), put the command after --, or run it without the wrapper`);
   // A redirection with no command (`> f`, what `x &> f` was split into before) still writes its file.
   if (!first) return checkWrites({ targets: simple.redirects, cmd: 'a redirection', dir, ctx });
   // One word that is a whole command (`watch "git push"`): the shell splits it again. A path with spaces in its

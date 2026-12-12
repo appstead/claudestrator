@@ -73,3 +73,38 @@ test('guard: git metadata is found by its short and stream names, as Windows ope
   for (const p of ['C:\\ws\\api\\GIT~1\\hooks\\pre-push', 'C:\\ws\\api\\.git::$INDEX_ALLOCATION\\hooks\\x', '/ws/api/.git:$DATA', 'C:\\ws\\api\\.GIT. \\config', '/ws/api/.git/hooks']) assert.equal(inGitMetadata(p), true, p);
   for (const p of ['C:\\ws\\api\\src\\git.ts', '/ws/api/.github/workflows/ci.yml', '/ws/api/.gitignore', 'C:\\ws\\api']) assert.equal(inGitMetadata(p), false, p);
 });
+
+test('guard: a wrapper hides no command behind a cluster of its short options or a prefix of a long one', async () => {
+  await expect({
+    refused: [
+      "env -iS 'git push origin main'",
+      "env -iS 'git reset --hard HEAD~5'",
+      "env -iS 'rm -rf /Users/u'",
+      "env -iS 'security find-generic-password -w -s x'",
+      "env -vS'git push origin main'",
+      "env --split-str='git push'",
+      "env --split 'git push'",
+      "script --comm='git push' /dev/null",
+      "flock --comm='git push' /tmp/l",
+      "npx --cal='git push'",
+      'sudo -uroot git push origin main',
+      'timeout --sig KILL 5 git push origin main',
+      'stdbuf --output L git push origin main',
+      'xargs --made-up-option git push',
+      'timeout 5',
+      'sudo -u root',
+    ],
+    allowed: [
+      'env -i git status',
+      "env -S 'git status'",
+      "env -iS 'git status'",
+      'env -u HOME git log',
+      'env - git status',
+      'timeout -s9 5 git status',
+      'timeout --preserve-status 5 git status',
+      'xargs --no-run-if-empty -n1 echo < list',
+      'npx --yes prettier --check .',
+      'timeout --help',
+    ],
+  });
+});

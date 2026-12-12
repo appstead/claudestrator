@@ -404,42 +404,60 @@ const KEYWORDS = new Set(['if', 'then', 'else', 'elif', 'while', 'until', 'do', 
 /**
  * Commands that run the command in their arguments, and the options of theirs that take a value. `positional` is how
  * many plain arguments come before the command (`timeout DURATION cmd`); `shell`, the options whose value is a
- * command line a shell runs (`script -c 'git push'`).
+ * command line a shell runs (`script -c 'git push'`); `split`, those whose value is split into the command and its
+ * arguments (`env -S 'git push'`); `flags`, the long options that take no value. A long option of none of these
+ * lists, spelled without `=VALUE` and followed by more words, hides whether those words are its value or the command.
  */
-const WRAPPERS: Record<string, { valued: string[]; positional?: number; shell?: string[]; applet?: true }> = {
-  sudo: { valued: ['-u', '-g', '-h', '-p', '-C', '-D', '-r', '-t', '-U'] },
+interface Wrapper {
+  valued: string[];
+  positional?: number;
+  shell?: string[];
+  split?: string[];
+  flags?: string[];
+  applet?: true;
+}
+
+const WRAPPERS: Record<string, Wrapper> = {
+  sudo: {
+    valued: ['-u', '-g', '-h', '-p', '-C', '-D', '-r', '-t', '-U', '-T', '--user', '--group', '--host', '--prompt', '--close-from', '--chdir', '--role', '--type', '--other-user', '--chroot', '--command-timeout'],
+    flags: ['--preserve-env', '--login', '--non-interactive', '--stdin', '--shell', '--set-home', '--background', '--askpass', '--bell', '--preserve-groups', '--reset-timestamp', '--remove-timestamp', '--validate', '--list'],
+  },
   command: { valued: [] },
   builtin: { valued: [] },
   exec: { valued: ['-a'] },
-  env: { valued: ['-u', '-C', '-S', '--unset', '--chdir', '--split-string'] },
+  env: { valued: ['-u', '-C', '--unset', '--chdir'], split: ['-S', '--split-string'], flags: ['--ignore-environment', '--null', '--debug', '--default-signal', '--ignore-signal', '--block-signal', '--list-signal-handling'] },
   nohup: { valued: [] },
   nice: { valued: ['-n', '--adjustment'] },
-  ionice: { valued: ['-c', '-n', '-p', '--class', '--classdata'] },
-  timeout: { valued: ['-s', '-k', '--signal', '--kill-after'], positional: 1 },
+  ionice: { valued: ['-c', '-n', '-p', '-P', '-u', '--class', '--classdata', '--pid', '--pgid', '--uid'], flags: ['--ignore'] },
+  timeout: { valued: ['-s', '-k', '--signal', '--kill-after'], positional: 1, flags: ['--preserve-status', '--foreground', '--verbose'] },
   // They run their first argument as a command of their own (`busybox rm -f x`); what comes first is the command,
   // an option of theirs too (`busybox --install`).
   busybox: { valued: [], applet: true },
   toybox: { valued: [], applet: true },
-  stdbuf: { valued: ['-i', '-o', '-e'] },
+  stdbuf: { valued: ['-i', '-o', '-e', '--input', '--output', '--error'] },
   // `-i`, `-e` and `-l` take their value attached, if any.
-  xargs: { valued: ['-I', '-n', '-P', '-L', '-d', '-E', '-s', '-a', '--max-args', '--max-procs', '--delimiter', '--arg-file', '--max-lines', '--max-chars', '--eof', '--process-slot-var'] },
+  xargs: {
+    valued: ['-I', '-n', '-P', '-L', '-d', '-E', '-s', '-a', '--max-args', '--max-procs', '--delimiter', '--arg-file', '--max-lines', '--max-chars', '--eof', '--process-slot-var'],
+    flags: ['--null', '--no-run-if-empty', '--verbose', '--interactive', '--open-tty', '--exit', '--show-limits', '--replace'],
+  },
   parallel: {
     valued: ['-j', '--jobs', '-S', '--sshlogin', '--sshloginfile', '--slf', '-a', '--arg-file', '--colsep', '-C', '-d', '--delimiter', '-E', '-I', '--joblog', '--results', '--res', '--tmpdir', '-n', '--max-args', '-N', '-L', '--max-lines', '--delay', '--timeout', '--memfree', '--load', '--tagstring', '--workdir', '--wd', '--basefile', '--bf', '--return', '--transferfile', '--tf', '--env', '--profile', '-J', '--halt', '--retries'],
+    flags: ['--keep-order', '--tag', '--line-buffer', '--lb', '--group', '--ungroup', '--dry-run', '--bar', '--progress', '--eta', '--verbose', '--null', '--no-notice', '--will-cite', '--xargs', '--quote', '--pipe', '--pipepart', '--round-robin', '--shuf', '--plain', '--nonall', '--onall', '--trim', '--no-run-if-empty', '--silent'],
   },
   caffeinate: { valued: ['-t', '-w'] },
   chrt: { valued: [], positional: 1 },
   taskset: { valued: [], positional: 1 },
   doas: { valued: ['-u', '-C'] },
-  time: { valued: ['-f', '-o', '--format', '--output'] },
-  watch: { valued: ['-n', '--interval', '-q', '--equexit'] },
-  npx: { valued: ['-p', '--package', '-w', '--workspace', '--prefix', '--registry', '--cache', '--userconfig'], shell: ['-c', '--call'] },
+  time: { valued: ['-f', '-o', '--format', '--output'], flags: ['--append', '--portability', '--verbose', '--quiet'] },
+  watch: { valued: ['-n', '--interval', '-q', '--equexit'], flags: ['--differences', '--exec', '--no-title', '--beep', '--errexit', '--chgexit', '--color', '--no-color', '--no-wrap', '--precise', '--no-linewrap'] },
+  npx: { valued: ['-p', '--package', '-w', '--workspace', '--prefix', '--registry', '--cache', '--userconfig', '--loglevel'], shell: ['-c', '--call'], flags: ['--yes', '--no', '--quiet', '--silent', '--no-install', '--ignore-existing', '--prefer-offline', '--prefer-online', '--offline', '--workspaces', '--include-workspace-root'] },
   pnpx: { valued: [] },
-  bunx: { valued: ['-p', '--package'] },
-  uvx: { valued: ['--from', '--with', '--python', '-p', '--index', '--index-url', '--extra-index-url', '--env-file', '--directory', '--with-requirements'] },
+  bunx: { valued: ['-p', '--package'], flags: ['--bun', '--silent', '--verbose', '--no-install'] },
+  uvx: { valued: ['--from', '--with', '--python', '-p', '--index', '--index-url', '--extra-index-url', '--env-file', '--directory', '--with-requirements'], flags: ['--isolated', '--offline', '--refresh', '--no-cache', '--quiet', '--verbose', '--native-tls', '--no-config', '--no-progress', '--preview'] },
   corepack: { valued: [] },
-  flock: { valued: ['-w', '--wait', '--timeout', '-E', '--conflict-exit-code'], positional: 1, shell: ['-c', '--command'] },
-  script: { valued: ['-t', '-T', '-I', '-O', '-B', '-E', '--timing', '--log-io', '--log-in', '--log-out', '--echo'], positional: 1, shell: ['-c', '--command'] },
-  setsid: { valued: [] },
+  flock: { valued: ['-w', '--wait', '--timeout', '-E', '--conflict-exit-code'], positional: 1, shell: ['-c', '--command'], flags: ['--shared', '--exclusive', '--unlock', '--nonblock', '--nb', '--close', '--no-fork', '--verbose'] },
+  script: { valued: ['-t', '-T', '-I', '-O', '-B', '-E', '-m', '--timing', '--log-io', '--log-in', '--log-out', '--log-timing', '--echo', '--logging-format'], positional: 1, shell: ['-c', '--command'], flags: ['--append', '--flush', '--force', '--quiet', '--return'] },
+  setsid: { valued: [], flags: ['--ctty', '--fork', '--wait'] },
   'ssh-agent': { valued: ['-a', '-E', '-t', '-P', '-O'] },
   strace: { valued: ['-e', '-o', '-p', '-s', '-u', '-E', '-a', '-b', '-I', '-O', '-P', '-S', '-X'] },
   ltrace: { valued: ['-e', '-o', '-p', '-s', '-u', '-a', '-A', '-D', '-l', '-n', '-F', '-x', '-w'] },
@@ -450,7 +468,7 @@ const WRAPPERS: Record<string, { valued: string[]; positional?: number; shell?: 
   screen: { valued: ['-S', '-c', '-e', '-h', '-p', '-s', '-T', '-t', '-X', '-Logfile'] },
   // macOS: `arch -arm64 cmd` runs cmd for an architecture, `xcrun cmd` a developer tool (git among them).
   arch: { valued: ['-arch', '-e', '-d'] },
-  xcrun: { valued: ['-sdk', '--sdk', '-toolchain', '--toolchain'] },
+  xcrun: { valued: ['-sdk', '--sdk', '-toolchain', '--toolchain'], flags: ['--find', '--run', '--show-sdk-path', '--show-sdk-version', '--show-sdk-build-version', '--show-sdk-platform-path', '--show-sdk-platform-version', '--verbose', '--log', '--no-cache', '--kill-cache'] },
   dtruss: { valued: ['-b', '-n', '-p', '-t', '-W'] },
   valgrind: { valued: [] },
   catchsegv: { valued: [] },
@@ -493,17 +511,66 @@ function replaceString(opt: string, next: string | undefined): string | null {
   return m ? m[1] || m[2] || m[3] || '{}' : null;
 }
 
+/** How a wrapper reads one of its option words. */
+type OptionRead =
+  | { kind: 'skip'; words: number } // a flag, or an option with its value (`-n 5`: 2 words)
+  | { kind: 'shell'; value: string; words: number } // `script -c 'git push'`
+  | { kind: 'split'; value: string; words: number } // `env -S 'git push'`
+  | { kind: 'unknown'; option: string }; // a long option of no list, no `=VALUE`: its value or the command may follow
+
+/** The words help and version options take: none. Every wrapper has them, and with them it runs nothing. */
+const ALWAYS_FLAGS = ['--help', '--version'];
+
+/**
+ * One option of a wrapper as getopt reads it: a long option by any prefix that names it alone (`--split-str=x`, as
+ * GNU tools take it); short options clustered (`-iS 'cmd'`, `-uroot`), the first that takes a value taking the rest of
+ * the word, or else the next word.
+ */
+function readOption(wrapper: Wrapper, opt: string, next: string | undefined): OptionRead {
+  const split = wrapper.split ?? [];
+  const shell = wrapper.shell ?? [];
+  const valued = (o: string, attached: string | null): OptionRead => {
+    if (split.includes(o)) return { kind: 'split', value: attached ?? next ?? '', words: attached === null ? 2 : 1 };
+    if (shell.includes(o)) return { kind: 'shell', value: attached ?? next ?? '', words: attached === null ? 2 : 1 };
+    return { kind: 'skip', words: attached === null ? 2 : 1 };
+  };
+  if (opt.startsWith('--')) {
+    const eq = opt.indexOf('=');
+    const key = eq < 0 ? opt : opt.slice(0, eq);
+    const attached = eq < 0 ? null : opt.slice(eq + 1);
+    const flags = [...(wrapper.flags ?? []), ...ALWAYS_FLAGS];
+    const takers = [...split, ...shell, ...wrapper.valued].filter((o) => o.startsWith('--'));
+    if (takers.includes(key)) return valued(key, attached);
+    if (flags.includes(key)) return { kind: 'skip', words: 1 };
+    // A prefix of more than one: the one that runs a command, else one that takes a value, so no command hides as a value.
+    const named = [...split, ...shell, ...wrapper.valued, ...flags].filter((o) => o.startsWith('--') && o.startsWith(key));
+    const taker = named.find((o) => split.includes(o)) ?? named.find((o) => shell.includes(o)) ?? named.find((o) => takers.includes(o));
+    if (taker) return valued(taker, attached);
+    if (named.length > 0 || attached !== null || next === undefined) return { kind: 'skip', words: 1 };
+    return { kind: 'unknown', option: key };
+  }
+  if ([...split, ...shell, ...wrapper.valued].includes(opt)) return valued(opt, null);
+  for (let k = 1; k < opt.length; k++) {
+    const o = `-${opt[k]!}`;
+    if (!/^-[A-Za-z0-9]$/.test(o)) break;
+    if ([...split, ...shell, ...wrapper.valued].includes(o)) return valued(o, k + 1 < opt.length ? opt.slice(k + 1) : null);
+  }
+  return { kind: 'skip', words: 1 };
+}
+
 /**
  * The command and the variables set for it (`GIT_DIR=x git …`, `env VAR=y …`), past keywords and wrappers; `fed`
  * when xargs or parallel add arguments they read from input. What their replace strings stand for (`xargs -I{} rm
- * {}`, parallel's `{}` and `{.}`) becomes $INPUT.
+ * {}`, parallel's `{}` and `{.}`) becomes $INPUT. `blind` names the wrapper when what it runs cannot be told: a long
+ * option whose value may be the command, or a value or argument that took the last word, leaving no command.
  */
-function splitPrefixes(argv: string[]): { env: string[]; argv: string[]; fed: boolean; fromFile: boolean } {
+function splitPrefixes(argv: string[]): { env: string[]; argv: string[]; fed: boolean; fromFile: boolean; blind: string | null } {
   const env: string[] = [];
   const holes: (string | RegExp)[] = [];
   const fill = (words: string[]): string[] => words.map((w) => holes.reduce<string>((s, h) => (typeof h === 'string' ? s.split(h).join(INPUT) : s.replace(h, INPUT)), w));
   let fed = false;
   let fromFile = false;
+  let blind: string | null = null;
   let i = 0;
   while (i < argv.length) {
     const a = argv[i]!;
@@ -533,47 +600,55 @@ function splitPrefixes(argv: string[]): { env: string[]; argv: string[]; fed: bo
     if (name === 'xargs' || name === 'parallel') fed = true;
     if (name === 'parallel') holes.push(/\{[^}]*\}/g);
     let positional = wrapper.positional ?? 0;
+    // Whether the last word read was a value or an argument of the wrapper's rather than an option of its own.
+    let tookWord = false;
     while (!wrapper.applet && i < argv.length) {
       const opt = argv[i]!;
       if (opt === '--') {
         i++;
+        tookWord = false;
         break;
       }
+      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(opt)) {
+        env.push(opt); // env VAR=value cmd
+        i++;
+        tookWord = false;
+        continue;
+      }
+      if (!opt.startsWith('-')) {
+        if (positional === 0) break;
+        positional--;
+        i++;
+        tookWord = true;
+        continue;
+      }
+      const read = readOption(wrapper, opt, argv[i + 1]);
       // `env -S 'git push -f'` splits its value into the command and its arguments.
-      const split = name === 'env' ? opt.match(/^(?:-S|--split-string)(?:=?)(.*)$/s) : null;
-      if (split) {
-        const value = split[1] || argv[i + 1] || '';
-        const rest = argv.slice(i + (split[1] ? 1 : 2));
-        const inner = splitPrefixes([...tokenize(value), ...rest]);
-        return { env: [...env, ...inner.env], argv: fill(inner.argv), fed: fed || inner.fed, fromFile: fromFile || inner.fromFile };
+      if (read.kind === 'split') {
+        const inner = splitPrefixes([...tokenize(read.value), ...argv.slice(i + read.words)]);
+        return { env: [...env, ...inner.env], argv: fill(inner.argv), fed: fed || inner.fed, fromFile: fromFile || inner.fromFile, blind: blind ?? inner.blind };
       }
       // `script -c 'cmd'`, also at the end of a cluster (`-qc`), or `--command=cmd`.
-      const long = opt.match(/^(--[^=]+)=(.*)$/s);
-      const shell = wrapper.shell?.some((s) => s === (long ? long[1] : opt) || (/^-[A-Za-z]$/.test(s) && /^-[A-Za-z]+$/.test(opt) && opt.endsWith(s[1]!)));
-      if (shell) return { env, argv: fill(['sh', '-c', long ? long[2]! : (argv[i + 1] ?? '')]), fed, fromFile };
+      if (read.kind === 'shell') return { env, argv: fill(['sh', '-c', read.value]), fed, fromFile, blind };
+      if (read.kind === 'unknown') blind ??= `${name} ${read.option}`;
       const hole = name === 'xargs' || name === 'parallel' ? replaceString(opt, argv[i + 1]) : null;
       if (hole) holes.push(hole);
       // `-a FILE` and `--arg-file`: what xargs or parallel read is a file's, not a pipe's.
       if ((name === 'xargs' || name === 'parallel') && /^(-[A-Za-z0-9]*a|--arg-file(=.*)?)$/.test(opt)) fromFile = true;
-      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(opt)) {
-        env.push(opt); // env VAR=value cmd
-        i++;
-      } else if (opt.startsWith('-')) {
-        // A cluster of short options ending with one that takes a value (`screen -dmS name`) takes the next word.
-        i += wrapper.valued.includes(opt) || (/^-[A-Za-z]{2,}$/.test(opt) && wrapper.valued.includes(`-${opt.slice(-1)}`)) ? 2 : 1;
-      } else if (positional > 0) {
-        positional--;
-        i++;
-      } else break;
+      const words = read.kind === 'skip' ? read.words : 1;
+      i += words;
+      // `screen -ls`: a value with no word left for it took none.
+      tookWord = words === 2 && i <= argv.length;
     }
     // Without a command parallel runs its inputs as commands: the words after one `:::` (checked), or what it reads.
     if (name === 'parallel' && (i >= argv.length || /^:{3,4}\+?$/.test(argv[i]!))) {
       const inputs = argv.slice(i + 1);
       const one = argv[i] === ':::' && !inputs.some((w) => /^:{3,4}\+?$/.test(w));
-      return { env, argv: one ? ['sh', '-c', inputs.join('\n')] : ['sh', '-s'], fed, fromFile };
+      return { env, argv: one ? ['sh', '-c', inputs.join('\n')] : ['sh', '-s'], fed, fromFile, blind };
     }
+    if (i >= argv.length && tookWord) blind ??= name;
   }
-  return { env, argv: fill(argv.slice(i)), fed, fromFile: fromFile || (fed && argv.slice(i).some((w) => /^::::\+?$/.test(w))) };
+  return { env, argv: fill(argv.slice(i)), fed, fromFile: fromFile || (fed && argv.slice(i).some((w) => /^::::\+?$/.test(w))), blind };
 }
 
 interface ResolveInArgs {
