@@ -201,11 +201,12 @@ test('runner: a line of output past the cap is dropped to its newline, and the l
 });
 
 test("runner: a stop ends the agent's process group on POSIX, and its whole process tree on Windows, whatever the signal", () => {
-  assert.deepEqual(stopping({ platform: 'darwin', pid: 4242, sig: 'SIGTERM' }), { kind: 'group', sig: 'SIGTERM' });
-  assert.deepEqual(stopping({ platform: 'linux', pid: 4242, sig: 'SIGKILL' }), { kind: 'group', sig: 'SIGKILL' });
+  assert.deepEqual(stopping({ platform: 'darwin', pid: 4242, sig: 'SIGTERM', exited: false }), { kind: 'group', sig: 'SIGTERM' });
+  assert.deepEqual(stopping({ platform: 'linux', pid: 4242, sig: 'SIGKILL', exited: true }), { kind: 'group', sig: 'SIGKILL' }, 'its group outlives it');
   for (const sig of ['SIGTERM', 'SIGINT', 'SIGKILL'] as const) {
-    assert.deepEqual(stopping({ platform: 'win32', pid: 4242, sig }), { kind: 'taskkill', args: ['/pid', '4242', '/t', '/f'] }, sig);
+    assert.deepEqual(stopping({ platform: 'win32', pid: 4242, sig, exited: false }), { kind: 'taskkill', args: ['/pid', '4242', '/t', '/f'] }, sig);
   }
+  assert.deepEqual(stopping({ platform: 'win32', pid: 4242, sig: 'SIGTERM', exited: true }), { kind: 'none' }, 'its pid may be another program\'s now');
 });
 
 test('runner: a 31 MB line in 64 KB chunks comes whole; lines around it too; one past the cap is dropped to its end', () => {

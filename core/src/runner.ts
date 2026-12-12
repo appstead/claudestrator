@@ -449,10 +449,10 @@ class ClaudeSession {
   signal(sig: NodeJS.Signals): void {
     const pid = this.proc.pid;
     if (pid === undefined) return;
-    const how = stopping({ platform: process.platform, pid, sig });
+    const how = stopping({ platform: process.platform, pid, sig, exited: this.proc.exitCode !== null || this.proc.signalCode !== null });
     try {
       if (how.kind === 'group') process.kill(-pid, sig);
-      else spawn('taskkill', how.args, { stdio: 'ignore', windowsHide: true }).on('error', () => undefined);
+      else if (how.kind === 'taskkill') spawn('taskkill', how.args, { stdio: 'ignore', windowsHide: true }).on('error', () => undefined);
     } catch {
       // already gone
     }
@@ -646,12 +646,14 @@ class LineSplitter {
 }
 
 /**
- * How a stop signal reaches an agent's processes. On POSIX, its process group, with the signal itself. Windows has no
- * groups, and a signal to the CLI alone left what it started (a dev server, MCP servers) running: any stop ends the
- * whole tree there, with taskkill /t /f.
+ * How a stop signal reaches an agent's processes. On POSIX, its process group, with the signal itself: the group
+ * outlives the CLI, so it is signalled after its exit too. Windows has no groups, and a signal to the CLI alone left
+ * what it started (a dev server, MCP servers) running: any stop ends the whole tree there, with taskkill /t /f, while
+ * the CLI runs. Once it `exited`, its pid is free and may be another program's, whose tree taskkill would end: none.
  */
-function stopping({ platform, pid, sig }: { platform: NodeJS.Platform; pid: number; sig: NodeJS.Signals }): { kind: 'group'; sig: NodeJS.Signals } | { kind: 'taskkill'; args: string[] } {
-  return platform === 'win32' ? { kind: 'taskkill', args: ['/pid', String(pid), '/t', '/f'] } : { kind: 'group', sig };
+function stopping({ platform, pid, sig, exited }: { platform: NodeJS.Platform; pid: number; sig: NodeJS.Signals; exited: boolean }): { kind: 'group'; sig: NodeJS.Signals } | { kind: 'taskkill'; args: string[] } | { kind: 'none' } {
+  if (platform !== 'win32') return { kind: 'group', sig };
+  return exited ? { kind: 'none' } : { kind: 'taskkill', args: ['/pid', String(pid), '/t', '/f'] };
 }
 
 export { ClaudeRunner, ClaudeSession, LineSplitter, MAX_LINE_CHARS, buildArgs, capInput, parseFlags, limitsOf, sameWindows, stopping, versionProblem, withoutTrailingJson, MIN_CLAUDE_VERSION };
