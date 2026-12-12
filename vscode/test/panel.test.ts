@@ -30,7 +30,7 @@ class Emitter<T> {
 }
 const vscodeStub = {
   window: { onDidCloseTerminal: () => ({ dispose() {} }) } as Record<string, unknown>,
-  workspace: { onDidChangeConfiguration: (fn: (e: { affectsConfiguration(s: string): boolean }) => void) => (configListeners.add(fn), { dispose: () => void configListeners.delete(fn) }), getConfiguration: () => ({ get: (k: string) => settingValues.get(k), update: async (k: string, v: unknown) => void settingValues.set(k, v) }) },
+  workspace: { onDidChangeConfiguration: (fn: (e: { affectsConfiguration(s: string): boolean }) => void) => (configListeners.add(fn), { dispose: () => void configListeners.delete(fn) }), getConfiguration: () => ({ get: (k: string) => settingValues.get(k), inspect: (k: string) => ({ key: k, globalValue: settingValues.get(k) }), update: async (k: string, v: unknown) => void settingValues.set(k, v) }) },
   Uri: { file: (fsPath: string) => ({ fsPath }) },
   ThemeIcon: class {},
   EventEmitter: Emitter,
@@ -929,7 +929,7 @@ function confirmingPanel({ gates, answer }: { gates: Record<string, { name: stri
   const asked: { message: string; detail: string }[] = [];
   vscodeStub.window.showWarningMessage = async (message: string, options: { detail: string }) => (asked.push({ message, detail: options.detail }), answer);
   const refreshed: string[] = [];
-  const p = integrationsPanel({ root: ws, config: async () => ({ ok: true, config: { repos } }), health: { refresh: async () => void refreshed.push('health') } });
+  const p = integrationsPanel({ root: ws, config: async () => ({ ok: true, config: { repos } }), health: { refresh: async () => void refreshed.push('health'), refreshDefaults: async () => void refreshed.push('defaults') }, runAside: (p: Promise<unknown>) => void p });
   return { p, ws, asked, refreshed };
 }
 
@@ -970,6 +970,35 @@ test('panel: another Claude Code path is saved only once you allow it', async ()
     assert.deepEqual(refreshed, ['health', 'health']);
   } finally {
     settingValues.delete('claudePath');
+    delete vscodeStub.window.showWarningMessage;
+  }
+});
+
+test('panel: the account, the settings agents load, asking first and the phone\'s tunnel change from the page only as the editor lets them', async () => {
+  const { p, asked } = confirmingPanel({ gates: {}, answer: undefined });
+  try {
+    settingValues.set('settingSources', ['local']);
+    settingValues.set('askPermissions', true);
+    await assert.rejects(p.rpc.$updateSetting({ key: 'claudeConfigDir', value: '/ws/repo/.x' }), /accounts this machine has/);
+    await assert.rejects(p.rpc.$updateSetting({ key: 'workspaceFolder', value: '/elsewhere' }), /picked in the editor/);
+    assert.equal(asked.length, 0, 'refused outright, no question');
+    assert.equal(settingValues.get('claudeConfigDir'), undefined);
+
+    await assert.rejects(p.rpc.$updateSetting({ key: 'settingSources', value: ['local', 'project'] }), /Not saved/);
+    await assert.rejects(p.rpc.$updateSetting({ key: 'askPermissions', value: false }), /Not saved/);
+    await assert.rejects(p.rpc.$updateSetting({ key: 'telegramTunnelHost', value: 'me@evil.example' }), /Not saved/);
+    assert.equal(asked.length, 3);
+    assert.match(asked[0]!.message, /project/);
+    assert.deepEqual(settingValues.get('settingSources'), ['local']);
+    assert.equal(settingValues.get('askPermissions'), true);
+
+    // Narrowing needs no yes.
+    await p.rpc.$updateSetting({ key: 'settingSources', value: [] });
+    await p.rpc.$updateSetting({ key: 'workspaceFolder', value: '' });
+    assert.equal(asked.length, 3);
+    assert.deepEqual(settingValues.get('settingSources'), []);
+  } finally {
+    for (const k of ['settingSources', 'askPermissions', 'workspaceFolder']) settingValues.delete(k);
     delete vscodeStub.window.showWarningMessage;
   }
 });

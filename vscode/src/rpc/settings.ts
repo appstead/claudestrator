@@ -6,7 +6,7 @@ import * as os from 'os';
 import { soundLevel } from '../../../core/src/sounds';
 import { expand } from '../../../core/src/env';
 import { validateSetting } from '../../../core/src/protocol';
-import { settings } from '../settings';
+import { settings, settingOrigin } from '../settings';
 import type { Engine } from '../../../core/src/engine';
 import type { RpcHandlers, SettingsData } from '../../../core/src/wire';
 import { legacyState } from '../../../core/src/state-move';
@@ -18,6 +18,37 @@ async function stateSummary(engine: Pick<Engine, 'workspace' | 'layout'> | null)
   const { tasks, worktrees, snapshots } = await legacyState(engine.workspace);
   const legacy = tasks.length || worktrees.length || snapshots.length ? { tasks: tasks.length, worktrees: worktrees.length, snapshots: snapshots.length } : null;
   return { root: engine.layout.root, inOrch: engine.layout.legacy, legacy };
+}
+
+interface LaunchQuestionArgs {
+  key: string;
+  value: unknown;
+  current: unknown;
+}
+
+/**
+ * The question a setting's new value must be allowed with, if it changes what this machine runs or what an agent may
+ * do: another Claude Code program, settings agents load that they did not (a repo's hooks, your plugins), agents no
+ * longer asking before they act, the program and address the phone is reached through. Null: nothing to ask.
+ */
+function launchQuestion({ key, value, current }: LaunchQuestionArgs): { message: string; detail: string } | null {
+  switch (key) {
+    case 'claudePath':
+      return typeof value === 'string' && value.trim() && value !== current ? { message: `Run ${value} as Claude Code?`, detail: 'Every agent starts this program, with your permissions.' } : null;
+    case 'settingSources': {
+      const before = Array.isArray(current) ? current : [];
+      const added = (Array.isArray(value) ? value : []).filter((s) => !before.includes(s));
+      return added.length ? { message: `Let agents load the ${added.join(' and ')} settings?`, detail: 'Hooks and MCP servers in those settings run as each agent starts, with your permissions.' } : null;
+    }
+    case 'askPermissions':
+      return value === false && current !== false ? { message: 'Let agents edit files and run commands without asking you?', detail: 'Only the policy decides what they may do then.' } : null;
+    case 'telegramTunnel':
+    case 'telegramTunnelHost':
+    case 'telegramTunnelUrl':
+      return value !== current && value !== '' ? { message: `Reach your phone through ${String(value)}?`, detail: 'This machine starts the tunnel or connects to that server, and your phone opens the dashboard there.' } : null;
+    default:
+      return null;
+  }
 }
 
 function settingsRpc(ctx: RpcContext) {
@@ -127,6 +158,7 @@ function settingsRpc(ctx: RpcContext) {
         notifications: s.get<string>('notifications'),
         sound: soundLevel(s.get('sound')),
         workspaceFolder: s.get<string>('workspaceFolder'),
+        workspaceFolderFrom: settingOrigin('workspaceFolder'),
         root: ctx.root,
         state: await stateSummary(ctx.orch.engine),
         accounts: await ctx.orch.accounts.list(),
@@ -138,12 +170,18 @@ function settingsRpc(ctx: RpcContext) {
       };
     },
 
+    /**
+     * Writes one setting. What changes what this machine runs or lets an agent do waits for your yes in the editor's
+     * own dialog (see `launchQuestion`); the account is picked only through `$setAccount`, and the workspace folder only
+     * put back to the default here.
+     */
     async $updateSetting({ key, value }: { key: string; value: unknown }) {
       const issues = validateSetting(key, value);
       if (issues.length) throw new Error(`invalid setting: ${issues.join('; ')}`);
-      if (key === 'claudePath' && typeof value === 'string' && value.trim() && value !== settings().get<string>('claudePath')) {
-        await ctx.confirmRun({ message: `Run ${value} as Claude Code?`, detail: 'Every agent starts this program, with your permissions.' });
-      }
+      if (key === 'claudeConfigDir') throw new Error('Pick the account agents run under from the accounts this machine has');
+      if (key === 'workspaceFolder' && value !== '') throw new Error('The workspace folder is picked in the editor, not from the page');
+      const question = launchQuestion({ key, value, current: settings().get(key) });
+      if (question) await ctx.confirmRun(question);
       await settings().update(key, value, vscode.ConfigurationTarget.Global);
       if (key === 'claudePath') await ctx.orch.health.refresh();
       else if (key === 'settingSources') ctx.orch.runAside(ctx.orch.health.refreshDefaults(true), 'Reading the models and defaults');
