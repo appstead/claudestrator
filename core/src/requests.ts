@@ -153,6 +153,10 @@ const PARAMS: { [M in keyof Rpc]: Check } = {
   configSnapshotDiff: snapshot,
   restoreConfigSnapshot: snapshot,
   addLibrary: none,
+  pluginCatalog: none,
+  installPlugin: obj({ from: T.oneOf(['catalog', 'url']), value: T.str(1) }),
+  pluginUpdates: none,
+  updatePlugin: obj({ file: T.str(1) }),
   removeLibrary: obj({ file: T.str(1), scope: T.oneOf(['user', 'project']) }),
   setLibraryEnabled: obj({ file: T.str(1), scope: T.oneOf(['user', 'project']), enabled: T.bool() }),
   // The value's type is the setting's, checked against its manifest where it is written.

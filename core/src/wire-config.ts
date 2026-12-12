@@ -453,6 +453,27 @@ export interface PluginSettingView {
 }
 
 /** A library's plugin manifest, as its page shows it. */
+/**
+ * A plugin of the catalog, as Add plugin lists it: what it is, where it comes from, what installing it runs (each step
+ * as a command line). `listed`: a library of this project already; `cloned`: in ~/.claudestrator/plugins, not listed here.
+ */
+export interface CatalogPluginView {
+  name: string;
+  description: string;
+  repo: string;
+  setup: string[];
+  installed: 'listed' | 'cloned' | null;
+}
+
+export interface PluginCatalogView {
+  plugins: CatalogPluginView[];
+  /** False: it could not be read online, and this is the list this build carries. */
+  online: boolean;
+}
+
+/** The libraries installed from git, by file: how many commits upstream has that the clone has not (null: not known now). */
+export type PluginUpdates = Record<string, { behind: number | null }>;
+
 export interface PluginView {
   name: string;
   version?: string;
