@@ -59,6 +59,7 @@ function parseEntry(raw: unknown): RunEntry | null {
   if (!Number.isInteger(pid) || (pid as number) <= 0 || !Number.isInteger(pr) || (pr as number) <= 0) return null;
   if (!Array.isArray(argv) || !argv.every((a): a is string => typeof a === 'string')) return null;
   if (status !== 'running' && status !== 'stopped') return null;
+  if (!URL.canParse(url)) return null;
   return { plugin, pid: pid as number, node, script, argv, repoRoot, pr: pr as number, url, title: typeof title === 'string' ? title : '', scenario, log, startedAt, ...(str(endedAt) && { endedAt }), status };
 }
 
@@ -81,11 +82,23 @@ async function readEntry({ home, id }: { home: string | undefined; id: string })
   return entry;
 }
 
-/** Whether the run's process is still that run: a pid alone may have gone to another process since. */
+/**
+ * Whether the run's process is still that run: a pid alone may have gone to another process since. Its command line
+ * is its node running its script (the script its first argument), not one that only names the script somewhere.
+ */
 async function isRunning(entry: RunEntry, processes: RunProcesses): Promise<boolean> {
   if (entry.status !== 'running') return false;
   const command = await processes.commandOf(entry.pid);
-  return command !== null && command.includes(entry.script);
+  return command !== null && runsScript(command, entry);
+}
+
+function runsScript(command: string, { node, script }: Pick<RunEntry, 'node' | 'script'>): boolean {
+  for (let at = command.indexOf(` ${script}`); at > 0; at = command.indexOf(` ${script}`, at + 1)) {
+    const program = command.slice(0, at);
+    const after = command.slice(at + 1 + script.length);
+    if ((program === node || path.basename(program) === path.basename(node)) && (after === '' || after.startsWith(' '))) return true;
+  }
+  return false;
 }
 
 /** The last `bytes` of a file from `from` (the end's last `bytes` without it), and its size. */
@@ -108,6 +121,19 @@ async function readPart(file: string, { from, bytes }: { from: number | null; by
   }
 }
 
+/** What a log's end said, by its file, while it is the size and age it was then: a list reads only what changed. */
+const summaries = new Map<string, { size: number; mtimeMs: number; summary: { round: number | null; last: string } }>();
+
+async function logSummary(file: string): Promise<{ round: number | null; last: string }> {
+  const st = await fs.stat(file).catch(() => null);
+  if (!st) return summarize('');
+  const known = summaries.get(file);
+  if (known && known.size === st.size && known.mtimeMs === st.mtimeMs) return known.summary;
+  const summary = summarize((await readPart(file, { from: null, bytes: TAIL })).text);
+  summaries.set(file, { size: st.size, mtimeMs: st.mtimeMs, summary });
+  return summary;
+}
+
 /** The round a log was last in, and its last line, as a list shows them. */
 function summarize(text: string): { round: number | null; last: string } {
   const rounds = [...text.matchAll(/\bround (\d+)\b/g)];
@@ -125,6 +151,7 @@ async function listRuns({ home, processes }: RunsWhere): Promise<PluginRunView[]
     return [];
   }
   const ids = names.filter((n) => n.endsWith('.json')).map((n) => n.slice(0, -'.json'.length)).filter((id) => ID.test(id));
+  const logs = new Set<string>();
   const views = await Promise.all(ids.map(async (id): Promise<PluginRunView | null> => {
     let entry: RunEntry;
     try {
@@ -133,10 +160,13 @@ async function listRuns({ home, processes }: RunsWhere): Promise<PluginRunView[]
       return null;
     }
     const state = entry.status === 'stopped' ? 'stopped' : (await isRunning(entry, processes)) ? 'running' : 'ended';
-    const { text } = entry.log === null ? { text: '' } : await readPart(entry.log, { from: null, bytes: TAIL });
-    const repo = new URL(entry.url, 'https://x').pathname.split('/').slice(1, 3).join('/');
-    return { id, plugin: entry.plugin, pr: entry.pr, url: entry.url, title: entry.title, repo, repoRoot: entry.repoRoot, scenario: entry.scenario, startedAt: entry.startedAt, ...(entry.endedAt && { endedAt: entry.endedAt }), state, log: entry.log !== null, ...summarize(text) };
+    if (entry.log !== null) logs.add(entry.log);
+    const summary = entry.log === null ? summarize('') : await logSummary(entry.log);
+    const repo = new URL(entry.url).pathname.split('/').slice(1, 3).join('/');
+    return { id, plugin: entry.plugin, pr: entry.pr, url: entry.url, title: entry.title, repo, repoRoot: entry.repoRoot, scenario: entry.scenario, startedAt: entry.startedAt, ...(entry.endedAt && { endedAt: entry.endedAt }), state, log: entry.log !== null, ...summary };
   }));
+  // A log no run lists any more is forgotten.
+  for (const file of summaries.keys()) if (!logs.has(file)) summaries.delete(file);
   const rank = { running: 0, stopped: 1, ended: 2 } as const;
   return views.filter((v): v is PluginRunView => v !== null).sort((a, b) => rank[a.state] - rank[b.state] || b.startedAt.localeCompare(a.startedAt));
 }
@@ -160,8 +190,11 @@ async function stopRun({ home, id, processes }: RunsWhere & { id: string }): Pro
   processes.kill(entry.pid);
 }
 
-/** Runs a review that stopped or ended again, as `<script> <PR> --scenario <name> --force` from its repository. */
-async function runAgain({ home, id, processes }: RunsWhere & { id: string }): Promise<void> {
+/**
+ * Runs a review that stopped or ended again, as `<script> <PR> --scenario <name> --force` from its repository, once
+ * `confirm` (the editor's own dialog) says yes: the entry is a file, and what it names runs on this machine.
+ */
+async function runAgain({ home, id, processes, confirm }: RunsWhere & { id: string; confirm: (q: { message: string; detail: string }) => Promise<void> }): Promise<void> {
   const entry = await readEntry({ home, id });
   if (await isRunning(entry, processes)) throw new Error('This review is still running');
   for (const file of [entry.node, entry.script, entry.repoRoot]) {
@@ -171,7 +204,9 @@ async function runAgain({ home, id, processes }: RunsWhere & { id: string }): Pr
       throw new Error(`${file} is gone: run the review again from its repository`);
     }
   }
-  processes.start({ node: entry.node, script: entry.script, argv: [...entry.argv.filter((a) => a !== '--force'), '--force'], cwd: entry.repoRoot });
+  const argv = [...entry.argv.filter((a) => a !== '--force'), '--force'];
+  await confirm({ message: `Run ${entry.plugin}'s review of #${entry.pr} again?`, detail: `${[entry.node, entry.script, ...argv].join(' ')}\n\nin ${entry.repoRoot}` });
+  processes.start({ node: entry.node, script: entry.script, argv, cwd: entry.repoRoot });
 }
 
 /** Takes a review that is no longer running off the list. */

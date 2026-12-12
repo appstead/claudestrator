@@ -91,13 +91,18 @@ test('plugin runs: only a running one is stopped, and only its own process; one 
   m.running.set(4242, `node ${SCRIPT} 7 --fg`);
   await stopRun(at);
   assert.deepEqual(m.killed, [4242]);
-  await assert.rejects(runAgain(at), /still running/);
+  const asked: string[] = [];
+  const yes = async (q: { message: string; detail: string }) => void asked.push(q.detail);
+  await assert.rejects(runAgain({ ...at, confirm: yes }), /still running/);
   await assert.rejects(dismissRun(at), /still running/);
 
   m.running.clear();
   fs.writeFileSync(SCRIPT_FILE(m), '');
   m.list('prowl-o-r-7', { script: SCRIPT_FILE(m), argv: ['7', '--scenario', 'review-fix', '--force', '--trust'] });
-  await runAgain(at);
+  await assert.rejects(runAgain({ ...at, confirm: async () => Promise.reject(new Error('you did not allow it')) }), /did not allow/);
+  assert.deepEqual(m.started, [], 'nothing runs without your yes');
+  await runAgain({ ...at, confirm: yes });
+  assert.deepEqual(asked, [`${process.execPath} ${SCRIPT_FILE(m)} 7 --scenario review-fix --trust --force\n\nin ${m.repo}`]);
   assert.deepEqual(m.started, [{ node: process.execPath, script: SCRIPT_FILE(m), argv: ['7', '--scenario', 'review-fix', '--trust', '--force'], cwd: m.repo }]);
   await dismissRun(at);
   assert.deepEqual(await listRuns({ home: m.home, processes: m.processes }), []);
@@ -106,8 +111,21 @@ test('plugin runs: only a running one is stopped, and only its own process; one 
 test('plugin runs: one whose script is gone is not run again', async (t) => {
   const m = machine(t);
   m.list('prowl-o-r-7', { status: 'stopped' });
-  await assert.rejects(runAgain({ home: m.home, id: 'prowl-o-r-7', processes: m.processes }), /prowl\.mjs is gone/);
+  await assert.rejects(runAgain({ home: m.home, id: 'prowl-o-r-7', processes: m.processes, confirm: async () => undefined }), /prowl\.mjs is gone/);
   assert.deepEqual(m.started, []);
 });
 
 const SCRIPT_FILE = (m: { home: string }): string => path.join(m.home, 'prowl.mjs');
+
+test('plugin runs: an entry with a URL that does not parse is left out, not the list; only its node running its script is the run', async (t) => {
+  const m = machine(t);
+  m.list('prowl-o-r-7');
+  m.list('prowl-o-r-8', { pr: 8, url: 'not a url' });
+  m.running.set(4242, `vim ${SCRIPT}`);
+  assert.deepEqual((await listRuns({ home: m.home, processes: m.processes })).map((r) => [r.id, r.state]), [['prowl-o-r-7', 'ended']], 'a process that only names the script is not it');
+  m.running.set(4242, `node /tmp/other.mjs ${SCRIPT}`);
+  await assert.rejects(stopRun({ home: m.home, id: 'prowl-o-r-7', processes: m.processes }), /not running/);
+  m.running.set(4242, `${process.execPath} ${SCRIPT}`);
+  await stopRun({ home: m.home, id: 'prowl-o-r-7', processes: m.processes });
+  assert.deepEqual(m.killed, [4242]);
+});
