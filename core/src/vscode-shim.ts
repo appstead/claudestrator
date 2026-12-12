@@ -611,6 +611,17 @@ class ThemeColor {
   constructor(readonly id: string) {}
 }
 
+/** What a host does as it exits, as VS Code does on deactivate: whatever the engine registered is let go. */
+function disposeContext(context: ExtensionContext): void {
+  for (const d of context.subscriptions.splice(0)) {
+    try {
+      d.dispose();
+    } catch (e) {
+      console.error('[claudestrator] disposing failed:', (e as Error).message);
+    }
+  }
+}
+
 function setWorkspaceFolders(folders: string[]): void {
   workspace.workspaceFolders = folders.map((f) => ({ uri: Uri.file(f) }));
 }
@@ -633,6 +644,7 @@ export {
   createContext,
   setSettings,
   setWorkspaceFolders,
+  disposeContext,
   deliverPageMessage,
   closeDashboard,
   quietly,

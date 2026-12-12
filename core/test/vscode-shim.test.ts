@@ -146,6 +146,20 @@ test('global state: updates at once are written one after another, whole, and th
   }
 });
 
+test('context: on exit what the engine registered is let go, one that throws or not', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shim-'));
+  try {
+    const ctx = await shim.createContext({ storageDir: dir, extensionDir: '/app', version: '1', host: 'jetbrains' });
+    const gone: string[] = [];
+    ctx.subscriptions.push({ dispose: () => void gone.push('a') }, { dispose: () => { throw new Error('x'); } }, { dispose: () => void gone.push('c') });
+    shim.disposeContext(ctx);
+    shim.disposeContext(ctx);
+    assert.deepEqual(gone, ['a', 'c'], 'each once');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('global state: two writers of one file (two IDE projects) each keep their own keys', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shim-'));
   try {
