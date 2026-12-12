@@ -2,10 +2,12 @@
 // allowed exactly that program. It prints one JSON line, `{"port": n, "token": "…"}`, serves its pages on 127.0.0.1
 // at that port, and stops when its stdin closes. One per plugin, started when a page of it is first opened.
 import { spawn as nodeSpawn, type ChildProcessByStdio } from 'child_process';
+import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import type { Readable, Writable } from 'stream';
 
+import { writeReplacing } from './files';
 import type { PluginPageOpen } from './wire';
 
 /** A plugin's program, as its manifest names it, and where its library file is. */
@@ -17,7 +19,10 @@ export interface BackendSpec {
   args: readonly string[];
 }
 
-/** The programs you allowed, by library file: an approval covers exactly the program and arguments you saw. */
+/**
+ * The programs you allowed, by library file: an approval covers exactly the program and arguments you saw, and the
+ * script as it was then (its content, where its links lead, and its folder's package.json and lockfile).
+ */
 export interface BackendApprovals {
   allowed(spec: BackendSpec): Promise<boolean>;
   allow(spec: BackendSpec): Promise<void>;
@@ -25,7 +30,32 @@ export interface BackendApprovals {
 
 const approvalKey = (s: BackendSpec): string => JSON.stringify([s.script, ...s.args]);
 
-/** Approvals in a JSON file of the user's (`~/.claudestrator/plugin-backends.json`), written whole each time. */
+/** What a backend's folder holds beside its script that decides what it runs: what Node loads for it. */
+const PACKAGE_FILES = ['package.json', 'package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb'];
+
+/**
+ * The script a backend runs, as it is on disk now: its real path, refused when a link leads it out of the plugin's
+ * folder, and a digest of it and of its folder's package files. A change to any of them is a program you have not seen.
+ */
+export async function backendFingerprint(spec: BackendSpec): Promise<{ script: string; digest: string }> {
+  const outside = (from: string, to: string): boolean => path.relative(from, to).startsWith('..') || path.isAbsolute(path.relative(from, to));
+  if (outside(path.dirname(spec.file), path.resolve(path.dirname(spec.file), spec.script))) throw new Error(`${spec.plugin}: its backend ${spec.script} is outside its folder`);
+  const dir = await fs.promises.realpath(path.dirname(spec.file));
+  const script = await fs.promises.realpath(path.resolve(dir, spec.script));
+  if (outside(dir, script)) throw new Error(`${spec.plugin}: its backend ${spec.script} leads outside its folder`);
+  const rel = path.relative(dir, script);
+  const hash = crypto.createHash('sha256').update(approvalKey(spec)).update('\0').update(rel).update('\0').update(await fs.promises.readFile(script));
+  for (const name of PACKAGE_FILES) {
+    const text = await fs.promises.readFile(path.join(dir, name)).catch(() => null);
+    if (text) hash.update(`\0${name}\0`).update(text);
+  }
+  return { script, digest: hash.digest('hex') };
+}
+
+/**
+ * Approvals in a JSON file of the user's (`~/.claudestrator/plugin-backends.json`), by library file: the digest of the
+ * program allowed. Written whole, one write at a time in this process, under a name of its own each time.
+ */
 export function fileApprovals(file: string): BackendApprovals {
   const read = async (): Promise<Record<string, string>> => {
     try {
@@ -35,14 +65,23 @@ export function fileApprovals(file: string): BackendApprovals {
       return {};
     }
   };
+  let queue: Promise<unknown> = Promise.resolve();
+  const digestOf = (s: BackendSpec): Promise<string | null> => backendFingerprint(s).then((f) => f.digest, () => null);
   return {
-    allowed: async (s) => (await read())[s.file] === approvalKey(s),
-    allow: async (s) => {
-      const all = { ...(await read()), [s.file]: approvalKey(s) };
-      await fs.promises.mkdir(path.dirname(file), { recursive: true });
-      const tmp = `${file}.${process.pid}.tmp`;
-      await fs.promises.writeFile(tmp, `${JSON.stringify(all, null, 2)}\n`, { mode: 0o600 });
-      await fs.promises.rename(tmp, file);
+    allowed: async (s) => {
+      const digest = await digestOf(s);
+      return digest !== null && (await read())[s.file] === digest;
+    },
+    allow: (s) => {
+      const next = queue.then(async () => {
+        const digest = await digestOf(s);
+        if (digest === null) throw new Error(`${s.plugin}: its backend ${s.script} is not there, or leads outside its folder`);
+        const all = { ...(await read()), [s.file]: digest };
+        await fs.promises.mkdir(path.dirname(file), { recursive: true });
+        await writeReplacing(file, `${JSON.stringify(all, null, 2)}\n`, { mode: 0o600 });
+      });
+      queue = next.catch(() => undefined);
+      return next;
     },
   };
 }
@@ -100,13 +139,12 @@ export class PluginBackends {
     const running = this.#running.get(key);
     if (running) return running.ready;
     const env = await this.#d.env();
-    // Two pages opened at once: the one that read its environment second takes the first one's backend.
+    // The manifest's check keeps the path inside; its real path keeps a link from leading out of it, and is what runs.
+    const { script } = await backendFingerprint(spec);
+    // Two pages opened at once: the one that got here second takes the first one's backend.
     const raced = this.#running.get(key);
     if (raced) return raced.ready;
     const dir = path.dirname(spec.file);
-    const script = path.resolve(dir, spec.script);
-    // The manifest's check keeps the path inside; this keeps a link or an odd spelling from leading out of it.
-    if (path.relative(dir, script).startsWith('..') || path.isAbsolute(path.relative(dir, script))) throw new Error(`${spec.plugin}: its backend ${spec.script} is outside its folder`);
     const child = nodeSpawn(this.#d.runtime.command, [script, ...spec.args], { cwd: dir, env: { ...process.env, ...this.#d.runtime.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
     const ready = new Promise<{ port: number; token: string }>((resolve, reject) => {
       let out = '';
