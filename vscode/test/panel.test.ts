@@ -1143,3 +1143,121 @@ test("panel: a plugin's pages are in the overview; its backend runs only after y
 
   await assert.rejects(p.rpc.$pluginPage({ file: path.join(ws, 'other.yaml'), page: 'pulls' }), /lists no such plugin/);
 });
+
+/**
+ * A plugin catalog served as main would serve it, whose one plugin (`kit`) is a local repository: git is told that
+ * https://example.test/ is a folder here, so the catalog's address clones as a real one would. Its setup writes
+ * library.yaml from version.txt.
+ */
+function pluginCatalogHere(t: { after(fn: () => void): void }) {
+  const { execFileSync } = require('child_process') as typeof import('child_process');
+  const { getChildEnv, setChildEnv } = require('../../core/src/git') as typeof import('../../core/src/git');
+  const run = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, stdio: 'ignore', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } });
+  const hosted = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-catalog-host-')));
+  const origin = path.join(hosted, 'kit.git');
+  fs.mkdirSync(origin);
+  run(origin, 'init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(origin, 'version.txt'), '1\n');
+  fs.writeFileSync(path.join(origin, 'make-lib.js'), "const fs = require('fs'); fs.writeFileSync('library.yaml', '# version ' + fs.readFileSync('version.txt', 'utf8') + 'agents: {}\\n');\n");
+  run(origin, 'add', '.');
+  run(origin, 'commit', '-q', '-m', 'one');
+  const clones = path.join(os.homedir(), '.claudestrator', 'plugins');
+  fs.rmSync(clones, { recursive: true, force: true });
+  const before = getChildEnv();
+  setChildEnv({ ...before, PATH: `${path.dirname(process.execPath)}${path.delimiter}${before.PATH ?? ''}`, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `url.${hosted}/.insteadOf`, GIT_CONFIG_VALUE_0: 'https://example.test/' });
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(JSON.stringify({ plugins: [{ name: 'kit', description: 'A kit of agents', repo: 'https://example.test/kit.git', setup: [['node', 'make-lib.js']] }] }))) as unknown as typeof fetch;
+  t.after(() => {
+    setChildEnv(before);
+    globalThis.fetch = realFetch;
+    fs.rmSync(clones, { recursive: true, force: true });
+  });
+  return {
+    commit: (text: string) => {
+      fs.writeFileSync(path.join(origin, 'version.txt'), text);
+      run(origin, 'commit', '-q', '-am', text);
+    },
+  };
+}
+
+test('panel: a plugin of the catalog installs after your yes, where you say; it knows what is new upstream, updates, and goes with its folder', { skip: process.platform === 'win32' }, async (t) => {
+  const kit = pluginCatalogHere(t);
+  const ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-install-ws-')));
+  fs.mkdirSync(path.join(ws, '.claudestrator'));
+  fs.writeFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'baseBranch: main\n');
+  const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { root: ws, background: { cliLauncher: () => null } }, context: { subscriptions: [] } });
+  const dir = path.join(os.homedir(), '.claudestrator', 'plugins', 'kit');
+  const file = path.join(dir, 'library.yaml');
+  const asked: { m: string; detail: string }[] = [];
+  let answer: string | undefined;
+  vscodeStub.window.showWarningMessage = async (m: string, o: { detail: string }) => (asked.push({ m, detail: o.detail }), answer);
+  vscodeStub.window.showInformationMessage = async (_m: string, _o: unknown, ...items: string[]) => items[items.length - 1];
+
+  assert.deepEqual(await p.rpc.$pluginCatalog(), { online: true, plugins: [{ name: 'kit', description: 'A kit of agents', repo: 'https://example.test/kit.git', setup: ['node make-lib.js'], installed: null }] });
+
+  answer = undefined;
+  assert.deepEqual(await p.rpc.$installPlugin({ from: 'catalog', value: 'kit' }), { added: null }, 'not allowed: nothing installed');
+  assert.ok(!fs.existsSync(dir));
+  assert.equal(asked[0]!.m, 'Install kit from https://example.test/kit.git?');
+  assert.match(asked[0]!.detail, new RegExp(`cloned into ${dir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}, and then runs there, as you:\\n\\n  node make-lib\\.js`));
+
+  answer = 'Install';
+  assert.deepEqual(await p.rpc.$installPlugin({ from: 'catalog', value: 'kit' }), { added: 'kit' });
+  assert.match(fs.readFileSync(file, 'utf8'), /# version 1/, 'cloned and set up');
+  assert.match(fs.readFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'utf8'), /libraries:\s*\n\s*- ~\/\.claudestrator\/plugins\/kit\n/, 'listed in this project, as asked, from ~ so a teammate who installed it has it too');
+  assert.equal((await p.rpc.$pluginCatalog()).plugins[0]!.installed, 'listed');
+  await assert.rejects(p.rpc.$installPlugin({ from: 'catalog', value: 'nope' }), /The plugin catalog has no nope/);
+
+  assert.deepEqual(await p.rpc.$pluginUpdates(), { [file]: { behind: 0 } });
+  kit.commit('2\n');
+  assert.deepEqual(await p.rpc.$pluginUpdates(), { [file]: { behind: 0 } }, 'looked at a moment ago: not fetched again');
+
+  answer = undefined;
+  assert.deepEqual(await p.rpc.$updatePlugin({ file }), { updated: false });
+  assert.match(fs.readFileSync(file, 'utf8'), /# version 1/);
+  answer = 'Update';
+  assert.deepEqual(await p.rpc.$updatePlugin({ file }), { updated: true });
+  assert.match(asked.at(-1)!.detail, /pulled from https:\/\/example\.test\/kit\.git[\s\S]*runs there again, as you:\n\n {2}node make-lib\.js/);
+  assert.match(fs.readFileSync(file, 'utf8'), /# version 2/, 'pulled, and set up again');
+  assert.deepEqual(await p.rpc.$pluginUpdates(), { [file]: { behind: 0 } });
+  await assert.rejects(p.rpc.$updatePlugin({ file: path.join(ws, 'library.yaml') }), /was not installed from git/);
+
+  // Taken off the list only: the folder stays, and the catalog lists it again without cloning it.
+  answer = 'Remove';
+  assert.deepEqual(await p.rpc.$removeLibrary({ file, scope: 'project' }), { removed: true });
+  assert.match(asked.at(-1)!.detail, /installed from https:\/\/example\.test\/kit\.git/);
+  assert.ok(fs.existsSync(file));
+  assert.equal((await p.rpc.$pluginCatalog()).plugins[0]!.installed, 'cloned');
+  const questions = asked.length;
+  assert.deepEqual(await p.rpc.$installPlugin({ from: 'catalog', value: 'kit' }), { added: 'kit' });
+  assert.equal(asked.length, questions, 'nothing to clone or run: not asked');
+
+  answer = 'Remove and delete its folder';
+  assert.deepEqual(await p.rpc.$removeLibrary({ file, scope: 'project' }), { removed: true });
+  assert.ok(!fs.existsSync(dir), 'and its folder gone');
+});
+
+test('panel: a repository you name is cloned with nothing run; one with no library, or a folder of that name from elsewhere, is refused', { skip: process.platform === 'win32' }, async (t) => {
+  pluginCatalogHere(t);
+  const ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-install-ws-')));
+  fs.mkdirSync(path.join(ws, '.claudestrator'));
+  const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { root: ws, background: { cliLauncher: () => null } }, context: { subscriptions: [] } });
+  const asked: string[] = [];
+  vscodeStub.window.showWarningMessage = async (_m: string, o: { detail: string }) => (asked.push(o.detail), 'Install');
+  vscodeStub.window.showInformationMessage = async (_m: string, _o: unknown, ...items: string[]) => items[0];
+  const dir = path.join(os.homedir(), '.claudestrator', 'plugins', 'kit');
+
+  await assert.rejects(p.rpc.$installPlugin({ from: 'url', value: 'https://example.test/kit.git' }), /has no library\.yaml: it is not a Claudestrator plugin/);
+  assert.match(asked[0]!, /Nothing in it runs to install it/);
+  assert.ok(!fs.existsSync(dir), 'nothing left behind');
+  await assert.rejects(p.rpc.$installPlugin({ from: 'url', value: '/etc' }), /A git repository is/);
+
+  // A folder of that name, cloned from another repository.
+  const { execFileSync } = require('child_process') as typeof import('child_process');
+  fs.mkdirSync(dir, { recursive: true });
+  execFileSync('git', ['init', '-q'], { cwd: dir });
+  execFileSync('git', ['remote', 'add', 'origin', 'https://other.test/kit.git'], { cwd: dir });
+  fs.writeFileSync(path.join(dir, 'library.yaml'), 'agents: {}\n');
+  await assert.rejects(p.rpc.$installPlugin({ from: 'catalog', value: 'kit' }), /holds another plugin of that name, from https:\/\/other\.test\/kit\.git: remove it first/);
+  fs.rmSync(dir, { recursive: true, force: true });
+});

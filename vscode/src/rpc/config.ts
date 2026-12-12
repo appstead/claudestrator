@@ -7,6 +7,7 @@ import { exists } from '../../../core/src/files';
 import * as cfg from '../../../core/src/config';
 import * as backups from '../../../core/src/backup';
 import * as libraries from '../../../core/src/library';
+import * as install from '../../../core/src/plugin-install';
 import { buildPipeline, outline, scenarioPipeline, takesPr } from '../../../core/src/pipeline';
 import { snapshotTime } from '../../../core/src/snapshots';
 import { effectiveFor } from '../../../core/src/defaults';
@@ -14,6 +15,7 @@ import { AGENT_COLORS, OUTPUTS, EFFORTS } from '../../../core/src/protocol';
 import type { ConfigData, NewAgentParams, Rpc, RpcHandlers, SaveGroupParams, SaveInstructionParams, SaveScenarioParams } from '../../../core/src/wire';
 import type { ConfigLayer } from '../../../core/src/config';
 import { type RpcContext, LANGUAGES } from './context';
+import { askScope } from './plugin-install';
 
 interface DeleteEntryArgs {
   section: cfg.EntrySection;
@@ -193,17 +195,27 @@ function configRpc(ctx: RpcContext) {
         const start = await vscode.window.showInformationMessage(`${name} has no ${cfg.LIBRARY_FILE}. Start a plugin there?`, { modal: true, detail: `An empty ${cfg.LIBRARY_FILE} is written; move agents and scenarios into it from the Agents or Scenarios page, or write them as in config.yaml.` }, 'Start a plugin');
         if (!start) return none;
       }
-      const scope = await vscode.window.showInformationMessage(`Use ${name} in…`, { modal: true, detail: 'All my projects: listed in ~/.claudestrator/config.yaml.\n\nThis project: listed in its .claudestrator/config.yaml, so teammates get it too (a folder inside the project is listed by a relative path).' }, 'All my projects', 'This project');
+      const scope = await askScope(name);
       if (!scope) return none;
-      const info = await libraries.addLibrary({ workspace: ctx.root, source: uri.fsPath, scope: scope === 'This project' ? 'project' : 'user', create });
+      const info = await libraries.addLibrary({ workspace: ctx.root, source: uri.fsPath, scope, create });
       return { added: info.label };
     },
 
+    /** Stops listing a plugin; one installed from git can go from disk too, which another project listing it loses. */
     async $removeLibrary({ file, scope }: { file: string; scope: 'user' | 'project' }) {
       const label = cfg.libraryLabel(file);
-      const ok = await vscode.window.showWarningMessage(`Remove the plugin ${label}?`, { modal: true, detail: `It is taken out of ${scope === 'user' ? '~/.claudestrator/config.yaml' : 'this project\'s config.yaml'}; the folder stays on disk. To keep it listed but not loaded, turn it off instead. If this project still runs one of its agents, nothing changes and you are told which.` }, 'Remove');
+      const where = scope === 'user' ? '~/.claudestrator/config.yaml' : "this project's config.yaml";
+      const fromGit = await install.gitInstallOf({ file });
+      const remove = 'Remove';
+      const erase = 'Remove and delete its folder';
+      const ok = fromGit
+        ? await vscode.window.showWarningMessage(`Remove the plugin ${label}?`, { modal: true, detail: `It is taken out of ${where}. It was installed from ${fromGit.repo} into ${fromGit.dir}: delete that folder too, unless another project of yours still lists it. To keep it listed but not loaded, turn it off instead. If this project still runs one of its agents, nothing changes and you are told which.` }, remove, erase)
+        : await vscode.window.showWarningMessage(`Remove the plugin ${label}?`, { modal: true, detail: `It is taken out of ${where}; the folder stays on disk. To keep it listed but not loaded, turn it off instead. If this project still runs one of its agents, nothing changes and you are told which.` }, remove);
       if (!ok) return { removed: false };
       await libraries.removeLibrary({ workspace: ctx.root, file, scope });
+      // Still listed by the other config (this project's and yours both): the folder stays.
+      const still = (await libraries.listLibraries({ workspace: ctx.root })).some((l) => l.file === file);
+      if (ok === erase && fromGit && !still) await install.removeInstall({ dir: fromGit.dir });
       return { removed: true };
     },
 

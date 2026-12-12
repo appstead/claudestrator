@@ -10,7 +10,7 @@ import * as vm from 'vm';
 import * as config from '../src/config';
 import * as libraries from '../src/library';
 import { validateConfigLayer, validateLibraryLayer } from '../src/protocol';
-import type { LibraryView, PluginRunView, ReviewStart } from '../src/wire';
+import type { LibraryView, PluginCatalogView, PluginRunView, PluginUpdates, ReviewStart } from '../src/wire';
 
 const tmp = (prefix: string): string => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
 process.env.HOME = tmp('cs-plug-home-');
@@ -111,7 +111,7 @@ interface PageView {
  * `refused`: the computer answers the page's request with an error (the page's `attempt` then gives undefined).
  * `open`: the plugins opened by hand, by file; by default every one, to read what an open row shows.
  */
-async function pluginsPage({ libs, refused = false, open, runs = [], prScenarios = [], reviews = [] }: { libs: LibraryView[]; refused?: boolean; open?: Record<string, boolean>; runs?: PluginRunView[]; prScenarios?: string[]; reviews?: ReviewStart[] }) {
+async function pluginsPage({ libs, refused = false, open, runs = [], prScenarios = [], reviews = [], updates = {}, catalog = null, url = '' }: { libs: LibraryView[]; refused?: boolean; open?: Record<string, boolean>; runs?: PluginRunView[]; prScenarios?: string[]; reviews?: ReviewStart[]; updates?: PluginUpdates; catalog?: PluginCatalogView | null; url?: string }) {
   const S = { ui: { pluginsOpen: open ?? Object.fromEntries(libs.map((l) => [l.file, true])) } };
   const regions: Record<string, string> = {};
   const attempts: [string, unknown][] = [];
@@ -132,8 +132,8 @@ async function pluginsPage({ libs, refused = false, open, runs = [], prScenarios
     plural: (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`,
     OUTPUT_INFO: { verdict: { label: 'review' } },
     patch: (region: string, html: string) => ((regions[region] = html), true),
-    call: async (method: string, params: unknown) => (calls.push([method, params]), method === 'config' ? data : method === 'pluginRuns' ? runs : method === 'pluginRunLog' ? { text: 'round 2: fixer fixing\n', next: 22, reset: false } : blank),
-    attempt: async (method: string, params: unknown) => (attempts.push([method, params]), refused ? undefined : method === 'startReviews' ? reviews : { changed: true }),
+    call: async (method: string, params: unknown) => (calls.push([method, params]), method === 'config' ? data : method === 'pluginRuns' ? runs : method === 'pluginRunLog' ? { text: 'round 2: fixer fixing\n', next: 22, reset: false } : method === 'pluginUpdates' ? updates : blank),
+    attempt: async (method: string, params: unknown) => (attempts.push([method, params]), refused ? undefined : method === 'startReviews' ? reviews : method === 'pluginCatalog' ? catalog : method === 'installPlugin' ? { added: 'githor' } : method === 'updatePlugin' ? { updated: true } : { changed: true }),
     // As app.js has them.
     save: async ({ method, params }: { method: string; params: unknown }) => (await (known.attempt as (m: string, p: unknown) => Promise<unknown>)(method, params)) !== undefined,
     errorsHtml: (errors: string[]) => `<div class="banner error">${errors.join('; ')}</div>`,
@@ -144,7 +144,7 @@ async function pluginsPage({ libs, refused = false, open, runs = [], prScenarios
     loadOverview: async () => undefined,
     S,
     persist: () => undefined,
-    $: (sel: string) => (sel === '#view' ? {} : null),
+    $: (sel: string) => (sel === '#view' ? {} : sel === '#plugin-url' ? { value: url } : null),
     $$: () => [],
   };
   const CS = new Proxy(known, { get: (t, k: string) => (k in t ? t[k] : blank) });
@@ -158,7 +158,7 @@ const LIB: LibraryView = { file: '/ws/plugins/review/library.yaml', label: 'revi
 
 test('plugins page: each plugin with its switch, where it is listed, its agents and scenarios, and Remove', async () => {
   const { html } = await pluginsPage({ libs: [LIB] });
-  assert.match(html(), /data-action="lib-add">.*Add plugin…/);
+  assert.match(html(), /data-action="plugins-add" aria-expanded="false">.*Add plugin…/);
   assert.match(html(), /<h2>Scenarios<\/h2>[\s\S]*<ul class="plugin-tiles"><li class="plugin-tile {2}open" data-file="\/ws\/plugins\/review\/library\.yaml">/);
   assert.doesNotMatch(html(), /<h2>Tools<\/h2>/, 'no group with nothing in it');
   assert.match(html(), /data-change="plugin-enabled" data-file="\/ws\/plugins\/review\/library\.yaml" data-kind="project" aria-label="review on" checked>/);
@@ -489,4 +489,70 @@ test('plugins page: left before its first read, it reads nothing and sets no tim
   view.actions['run-watch']!({ dataset: { id: RUN.id } });
   await Promise.all([view.loadRuns(), view.loadRuns()]);
   assert.deepEqual(calls.filter(([m]) => m === 'pluginRunLog').map(([, p]) => (p as { from: unknown }).from), [null, 22, 22], 'each from where the one before it ended');
+});
+
+const CATALOG: PluginCatalogView = {
+  online: true,
+  plugins: [
+    { name: 'githor', description: 'Git across repositories', repo: 'https://github.com/appstead/githor.git', setup: ['npm ci', 'npm run build'], installed: null },
+    { name: 'prowl', description: 'Local PR review', repo: 'https://github.com/appstead/prowl.git', setup: ['bash install.sh --shared .'], installed: 'listed' },
+    { name: 'kit', description: 'Cloned for another project', repo: 'https://github.com/o/kit.git', setup: [], installed: 'cloned' },
+  ],
+};
+
+test('plugins page: Add plugin lists the catalog (Install, added, or Add for one cloned already), a repository to name and a folder', async () => {
+  const { view, runsHtml, attempts } = await pluginsPage({ libs: [LIB], catalog: CATALOG });
+  await view.actions['plugins-add']!({ dataset: {} });
+  assert.deepEqual(attempts.map(([m]) => m), ['pluginCatalog']);
+  const add = runsHtml('plugins-add');
+  assert.match(add, /From the Claudestrator catalog/);
+  assert.match(add, /<span class="plugin-name">githor<\/span>[\s\S]*?title="Clones it and runs: npm ci; npm run build">[\s\S]*?Install<\/button>/);
+  assert.match(add, /<span class="plugin-name">prowl<\/span>[\s\S]*?added<\/span>/);
+  assert.match(add, /data-action="plugin-install" data-name="kit"[^>]*title="Installed already, for another project: list it here">[\s\S]*?Add<\/button>/);
+  assert.match(add, /id="plugin-url"[\s\S]*data-action="plugin-install-url"[\s\S]*data-action="lib-add"/);
+
+  await view.actions['plugins-add']!({ dataset: {} });
+  assert.equal(runsHtml('plugins-add'), '', 'closed again');
+});
+
+test('plugins page: offline, the catalog says it is the one this version carries', async () => {
+  const { view, runsHtml } = await pluginsPage({ libs: [], catalog: { ...CATALOG, online: false } });
+  await view.actions['plugins-add']!({ dataset: {} });
+  assert.match(runsHtml('plugins-add'), /Offline: the catalog this version carries/);
+});
+
+test('plugins page: Install asks the computer for the plugin, then closes the panel and reads the config again', async () => {
+  const { view, runsHtml, attempts, calls } = await pluginsPage({ libs: [LIB], catalog: CATALOG });
+  await view.actions['plugins-add']!({ dataset: {} });
+  calls.length = 0;
+  await view.actions['plugin-install']!({ dataset: { name: 'githor' } });
+  assert.equal(JSON.stringify(attempts.at(-1)), JSON.stringify(['installPlugin', { from: 'catalog', value: 'githor' }]));
+  assert.equal(runsHtml('plugins-add'), '', 'closed once added');
+  assert.ok(calls.some(([m]) => m === 'config'), 'the config read again');
+});
+
+test('plugins page: a repository is installed by its address; none typed asks for one', async () => {
+  const typed = await pluginsPage({ libs: [], catalog: CATALOG, url: ' https://github.com/o/kit.git ' });
+  await typed.view.actions['plugin-install-url']!({ dataset: {} });
+  assert.equal(JSON.stringify(typed.attempts.at(-1)), JSON.stringify(['installPlugin', { from: 'url', value: 'https://github.com/o/kit.git' }]));
+  const empty = await pluginsPage({ libs: [], catalog: CATALOG });
+  await empty.view.actions['plugin-install-url']!({ dataset: {} });
+  assert.deepEqual(empty.attempts, []);
+});
+
+test('plugins page: one installed from git says so, with its new commits and Update; one up to date has no Update', async () => {
+  const lib = { ...LIB, plugin: { name: 'review', description: '', requires: [], missing: [], triggers: [], settings: [], pages: [] } };
+  const { view, html, attempts } = await pluginsPage({ libs: [lib], updates: { [LIB.file]: { behind: 3 } } });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.match(html(), /from git<\/span><span class="chip small tone-info"[^>]*>3 new commits<\/span><button class="btn sm" data-action="plugin-update" data-file="\/ws\/plugins\/review\/library\.yaml"/);
+  await view.actions['plugin-update']!({ dataset: { file: LIB.file } });
+  assert.equal(JSON.stringify(attempts.at(-1)), JSON.stringify(['updatePlugin', { file: LIB.file }]));
+
+  const current = await pluginsPage({ libs: [lib], updates: { [LIB.file]: { behind: 0 } } });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.match(current.html(), /from git<\/span>/);
+  assert.doesNotMatch(current.html(), /plugin-update/);
+  const plain = await pluginsPage({ libs: [lib] });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.doesNotMatch(plain.html(), /from git/, 'one not from git');
 });
