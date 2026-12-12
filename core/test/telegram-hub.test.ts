@@ -2,6 +2,7 @@
 // phone's page signing in to the folder it asks for, and another window taking over when the hub's closes.
 import test, { type TestContext } from 'node:test';
 import * as assert from 'node:assert/strict';
+import * as crypto from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import * as net from 'node:net';
 import * as os from 'node:os';
@@ -134,21 +135,52 @@ test('hub: without the token no one joins', async (t) => {
   assert.equal(joined.length, 0);
 });
 
-test('hub: a hello with a token of other bytes than the hub’s is turned away, and the hub goes on', async (t) => {
+test('hub: a peer that cannot prove it holds the token is turned away, and the hub goes on', async (t) => {
   const { paths: p } = await paths();
   const joined: WorkspaceProvider[] = [];
   const hub = new HubServer({ paths: p, log: () => undefined, onPeer: (x) => void joined.push(x), onEvent: () => undefined });
   t.after(() => hub.close());
   await hub.listen();
-  const token = (await fs.readFile(p.token, 'utf8')).trim();
   const s = net.connect(p.socket);
   t.after(() => s.destroy());
   const closed = new Promise<void>((r) => s.on('close', () => r()));
   s.on('error', () => undefined);
-  s.on('connect', () => s.write(`${JSON.stringify({ t: 'hello', token: '١'.repeat(token.length), protocol: 1, workspace: BLOG, page: false })}\n`));
+  // The challenge, answered with an HMAC of another token.
+  s.once('data', (d) => {
+    const { nonce } = JSON.parse(String(d).split('\n')[0]!) as { nonce: string };
+    const mine = 'a'.repeat(64);
+    const proof = crypto.createHmac('sha256', 'f'.repeat(64)).update(`claudestrator-hub peer ${nonce} ${mine}`).digest('hex');
+    s.write(`${JSON.stringify({ t: 'hello', proof, nonce: mine, protocol: 2, workspace: BLOG, page: false })}\n`);
+  });
   await closed;
   assert.equal(joined.length, 0);
   assert.ok(await joinHub({ paths: p, provider: folder(BLOG).provider, log: () => undefined }), 'one with the token still joins');
+});
+
+test('hub: a peer tells a hub that cannot prove it holds the token nothing, and does nothing it asks', { skip: process.platform === 'win32' && 'unix sockets' }, async (t) => {
+  const { paths: p } = await paths();
+  const token = 'e'.repeat(64);
+  await fs.mkdir(path.dirname(p.token), { recursive: true });
+  await fs.writeFile(p.token, token);
+  await fs.mkdir(path.dirname(p.socket), { recursive: true });
+  // Another process at the hub's address, without the token.
+  const heard: string[] = [];
+  const server = net.createServer((c) => {
+    c.on('error', () => undefined);
+    c.write(`${JSON.stringify({ t: 'challenge', nonce: 'b'.repeat(64) })}\n`);
+    c.on('data', (d) => {
+      heard.push(String(d));
+      c.write(`${JSON.stringify({ t: 'welcome', proof: 'c'.repeat(64) })}\n${JSON.stringify({ t: 'req', id: 1, method: 'stop', params: { taskId: 'T-1' } })}\n`);
+    });
+  });
+  await new Promise<void>((r) => server.listen(p.socket, r));
+  t.after(() => server.close());
+  const f = folder(BLOG);
+  assert.equal(await joinHub({ paths: p, provider: f.provider, log: () => undefined }), null);
+  assert.equal(heard.length, 1, 'its hello only');
+  assert.ok(!heard[0]!.includes(token), 'which holds no token');
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(f.did, [], 'and nothing it asked was done');
 });
 
 // ---------- the bot, for several folders ----------
