@@ -22,6 +22,7 @@ import { reposRpc, moveState } from './rpc/repos';
 import { settingsRpc } from './rpc/settings';
 import { skillsRpc } from './rpc/skills';
 import { pluginMenus, pluginPagesRpc } from './rpc/plugin-pages';
+import { pluginInstallRpc } from './rpc/plugin-install';
 import { runsRpc } from './rpc/runs';
 import { settings } from './settings';
 import type { Engine } from '../../core/src/engine';
@@ -373,6 +374,7 @@ class PageSession implements RpcContext {
         ...skillsRpc(this),
         ...runsRpc(this),
         ...pluginPagesRpc(this),
+        ...pluginInstallRpc(this),
       };
       HANDLERS.set(this, handlers);
     }
