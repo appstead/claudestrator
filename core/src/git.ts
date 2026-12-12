@@ -232,6 +232,23 @@ class GitRepo {
     return /git[ -]lfs/.test(hook);
   }
 
+  /**
+   * Whether the checkout's `.lfsconfig`, as Git LFS reads it (from the working tree first, ignored by git or not, a link
+   * followed), is not the base's: one an agent wrote could send the files somewhere else, and a diff need not show it.
+   */
+  async lfsConfigChanged(base: string): Promise<boolean> {
+    const file = path.join(this.dir, '.lfsconfig');
+    const st = await fs.promises.lstat(file).catch(() => null);
+    if (st && !st.isFile()) return true;
+    const here = st ? await fs.promises.readFile(file, 'utf8') : null;
+    for (const ref of [`origin/${base}`, base]) {
+      if ((await this.git('rev-parse', '--verify', '--quiet', `${ref}^{commit}`)).code !== 0) continue;
+      const there = await this.git('show', `${ref}:.lfsconfig`);
+      return here !== (there.code === 0 ? there.stdout : null);
+    }
+    return here !== null;
+  }
+
   /** Whether a commit (HEAD, or a branch's tip) carries a signature (gpg, ssh or x509): git writes it as its gpgsig header. */
   async headSigned(ref = 'HEAD'): Promise<boolean> {
     const r = await this.git('cat-file', 'commit', ref);
