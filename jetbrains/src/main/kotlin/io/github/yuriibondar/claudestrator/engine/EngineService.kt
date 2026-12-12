@@ -222,6 +222,7 @@ class EngineService(private val project: Project) : Disposable {
                 is String -> o.addProperty(k, v)
                 is Boolean -> o.addProperty(k, v)
                 is List<*> -> o.add(k, com.google.gson.JsonArray().also { a -> v.forEach { a.add(it.toString()) } })
+                is JsonElement -> o.add(k, v)
             }
         }
         return o

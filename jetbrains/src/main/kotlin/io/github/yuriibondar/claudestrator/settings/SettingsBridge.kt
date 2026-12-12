@@ -2,17 +2,23 @@ package io.github.yuriibondar.claudestrator.settings
 
 import com.google.gson.JsonArray
 import com.google.gson.JsonElement
+import com.google.gson.JsonParser
 import com.google.gson.JsonPrimitive
+import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
+
+private val LOG = logger<SettingsBridge>()
 
 /**
  * The settings as the engine reads them: a flat map keyed like VS Code's configuration (`claudestrator.claudePath`),
- * which is what the engine's own code asks for.
+ * which is what the engine's own code asks for. Those this plugin's Settings page shows have fields of their own; every
+ * other `claudestrator.*` one the engine writes is kept too, as it wrote it, so none lives only in the sidecar.
  */
 object SettingsBridge {
     fun snapshot(project: Project): Map<String, Any> {
         val s = ClaudestratorSettings.get()
-        return mapOf(
+        val other = s.other.mapNotNull { (k, v) -> runCatching { k to JsonParser.parseString(v) }.getOrNull() }.toMap()
+        return other + mapOf(
             "claudestrator.claudePath" to s.claudePath,
             "claudestrator.claudeConfigDir" to s.claudeConfigDir,
             "claudestrator.settingSources" to s.settingSources.toList(),
@@ -39,6 +45,11 @@ object SettingsBridge {
             "claudestrator.workspaceFolder" -> WorkspaceSettings.get(project).workspaceFolder = text
             "claudestrator.atlassian.site" -> s.atlassianSite = text
             "claudestrator.atlassian.email" -> s.atlassianEmail = text
+            else -> when {
+                !key.startsWith(ClaudestratorSettings.PREFIX) -> LOG.warn("The engine wrote a setting that is not Claudestrator's: $key")
+                value.isJsonNull -> s.other.remove(key)
+                else -> s.other[key] = value.toString()
+            }
         }
     }
 }

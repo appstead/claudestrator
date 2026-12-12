@@ -20,6 +20,8 @@ class ClaudestratorSettings : PersistentStateComponent<ClaudestratorSettings.Sta
         var nodePath: String = ""
         var atlassianSite: String = ""
         var atlassianEmail: String = ""
+        /** The other `claudestrator.*` settings the engine writes (`sound`, `bitbucket.email`, `telegramTunnel*`), as JSON text by key. */
+        var other: MutableMap<String, String> = mutableMapOf()
     }
 
     private var state = State()
