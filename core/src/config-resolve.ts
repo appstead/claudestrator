@@ -180,6 +180,7 @@ function resolveConfig(layers: Layer[], opts: { flags?: Flags | undefined; readF
       // A set keeps the repos the config still has: one removed since drops out of it.
       repoSets: Object.fromEntries(Object.entries(merged.repoSets).map(([name, list]) => [name, list.filter((r) => repos[r])])),
       sources: [...sources],
+      pluginDirs: [...new Set(layers.flatMap((l) => (l.backendDir ? [l.backendDir] : [])))],
     },
   };
 }

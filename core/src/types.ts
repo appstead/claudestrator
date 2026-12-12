@@ -464,6 +464,11 @@ export interface Config {
   repoSets: Record<string, string[]>;
   /** Every file the config is read from: config and library files (also where none is yet), instruction and context files. */
   sources: string[];
+  /**
+   * The folders of the plugins with a backend: the program runs outside any sandbox, with your environment, once you
+   * allowed it, so an agent writes there only as it writes Claude Code's settings (`Engine.runsOutside`).
+   */
+  pluginDirs: string[];
 }
 
 export interface Diagnostic {

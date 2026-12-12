@@ -46,6 +46,8 @@ interface GuardContext {
    * `.husky/_`), Claude Code's settings (`.claude/`, `.mcp.json`). Never written, like git metadata.
    */
   runsOutside?: string[] | undefined;
+  /** Those of `runsOutside` that are plugins' folders, to name them so. */
+  pluginDirs?: readonly string[] | undefined;
   isRepoRoot(dir: string): Promise<boolean>;
   readFile(file: string): Promise<string | null>;
   /** The whole command line, as guardBash got it: what else in it may write a script a command of it reads. */

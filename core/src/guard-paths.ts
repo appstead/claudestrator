@@ -36,9 +36,14 @@ const inside = (abs: string, root: string): boolean => within(fold(abs), fold(ro
  */
 const localInstructions = (p: string): boolean => path.basename(p).replace(/[. ]+$/, '').toLowerCase() === 'claude.local.md';
 
-/** What a path of `Engine.runsOutside` is: Claude Code's or VS Code's settings, its local instructions, or the hooks folder git runs. */
-const outsideLabel = (p: string): string =>
-  localInstructions(p)
+/**
+ * What a path of `Engine.runsOutside` is: a plugin's folder (one of `pluginDirs`), Claude Code's or VS Code's settings,
+ * its local instructions, or the hooks folder git runs.
+ */
+const outsideLabel = (p: string, pluginDirs: readonly string[] = []): string =>
+  pluginDirs.includes(p)
+    ? "a plugin's backend, the program the dashboard runs for its pages"
+    : localInstructions(p)
     ? "Claude Code's local instructions (CLAUDE.local.md) of the repo"
     : /(^|[\\/])(\.claude|\.mcp\.json)$/i.test(p)
       ? "Claude Code's settings and MCP servers of the repo"
@@ -53,7 +58,7 @@ const LOCAL_INSTRUCTIONS = "CLAUDE.local.md holds instructions the next agent's 
 function ownedBy(abs: string, ctx: GuardContext): string | null {
   if (inGitMetadata(abs)) return 'git metadata';
   const root = (ctx.runsOutside || []).find((h) => inside(abs, path.resolve(h)));
-  return root ? `${outsideLabel(root)}, which run outside the sandbox` : null;
+  return root ? `${outsideLabel(root, ctx.pluginDirs)}, which run outside the sandbox` : null;
 }
 
 /**

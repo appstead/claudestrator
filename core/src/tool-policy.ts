@@ -217,8 +217,10 @@ type ToolVerdict = { allow: true; ask: boolean } | { allow: false; reason: strin
 const refuse = (reason: string): ToolVerdict => ({ allow: false, reason });
 
 /** Checks one tool call of an agent's session against the policy of its step. */
-async function checkToolCall({ workspace, layout, home, step, config, call, writeRoots = [], runsOutside = [], webHosts = [], propose }: ToolCallCheck): Promise<ToolVerdict> {
+async function checkToolCall({ workspace, layout, home, step, config, call, writeRoots = [], runsOutside: checkouts = [], webHosts = [], propose }: ToolCallCheck): Promise<ToolVerdict> {
   const { tool, input } = call;
+  // A plugin's backend runs outside the sandbox as Claude Code's settings do: what an agent writes there you allow first.
+  const runsOutside = [...checkouts, ...config.pluginDirs];
   // StructuredOutput is how an agent hands over its report's data (--json-schema): nothing it reaches.
   if (READ_TOOLS.has(tool) || tool === STRUCTURED_OUTPUT) return { allow: true, ask: false };
   const cwd = writeRoots.length === 1 ? writeRoots[0]! : workspace;
@@ -238,13 +240,14 @@ async function checkToolCall({ workspace, layout, home, step, config, call, writ
       writeRoots,
       protect,
       runsOutside,
+      pluginDirs: config.pluginDirs,
       isRepoRoot: (dir) => exists(path.join(dir, '.git')),
       readFile: (f) => fs.promises.readFile(f, 'utf8').catch(() => null),
     });
     if (!d.allow) return refuse(d.reason);
   }
   if (WRITE_TOOLS.has(tool)) {
-    const refused = await checkWrite({ tool, input, cwd, writeRoots, runsOutside, protect, step, propose });
+    const refused = await checkWrite({ tool, input, cwd, writeRoots, runsOutside, pluginDirs: config.pluginDirs, protect, step, propose });
     if (refused) return refuse(refused);
   }
   // Claude Code is started with the agent's tools; anything else reaching the hook is refused.
@@ -282,7 +285,19 @@ async function checkToolCall({ workspace, layout, home, step, config, call, writ
 const filePath = (input: Record<string, unknown>): string => text(input.file_path) || text(input.notebook_path) || text(input.path) || '';
 
 /** Why a file tool's write is refused, or null: only inside the stage's repos, never git metadata, settings or a link out. */
-async function checkWrite({ tool, input, cwd, writeRoots, runsOutside, protect, step, propose }: { tool: string; input: Record<string, unknown>; cwd: string; writeRoots: string[]; runsOutside: string[]; protect: string[]; step: Step; propose?: Propose | undefined }): Promise<string | null> {
+interface CheckWriteArgs {
+  tool: string;
+  input: Record<string, unknown>;
+  cwd: string;
+  writeRoots: string[];
+  runsOutside: string[];
+  pluginDirs: readonly string[];
+  protect: string[];
+  step: Step;
+  propose?: Propose | undefined;
+}
+
+async function checkWrite({ tool, input, cwd, writeRoots, runsOutside, pluginDirs, protect, step, propose }: CheckWriteArgs): Promise<string | null> {
   const target = filePath(input);
   if (!writeRoots.length) return `the ${step.agent} stage does not change files`;
   // Claude Code's file tools take an absolute path. Anything else (` /Users/me/.zshenv`, `~/.config/git/config`, a
@@ -298,8 +313,8 @@ async function checkWrite({ tool, input, cwd, writeRoots, runsOutside, protect, 
   const outside = (await filterAsync(runsOutside, (h) => realInside(h, abs)))[0];
   if (outside) {
     // A change to the repo's settings made with a file tool is kept, and put to the user when the step ends.
-    if (propose && (await propose({ outside, abs, tool, input }))) return `${tool} of ${target}: ${outsideLabel(outside)} run outside the sandbox, so no agent writes them. Claudestrator keeps this change and puts it to the user when your step ends: go on with the rest of your work, do not make it another way, and name the file in your report`;
-    return `${tool} of ${target}: ${outsideLabel(outside)} run outside the sandbox (with your next git command, or in the next agent's session), so no agent changes them`;
+    if (propose && (await propose({ outside, abs, tool, input }))) return `${tool} of ${target}: ${outsideLabel(outside, pluginDirs)} run outside the sandbox, so no agent writes them. Claudestrator keeps this change and puts it to the user when your step ends: go on with the rest of your work, do not make it another way, and name the file in your report`;
+    return `${tool} of ${target}: ${outsideLabel(outside, pluginDirs)} run outside the sandbox (with your next git command, or in the next agent's session), so no agent changes them`;
   }
   // A hard link is the same file under another name, which no path above shows: .git/config, or another project's file.
   const st = await fs.promises.stat(abs).catch(() => null);
