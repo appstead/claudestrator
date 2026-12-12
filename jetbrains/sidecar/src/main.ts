@@ -188,7 +188,11 @@ if (major < MIN_NODE_MAJOR) {
 
 // What the engine asks of an editor goes to the plugin over stdio.
 shim.setHost({ request, post: (msg) => send({ type: 'post', msg }), revealDashboard: () => send({ type: 'revealDashboard' }) });
-onBeforeExit(() => stopAgents(orch));
+onBeforeExit(async () => {
+  await stopAgents(orch);
+  // As VS Code does on deactivate: what the engine registered goes (a plugin's backend, told to stop).
+  if (context) shim.disposeContext(context);
+});
 
 onMessage((msg) => {
   handle(msg).catch((e: Error) => {
