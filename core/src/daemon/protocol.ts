@@ -3,7 +3,7 @@
 // another protocol may still ask an engine to drain: `hello` and `drain` keep their shape across protocols.
 import type { PermissionRequest, Started } from '../wire';
 import type { TaskReport, WaitUntil } from '../bridge';
-import type { ScenarioLine, TaskLine } from '../terminal';
+import type { ScenarioChoice, TaskLine } from '../terminal';
 import { isRecord } from '../narrow';
 
 /** The protocol this build speaks. An engine of another one only drains: it finishes its tasks and exits. */
@@ -45,7 +45,7 @@ export interface DaemonCalls {
   /** Takes no new task, and exits once its tasks are through. */
   drain: { params: Record<string, never>; value: null };
   // The bridge's operations (bridge.ts), as the command line calls them.
-  scenarios: { params: Record<string, never>; value: ScenarioLine[] };
+  scenarios: { params: Record<string, never>; value: ScenarioChoice[] };
   tasks: { params: Record<string, never>; value: TaskLine[] };
   task: { params: { taskId: string }; value: TaskReport };
   start: { params: { text: string; scenario?: string; once?: boolean }; value: Started };

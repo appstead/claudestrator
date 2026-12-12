@@ -219,7 +219,7 @@ function setup({ paired = true, more = [], permissionReply }: { paired?: boolean
   const answers: Parameters<BotOps['answer']>[0][] = [];
   const replies: [string, boolean][] = [];
   const ops: BotOps = {
-    scenarios: async () => [{ id: 'deliver', label: 'Deliver', description: '' }, { id: 'audit', label: 'Audit', description: '' }],
+    scenarios: async () => [{ id: 'deliver', label: 'Deliver', description: '', takesPr: false }, { id: 'audit', label: 'Audit', description: '', takesPr: false }],
     tasks: async () => [{ taskId: 'T-1', title: 'Cap bets', scenario: 'Deliver', status: 'Running', state: 'running', updatedAt: '' }],
     task: async (taskId) => report({ taskId, state: 'running', status: 'Running' }),
     start: async ({ text, scenario }) => (did.push(`start ${scenario}: ${text}`), { taskId: 'T-2', created: true }),

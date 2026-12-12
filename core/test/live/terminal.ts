@@ -23,8 +23,8 @@ function recordingOps(): { ops: BridgeOps; started: unknown[] } {
   const started: unknown[] = [];
   const ops: BridgeOps = {
     scenarios: async () => [
-      { id: 'deliver', label: 'Deliver', description: 'Plan → your approval → code and tests per repo → review → draft PRs' },
-      { id: 'zebra-census', label: 'Zebra census', description: 'Counts the zebras in the code' },
+      { id: 'deliver', label: 'Deliver', description: 'Plan → your approval → code and tests per repo → review → draft PRs', takesPr: false },
+      { id: 'zebra-census', label: 'Zebra census', description: 'Counts the zebras in the code', takesPr: false },
     ],
     tasks: async () => [],
     task: async (taskId) => {

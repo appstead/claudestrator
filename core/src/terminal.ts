@@ -29,6 +29,11 @@ interface ScenarioLine {
   description: string;
 }
 
+/** A scenario as the command line lists it: whether it can review a pull request (its reviewers, fixes only in a Loop). */
+interface ScenarioChoice extends ScenarioLine {
+  takesPr: boolean;
+}
+
 /** A task as the session is told of it. */
 interface TaskLine {
   taskId: string;
@@ -128,5 +133,5 @@ function terminalArgs({ prompt, agents, mcpConfig, addDirs, settings }: { prompt
   return ['--append-system-prompt', prompt, '--agents', JSON.stringify(agents), '--mcp-config', mcpConfig, '--settings', settings, ...(addDirs.length ? ['--add-dir', ...addDirs] : [])];
 }
 
-export type { ScenarioLine, SubagentDef, TaskLine };
+export type { ScenarioChoice, ScenarioLine, SubagentDef, TaskLine };
 export { BRIDGE_NAME, bridgeMcpConfig, scenarioLines, terminalAgents, terminalArgs, terminalPrompt };
