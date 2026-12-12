@@ -50,12 +50,17 @@ async function specOf(ctx: RpcContext, file: string): Promise<BackendSpec> {
 async function pluginMenus(root: string | null): Promise<PluginMenu[]> {
   if (!root) return [];
   const libs = await libraries.listLibraries({ workspace: root }).catch(() => []);
+  // One plugin's menu that cannot be made leaves that plugin out of the rail, not the whole overview.
   return libs.flatMap((l): PluginMenu[] => {
-    const p = l.plugin;
-    if (!l.enabled || !p || p.missing.length || !p.backend || !p.pages.length) return [];
-    const icon = p.menu?.icon;
-    const pages = p.pages.map((pg) => ({ page: pg.id, title: pg.title, ...(pg.icon && { icon: pg.icon }) }));
-    return [{ file: l.file, plugin: p.name, title: p.menu?.title ?? p.name, ...(icon && { icon }), pages }];
+    try {
+      const p = l.plugin;
+      if (!l.enabled || !p || p.missing.length || !p.backend || !p.pages.length) return [];
+      const icon = p.menu?.icon;
+      const pages = p.pages.map((pg) => ({ page: pg.id, title: pg.title, ...(pg.icon && { icon: pg.icon }) }));
+      return [{ file: l.file, plugin: p.name, title: p.menu?.title ?? p.name, ...(icon && { icon }), pages }];
+    } catch {
+      return [];
+    }
   });
 }
 
