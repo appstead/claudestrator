@@ -103,6 +103,8 @@ interface PageView {
   actions: Record<string, (el: unknown) => unknown>;
   inputs: Record<string, (el: unknown) => void>;
   loadRuns(): Promise<void>;
+  leave(): void;
+  timer: unknown;
 }
 
 /**
@@ -136,7 +138,7 @@ async function pluginsPage({ libs, refused = false, open, runs = [], prScenarios
     loadOverview: async () => undefined,
     S,
     persist: () => undefined,
-    $: () => null,
+    $: (sel: string) => (sel === '#view' ? {} : null),
     $$: () => [],
   };
   const CS = new Proxy(known, { get: (t, k: string) => (k in t ? t[k] : blank) });
@@ -461,4 +463,24 @@ test("plugins page: a plugin's version, what it lacks, what starts it, and its s
   assert.equal(attempts.length, 0, 'an emptied number is not written as 0');
   await view.actions['plugin-setting-reset']!({ dataset: { file: LIB.file, path: PUSH } });
   assert.deepEqual(JSON.parse(JSON.stringify(attempts)), [['resetPluginSetting', { file: LIB.file, path: PUSH }]]);
+});
+
+test('plugins page: left before its first read, it reads nothing and sets no timer; reads take turns, the log from where the last ended', async () => {
+  const { view, calls } = await pluginsPage({ libs: [], runs: [RUN] });
+  calls.length = 0;
+  const entering = view.enter(null);
+  view.leave();
+  await entering;
+  assert.deepEqual(calls.filter(([m]) => m === 'pluginRuns'), [], 'nothing read after the leave');
+  assert.equal(view.timer, null, 'no timer left behind');
+
+  await view.enter(null);
+  assert.notEqual(view.timer, null, 'the next read waits');
+  view.leave();
+  assert.equal(view.timer, null);
+
+  calls.length = 0;
+  view.actions['run-watch']!({ dataset: { id: RUN.id } });
+  await Promise.all([view.loadRuns(), view.loadRuns()]);
+  assert.deepEqual(calls.filter(([m]) => m === 'pluginRunLog').map(([, p]) => (p as { from: unknown }).from), [null, 22, 22], 'each from where the one before it ended');
 });

@@ -96,11 +96,17 @@ interface PluginsView extends View {
   runs: PluginRunView[] | null;
   /** The run whose log shows, what of it was read, and where the next look starts. */
   watching: { id: string; text: string; next: number | null } | null;
-  /** Reads the runs (and the log watched) again while the page shows. */
-  timer: ReturnType<typeof setInterval> | null;
+  /** The next read of the runs (and the log watched), while the page shows. */
+  timer: ReturnType<typeof setTimeout> | null;
+  /** Counts the page's entries and leaves: a wait that ends after a leave finds another number and goes no further. */
+  entered: number;
+  /** The read under way: reads take turns, so two never add the same part of a log. */
+  reading: Promise<void>;
   load(): Promise<void>;
   render(): void;
+  /** Reads the runs, and the log watched, after any read under way. */
   loadRuns(): Promise<void>;
+  readRuns(): Promise<void>;
   renderRuns(): void;
 }
 
@@ -361,19 +367,33 @@ interface IntegrationHeadArgs {
     runs: null,
     watching: null,
     timer: null,
+    entered: 0,
+    reading: Promise.resolve(),
     async enter() {
+      const entered = ++this.entered;
       $('#view')!.innerHTML = `<div class="page plugins-page" data-region="plugins"></div>`;
       this.runs = null;
       await this.load();
-      if (!window.CS.phoneMay('pluginRuns')) return;
-      await this.loadRuns();
-      this.timer = setInterval(() => void this.loadRuns(), 2000);
+      if (entered !== this.entered || !window.CS.phoneMay('pluginRuns')) return;
+      // Read again two seconds after the last read ended, not every two seconds: a slow one is never overtaken.
+      const tick = async (): Promise<void> => {
+        this.timer = null;
+        await this.loadRuns();
+        if (entered === this.entered) this.timer = setTimeout(() => void tick(), 2000);
+      };
+      await tick();
     },
     leave() {
-      if (this.timer) clearInterval(this.timer);
+      this.entered++;
+      if (this.timer) clearTimeout(this.timer);
       this.timer = null;
     },
-    async loadRuns() {
+    loadRuns() {
+      const read = this.reading.then(() => this.readRuns());
+      this.reading = read.catch(() => undefined);
+      return read;
+    },
+    async readRuns() {
       const runs = await call('pluginRuns').catch(() => null);
       if (runs) this.runs = runs;
       const w = this.watching;
