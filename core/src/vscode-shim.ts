@@ -106,6 +106,8 @@ const workspace = {
     const full = (key: string): string => (section ? `${section}.${key}` : key);
     return {
       get: <T>(key: string): T | undefined => lookup(full(key)) as T | undefined,
+      // The IDE's settings are the user's own: no workspace layer.
+      inspect: <T>(key: string): { key: string; globalValue?: T } => ({ key: full(key), globalValue: lookup(full(key)) as T }),
       update: async (key: string, value: unknown): Promise<void> => {
         await request('setSetting', { key: full(key), value });
         // Taken after the round trip: a change the IDE pushed meanwhile is kept, not overwritten with an old copy.

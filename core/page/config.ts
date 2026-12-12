@@ -1322,7 +1322,7 @@ interface IntegrationHeadArgs {
   function workspaceSections(s: SettingsData, cfg: ConfigOk['config'] | null) {
     if (!DESKTOP) {
       return `<section class="card settings-card" id="sec-workspace"><h3>${icon('folder')}Workspace</h3>
-          <div class="field"><span>Folder with the repos and <code>.claudestrator/</code> <span class="muted">${s.workspaceFolder ? 'chosen here' : 'the first folder open in VS Code'}</span></span>
+          <div class="field"><span>Folder with the repos and <code>.claudestrator/</code> <span class="muted">${s.workspaceFolderFrom === 'workspace' ? "set in this workspace's .vscode/settings.json" : s.workspaceFolder ? 'chosen here' : 'the first folder open in VS Code'}</span></span>
             <div class="input-row"><input class="input mono" value="${esc(s.root || '')}" readonly><button class="btn sm" data-action="pick-workspace">${icon('folder')}Browse…</button>${s.workspaceFolder ? '<button class="btn ghost sm" data-action="reset-workspace">Use the open folder</button>' : ''}</div>
             <small class="muted">Repositories can also live elsewhere: add them under Repos &amp; checks.</small></div>
           ${stateField(s)}
@@ -1333,7 +1333,7 @@ interface IntegrationHeadArgs {
     const where = (p: string) => (/^([\\/]|[A-Za-z]:)/.test(p) || !root ? p : `${root}/${p}`);
     const repos = cfg ? Object.values(cfg.repos) : [];
     return `<section class="card settings-card" id="sec-workspace"><h3>${icon('folder')}Claudestrator directory</h3>
-          <div class="field"><span>Where Claudestrator keeps its config, tasks, plans and reports <span class="muted">${s.workspaceFolder ? 'chosen here' : 'the default'}</span></span>
+          <div class="field"><span>Where Claudestrator keeps its config, tasks, plans and reports <span class="muted">${s.workspaceFolderFrom === 'workspace' ? "set in this workspace's .vscode/settings.json" : s.workspaceFolder ? 'chosen here' : 'the default'}</span></span>
             <div class="input-row"><input class="input mono" value="${esc(root)}" readonly><button class="btn sm" data-action="pick-workspace">${icon('folder')}Browse…</button>${s.workspaceFolder ? '<button class="btn ghost sm" data-action="reset-workspace">Use the default</button>' : ''}</div>
             <small class="muted"><code>.claudestrator/config.yaml</code> is the config.</small></div>
           ${stateField(s)}
@@ -1449,7 +1449,7 @@ interface IntegrationHeadArgs {
           <div class="tool-check ${claude && claude.ok ? 'ok' : 'bad'}">${icon(claude && claude.ok ? 'check' : 'alert')}<b>CLI</b><span>${esc(claude ? (claude.ok ? `${claude.version} · ${claude.path}` : claude.error || 'checking…') : 'checking…')}</span><button class="icon-btn" data-action="recheck" title="Check again">${icon('refresh')}</button></div>
           <div class="field-row two">
             <label class="field"><span>CLI path <span class="muted">empty = found on PATH</span></span><div class="input-row"><input class="input mono" data-change="set-setting" data-key="claudePath" value="${esc(s.claudePath || '')}" placeholder="${esc((claude && claude.path) || 'claude')}"><button class="btn sm" data-action="pick-claude">Browse…</button></div></label>
-            <label class="field"><span>Account agents run under <span class="muted">${esc(s.account.sourceText)}</span></span><select class="input" data-change="set-setting" data-key="claudeConfigDir">
+            <label class="field"><span>Account agents run under <span class="muted">${esc(s.account.sourceText)}</span></span><select class="input" data-change="set-account">
               <option value="" ${s.account.source !== 'setting' ? 'selected' : ''}>Automatic — now ${esc(s.account.email || s.account.label)} (follows ctx-man / VS Code, else ~/.claude)</option>
               ${s.accounts.map((a) => `<option value="${esc(a.dir)}" ${s.account.source === 'setting' && a.current ? 'selected' : ''}>${esc(a.email || a.label)} — ${esc(a.label)}</option>`).join('')}
             </select></label>
@@ -1566,6 +1566,9 @@ interface IntegrationHeadArgs {
       'set-setting': async (el) => {
         const value = el.type === 'checkbox' ? el.checked : el.value.trim();
         if (await save({ method: 'updateSetting', params: { key: el.dataset.key, value } })) views.settings.load();
+      },
+      'set-account': async (el) => {
+        if (await save({ method: 'setAccount', params: { dir: el.value || null } })) views.settings.load();
       },
       'set-sources': async () => {
         const value = $$<HTMLInputElement>('[data-change="set-sources"]').filter((c) => c.checked).map((c) => c.value);
