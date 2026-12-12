@@ -2,6 +2,7 @@
 // you allowed it in the editor's own dialog. core/plugin-backends.ts runs them; this answers the page.
 import * as os from 'os';
 import * as path from 'path';
+import * as vscode from 'vscode';
 
 import * as libraries from '../../../core/src/library';
 import { fileApprovals, PluginBackends, type BackendSpec } from '../../../core/src/plugin-backends';
@@ -50,18 +51,29 @@ async function specOf(ctx: RpcContext, file: string): Promise<BackendSpec> {
 async function pluginMenus(root: string | null): Promise<PluginMenu[]> {
   if (!root) return [];
   const libs = await libraries.listLibraries({ workspace: root }).catch(() => []);
+  // One plugin's menu that cannot be made leaves that plugin out of the rail, not the whole overview.
   return libs.flatMap((l): PluginMenu[] => {
-    const p = l.plugin;
-    if (!l.enabled || !p || p.missing.length || !p.backend || !p.pages.length) return [];
-    const icon = p.menu?.icon;
-    const pages = p.pages.map((pg) => ({ page: pg.id, title: pg.title, ...(pg.icon && { icon: pg.icon }) }));
-    return [{ file: l.file, plugin: p.name, title: p.menu?.title ?? p.name, ...(icon && { icon }), pages }];
+    try {
+      const p = l.plugin;
+      if (!l.enabled || !p || p.missing.length || !p.backend || !p.pages.length) return [];
+      const icon = p.menu?.icon;
+      const pages = p.pages.map((pg) => ({ page: pg.id, title: pg.title, ...(pg.icon && { icon: pg.icon }) }));
+      return [{ file: l.file, plugin: p.name, title: p.menu?.title ?? p.name, ...(icon && { icon }), pages }];
+    } catch {
+      return [];
+    }
   });
 }
 
 function pluginPagesRpc(ctx: RpcContext) {
   return {
-    $pluginPage: async ({ file, page }: { file: string; page: string }) => backendsOf(ctx).open({ spec: await specOf(ctx, file), page }),
+    $pluginPage: async ({ file, page }: { file: string; page: string }) => {
+      const open = await backendsOf(ctx).open({ spec: await specOf(ctx, file), page });
+      if (!('url' in open)) return open;
+      // VS Code Remote (SSH, WSL, a container): the backend listens on the remote machine, the frame is on the one
+      // with the window, which reaches it through the port VS Code forwards. Locally the address stays as it is.
+      return { url: (await vscode.env.asExternalUri(vscode.Uri.parse(open.url))).toString() };
+    },
     $allowPluginBackend: async ({ file }: { file: string }) => {
       const spec = await specOf(ctx, file);
       await ctx.confirmRun({

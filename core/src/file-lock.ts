@@ -33,10 +33,30 @@ function holderGone(text: string): boolean {
   }
 }
 
-/** Creates the file holding `text`, for this process: false when another holds it already. */
-async function tryTake(file: string, text: string): Promise<boolean> {
+/** Where hard links cannot be made: a file system without them. */
+const NO_LINKS = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV']);
+
+/**
+ * Creates the file holding `text`, for this process: false when another holds it already. It appears whole: written
+ * under a name of its own, then linked to its name (EEXIST if taken), so no reader finds it empty and takes it for
+ * abandoned. Where links cannot be made, it is created (O_EXCL) and written, as before.
+ */
+async function tryTake(file: string, text: string, { mode }: { mode?: number } = {}): Promise<boolean> {
+  const tmp = `${file}.${crypto.randomBytes(6).toString('hex')}.take`;
+  const opts = mode === undefined ? { flag: 'wx' } : { flag: 'wx', mode };
+  await fs.promises.writeFile(tmp, text, opts);
   try {
-    await fs.promises.writeFile(file, text, { flag: 'wx' });
+    await fs.promises.link(tmp, file);
+    return true;
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code ?? '';
+    if (code === 'EEXIST') return false;
+    if (!NO_LINKS.has(code)) throw e;
+  } finally {
+    await fs.promises.rm(tmp, { force: true });
+  }
+  try {
+    await fs.promises.writeFile(file, text, opts);
     return true;
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'EEXIST') return false;
@@ -119,7 +139,10 @@ function renew({ file, text, everyMs, onLost }: RenewArgs): () => void {
 async function withLock<T>(file: string, fn: () => Promise<T>, { timeoutMs = 10000, staleMs = 10000 }: { timeoutMs?: number; staleMs?: number } = {}): Promise<T> {
   const started = Date.now();
   const mine = holderLine();
-  for (;;) {
+  for (let tries = 0; ; tries++) {
+    // Checked first, and paused between tries: a lock that cannot be read (a folder, no permission) is waited out, not spun on.
+    if (Date.now() - started > timeoutMs) throw new Error(`timed out after ${timeoutMs}ms waiting for ${file}`);
+    if (tries > 0) await new Promise((r) => setTimeout(r, 15));
     let taken: boolean;
     try {
       taken = await tryTake(file, mine);
@@ -129,13 +152,10 @@ async function withLock<T>(file: string, fn: () => Promise<T>, { timeoutMs = 100
     }
     if (taken) break;
     const held = await readHolder(file);
-    if (held === null) continue; // released between our open and the read
-    if (held.ageMs > staleMs || holderGone(held.text)) {
-      await removeIfHeld(file, held.text);
-      continue;
-    }
-    if (Date.now() - started > timeoutMs) throw new Error(`timed out after ${timeoutMs}ms waiting for ${file}`);
-    await new Promise((r) => setTimeout(r, 15));
+    if (held === null) continue; // released between our open and the read, or not readable
+    // Its holder is gone, or silent far past its renewals: a holder that slept (a laptop's lid) renews on waking
+    // within a third of `staleMs`, so only a hung one is that quiet while it lives.
+    if (holderGone(held.text) || held.ageMs > (alive(pidOf(held.text)) ? 3 * staleMs : staleMs)) await removeIfHeld(file, held.text);
   }
   const stop = renew({ file, text: mine, everyMs: Math.max(1, Math.floor(staleMs / 3)) });
   try {

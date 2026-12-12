@@ -28,6 +28,8 @@ test('messages of the protocol are narrowed field by field', () => {
 test('init needs its folders, settings and paths', () => {
   const ok = '{"type":"init","workspaceFolders":["/w"],"settings":{},"storageDir":"/s","globalStorageDir":"/g","extensionDir":"/e","version":"1"}';
   assert.equal(parseIncoming(ok)?.type, 'init');
+  assert.equal((parseIncoming(ok) as { firstTerminal: number }).firstTerminal, 1, 'none said: from 1');
+  assert.equal((parseIncoming(`${ok.slice(0, -1)},"firstTerminal":300001}`) as { firstTerminal: number }).firstTerminal, 300001);
   assert.equal(parseIncoming('{"type":"init","workspaceFolders":["/w"],"settings":{},"storageDir":"/s","extensionDir":"/e","version":"1"}'), null, 'no global folder');
   assert.equal(parseIncoming('{"type":"init","workspaceFolders":[1],"settings":{},"storageDir":"/s","globalStorageDir":"/g","extensionDir":"/e","version":"1"}'), null);
   assert.equal(parseIncoming('{"type":"init","workspaceFolders":[],"settings":null,"storageDir":"/s","globalStorageDir":"/g","extensionDir":"/e","version":"1"}'), null);

@@ -59,7 +59,7 @@ class DashboardPanel extends PageSession {
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; img-src ${webview.cspSource} data:; font-src ${webview.cspSource}; script-src 'nonce-${nonce}'; frame-src http://127.0.0.1:*;">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; img-src ${webview.cspSource} data:; font-src ${webview.cspSource}; script-src 'nonce-${nonce}'; frame-src ${frameSources()};">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <link rel="stylesheet" href="${css}">
   <title>Claudestrator</title>
@@ -75,3 +75,11 @@ ${tags}
 }
 
 export { DashboardPanel };
+
+/**
+ * Where a plugin's page may be framed from: its backend, on this machine. In VS Code Remote the frame reaches it
+ * through the port VS Code forwards: on localhost, or in a browser (Codespaces) at an https address of the forward.
+ */
+function frameSources(): string {
+  return vscode.env.remoteName ? 'http://127.0.0.1:* http://localhost:* https:' : 'http://127.0.0.1:*';
+}

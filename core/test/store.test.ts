@@ -247,6 +247,33 @@ test('store: a lock held longer than its staleness by a live holder is renewed, 
   assert.ok(!fs.existsSync(lock));
 });
 
+test('store: a lock that cannot be read is waited out to the timeout, never spun on', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-lock-'));
+  const lock = path.join(dir, '.lock');
+  fs.mkdirSync(lock);
+  const started = Date.now();
+  await assert.rejects(withLock(lock, async () => 'never', { timeoutMs: 200 }), /timed out after 200ms/);
+  assert.ok(Date.now() - started < 2000);
+  assert.deepEqual(fs.readdirSync(dir), ['.lock'], 'nothing it wrote is left');
+});
+
+test('store: a lock appears with its holder in it, never empty', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-lock-'));
+  const lock = path.join(dir, '.lock');
+  const seen: string[] = [];
+  // The file system's own threads take and let go meanwhile: gone between a look and a read is no lock to judge.
+  const watcher = setInterval(() => {
+    try {
+      seen.push(fs.readFileSync(lock, 'utf8'));
+    } catch {
+      // not there
+    }
+  }, 0);
+  for (let i = 0; i < 50; i++) await withLock(lock, async () => undefined);
+  clearInterval(watcher);
+  assert.ok(seen.every((t) => /^\d+ [0-9a-f]+\n$/.test(t)), JSON.stringify(seen.filter((t) => !/^\d+ /.test(t)).slice(0, 3)));
+});
+
 test('store: a task whose events left the cache reads them again, as they are', async () => {
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-cache-'));
   const svc = new TaskService({ layout: workspaceLayout(ws) });

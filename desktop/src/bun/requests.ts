@@ -2,7 +2,7 @@
 // synchronous call: this thread waits while it is open, the engine's does not.
 import { homedir } from 'node:os';
 import * as Utils from 'electrobun/bun/utils';
-import { isWebLink, type MainRequest } from '../shared/protocol';
+import { RUNS_WHEN_OPENED, isWebLink, type MainRequest } from '../shared/protocol';
 
 /**
  * Electrobun joins a message box's buttons with commas, so a label with one would split in two; a look-alike
@@ -36,6 +36,11 @@ export async function answer(request: MainRequest): Promise<unknown> {
       return paths.length ? paths : null;
     }
     case 'openPath':
+      // Checked again here, where the OS is handed it: what it would run is only shown in its folder.
+      if (RUNS_WHEN_OPENED.test(request.path)) {
+        Utils.showItemInFolder(request.path);
+        return null;
+      }
       if (!Utils.openPath(request.path)) throw new Error(`Could not open ${request.path}`);
       return null;
     case 'reveal':

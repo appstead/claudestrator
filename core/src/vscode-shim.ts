@@ -5,6 +5,7 @@
 // not modified.
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { withLock } from './file-lock';
 
 /** Flat, like VS Code's: `claudestrator.claudePath`, `claudestrator.atlassian.site`, … */
 type Settings = Record<string, unknown>;
@@ -106,6 +107,8 @@ const workspace = {
     const full = (key: string): string => (section ? `${section}.${key}` : key);
     return {
       get: <T>(key: string): T | undefined => lookup(full(key)) as T | undefined,
+      // The IDE's settings are the user's own: no workspace layer.
+      inspect: <T>(key: string): { key: string; globalValue?: T } => ({ key: full(key), globalValue: lookup(full(key)) as T }),
       update: async (key: string, value: unknown): Promise<void> => {
         await request('setSetting', { key: full(key), value });
         // Taken after the round trip: a change the IDE pushed meanwhile is kept, not overwritten with an old copy.
@@ -284,10 +287,21 @@ interface TerminalOptions {
   env?: Record<string, string | null | undefined>;
 }
 
+/** See `Terminal.startIdsAt`. */
+const startTerminalIdsAt = (first: number): void => Terminal.startIdsAt(first);
+
 class Terminal {
   exitStatus: { code: number | undefined } | undefined;
   private static count = 0;
   readonly id = ++Terminal.count;
+
+  /**
+   * Where this process's terminal ids start, past those of an engine before it: the IDE's terminals outlive a restart
+   * of the engine, and an id it hands out again would name an older terminal there.
+   */
+  static startIdsAt(first: number): void {
+    Terminal.count = first - 1;
+  }
 
   /** What it was opened with, as VS Code keeps it: a window finds its own terminals by their env. */
   readonly creationOptions: Readonly<TerminalOptions>;
@@ -457,6 +471,8 @@ const env = {
     return true;
   },
   clipboard: { writeText: async (text: string): Promise<void> => void (await request('clipboard', { text })) },
+  /** The engine runs where the page is (the IDE, the desktop app): a local address is reached as it is. */
+  asExternalUri: async (uri: Uri): Promise<Uri> => uri,
 };
 
 // ---------- the extension context ----------
@@ -466,7 +482,6 @@ interface Memento {
   update(key: string, value: unknown): Promise<void>;
 }
 
-/** Small JSON file; what the engine keeps here (the last known usage limits) is cheap to lose. */
 /** A file's state as an object, or null: missing, unreadable, or not an object. */
 const stateIn = (text: string): Record<string, unknown> | null => {
   try {
@@ -495,20 +510,25 @@ async function fileMemento(file: string, seed?: string): Promise<Memento> {
       data = { ...data, [key]: value };
       pending.set(key, value);
       const run = queue.then(async () => {
-        const now = await fs.promises.readFile(file, 'utf8').then(stateIn, () => null);
-        if (now) data = { ...now, ...Object.fromEntries(pending) };
-        // Kept until the file has them: a write that fails leaves them for the next, which reads the file afresh.
-        const written = new Map(pending);
-        // Whole or not at all: written beside the file, then moved over it. What is written is the newest data.
-        const tmp = `${file}.${process.pid}.${writes++}.tmp`;
         await fs.promises.mkdir(path.dirname(file), { recursive: true });
-        try {
-          await fs.promises.writeFile(tmp, JSON.stringify(data));
-          await fs.promises.rename(tmp, file);
-        } catch (e) {
-          await fs.promises.rm(tmp, { force: true });
-          throw e;
-        }
+        // Read, merged and written under the file's lock: another process's write between the read and the rename
+        // would otherwise be lost.
+        const written = await withLock(`${file}.lock`, async () => {
+          const now = await fs.promises.readFile(file, 'utf8').then(stateIn, () => null);
+          if (now) data = { ...now, ...Object.fromEntries(pending) };
+          // Kept until the file has them: a write that fails leaves them for the next, which reads the file afresh.
+          const taken = new Map(pending);
+          // Whole or not at all: written beside the file, then moved over it. What is written is the newest data.
+          const tmp = `${file}.${process.pid}.${writes++}.tmp`;
+          try {
+            await fs.promises.writeFile(tmp, JSON.stringify(data));
+            await fs.promises.rename(tmp, file);
+          } catch (e) {
+            await fs.promises.rm(tmp, { force: true });
+            throw e;
+          }
+          return taken;
+        });
         for (const [key, value] of written) if (pending.get(key) === value) pending.delete(key);
       });
       queue = run.catch(() => undefined);
@@ -591,6 +611,17 @@ class ThemeColor {
   constructor(readonly id: string) {}
 }
 
+/** What a host does as it exits, as VS Code does on deactivate: whatever the engine registered is let go. */
+function disposeContext(context: ExtensionContext): void {
+  for (const d of context.subscriptions.splice(0)) {
+    try {
+      d.dispose();
+    } catch (e) {
+      console.error('[claudestrator] disposing failed:', (e as Error).message);
+    }
+  }
+}
+
 function setWorkspaceFolders(folders: string[]): void {
   workspace.workspaceFolders = folders.map((f) => ({ uri: Uri.file(f) }));
 }
@@ -613,9 +644,11 @@ export {
   createContext,
   setSettings,
   setWorkspaceFolders,
+  disposeContext,
   deliverPageMessage,
   closeDashboard,
   quietly,
   terminalClosed,
+  startTerminalIdsAt,
 };
 export type { ExtensionContext, Settings, ShimHost };

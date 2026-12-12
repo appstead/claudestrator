@@ -92,6 +92,12 @@ type Rpc = import('../src/wire').Rpc;
 
 /** The arguments after the method name: none when the request takes none, optional when `undefined` is allowed. */
 type RpcArgs<P> = 0 extends 1 & P ? [params?: P] : [P] extends [void] ? [] : undefined extends P ? [params?: P] : [params: P];
+interface SaveArgs<M extends keyof Rpc> {
+  method: M;
+  params: Rpc[M]['params'];
+  ok?: string | null | undefined;
+}
+
 /** What `attempt` resolves to: the result, `true` for a request without one, `undefined` on failure. */
 type Attempted<R> = (R extends void ? true : R) | undefined;
 
@@ -304,6 +310,10 @@ interface CSApi {
   accountKey(a: { email?: string | undefined; dir: string }): string;
   call<M extends keyof Rpc>(method: M, ...params: RpcArgs<Rpc[M]['params']>): Promise<Rpc[M]['result']>;
   attempt<M extends keyof Rpc>(method: M, params?: Rpc[M]['params'], okText?: string | null): Promise<Attempted<Rpc[M]['result']>>;
+  /** Sends a change; `ok` is the toast on success, `null` for none. Resolves to whether it went through. */
+  save<M extends keyof Rpc>(args: SaveArgs<M>): Promise<boolean>;
+  /** The config's errors, as the banner a config page shows above what it could read. */
+  errorsHtml(errors: readonly string[]): string;
   toast(text: string, kind?: string, action?: ToastAction): void;
   icon(name: string, cls?: string): string;
   esc(s: unknown): string;
@@ -319,6 +329,9 @@ interface CSApi {
   meter(pct: number | undefined | null): string;
   level(pct: number | undefined | null): string;
   EFFORT_LABEL: Record<string, string>;
+  /** What each effort level is for, as a choice of one says it. */
+  EFFORT_HINT: Record<string, string>;
+  ALL_EFFORTS: Effort[];
   effortTag(e: string | undefined | null): string;
   size(n: number): string;
   plural(n: number, one: string, many?: string): string;

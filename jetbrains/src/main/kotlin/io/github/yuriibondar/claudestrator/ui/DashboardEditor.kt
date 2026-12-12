@@ -40,6 +40,9 @@ import javax.swing.SwingConstants
 
 private val LOG = logger<DashboardEditor>()
 
+/** Where a plugin's backend serves its pages: the only place a frame of the dashboard loads. */
+private const val PLUGIN_ORIGIN = "http://127.0.0.1:"
+
 /** The project's value under `key`, made by `make` the first time; two threads asking at once get the same one. */
 private fun <T : Any> once(project: Project, key: Key<T>, make: () -> T): T =
     project.getUserData(key)
@@ -112,9 +115,16 @@ class DashboardEditor(private val project: Project, private val file: VirtualFil
 
         val query = JBCefJSQuery.create(b as JBCefBrowserBase)
         Disposer.register(this, query)
+        // The query is reachable from every frame of the browser, a plugin's too: only the dashboard's own script knows
+        // the key it sends with each message, and a frame of another origin cannot read that script.
+        val key = PageHtml.newKey()
         query.addHandler { message ->
+            if (!message.startsWith(key)) {
+                LOG.warn("A message reached the engine from outside the dashboard's own script; dropped")
+                return@addHandler null
+            }
             try {
-                engine.pageMessage(JsonParser.parseString(message)) { json -> deliver(json) }
+                engine.pageMessage(JsonParser.parseString(message.substring(key.length))) { json -> deliver(json) }
             } catch (e: Exception) {
                 LOG.warn("Bad message from the page", e)
             }
@@ -137,10 +147,12 @@ class DashboardEditor(private val project: Project, private val file: VirtualFil
             }
         }, b.cefBrowser)
 
-        // A link in the page must not replace the dashboard; web links open in the system browser.
+        // A link in the page must not replace the dashboard; web links open in the system browser. A plugin's page is
+        // a frame of the dashboard served on 127.0.0.1: it loads there, and goes nowhere else (its token stays in it).
         b.jbCefClient.addRequestHandler(object : CefRequestHandlerAdapter() {
             override fun onBeforeBrowse(browser: CefBrowser, frame: CefFrame, request: CefRequest, userGesture: Boolean, isRedirect: Boolean): Boolean {
                 val url = request.url
+                if (!frame.isMain) return !url.startsWith(PLUGIN_ORIGIN)
                 if (url.startsWith("https://") || url.startsWith("http://")) BrowserUtil.browse(url)
                 return url.startsWith("https://") || url.startsWith("http://") || url.startsWith("mailto:")
             }
@@ -154,7 +166,7 @@ class DashboardEditor(private val project: Project, private val file: VirtualFil
         engine.addPageSink(this) { json -> deliver(json) }
         ApplicationManager.getApplication().messageBus.connect(this).subscribe(LafManagerListener.TOPIC, LafManagerListener { restyle() })
 
-        b.loadHTML(PageHtml.build(enginePath, query.inject("s")))
+        b.loadHTML(PageHtml.build(enginePath, query.inject("s"), key))
     }
 
     /**

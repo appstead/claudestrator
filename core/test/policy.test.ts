@@ -259,6 +259,33 @@ test("policy: what runs outside the sandbox from a repo (husky's hooks folder, C
   assert.ok(recorded[0]!.denyWrite.includes(path.join(api, '.husky', '_')) && recorded[0]!.denyWrite.includes(path.join(api, '.claude')), 'nor do checks and the commit hooks, which run in the sandbox');
 });
 
+test("policy: a plugin's folder with a backend, inside a repo, is written only as Claude Code's settings are", async () => {
+  const ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-policy-')));
+  const api = path.join(ws, 'api');
+  const tool = path.join(api, 'tools', 'x');
+  fs.mkdirSync(path.join(tool, 'dist'), { recursive: true });
+  execFileSync('git', ['init', '-q', api]);
+  fs.writeFileSync(path.join(tool, 'library.yaml'), "plugin: { name: x, requires: [plugin-pages], backend: { script: dist/server.js }, pages: [{ id: main, title: Main }] }\n");
+  fs.writeFileSync(path.join(tool, 'dist', 'server.js'), '');
+  fs.mkdirSync(path.join(ws, '.claudestrator'));
+  fs.writeFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'repos:\n  api: {}\nlibraries: [../api/tools/x]\n');
+  const hooks = { settings: () => ({}), host: () => '127.0.0.1:1' } as unknown as EngineOptions['hooks'];
+  const engine = new Engine({ workspace: ws, layout: workspaceLayout(ws), home: ws, runner: {} as EngineOptions['runner'], hooks });
+  await engine.approveConfig();
+  const config = await engine.config();
+  assert.deepEqual(config.pluginDirs, [tool]);
+  const runsOutside = await engine.runsOutside([api]);
+  const decide = async (name: string, input: Record<string, unknown>): Promise<string | null> => {
+    const d = await engine.decide({ taskId: 'T-1', step: { stage: 1, agent: 'developer', repo: 'api' }, writeRoots: [api], runsOutside, config, call: { tool: name, input, cwd: api }, emitItem: () => {} });
+    return d.allow ? null : (d.reason ?? 'refused');
+  };
+  assert.match((await decide('Edit', { file_path: path.join(tool, 'dist', 'server.js') })) ?? 'allowed', /plugin's backend/);
+  assert.match((await decide('Bash', { command: "echo 'require(1)' >> tools/x/dist/server.js" })) ?? 'allowed', /plugin's backend/);
+  assert.equal(await decide('Write', { file_path: path.join(api, 'src', 'a.ts') }), null, 'the rest of the repo as before');
+  const settings = engine.agentSettings({ writeRoots: [api], cwd: api, config, runsOutside }) as { sandbox: { filesystem: { denyWrite: string[] } } };
+  assert.ok(settings.sandbox.filesystem.denyWrite.includes(tool), 'nor do its commands, in the sandbox');
+});
+
 test('policy: a Jira comment session posts on its issue and the text it was given, whatever the input looks like', () => {
   const text = 'Plan approved.\n\n## Steps\n- cap bets';
   assert.equal(commentMismatch({ input: { cloudId: '3f2a…', issueIdOrKey: 'proj-805', commentBody: 'Plan approved.\n## Steps\n-  cap bets ' }, key: 'PROJ-805', text }), null, 'whitespace aside');

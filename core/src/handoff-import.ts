@@ -11,6 +11,7 @@ import { HANDOFF_ID, MANIFEST_FILE, describeFile, parseManifest, type HandoffMan
 import { TASK_ID } from './protocol';
 import { replay, transition, TASK_FILES } from './machine';
 import { EventStore, TaskService } from './store';
+import { tryTake } from './file-lock';
 import type { StateLayout } from './state';
 import type { OrchEvent, PathMove, TaskState } from './types';
 
@@ -239,15 +240,12 @@ export async function importTask({ archive: root, layout, workspace, here, now =
 
 const decidedFile = (layout: StateLayout, handoffId: string): string => path.join(layout.tasks, `.decided-${handoffId}`);
 
-/** Claims a handoff for `who`: true for the first to ask, false for any after (the file is made only if it is not there). */
-async function claim(file: string, who: 'import' | 'cancel'): Promise<boolean> {
-  try {
-    await fs.promises.writeFile(file, who, { flag: 'wx' });
-    return true;
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'EEXIST') return false;
-    throw e;
-  }
+/**
+ * Claims a handoff for `who`: true for the first to ask, false for any after (the file is made only if it is not
+ * there). It appears with its text, so the other side never reads an empty claim and takes it for neither.
+ */
+function claim(file: string, who: 'import' | 'cancel'): Promise<boolean> {
+  return tryTake(file, who);
 }
 
 export interface SettleArgs {

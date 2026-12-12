@@ -138,7 +138,8 @@ async function loadLibraryFile({ file, label, settings, listedIn }: LoadLibraryA
   const set = withSettings(raw, settings);
   const { plugin: _manifest, ...config } = set.raw as ConfigLayer & { plugin?: unknown };
   const diagnostics = set.ignored.map(({ path: at, reason }): Diagnostic => ({ level: 'warning', code: 'plugin_setting_ignored', source: listedIn, message: `the setting ${at} of the plugin "${label}" is not applied: ${reason}; change it, or take it out of the plugin's entry under libraries` }));
-  return { layer: { name: `${LIBRARY_PREFIX}${label}`, baseDir: path.dirname(file), config, file }, diagnostics };
+  const backend = typeof _manifest === 'object' && _manifest !== null && 'backend' in _manifest && _manifest.backend !== undefined;
+  return { layer: { name: `${LIBRARY_PREFIX}${label}`, baseDir: path.dirname(file), config, file, ...(backend && { backendDir: path.dirname(file) }) }, diagnostics };
 }
 
 const expandHome = (p: string, home: string = os.homedir()): string => p.replace(/^~(?=$|[\\/])/, home);

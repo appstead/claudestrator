@@ -65,7 +65,9 @@ const extension = (dir, name, label, ships = []) => ({
 });
 
 const TARGETS = {
-  vsix: extension('vscode', 'claudestrator', 'Claudestrator (VS Code)', ['app.js', 'task.js', 'diagram-model.js', 'diagram-canvas.js', 'diagram-side.js', 'diagram.js', 'start.js', 'config.js', 'markdown.js', 'stream.js', 'telegram.js', 'app.css', 'tab-icon-orchestra.svg'].map((f) => `extension/dist/page/${f}`)),
+  // The page's scripts as the extension loads them (the list the plugin and the desktop app are checked against), the
+  // phone's own, and the stylesheet and tab icon.
+  vsix: extension('vscode', 'claudestrator', 'Claudestrator (VS Code)', [...pageScripts(ROOT).vscode, 'telegram.js', 'app.css', 'tab-icon-orchestra.svg'].map((f) => `extension/dist/page/${f}`)),
   jetbrains: {
     kind: 'jetbrains',
     label: 'Claudestrator (JetBrains)',
@@ -375,8 +377,17 @@ function verifyExtension(target, vsix, version) {
 }
 
 function buildPlugin(version, notes) {
-  // Plugin Verifier checks the plugin against the IDEs build.gradle.kts names (it downloads them the first time).
-  step('Build and verify the JetBrains plugin', gradlew, ['buildPlugin', 'verifyPluginStructure', 'verifyPlugin', `-PchangeNotes=${notes ? notesHtml(notes) : ''}`, '--console=plain'], { cwd: PLUGIN });
+  // The notes go in a file: on Windows the step runs through cmd.exe, which takes the HTML's <, > and & (and a
+  // commit's subject) as its own syntax.
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-release-notes-'));
+  const notesFile = path.join(tmp, 'change-notes.html');
+  fs.writeFileSync(notesFile, notes ? notesHtml(notes) : '');
+  try {
+    // Plugin Verifier checks the plugin against the IDEs build.gradle.kts names (it downloads them the first time).
+    step('Build and verify the JetBrains plugin', gradlew, ['buildPlugin', 'verifyPluginStructure', 'verifyPlugin', `-PchangeNotesFile=${notesFile}`, '--console=plain'], { cwd: PLUGIN });
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
   return path.join(PLUGIN, 'build', 'distributions', `claudestrator-${version}.zip`);
 }
 

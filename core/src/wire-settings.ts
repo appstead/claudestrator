@@ -15,6 +15,8 @@ export interface SettingsData {
   /** `claudestrator.sound`: off, needsYou or all. */
   sound: SoundLevel;
   workspaceFolder: string | undefined;
+  /** Where `workspaceFolder` is set: your user settings, or this workspace's own (`.vscode/settings.json`). */
+  workspaceFolderFrom: 'user' | 'workspace' | null;
   root: string | null;
   /**
    * Where the project's tasks are (`inOrch`: in its workspace's `.orch`, not moved yet); `legacy`: what that `.orch`

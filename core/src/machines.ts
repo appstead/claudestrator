@@ -217,7 +217,7 @@ class Machine {
 
   /** Down: says why, and tries again later, each time later, up to the cap. */
   #fail(why: string): void {
-    if (this.#closed) return;
+    if (this.#closed) return this.#drop();
     this.#drop();
     const wait = this.#retryMs;
     this.#retryMs = Math.min(this.#retryMs * 2, RETRY_MAX_MS);
@@ -232,8 +232,14 @@ class Machine {
     const { ssh, socketDir } = this.deps;
     const m = this.config;
     this.#set({ state: 'connecting', retryAt: null });
+    // Closed while this waited (machines.yaml changed under a connection being made): nothing of it is kept open.
+    const closed = (): boolean => {
+      if (this.#closed) this.#drop();
+      return this.#closed;
+    };
     try {
       const r = await ssh.run(m.ssh, ensureCommand(m), ENSURE_MS);
+      if (closed()) return;
       if (r.code !== 0) throw new Error(r.stderr.trim().split('\n').pop() || `ssh ended with ${r.code}`);
       const reach = parseReach(r.stdout);
       if (typeof reach === 'string') throw new Error(reach);
@@ -241,13 +247,15 @@ class Machine {
       await fs.promises.mkdir(socketDir, { recursive: true, mode: 0o700 });
       const local = path.join(socketDir, `${crypto.createHash('sha256').update(m.name).digest('hex').slice(0, 12)}.sock`);
       await fs.promises.rm(local, { force: true });
+      if (closed()) return;
       const forward = ssh.forward(m.ssh, local, reach.socket);
       this.#forward = forward;
       forward.onExit((why) => this.#forward === forward && this.#fail(`the ssh link ended: ${why}`));
       await forward.ready;
+      if (closed()) return;
       const conn = await openConnection({ socket: local, token: reach.token, client: 'cli', onPush: () => void this.#refresh() });
-      if (this.#closed) return conn.close();
       this.#conn = conn;
+      if (closed()) return;
       // Seen from here, a dropped ssh link and an engine that stopped look the same: the connection closes, often before
       // ssh itself has ended and could say why.
       conn.onClose(() => this.#conn === conn && this.#fail(CONNECTION_CLOSED));

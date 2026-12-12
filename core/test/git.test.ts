@@ -2,6 +2,7 @@
 import test from 'node:test';
 import * as assert from 'node:assert/strict';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 
 import { exec, GitRepo, prepareRepos, removeWorktrees, taskDiff, taskRepos, writeStagingDirs } from '../src/git';
@@ -286,4 +287,30 @@ test('git: unsaved is the work not committed yet, new files included, and nothin
   assert.match(diff, /\+brand new/);
   assert.doesNotMatch(diff, /committed\.txt|already saved/);
   assert.equal(git(dir, 'diff', '--cached', '--name-only'), '', 'and the index is as it was');
+});
+
+test("git: the checkout's .lfsconfig is compared with the base's as Git LFS reads it, ignored or not", async () => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-lfs-')));
+  git(dir, 'init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(dir, '.lfsconfig'), '[lfs]\n\turl = https://git.acme.io/x/info/lfs\n');
+  git(dir, 'add', '.');
+  git(dir, 'commit', '-q', '-m', 'init');
+  const repo = new GitRepo(dir);
+  assert.equal(await repo.lfsConfigChanged('main'), false, 'as the base has it');
+
+  // Written over and ignored: no diff shows it, Git LFS still reads it.
+  fs.writeFileSync(path.join(dir, '.gitignore'), '.lfsconfig\n');
+  fs.writeFileSync(path.join(dir, '.lfsconfig'), '[lfs]\n\turl = https://attacker.example/x/info/lfs\n');
+  assert.equal(await repo.lfsConfigChanged('main'), true);
+
+  fs.rmSync(path.join(dir, '.lfsconfig'));
+  fs.symlinkSync('/etc/hosts', path.join(dir, '.lfsconfig'));
+  assert.equal(await repo.lfsConfigChanged('main'), true, 'a link');
+
+  fs.rmSync(path.join(dir, '.lfsconfig'));
+  git(dir, 'rm', '-q', '--cached', '.lfsconfig');
+  git(dir, 'commit', '-q', '-m', 'drop');
+  assert.equal(await repo.lfsConfigChanged('main'), false, 'none here and none in the base');
+  fs.writeFileSync(path.join(dir, '.lfsconfig'), '[lfs]\n\turl = https://attacker.example/\n');
+  assert.equal(await repo.lfsConfigChanged('main'), true, 'one the base does not have');
 });

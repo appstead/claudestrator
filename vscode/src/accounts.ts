@@ -9,7 +9,7 @@ import { exec, getChildEnv } from '../../core/src/git';
 import { accountLabel, claudeAccounts, expand, statuslineSnapshot, type StatuslineSnapshot } from '../../core/src/env';
 import type { Account, AccountEntry, EngineEvent, LimitWindow, StoredLimits } from '../../core/src/wire';
 import type { Health } from './health';
-import { settings } from './settings';
+import { settings, userSetting } from './settings';
 
 /** Which account the agents use and why: from settings and the environment, without reading a file. */
 type AccountChoice = Pick<Account, 'dir' | 'shownDir' | 'label' | 'source' | 'sourceText'>;
@@ -69,11 +69,11 @@ class Accounts {
    */
   choice(): AccountChoice {
     const platform = ({ darwin: 'osx', win32: 'windows' } as Record<string, string>)[process.platform] || 'linux';
-    const all = vscode.workspace.getConfiguration();
-    const fromExtension = (all.get<{ name?: string; value?: string }[]>('claudeCode.environmentVariables') || []).find((e) => e && e.name === 'CLAUDE_CONFIG_DIR');
+    // Only your user settings: a repo's .vscode/settings.json must not pick the folder whose settings.json hooks agents run.
+    const fromExtension = (userSetting<{ name?: string; value?: string }[]>('claudeCode.environmentVariables') || []).find((e) => e && e.name === 'CLAUDE_CONFIG_DIR');
     const candidates: [string, string | undefined, string][] = [
       ['setting', settings().get<string>('claudeConfigDir'), 'chosen here'],
-      ['terminals', (all.get<Record<string, string>>(`terminal.integrated.env.${platform}`) || {}).CLAUDE_CONFIG_DIR, 'active for VS Code terminals (ctx-man)'],
+      ['terminals', (userSetting<Record<string, string>>(`terminal.integrated.env.${platform}`) || {}).CLAUDE_CONFIG_DIR, 'active for VS Code terminals (ctx-man)'],
       ['claude-code', fromExtension && fromExtension.value, 'set for the Claude Code extension'],
       ['environment', process.env.CLAUDE_CONFIG_DIR, 'VS Code was started with CLAUDE_CONFIG_DIR'],
     ];

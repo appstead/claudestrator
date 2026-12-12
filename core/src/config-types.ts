@@ -115,6 +115,8 @@ interface Layer {
   file?: string | undefined;
   /** A library's: the config that lists it (yours first, when both do). */
   listedBy?: 'user' | 'project' | undefined;
+  /** A plugin's with a backend: its folder, where the program it runs is. */
+  backendDir?: string | undefined;
 }
 
 /** One piece of an agent's instructions: inline text or a file, and how it combines with what came before. */

@@ -114,6 +114,40 @@ function fakeClock(): Clock & { timers: { ms: number; fn: () => void }[]; fire(m
   return c;
 }
 
+test('machines: one removed while it connects leaves no ssh link behind, whichever step it was at', { skip: process.platform === 'win32' && 'unix sockets' }, async () => {
+  const dir = socketHome('cs-m-');
+  const box = await engine(dir, 'tok-box');
+  let answer: () => void = () => {};
+  const ssh = fakeSsh({});
+  const closed: string[] = [];
+  const opened: string[] = [];
+  const slow: Ssh = {
+    run: () => new Promise((resolve) => (answer = () => resolve({ code: 0, stdout: `${JSON.stringify({ socket: box.socket, token: 'tok-box', protocol: 1 })}\n`, stderr: '' }))),
+    forward: (host, local, remote) => {
+      opened.push(local);
+      const f = ssh.forward(host, local, remote);
+      return { ...f, close: () => (closed.push(local), f.close()) };
+    },
+  };
+  const machines = new Machines({ ssh: slow, clock: fakeClock(), socketDir: path.join(dir, 'sockets'), onChange: () => {} });
+  try {
+    machines.set([{ name: 'box', ssh: 'build', workspace: '/app', cli: '/c' }]);
+    machines.set([]);
+    answer();
+    await new Promise((r) => setTimeout(r, 100));
+    assert.deepEqual(opened, [], 'closed before ssh answered: no link made');
+
+    machines.set([{ name: 'box', ssh: 'build', workspace: '/app', cli: '/c' }]);
+    answer();
+    await until(() => opened.length === 1, 'the link');
+    machines.set([]);
+    await until(() => closed.length === 1, 'the link closed');
+  } finally {
+    machines.set([]);
+    await box.close();
+  }
+});
+
 const until = async <T>(fn: () => T | null | undefined | false, what: string): Promise<T> => {
   for (let i = 0; i < 400; i++) {
     const v = fn();

@@ -95,6 +95,14 @@ test('a terminal: opened through the host, closed when the host says its process
   assert.deepEqual(closed, [0]);
 });
 
+test("a terminal's id starts where the host says: past those of an engine before this one, whose terminals the IDE still has", () => {
+  fakeHost();
+  shim.startTerminalIdsAt(200001);
+  const a = shim.window.createTerminal({ name: 'a' });
+  const b = shim.window.createTerminal({ name: 'b' });
+  assert.deepEqual([a.id, b.id], [200001, 200002]);
+});
+
 test('the extension context keeps global state in a file, and secrets with the host', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shim-'));
   try {
@@ -133,6 +141,33 @@ test('global state: updates at once are written one after another, whole, and th
     fs.rmSync(path.join(dir, 'x'));
     await blocked.globalState.update('k', 2);
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'x', 'global-state.json'), 'utf8')), { k: 2 });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('context: on exit what the engine registered is let go, one that throws or not', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shim-'));
+  try {
+    const ctx = await shim.createContext({ storageDir: dir, extensionDir: '/app', version: '1', host: 'jetbrains' });
+    const gone: string[] = [];
+    ctx.subscriptions.push({ dispose: () => void gone.push('a') }, { dispose: () => { throw new Error('x'); } }, { dispose: () => void gone.push('c') });
+    shim.disposeContext(ctx);
+    shim.disposeContext(ctx);
+    assert.deepEqual(gone, ['a', 'c'], 'each once');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('global state: two writers of one file (two IDE projects) each keep their own keys', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shim-'));
+  try {
+    const [a, b] = await Promise.all([1, 2].map(() => shim.createContext({ storageDir: dir, extensionDir: '/app', version: '1', host: 'jetbrains' })));
+    await Promise.all(Array.from({ length: 10 }, (_, i) => (i % 2 ? a! : b!).globalState.update(`k${i}`, i)));
+    const kept = JSON.parse(fs.readFileSync(path.join(dir, 'global-state.json'), 'utf8')) as Record<string, number>;
+    assert.deepEqual(Object.keys(kept).sort(), Array.from({ length: 10 }, (_, i) => `k${i}`).sort());
+    assert.deepEqual(fs.readdirSync(dir), ['global-state.json'], 'nor a lock left');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

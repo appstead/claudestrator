@@ -6,7 +6,7 @@ import { execFile } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import type { ShimHost } from '../../../core/src/vscode-shim';
-import { isWebLink, type MainRequest } from '../shared/protocol';
+import { RUNS_WHEN_OPENED, isWebLink, type MainRequest } from '../shared/protocol';
 import type { SettingsStore } from './settings';
 import type { TerminalSpec, Terminals } from './terminal';
 
@@ -34,6 +34,13 @@ export interface HostDeps {
   /** A message for the page. */
   post(msg: unknown): void;
   revealDashboard(): void;
+}
+
+/** Whether the OS opens the file as a document, in an app for its type, rather than running it: no folder (an app bundle), no executable. */
+async function opensAsDocument(file: string): Promise<boolean> {
+  if (RUNS_WHEN_OPENED.test(file)) return false;
+  const st = await fs.stat(file).catch(() => null);
+  return st !== null && st.isFile() && (process.platform === 'win32' || (st.mode & 0o111) === 0);
 }
 
 type Params = Record<string, unknown>;
@@ -84,7 +91,10 @@ export function createShimHost(deps: HostDeps): ShimHost {
       return folder ? path.join(folder, path.basename(wanted) || 'claudestrator') : null;
     },
     async openFile(p) {
-      await deps.main({ method: 'openPath', path: need(p, 'path') });
+      // A path comes from what an agent wrote (a file its transcript names): one the OS would run, it shows in its
+      // folder instead of opening.
+      const file = need(p, 'path');
+      await deps.main(await opensAsDocument(file) ? { method: 'openPath', path: file } : { method: 'reveal', path: file });
       return null;
     },
     async reveal(p) {

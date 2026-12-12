@@ -5,7 +5,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import manifest from '../../vscode/package.json';
-import { defaultsFrom, openSettings, settingProblem } from '../src/engine/settings';
+import { openSettings, settingProblem } from '../src/engine/settings';
+import { settingDefaults } from '../../core/src/setting-defaults';
 import { noticeFor, noticeLevel } from '../src/engine/notices';
 import { terminalScript } from '../src/engine/terminal';
 import { reportUncaught } from '../src/engine/uncaught';
@@ -17,7 +18,7 @@ import type { TerminalSpec, Terminals } from '../src/engine/terminal';
 const temp = () => mkdtempSync(join(tmpdir(), 'cs-desktop-'));
 
 describe('settings', () => {
-  const defaults = defaultsFrom(manifest);
+  const defaults = settingDefaults(manifest);
 
   test('the defaults are the extension\'s own', () => {
     expect(defaults['claudestrator.notifications']).toBe('all');
@@ -171,6 +172,21 @@ describe('what the engine asks of an editor', () => {
     // The main thread checks the same before it hands a link to the OS.
     expect(['https://x.io', 'HTTP://x.io'].map(isWebLink)).toEqual([true, true]);
     expect(['file:///etc/passwd', 'javascript:alert(1)', 'vscode://x', ' https://x.io', 'smb://host/share'].map(isWebLink)).toEqual([false, false, false, false, false]);
+  });
+
+  test('a file the OS would run is shown in its folder, never opened: an app, a script, a link file, an executable', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cs-open-'));
+    const at = (name: string, mode = 0o644): string => {
+      const file = join(dir, name);
+      writeFileSync(file, 'x', { mode });
+      return file;
+    };
+    const t = host();
+    for (const file of [at('notes.terminal'), at('x.command'), at('go.webloc'), at('a.desktop'), at('run', 0o755), join(dir, 'missing.md'), dir]) await t.h.request<unknown>('openFile', { path: file });
+    const report = at('report.md');
+    await t.h.request<unknown>('openFile', { path: report });
+    expect(t.asked.slice(0, -1).every((r) => (r as { method: string }).method === 'reveal')).toBe(true);
+    expect(t.asked.at(-1)).toEqual({ method: 'openPath', path: report });
   });
 
   test('secrets stay in the worker\'s keychain; settings go to the store', async () => {

@@ -16,7 +16,7 @@ export function parseIncoming(line: string): Incoming | null {
     case 'init':
       if (!isStrings(raw.workspaceFolders) || !isRecord(raw.settings)) return null;
       if (typeof raw.storageDir !== 'string' || typeof raw.globalStorageDir !== 'string' || typeof raw.extensionDir !== 'string' || typeof raw.version !== 'string') return null;
-      return { type: 'init', workspaceFolders: raw.workspaceFolders, settings: raw.settings as Settings, storageDir: raw.storageDir, globalStorageDir: raw.globalStorageDir, extensionDir: raw.extensionDir, version: raw.version };
+      return { type: 'init', workspaceFolders: raw.workspaceFolders, settings: raw.settings as Settings, storageDir: raw.storageDir, globalStorageDir: raw.globalStorageDir, extensionDir: raw.extensionDir, version: raw.version, firstTerminal: typeof raw.firstTerminal === 'number' && Number.isSafeInteger(raw.firstTerminal) && raw.firstTerminal > 0 ? raw.firstTerminal : 1 };
     case 'settings':
       if (!isRecord(raw.settings) || !isStrings(raw.changed)) return null;
       return { type: 'settings', settings: raw.settings as Settings, changed: raw.changed };

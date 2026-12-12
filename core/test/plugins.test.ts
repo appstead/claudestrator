@@ -72,6 +72,21 @@ test('plugins: one turned off can be removed, and nothing moves into it', async 
   await assert.rejects(() => libraries.setLibraryEnabled({ workspace: ws, file: lib, scope: 'project', enabled: true }), /not listed/);
 });
 
+test("plugins: a broken manifest is that library's error, never a plugin the rail and the page build on", async () => {
+  const { ws, lib } = project();
+  const backend = 'backend: { script: dist/cli.js }';
+  for (const plugin of [`{ name: x, requires: [plugin-pages], ${backend}, pages: oops }`, `{ name: x, settings: [{ path: agents.a.model, label: M, type: '"><b>inj</b>' }] }`, `{ name: x, requires: [plugin-pages], backend: { script: dist/cli.js, args: serve }, pages: [{ id: p, title: P }] }`]) {
+    fs.writeFileSync(lib, `plugin: ${plugin}\n`);
+    const [listed] = await libraries.listLibraries({ workspace: ws });
+    assert.equal(listed!.plugin, undefined, plugin);
+    assert.ok(listed!.error, plugin);
+  }
+  // One made for a newer build: its name and what it needs, nothing it says beside.
+  fs.writeFileSync(lib, 'plugin: { name: future, requires: [time-travel], pages: oops }\n');
+  const [newer] = await libraries.listLibraries({ workspace: ws });
+  assert.deepEqual(newer!.plugin, { name: 'future', requires: ['time-travel'], missing: ['time-travel'], triggers: [], pages: [], settings: [] });
+});
+
 // ---------- the page ----------
 
 const esc = (s: unknown): string => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -88,6 +103,8 @@ interface PageView {
   actions: Record<string, (el: unknown) => unknown>;
   inputs: Record<string, (el: unknown) => void>;
   loadRuns(): Promise<void>;
+  leave(): void;
+  timer: unknown;
 }
 
 /**
@@ -117,15 +134,21 @@ async function pluginsPage({ libs, refused = false, open, runs = [], prScenarios
     patch: (region: string, html: string) => ((regions[region] = html), true),
     call: async (method: string, params: unknown) => (calls.push([method, params]), method === 'config' ? data : method === 'pluginRuns' ? runs : method === 'pluginRunLog' ? { text: 'round 2: fixer fixing\n', next: 22, reset: false } : blank),
     attempt: async (method: string, params: unknown) => (attempts.push([method, params]), refused ? undefined : method === 'startReviews' ? reviews : { changed: true }),
+    // As app.js has them.
+    save: async ({ method, params }: { method: string; params: unknown }) => (await (known.attempt as (m: string, p: unknown) => Promise<unknown>)(method, params)) !== undefined,
+    errorsHtml: (errors: string[]) => `<div class="banner error">${errors.join('; ')}</div>`,
+    ALL_EFFORTS: ['low', 'medium', 'high', 'xhigh', 'max'],
+    EFFORT_LABEL: { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' },
+    EFFORT_HINT: { low: 'fastest, cheapest', medium: 'balanced', high: 'thorough', xhigh: 'very thorough', max: 'deepest, slowest' },
     toast: () => undefined,
     loadOverview: async () => undefined,
     S,
     persist: () => undefined,
-    $: () => null,
+    $: (sel: string) => (sel === '#view' ? {} : null),
     $$: () => [],
   };
   const CS = new Proxy(known, { get: (t, k: string) => (k in t ? t[k] : blank) });
-  const script = fs.readFileSync(path.join(__dirname, '..', 'page', 'config.js'), 'utf8');
+  const script = fs.readFileSync(path.join(__dirname, '..', 'page', 'plugins.js'), 'utf8');
   vm.runInNewContext(script, { window: { CS }, document: { body: {}, addEventListener() {} }, setTimeout, clearTimeout, console });
   await views.plugins!.load();
   return { html: () => regions.plugins ?? '', runsHtml: (region = 'plugin-runs') => regions[region] ?? '', attempts, calls, view: views.plugins!, S };
@@ -446,4 +469,24 @@ test("plugins page: a plugin's version, what it lacks, what starts it, and its s
   assert.equal(attempts.length, 0, 'an emptied number is not written as 0');
   await view.actions['plugin-setting-reset']!({ dataset: { file: LIB.file, path: PUSH } });
   assert.deepEqual(JSON.parse(JSON.stringify(attempts)), [['resetPluginSetting', { file: LIB.file, path: PUSH }]]);
+});
+
+test('plugins page: left before its first read, it reads nothing and sets no timer; reads take turns, the log from where the last ended', async () => {
+  const { view, calls } = await pluginsPage({ libs: [], runs: [RUN] });
+  calls.length = 0;
+  const entering = view.enter(null);
+  view.leave();
+  await entering;
+  assert.deepEqual(calls.filter(([m]) => m === 'pluginRuns'), [], 'nothing read after the leave');
+  assert.equal(view.timer, null, 'no timer left behind');
+
+  await view.enter(null);
+  assert.notEqual(view.timer, null, 'the next read waits');
+  view.leave();
+  assert.equal(view.timer, null);
+
+  calls.length = 0;
+  view.actions['run-watch']!({ dataset: { id: RUN.id } });
+  await Promise.all([view.loadRuns(), view.loadRuns()]);
+  assert.deepEqual(calls.filter(([m]) => m === 'pluginRunLog').map(([, p]) => (p as { from: unknown }).from), [null, 22, 22], 'each from where the one before it ended');
 });

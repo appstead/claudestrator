@@ -8,6 +8,7 @@ import * as os from 'os';
 import * as path from 'path';
 
 import { writeAtomic } from '../files';
+import { readHolder, removeIfHeld, tryTake } from '../file-lock';
 
 export interface DaemonPaths {
   /** This engine's folder (0700): its record, token, log and settings. */
@@ -203,18 +204,22 @@ export async function lockHolder(paths: Pick<DaemonPaths, 'lock'>): Promise<numb
  */
 export async function takeLock(paths: Pick<DaemonPaths, 'lock'> & { info?: string }, pid = process.pid): Promise<boolean> {
   for (let tries = 0; tries < 2; tries++) {
-    try {
-      await fs.promises.writeFile(paths.lock, String(pid), { flag: 'wx', mode: 0o600 });
-      return true;
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
-    }
-    const holder = await lockHolder(paths);
-    if (holder !== null && holder !== pid && alive(holder) && (!paths.info || (await engineHolds({ lock: paths.lock, info: paths.info, holder })))) return false;
-    await fs.promises.rm(paths.lock, { force: true });
+    if (await tryTake(paths.lock, String(pid), { mode: 0o600 })) return true;
+    const held = await readHolder(paths.lock);
+    if (held === null) continue;
+    const holder = Number(held.text);
+    const valid = Number.isInteger(holder) && holder > 0;
+    // Empty and new: another process's take that an older build is still writing.
+    if (!valid && held.text === '' && held.ageMs < EMPTY_LOCK_MS) return false;
+    if (valid && holder !== pid && alive(holder) && (!paths.info || (await engineHolds({ lock: paths.lock, info: paths.info, holder })))) return false;
+    // Only the lock judged here: another process that took it over meanwhile keeps its own.
+    await removeIfHeld(paths.lock, held.text);
   }
   return false;
 }
+
+/** How long an empty lock counts as one being written. */
+const EMPTY_LOCK_MS = 5000;
 
 /** Whether the live process `holder` is the engine of the lock: starting, or up as its record says. */
 async function engineHolds({ lock, info, holder }: { lock: string; info: string; holder: number }): Promise<boolean> {
@@ -224,10 +229,15 @@ async function engineHolds({ lock, info, holder }: { lock: string; info: string;
   return up !== null && up.pid === holder;
 }
 
-/** What an engine that exits leaves: nothing that says it is up. The log stays. */
+/**
+ * What an engine that exits leaves: nothing that says it is up. The log stays. Nothing goes while another process
+ * holds the lock: the folder is that engine's now, and so are its record, token and socket.
+ */
 export async function removeInfo(paths: DaemonPaths): Promise<void> {
+  const holder = await lockHolder(paths);
+  if (holder !== null && holder !== process.pid) return;
   await fs.promises.rm(paths.info, { force: true });
   await fs.promises.rm(paths.token, { force: true });
-  await fs.promises.rm(paths.lock, { force: true });
   if (process.platform !== 'win32') await fs.promises.rm(paths.socket, { force: true });
+  await removeIfHeld(paths.lock, String(process.pid));
 }

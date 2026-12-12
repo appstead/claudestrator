@@ -2,12 +2,14 @@
 // same token (another window, the background engine of another folder) joins it as a peer over a local socket. A peer
 // brings its folder: its engine's events reach the hub's bot, and the hub asks the peer for what the bot and the
 // phone's page do in that folder. Only this user's processes get in: the socket's token is in a file only they read.
+// Each side proves it holds the token without sending it (an HMAC of the other's nonce): a process that took the
+// hub's address (on Windows, the first to make the pipe is its server) learns nothing and is asked nothing.
 import * as net from 'node:net';
 import * as crypto from 'node:crypto';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { promises as fs } from 'node:fs';
-import { ensurePrivateDir, sameToken, socketPath } from '../daemon/discovery';
+import { ensurePrivateDir, socketPath } from '../daemon/discovery';
 import { lineReader } from '../daemon/protocol';
 import { writeReplacing } from '../files';
 import type { EngineEvent, Route } from '../wire';
@@ -37,7 +39,7 @@ const workspaceOf = (root: string): Workspace => ({ id: crypto.createHash('sha25
 /** The events the bot tells: the rest stays with the folder's own windows. */
 const BOT_EVENTS: ReadonlySet<EngineEvent['name']> = new Set(['permission', 'permissionDone', 'checkpoint', 'finished']);
 
-const HUB_PROTOCOL = 1;
+const HUB_PROTOCOL = 2;
 const CALL_MS = 60_000;
 
 /** Where the hub of a bot listens, and the token a peer proves itself with. */
@@ -58,9 +60,19 @@ function hubPaths({ home, botKey, platform = process.platform, tmp = os.tmpdir()
 type BotMethod = keyof BotOps;
 const BOT_METHODS: ReadonlySet<string> = new Set<BotMethod>(['scenarios', 'tasks', 'task', 'start', 'answer', 'stop', 'resume']);
 
+/** A nonce of one connection: 32 random bytes, as hex. */
+const NONCE = /^[0-9a-f]{64}$/;
+const nonce = (): string => crypto.randomBytes(32).toString('hex');
+
+/** What proves a side holds the token: its HMAC over who speaks and the connection's two nonces. */
+const proofOf = ({ token, who, hub, peer }: { token: string; who: 'peer' | 'hub'; hub: string; peer: string }): string => crypto.createHmac('sha256', token).update(`claudestrator-hub ${who} ${hub} ${peer}`).digest('hex');
+
+/** Whether `proof` is what the side `who` would have made: compared in constant time. */
+const proves = (proof: string, expected: string): boolean => proof.length === expected.length && crypto.timingSafeEqual(Buffer.from(proof), Buffer.from(expected));
+
 /** What a peer says. */
 type FromPeer =
-  | { t: 'hello'; token: string; protocol: number; workspace: Workspace; page: boolean }
+  | { t: 'hello'; proof: string; nonce: string; protocol: number; workspace: Workspace; page: boolean }
   | { t: 'event'; e: EngineEvent }
   | { t: 'res'; id: number; ok: true; value: unknown }
   | { t: 'res'; id: number; ok: false; error: string }
@@ -68,7 +80,8 @@ type FromPeer =
 
 /** What the hub says. */
 type FromHub =
-  | { t: 'welcome' }
+  | { t: 'challenge'; nonce: string }
+  | { t: 'welcome'; proof: string }
   | { t: 'req'; id: number; method: BotMethod | 'permissionReply'; params: unknown }
   | { t: 'open'; session: string; route: Route | null }
   | { t: 'message'; session: string; msg: unknown }
@@ -88,7 +101,7 @@ function parseFromPeer(line: string): FromPeer | null {
   if (!isRecord(v)) return null;
   switch (v.t) {
     case 'hello':
-      return typeof v.token === 'string' && typeof v.protocol === 'number' && isWorkspace(v.workspace) && typeof v.page === 'boolean' ? { t: 'hello', token: v.token, protocol: v.protocol, workspace: { id: v.workspace.id, name: v.workspace.name }, page: v.page } : null;
+      return typeof v.proof === 'string' && typeof v.nonce === 'string' && NONCE.test(v.nonce) && typeof v.protocol === 'number' && isWorkspace(v.workspace) && typeof v.page === 'boolean' ? { t: 'hello', proof: v.proof, nonce: v.nonce, protocol: v.protocol, workspace: { id: v.workspace.id, name: v.workspace.name }, page: v.page } : null;
     case 'event':
       return isRecord(v.e) && typeof v.e.name === 'string' && BOT_EVENTS.has(v.e.name as EngineEvent['name']) ? { t: 'event', e: v.e as EngineEvent } : null;
     case 'res':
@@ -111,8 +124,10 @@ function parseFromHub(line: string): FromHub | null {
   }
   if (!isRecord(v)) return null;
   switch (v.t) {
+    case 'challenge':
+      return typeof v.nonce === 'string' && NONCE.test(v.nonce) ? { t: 'challenge', nonce: v.nonce } : null;
     case 'welcome':
-      return { t: 'welcome' };
+      return typeof v.proof === 'string' ? { t: 'welcome', proof: v.proof } : null;
     case 'req':
       return typeof v.id === 'number' && typeof v.method === 'string' && (BOT_METHODS.has(v.method) || v.method === 'permissionReply') ? { t: 'req', id: v.id, method: v.method as BotMethod | 'permissionReply', params: v.params } : null;
     case 'open':
@@ -260,16 +275,16 @@ class HubServer {
     this.#sockets.add(s);
     let link: PeerLink | null = null;
     const hello = setTimeout(() => link || s.destroy(), 5000);
+    const mine = nonce();
     const read = lineReader(
       (line) => {
         const msg = parseFromPeer(line);
         if (!msg) return;
         if (!link) {
-          const ok = msg.t === 'hello' && msg.protocol === HUB_PROTOCOL && sameToken(msg.token, token);
-          if (!ok || msg.t !== 'hello') return void s.destroy();
+          if (msg.t !== 'hello' || msg.protocol !== HUB_PROTOCOL || !proves(msg.proof, proofOf({ token, who: 'peer', hub: mine, peer: msg.nonce }))) return void s.destroy();
           clearTimeout(hello);
           link = new PeerLink({ socket: s, workspace: msg.workspace, page: msg.page });
-          send(s, { t: 'welcome' });
+          send(s, { t: 'welcome', proof: proofOf({ token, who: 'hub', hub: mine, peer: msg.nonce }) });
           this.#a.onPeer(link.provider, true);
           return;
         }
@@ -281,6 +296,7 @@ class HubServer {
     );
     s.on('data', read);
     s.on('error', () => undefined);
+    send(s, { t: 'challenge', nonce: mine });
     s.on('close', () => {
       clearTimeout(hello);
       this.#sockets.delete(s);
@@ -313,8 +329,11 @@ async function joinHub({ paths, provider, log }: PeerArgs): Promise<{ event(e: E
     let done!: () => void;
     const closed = new Promise<void>((r) => (done = r));
     const timer = setTimeout(() => s.destroy(), 5000);
+    const mine = nonce();
+    let theirs: string | null = null;
     const handle = async (msg: FromHub): Promise<void> => {
       switch (msg.t) {
+        case 'challenge':
         case 'welcome':
           return;
         case 'req': {
@@ -350,8 +369,15 @@ async function joinHub({ paths, provider, log }: PeerArgs): Promise<{ event(e: E
       (line) => {
         const msg = parseFromHub(line);
         if (!msg) return;
+        if (theirs === null) {
+          if (msg.t !== 'challenge') return void s.destroy();
+          theirs = msg.nonce;
+          send(s, { t: 'hello', proof: proofOf({ token, who: 'peer', hub: theirs, peer: mine }), nonce: mine, protocol: HUB_PROTOCOL, workspace: provider.workspace, page: Boolean(provider.page) });
+          return;
+        }
         if (!welcomed) {
-          if (msg.t !== 'welcome') return void s.destroy();
+          // A hub that does not hold the token is no hub of this user's: it is told nothing more, and asked nothing.
+          if (msg.t !== 'welcome' || !proves(msg.proof, proofOf({ token, who: 'hub', hub: theirs, peer: mine }))) return void s.destroy();
           welcomed = true;
           clearTimeout(timer);
           resolve({
@@ -365,7 +391,6 @@ async function joinHub({ paths, provider, log }: PeerArgs): Promise<{ event(e: E
       },
       () => s.destroy()
     );
-    s.on('connect', () => send(s, { t: 'hello', token, protocol: HUB_PROTOCOL, workspace: provider.workspace, page: Boolean(provider.page) }));
     s.on('data', read);
     s.on('error', () => undefined);
     s.on('close', () => {

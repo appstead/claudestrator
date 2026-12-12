@@ -6,7 +6,8 @@ import type { Notice } from '../../../core/src/notices';
 /** Plugin → sidecar. */
 export type Incoming =
   /** `storageDir` is the project's own folder; `globalStorageDir` the one all projects share (their global state). */
-  | { type: 'init'; workspaceFolders: string[]; settings: Settings; storageDir: string; globalStorageDir: string; extensionDir: string; version: string }
+  /** `firstTerminal`: the id this engine's first terminal gets, past those of the engines before it in this IDE. */
+  | { type: 'init'; workspaceFolders: string[]; settings: Settings; storageDir: string; globalStorageDir: string; extensionDir: string; version: string; firstTerminal: number }
   | { type: 'settings'; settings: Settings; changed: string[] }
   | { type: 'page'; msg: unknown }
   | { type: 'dashboard'; route?: unknown; reveal?: boolean }

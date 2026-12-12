@@ -10,9 +10,15 @@ import { engineMessage } from './events';
 import { stopAgents } from './stop';
 import type { Route } from '../../../core/src/wire';
 import { installLauncher, refreshLauncher } from '../../../vscode/src/cli-install';
+import { settingDefaults } from '../../../core/src/setting-defaults';
+import manifest from '../../../vscode/package.json';
 
 // Recursive file watching, which the engine relies on, works on Linux only from Node 20.
 const MIN_NODE_MAJOR = 20;
+
+/** The extension's defaults, under what the IDE keeps: a setting it has no value of reads as in VS Code. */
+const DEFAULTS = settingDefaults(manifest);
+const withDefaults = (settings: shim.Settings): shim.Settings => ({ ...DEFAULTS, ...settings });
 
 let orch: Orchestrator | undefined;
 let context: shim.ExtensionContext | undefined;
@@ -111,7 +117,8 @@ const calls: Record<string, (params: CallParams) => Promise<unknown>> = {
 };
 
 async function start(msg: Extract<Incoming, { type: 'init' }>): Promise<void> {
-  shim.setSettings(msg.settings, []);
+  shim.setSettings(withDefaults(msg.settings), []);
+  shim.startTerminalIdsAt(msg.firstTerminal);
   shim.setWorkspaceFolders(msg.workspaceFolders);
   context = await shim.createContext({ storageDir: msg.storageDir, globalStorageDir: msg.globalStorageDir, extensionDir: msg.extensionDir, version: msg.version, host: 'jetbrains' });
   orch = new Orchestrator(toVscodeContext(context));
@@ -136,7 +143,7 @@ async function handle(msg: Incoming): Promise<void> {
     case 'init':
       return start(msg);
     case 'settings':
-      return shim.setSettings(msg.settings, msg.changed);
+      return shim.setSettings(withDefaults(msg.settings), msg.changed);
     case 'page':
       return shim.deliverPageMessage(msg.msg);
     case 'dashboard':
@@ -181,7 +188,11 @@ if (major < MIN_NODE_MAJOR) {
 
 // What the engine asks of an editor goes to the plugin over stdio.
 shim.setHost({ request, post: (msg) => send({ type: 'post', msg }), revealDashboard: () => send({ type: 'revealDashboard' }) });
-onBeforeExit(() => stopAgents(orch));
+onBeforeExit(async () => {
+  await stopAgents(orch);
+  // As VS Code does on deactivate: what the engine registered goes (a plugin's backend, told to stop).
+  if (context) shim.disposeContext(context);
+});
 
 onMessage((msg) => {
   handle(msg).catch((e: Error) => {

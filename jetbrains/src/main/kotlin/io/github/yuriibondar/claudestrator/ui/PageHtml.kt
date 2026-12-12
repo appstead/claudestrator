@@ -11,10 +11,16 @@ import java.util.Base64
  */
 object PageHtml {
     /** The VS Code page's `PAGE_SCRIPTS` (panel.ts), in its order: the release script checks the two agree. */
-    private val SCRIPTS = listOf("markdown.js", "stream.js", "app.js", "home.js", "scenarios.js", "setup.js", "task.js", "diagram-model.js", "diagram-canvas.js", "diagram-side.js", "diagram.js", "start.js", "config.js")
+    private val SCRIPTS = listOf("markdown.js", "stream.js", "app.js", "home.js", "scenarios.js", "setup.js", "task.js", "diagram-model.js", "diagram-canvas.js", "diagram-side.js", "diagram.js", "start.js", "config.js", "plugins.js", "plugin-page.js")
 
-    /** `sendToEngine` is the JS that hands the string `s` to the plugin (JBCefJSQuery.inject). */
-    fun build(engineDir: Path, sendToEngine: String): String {
+    /** A secret of one dashboard: the key its messages to the engine start with. */
+    fun newKey(): String = ByteArray(24).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
+
+    /**
+     * `sendToEngine` is the JS that hands the string `s` to the plugin (JBCefJSQuery.inject); every message starts with
+     * [key], which only this page's script holds.
+     */
+    fun build(engineDir: Path, sendToEngine: String, key: String): String {
         val nonce = ByteArray(16).also { SecureRandom().nextBytes(it) }.let { Base64.getEncoder().encodeToString(it) }
         val css = read(engineDir.resolve("dist/page/app.css"))
         val scripts = SCRIPTS.joinToString("\n") { "<script nonce=\"$nonce\">${escapeScript(read(engineDir.resolve("dist/page/$it")))}</script>" }
@@ -29,7 +35,7 @@ object PageHtml {
 <title>Claudestrator</title>
 <script nonce="$nonce">
 // What the page was written for, answered by the plugin: messages out through the IDE's query, messages in as events.
-window.__csSend = function (s) { $sendToEngine };
+window.__csSend = function (m) { var s = '$key' + m; $sendToEngine };
 window.__csReceive = function (m) { window.dispatchEvent(new MessageEvent('message', { data: m })); };
 window.acquireVsCodeApi = function () {
   var state;

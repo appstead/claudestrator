@@ -4,6 +4,7 @@ import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.intellij.execution.configurations.GeneralCommandLine
+import com.intellij.ide.trustedProjects.TrustedProjects
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.PathManager
@@ -128,6 +129,8 @@ class EngineService(private val project: Project) : Disposable {
             val node = findNode() ?: return fail(gen, "Node.js was not found. Install Node.js 20 or newer, or set its path in Settings | Tools | Claudestrator.")
             val engineDir = enginePath() ?: return fail(gen, "The plugin's engine files are missing; reinstall the plugin.")
             val workDir = project.basePath ?: return fail(gen, "Open a project folder to use Claudestrator.")
+            // As VS Code does in a workspace you have not trusted: the engine reads the project's config and runs what it names.
+            if (!TrustedProjects.isProjectTrusted(project)) return fail(gen, "Trust this project to use Claudestrator: it runs the agents, checks and git hooks the project's config and repos name.")
             val cmd = GeneralCommandLine(node, engineDir.resolve("dist/sidecar.js").toString())
                 .withWorkDirectory(workDir)
                 .withParentEnvironmentType(GeneralCommandLine.ParentEnvironmentType.CONSOLE)
@@ -153,6 +156,8 @@ class EngineService(private val project: Project) : Disposable {
                     "globalStorageDir" to globalStorageDir().toString(),
                     "extensionDir" to engineDir.toString(),
                     "version" to pluginVersion(),
+                    // The IDE's terminals outlive the engine: each start numbers its own past the ones before.
+                    "firstTerminal" to gen * TERMINALS_PER_START + 1,
                 ),
             )
         } catch (e: Exception) {
@@ -222,6 +227,7 @@ class EngineService(private val project: Project) : Disposable {
                 is String -> o.addProperty(k, v)
                 is Boolean -> o.addProperty(k, v)
                 is List<*> -> o.add(k, com.google.gson.JsonArray().also { a -> v.forEach { a.add(it.toString()) } })
+                is JsonElement -> o.add(k, v)
             }
         }
         return o
@@ -484,6 +490,7 @@ class EngineService(private val project: Project) : Disposable {
     companion object {
         private const val STOP_GRACE_SECONDS = 10L
         private const val AGES_REFRESH_MS = 50_000L
+        private const val TERMINALS_PER_START = 100_000
 
         fun getInstance(project: Project): EngineService = project.service()
 

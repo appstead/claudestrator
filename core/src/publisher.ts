@@ -205,8 +205,9 @@ class Publisher {
         if (refused) throw new EngineError('push_failed', `${r.name}: the pre-push hook failed:\n${refused}`);
         if (await r.git.usesLfs()) {
           // `.lfsconfig` says where the upload goes, and it runs here, outside the sandbox, with your credentials: one
-          // the agents changed could send the files to any host. You read it and push yourself.
-          if ((await r.git.branchChanges(r.base, branch)).includes('.lfsconfig')) {
+          // the agents changed could send the files to any host, committed or only in the working tree (git-ignored, so
+          // no diff shows it). You read it and push yourself.
+          if ((await r.git.branchChanges(r.base, branch)).includes('.lfsconfig') || (await r.git.lfsConfigChanged(r.base))) {
             throw new EngineError('push_failed', `${r.name}: the agents changed .lfsconfig, which says where Git LFS uploads the files; check it and push this branch yourself`);
           }
           host.setLive(s.taskId, { phase: 'publishing', text: `Uploading ${r.name}'s Git LFS files` });
@@ -283,7 +284,7 @@ class Publisher {
       if (await this.#stopped(s.taskId, run)) return;
       if (refused) throw new EngineError('push_failed', `${r.name}: the pre-push hook failed:\n${refused}`);
       if (await r.git.usesLfs()) {
-        if ((await r.git.branchChanges(r.base, branch)).includes('.lfsconfig')) throw new EngineError('push_failed', `${r.name}: the agents changed .lfsconfig, which says where Git LFS uploads the files; check it and push this branch yourself`);
+        if ((await r.git.branchChanges(r.base, branch)).includes('.lfsconfig') || (await r.git.lfsConfigChanged(r.base))) throw new EngineError('push_failed', `${r.name}: the agents changed .lfsconfig, which says where Git LFS uploads the files; check it and push this branch yourself`);
         host.setLive(s.taskId, { phase: 'publishing', text: `Uploading ${r.name}'s Git LFS files` });
         const up = await r.git.gitWith({ timeoutMs: LFS_TIMEOUT_MS, signal: run.signal }, 'lfs', 'push', 'origin', branch);
         if (await this.#stopped(s.taskId, run)) return;
