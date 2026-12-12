@@ -1384,6 +1384,15 @@ p.plugin-tile-runs { display: flex; align-items: center; gap: 6px; }
 .plugin-more { padding-top: var(--cs-space-2); border-top: 1px solid var(--cs-border-default); }
 .plugin-entry { margin: 0; overflow-wrap: anywhere; }
 /* Running reviews: those plugins run by themselves on this machine, one row each, a log open under them. */
+/* Add plugin: the catalog's plugins, a repository to name, a folder to pick. */
+.plugin-add { margin-bottom: var(--cs-space-4); display: flex; flex-direction: column; gap: var(--cs-space-3); }
+.plugin-add .plugin-group-head { margin-bottom: 0; }
+.plugin-catalog { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: var(--cs-space-2); }
+.plugin-catalog-item { display: flex; align-items: flex-start; gap: var(--cs-space-3); padding: var(--cs-space-3); border-radius: var(--cs-radius-lg); border: 1px solid var(--cs-border-default); background: var(--cs-bg-raised); min-width: 0; }
+.plugin-catalog-item p { margin: 2px 0 0; overflow-wrap: anywhere; }
+.plugin-add-other { display: flex; align-items: flex-end; flex-wrap: wrap; gap: var(--cs-space-2); }
+.plugin-add-other .field { min-width: 240px; margin: 0; }
+.plugin-add > p { margin: 0; }
 .plugin-runs-card { margin-top: var(--cs-space-4); }
 .plugin-runs-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--cs-space-2); }
 .plugin-runs-head h2 { margin: 0; display: inline-flex; align-items: center; gap: 6px; font-size: var(--cs-font-lg); }

@@ -27,8 +27,20 @@ interface PluginsView extends View {
   entered: number;
   /** The read under way: reads take turns, so two never add the same part of a log. */
   reading: Promise<void>;
+  /** Add plugin is open: the catalog, a repository to name, a folder to pick. */
+  adding: boolean;
+  /** The catalog as last read; null before. */
+  catalog: PluginCatalogView | null;
+  /** What is being installed (a catalog plugin's name, or `url`) or updated (a library file), its button busy. */
+  busy: string | null;
+  /** The libraries installed from git, with what is new upstream. */
+  updates: PluginUpdates;
   load(): Promise<void>;
+  loadUpdates(): Promise<void>;
   render(): void;
+  renderAdd(): void;
+  /** Installs from the catalog or a repository, then shows what was added. */
+  install(from: 'catalog' | 'url', value: string): Promise<void>;
   /** Reads the runs, and the log watched, after any read under way. */
   loadRuns(): Promise<void>;
   readRuns(): Promise<void>;
@@ -42,7 +54,7 @@ interface Views {
 }
 
 (function () {
-  const { call, attempt, save, errorsHtml, toast, icon, esc, $, plural, ago, views, patch, S, persist, OUTPUT_INFO, EFFORT_LABEL, EFFORT_HINT, ALL_EFFORTS, modelChoices } = window.CS;
+  const { call, attempt, save, errorsHtml, toast, icon, esc, $, plural, ago, views, patch, S, persist, loadOverview, OUTPUT_INFO, EFFORT_LABEL, EFFORT_HINT, ALL_EFFORTS, modelChoices } = window.CS;
 
   const SEVERITY_NAMES = ['blocker', 'major', 'minor'];
 
@@ -155,7 +167,7 @@ interface Views {
         <button class="btn ghost sm danger" data-action="lib-remove" data-file="${esc(l.file)}" data-kind="${l.scope}" title="Remove from the list" aria-label="Remove ${esc(l.label)}">${icon('trash')}</button>
       </div>
       ${description ? `<p class="muted small plugin-desc" title="${esc(description)}">${esc(description)}</p>` : ''}
-      <div class="plugin-meta">${holds ? `<span class="muted small">${holds}</span>` : ''}${problem ? `<span class="chip small warn">${icon('alert')}${problem}</span>` : ''}${l.enabled ? '' : '<span class="chip small">off</span>'}<span class="grow"></span><span class="chip small" title="${l.scope === 'user' ? 'Listed in ~/.claudestrator/config.yaml' : "Listed in this project's .claudestrator/config.yaml: teammates get it too"}">${l.scope === 'user' ? 'all my projects' : 'this project'}</span></div>
+      <div class="plugin-meta">${holds ? `<span class="muted small">${holds}</span>` : ''}${problem ? `<span class="chip small warn">${icon('alert')}${problem}</span>` : ''}${l.enabled ? '' : '<span class="chip small">off</span>'}${fromGit(l.file)}<span class="grow"></span><span class="chip small" title="${l.scope === 'user' ? 'Listed in ~/.claudestrator/config.yaml' : "Listed in this project's .claudestrator/config.yaml: teammates get it too"}">${l.scope === 'user' ? 'all my projects' : 'this project'}</span></div>
       ${l.plugin ? `<div data-region="${runsRegion(l.plugin.name)}"></div>` : ''}
       ${open ? `<div class="plugin-more">
         <p class="muted small mono plugin-entry" title="Listed as ${esc(l.entry)}">${esc(l.file)}</p>
@@ -167,6 +179,27 @@ interface Views {
           <div><h4 class="sc-list-head">${plural(l.scenarios.length, 'scenario')}</h4>${scenarioRows.length ? `<ul class="plugin-list">${scenarioRows.join('')}</ul>` : '<p class="muted small">None.</p>'}</div>
         </div>` : ''}
       </div>` : ''}
+    </li>`;
+  }
+
+  /** A plugin installed from git: says so, and what is new upstream, with Update. */
+  function fromGit(file: string): string {
+    const u = views.plugins.updates[file];
+    if (!u) return '';
+    const busy = views.plugins.busy === file;
+    const newer = u.behind ? `<span class="chip small tone-info" title="Its repository has commits this copy has not">${plural(u.behind, 'new commit')}</span><button class="btn sm" data-action="plugin-update" data-file="${esc(file)}" ${busy ? 'disabled' : ''}>${busy ? '<span class="spinner xs"></span>Updating…' : `${icon('download')}Update`}</button>` : '';
+    return `<span class="chip small" title="Installed from git, in ~/.claudestrator/plugins">from git</span>${newer}`;
+  }
+
+  /** A plugin of the catalog: what it is, where from, and Install, Add (cloned for another project) or that it is here. */
+  function catalogRow(p: CatalogPluginView): string {
+    const busy = views.plugins.busy === p.name;
+    const button = p.installed === 'listed'
+      ? `<span class="chip small tone-ok">${icon('check')}added</span>`
+      : `<button class="btn sm ${p.installed ? '' : 'primary'}" data-action="plugin-install" data-name="${esc(p.name)}" ${views.plugins.busy ? 'disabled' : ''} title="${p.installed ? 'Installed already, for another project: list it here' : p.setup.length ? `Clones it and runs: ${esc(p.setup.join('; '))}` : 'Clones it'}">${busy ? '<span class="spinner xs"></span>Installing…' : p.installed ? `${icon('plus')}Add` : `${icon('download')}Install`}</button>`;
+    return `<li class="plugin-catalog-item">
+      <div class="grow"><span class="plugin-name">${esc(p.name)}</span><p class="muted small">${esc(p.description)}</p><p class="muted small mono">${esc(p.repo)}</p></div>
+      ${button}
     </li>`;
   }
 
@@ -215,6 +248,10 @@ interface Views {
     timer: null,
     entered: 0,
     reading: Promise.resolve(),
+    adding: false,
+    catalog: null,
+    busy: null,
+    updates: {},
     async enter() {
       const entered = ++this.entered;
       $('#view')!.innerHTML = `<div class="page plugins-page" data-region="plugins"></div>`;
@@ -286,6 +323,41 @@ interface Views {
     async load() {
       this.c = await call('config');
       this.render();
+      if (window.CS.phoneMay('pluginUpdates')) void this.loadUpdates();
+    },
+    async loadUpdates() {
+      const updates = await call('pluginUpdates').catch(() => null);
+      if (!updates) return;
+      this.updates = updates;
+      this.render();
+    },
+    renderAdd() {
+      const cat = this.catalog;
+      if (!this.adding) return void patch('plugins-add', '');
+      patch('plugins-add', `<section class="card plugin-add">
+        <div class="plugin-group-head"><h2>Add a plugin</h2><span class="muted small">${cat ? (cat.online ? 'From the Claudestrator catalog, or any git repository, or a folder of yours.' : 'Offline: the catalog this version carries.') : 'Reading the catalog…'}</span><span class="grow"></span><button class="btn ghost sm" data-action="plugins-add" aria-label="Close">${icon('x')}</button></div>
+        ${cat ? `<ul class="plugin-catalog">${cat.plugins.map(catalogRow).join('')}</ul>` : '<div class="loading"><div class="spinner"></div></div>'}
+        <div class="plugin-add-other">
+          <label class="field grow"><span>From a git repository</span><input id="plugin-url" class="input mono" placeholder="https://github.com/owner/name.git" ${this.busy ? 'disabled' : ''}></label>
+          <button class="btn" data-action="plugin-install-url" ${this.busy ? 'disabled' : ''}>${this.busy === 'url' ? '<span class="spinner xs"></span>Installing…' : `${icon('download')}Install`}</button>
+          <button class="btn" data-action="lib-add" ${this.busy ? 'disabled' : ''}>${icon('folder')}A folder…</button>
+        </div>
+        <p class="muted small">From git, it is cloned into ~/.claudestrator/plugins and set up there once you allow what that runs. A folder of yours is listed where it is.</p>
+      </section>`);
+    },
+    async install(from, value) {
+      this.busy = from === 'url' ? 'url' : value;
+      this.renderAdd();
+      const r = await attempt('installPlugin', { from, value });
+      this.busy = null;
+      if (r && r.added) {
+        toast(`Plugin ${r.added} added`, 'ok');
+        this.adding = false;
+        this.catalog = null;
+        await loadOverview();
+        await this.load();
+      }
+      this.renderAdd();
     },
     onConfig() {
       void this.load();
@@ -303,17 +375,46 @@ interface Views {
         `<div class="page-head">
           <div><h1>${icon('puzzle')}Plugins</h1>
           <p class="lead">Agents and scenarios kept in a folder of their own (<code>library.yaml</code>, with their instructions beside it), for all your projects or for this one. They load before your config, so this project can change their agents without touching the plugin. Turn one off to keep it listed without loading it.</p></div>
-          <div class="row"><button class="btn primary" data-action="lib-add">${icon('plus')}Add plugin…</button></div>
+          <div class="row"><button class="btn primary" data-action="plugins-add" aria-expanded="${this.adding}">${icon('plus')}Add plugin…</button></div>
         </div>
+        <div data-region="plugins-add"></div>
         ${c.ok ? '' : errorsHtml(c.errors)}
         ${libs.length
           ? `${pluginGroup({ title: 'Scenarios', hint: 'Agents and scenarios you start as tasks.', libs: libs.filter((l) => !l.plugin), c })}${pluginGroup({ title: 'Tools', hint: 'Plugins with a manifest: settings, what starts them, and the reviews they run by themselves on this machine.', libs: libs.filter((l) => l.plugin), c })}`
           : `<div class="empty-state">${icon('puzzle', 'big')}<h2>No plugins yet</h2><p class="muted">Add a folder with a <code>library.yaml</code>, or an empty folder to start one. Agents and scenarios of this project move into a plugin from the Agents and Scenarios pages.</p></div>`}
         <div data-region="plugin-runs"></div>`
       );
+      this.renderAdd();
       this.renderRuns();
     },
     actions: {
+      'plugins-add': async () => {
+        const v = views.plugins;
+        v.adding = !v.adding;
+        v.render();
+        if (!v.adding || v.catalog) return;
+        v.catalog = (await attempt('pluginCatalog')) ?? null;
+        v.renderAdd();
+      },
+      'plugin-install': (el) => views.plugins.install('catalog', el.dataset.name ?? ''),
+      'plugin-install-url': async () => {
+        const url = ($<HTMLInputElement>('#plugin-url')?.value ?? '').trim();
+        if (!url) return void toast('Paste the address of a git repository first', 'warn');
+        await views.plugins.install('url', url);
+      },
+      'plugin-update': async (el) => {
+        const v = views.plugins;
+        const file = el.dataset.file ?? '';
+        v.busy = file;
+        v.render();
+        const r = await attempt('updatePlugin', { file });
+        v.busy = null;
+        if (r && r.updated) {
+          toast('Plugin updated', 'ok');
+          await loadOverview();
+          await v.load();
+        } else v.render();
+      },
       'run-watch': (el) => {
         const id = el.dataset.id ?? '';
         views.plugins.watching = views.plugins.watching?.id === id ? null : { id, text: '', next: null };
