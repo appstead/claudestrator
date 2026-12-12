@@ -32,6 +32,8 @@ async function settingsPage({ state, desktop = false, answers = {} }: { state: u
     patch: (region: string, html: string) => ((regions[region] = html), true),
     call: async (method: string) => (method === 'settings' ? (loads++, settings) : method === 'config' ? config : withBlanks({})),
     attempt: async (method: string, params: unknown) => (attempts.push([method, params]), method in answers ? answers[method] : null),
+    // As app.js has it.
+    save: async ({ method, params }: { method: string; params: unknown }) => (await (known.attempt as (m: string, p: unknown) => Promise<unknown>)(method, params)) !== undefined,
     toast: (text: string, tone: string) => void toasts.push([text, tone]),
     loadOverview: async () => undefined,
     $: () => null,

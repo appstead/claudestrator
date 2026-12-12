@@ -207,7 +207,7 @@ async function screen(answer: unknown) {
   const CS = new Proxy(known, { get: (t, k: string) => (k in t ? t[k] : () => '') });
   const body = { classList: { contains: (c: string) => c === 'vscode-light' } };
   const window = { CS, addEventListener: (type: string, fn: (e: unknown) => void) => type === 'message' && listeners.push(fn), removeEventListener: (_t: string, fn: (e: unknown) => void) => listeners.splice(listeners.indexOf(fn), 1) };
-  const script = fs.readFileSync(path.join(__dirname, '..', 'page', 'config.js'), 'utf8');
+  const script = fs.readFileSync(path.join(__dirname, '..', 'page', 'plugin-page.js'), 'utf8');
   class MutationObserver { observe() {} disconnect() {} }
   vm.runInNewContext(script, { window, document: { body, addEventListener() {} }, getComputedStyle: () => ({ getPropertyValue: (n: string) => (n === '--cs-bg-app' ? ' #fff ' : '') }), MutationObserver, URL, setTimeout, clearTimeout, console });
   const v = views['plugin-page']!;

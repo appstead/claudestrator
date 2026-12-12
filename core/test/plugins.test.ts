@@ -134,6 +134,12 @@ async function pluginsPage({ libs, refused = false, open, runs = [], prScenarios
     patch: (region: string, html: string) => ((regions[region] = html), true),
     call: async (method: string, params: unknown) => (calls.push([method, params]), method === 'config' ? data : method === 'pluginRuns' ? runs : method === 'pluginRunLog' ? { text: 'round 2: fixer fixing\n', next: 22, reset: false } : blank),
     attempt: async (method: string, params: unknown) => (attempts.push([method, params]), refused ? undefined : method === 'startReviews' ? reviews : { changed: true }),
+    // As app.js has them.
+    save: async ({ method, params }: { method: string; params: unknown }) => (await (known.attempt as (m: string, p: unknown) => Promise<unknown>)(method, params)) !== undefined,
+    errorsHtml: (errors: string[]) => `<div class="banner error">${errors.join('; ')}</div>`,
+    ALL_EFFORTS: ['low', 'medium', 'high', 'xhigh', 'max'],
+    EFFORT_LABEL: { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' },
+    EFFORT_HINT: { low: 'fastest, cheapest', medium: 'balanced', high: 'thorough', xhigh: 'very thorough', max: 'deepest, slowest' },
     toast: () => undefined,
     loadOverview: async () => undefined,
     S,
@@ -142,7 +148,7 @@ async function pluginsPage({ libs, refused = false, open, runs = [], prScenarios
     $$: () => [],
   };
   const CS = new Proxy(known, { get: (t, k: string) => (k in t ? t[k] : blank) });
-  const script = fs.readFileSync(path.join(__dirname, '..', 'page', 'config.js'), 'utf8');
+  const script = fs.readFileSync(path.join(__dirname, '..', 'page', 'plugins.js'), 'utf8');
   vm.runInNewContext(script, { window: { CS }, document: { body: {}, addEventListener() {} }, setTimeout, clearTimeout, console });
   await views.plugins!.load();
   return { html: () => regions.plugins ?? '', runsHtml: (region = 'plugin-runs') => regions[region] ?? '', attempts, calls, view: views.plugins!, S };
