@@ -128,7 +128,7 @@ async function pluginsPage({ libs, refused = false, open, runs = [], prScenarios
   const script = fs.readFileSync(path.join(__dirname, '..', 'page', 'config.js'), 'utf8');
   vm.runInNewContext(script, { window: { CS }, document: { body: {}, addEventListener() {} }, setTimeout, clearTimeout, console });
   await views.plugins!.load();
-  return { html: () => regions.plugins ?? '', runsHtml: () => regions['plugin-runs'] ?? '', attempts, calls, view: views.plugins!, S };
+  return { html: () => regions.plugins ?? '', runsHtml: (region = 'plugin-runs') => regions[region] ?? '', attempts, calls, view: views.plugins!, S };
 }
 
 const LIB: LibraryView = { file: '/ws/plugins/review/library.yaml', label: 'review', scope: 'project', entry: '../plugins/review', enabled: true, exists: true, agents: ['pr-reviewer'], scenarios: ['pr-check'] };
@@ -136,7 +136,8 @@ const LIB: LibraryView = { file: '/ws/plugins/review/library.yaml', label: 'revi
 test('plugins page: each plugin with its switch, where it is listed, its agents and scenarios, and Remove', async () => {
   const { html } = await pluginsPage({ libs: [LIB] });
   assert.match(html(), /data-action="lib-add">.*Add plugin…/);
-  assert.match(html(), /<ul class="card plugin-rows"><li class="plugin-row {2}open" data-file="\/ws\/plugins\/review\/library\.yaml">/);
+  assert.match(html(), /<h2>Scenarios<\/h2>[\s\S]*<ul class="plugin-tiles"><li class="plugin-tile {2}open" data-file="\/ws\/plugins\/review\/library\.yaml">/);
+  assert.doesNotMatch(html(), /<h2>Tools<\/h2>/, 'no group with nothing in it');
   assert.match(html(), /data-change="plugin-enabled" data-file="\/ws\/plugins\/review\/library\.yaml" data-kind="project" aria-label="review on" checked>/);
   assert.match(html(), /this project<\/span>/);
   assert.match(html(), /data-name="agents" class="mono">pr-reviewer<\/a><span class="chip small">review<\/span><span class="muted small">Reviews a PR\.<\/span>/);
@@ -146,7 +147,7 @@ test('plugins page: each plugin with its switch, where it is listed, its agents 
 
 test('plugins page: one turned off, one missing and one that does not parse each say so; none at all says how to add one', async () => {
   const { html } = await pluginsPage({ libs: [{ ...LIB, enabled: false }, { ...LIB, label: 'gone', exists: false }, { ...LIB, label: 'bad', error: 'bad indentation' }] });
-  assert.match(html(), /plugin-row off open[\s\S]*<span class="chip small">off<\/span>[\s\S]*Off: listed, and none of its agents or scenarios load\./);
+  assert.match(html(), /plugin-tile off open[\s\S]*<span class="chip small">off<\/span>[\s\S]*Off: listed, and none of its agents or scenarios load\./);
   assert.match(html(), /<span class="chip small warn"><i data-icon="alert"><\/i>not found<\/span>/, 'said on its row, folded or not');
   assert.match(html(), /<span class="chip small warn"><i data-icon="alert"><\/i>does not load<\/span>/);
   assert.match(html(), /<span class="mono">pr-check<\/span>/, "a scenario of one turned off has no diagram to open");
@@ -155,11 +156,12 @@ test('plugins page: one turned off, one missing and one that does not parse each
   assert.match((await pluginsPage({ libs: [] })).html(), /No plugins yet/);
 });
 
-test('plugins page: a plugin is one row, its name, what it holds and its description; opened, its agents and scenarios', async () => {
+test('plugins page: a plugin is one tile, its name, what it holds and its description; opened, its agents and scenarios', async () => {
   const lib = { ...LIB, plugin: { name: 'review', description: 'Reviews pull requests', requires: [], missing: [], triggers: [], settings: [] } };
   const { html, view, S } = await pluginsPage({ libs: [lib], open: {} });
   assert.match(html(), /data-action="plugin-fold" data-file="\/ws\/plugins\/review\/library\.yaml" aria-expanded="false"/);
-  assert.match(html(), /<span class="plugin-name">review<\/span><span class="muted small">1 agent · 1 scenario<\/span>/);
+  assert.match(html(), /<h2>Tools<\/h2>[\s\S]*<span class="plugin-name">review<\/span>[\s\S]*<div class="plugin-meta"><span class="muted small">1 agent · 1 scenario<\/span>/);
+  assert.doesNotMatch(html(), /<h2>Scenarios<\/h2>/, 'one with a manifest is a tool');
   assert.match(html(), /<p class="muted small plugin-desc" title="Reviews pull requests">Reviews pull requests<\/p>/);
   assert.doesNotMatch(html(), /pr-reviewer|plugin-more/, 'folded: no agents or scenarios');
 
@@ -172,10 +174,10 @@ test('plugins page: a plugin is one row, its name, what it holds and its descrip
 
 const RUN: PluginRunView = { id: 'prowl-o-r-7', plugin: 'prowl', pr: 7, url: 'https://github.com/o/r/pull/7', title: 'Add two', repo: 'o/r', repoRoot: '/ws/r', scenario: 'review-fix', startedAt: new Date().toISOString(), state: 'running', log: true, round: 2, last: 'round 2: fixer fixing' };
 
-test('plugins page: the reviews plugins run by themselves, each with its log, Stop while it runs, Run again and Dismiss after', async () => {
+test('plugins page: the reviews of plugins not listed, each with its log, Stop while it runs, Run again and Dismiss after', async () => {
   const { runsHtml, view, calls } = await pluginsPage({ libs: [LIB], runs: [RUN, { ...RUN, id: 'ccpr-o-r-8', plugin: 'ccpr', pr: 8, state: 'stopped', round: null, last: '' }] });
   await view.loadRuns();
-  assert.match(runsHtml(), /Running reviews/);
+  assert.match(runsHtml(), /Other running reviews/);
   assert.match(runsHtml(), /<li class="plugin-run " data-id="prowl-o-r-7">[\s\S]*<span class="spinner xs"><\/span>running[\s\S]*data-url="https:\/\/github\.com\/o\/r\/pull\/7"[^>]*>o\/r#7<\/a>[\s\S]*review-fix · round 2[\s\S]*data-action="run-stop" data-id="prowl-o-r-7"/);
   assert.match(runsHtml(), /data-id="ccpr-o-r-8">[\s\S]*>stopped<[\s\S]*data-action="run-again" data-id="ccpr-o-r-8"[\s\S]*data-action="run-dismiss" data-id="ccpr-o-r-8"/);
   assert.doesNotMatch(runsHtml(), /plugin-run-log/, 'no log until you ask for one');
@@ -189,7 +191,29 @@ test('plugins page: the reviews plugins run by themselves, each with its log, St
   await terminal.view.loadRuns();
   assert.match(terminal.runsHtml(), /in a terminal<\/span>[\s\S]*run-stop/);
   assert.doesNotMatch(terminal.runsHtml(), /run-watch/);
-  assert.match((await pluginsPage({ libs: [], runs: [] }).then(async (p) => (await p.view.loadRuns(), p.runsHtml()))), /None now/);
+  assert.equal(await pluginsPage({ libs: [], runs: [] }).then(async (p) => (await p.view.loadRuns(), p.runsHtml())), '', 'no card with nothing in it');
+});
+
+test("plugins page: a tool's own reviews run in its tile, with their log; the others go below", async () => {
+  const tool = { ...LIB, file: '/ws/prowl.yaml', label: 'prowl', plugin: { name: 'prowl', requires: [], missing: [], triggers: [], settings: [] } };
+  const { html, runsHtml, view } = await pluginsPage({ libs: [LIB, tool], runs: [RUN, { ...RUN, id: 'ccpr-o-r-8', plugin: 'ccpr', pr: 8 }] });
+  await view.loadRuns();
+  assert.match(html(), /<h2>Scenarios<\/h2>[\s\S]*data-file="\/ws\/plugins\/review\/library\.yaml"[\s\S]*<h2>Tools<\/h2>[\s\S]*data-file="\/ws\/prowl\.yaml"[\s\S]*<div data-region="plugin-runs-prowl"><\/div>/);
+  assert.match(runsHtml('plugin-runs-prowl'), /Running reviews[\s\S]*data-id="prowl-o-r-7"/);
+  assert.doesNotMatch(runsHtml('plugin-runs-prowl'), /ccpr-o-r-8/);
+  assert.match(runsHtml(), /Other running reviews[\s\S]*data-id="ccpr-o-r-8"/);
+  assert.doesNotMatch(runsHtml(), /prowl-o-r-7/);
+
+  view.actions['run-watch']!({ dataset: { id: 'prowl-o-r-7' } });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.match(runsHtml('plugin-runs-prowl'), /<pre class="log plugin-run-log"/, 'the log opens in the tile of its run');
+  assert.doesNotMatch(runsHtml(), /plugin-run-log/);
+
+  const idle = await pluginsPage({ libs: [tool], runs: [], open: {} });
+  await idle.view.loadRuns();
+  assert.equal(idle.runsHtml('plugin-runs-prowl'), '', 'folded, with nothing running: nothing');
+  idle.view.actions['plugin-fold']!({ dataset: { file: tool.file } });
+  assert.match(idle.runsHtml('plugin-runs-prowl'), /No review of its own runs now/);
 });
 
 test("plugins page: a plugin's review starts on the links pasted, with the scenario its trigger names; what did not start stays to mend", async () => {
