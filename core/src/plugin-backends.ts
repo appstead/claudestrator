@@ -135,15 +135,23 @@ export class PluginBackends {
   }
 
   async #start(spec: BackendSpec): Promise<{ port: number; token: string }> {
-    const key = `${spec.file}\n${approvalKey(spec)}`;
+    // One per plugin and workspace: it was told the workspace when it started, and serves that one.
+    const env = await this.#d.env();
+    const plugin = `${spec.file}\n${approvalKey(spec)}\n`;
+    const key = `${plugin}${env.CLAUDESTRATOR_WORKSPACE ?? ''}`;
     const running = this.#running.get(key);
     if (running) return running.ready;
-    const env = await this.#d.env();
     // The manifest's check keeps the path inside; its real path keeps a link from leading out of it, and is what runs.
     const { script } = await backendFingerprint(spec);
     // Two pages opened at once: the one that got here second takes the first one's backend.
     const raced = this.#running.get(key);
     if (raced) return raced.ready;
+    // The one started for the folder this window had before stops: its pages would show that folder.
+    for (const [k, r] of this.#running) {
+      if (!k.startsWith(plugin)) continue;
+      this.#running.delete(k);
+      stop(r.child);
+    }
     const dir = path.dirname(spec.file);
     const child = nodeSpawn(this.#d.runtime.command, [script, ...spec.args], { cwd: dir, env: { ...process.env, ...this.#d.runtime.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
     const ready = new Promise<{ port: number; token: string }>((resolve, reject) => {
@@ -180,12 +188,15 @@ export class PluginBackends {
     return ready;
   }
 
-  /** Stops every backend: its stdin closed, then a signal for one that does not listen. */
+  /** Stops every backend. */
   dispose(): void {
-    for (const { child } of this.#running.values()) {
-      child.stdin.end();
-      setTimeout(() => child.kill(), 2000).unref();
-    }
+    for (const { child } of this.#running.values()) stop(child);
     this.#running.clear();
   }
+}
+
+/** Stops a backend: its stdin closed, then a signal for one that does not listen. */
+function stop(child: Child): void {
+  child.stdin.end();
+  setTimeout(() => child.kill(), 2000).unref();
 }
