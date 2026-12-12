@@ -180,8 +180,9 @@ async function handle(s: Started, msg: Exclude<ToEngine, { type: 'init' | 'res' 
       // The phone's tunnel ends with it too.
       await s.orch.shutdown('the app quit').catch((e: Error) => console.error('[engine] stopping failed', e.message));
       await s.socket.dispose();
-      // What else it holds (its hook and bridge servers, watchers, timers) goes with it.
+      // What else it holds (its hook and bridge servers, watchers, timers, a plugin's backend) goes with it.
       s.orch.dispose();
+      shim.disposeContext(s.context);
       flush();
       return send({ type: 'stopped' });
     default: {
