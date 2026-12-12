@@ -7,6 +7,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
+import { removeIfHeld } from './file-lock';
 import { exists } from './files';
 import { GitRepo } from './git';
 import { filterAsync } from './tool-policy';
@@ -152,15 +153,25 @@ async function moveAll({ old, layout, workspace }: { old: StateLayout; layout: S
       out.kept.push(`${taskId}: it runs (process ${lease.pid}), and moves with the next Move once it stops`);
       continue;
     }
+    const src = path.join(old.tasks, taskId);
     const dst = path.join(layout.tasks, taskId);
+    // What this Move's lease and lock hold: they go along with the folder and are let go there, and only they.
+    let held: (string | null)[] = [];
+    let moved = false;
     try {
-      await svc.locked(taskId, async () => {
+      moved = await svc.locked(taskId, async () => {
+        held = await Promise.all(HELD.map((f) => fs.promises.readFile(path.join(src, f), 'utf8').catch(() => null)));
         for (const w of own) await moveWorktree(w);
-        await moveFolder({ src: path.join(old.tasks, taskId), dst, root: layout.root });
+        return moveFolder({ src, dst, root: layout.root });
       });
     } finally {
       await lease.release();
-      for (const f of HELD) await fs.promises.rm(path.join(dst, f), { force: true });
+      if (moved) for (const [i, f] of HELD.entries()) if (held[i] != null) await removeIfHeld(path.join(dst, f), held[i]);
+    }
+    // One of that id came into the work directory after the check above: it is another task, and both stay.
+    if (!moved) {
+      out.kept.push(`${taskId}${TAKEN}`);
+      continue;
     }
     out.tasks++;
   }

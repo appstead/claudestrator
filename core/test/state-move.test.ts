@@ -9,6 +9,7 @@ import { spawnSync } from 'child_process';
 
 import { legacyState, moveLegacyState } from '../src/state-move';
 import { projectLayout, resolveLayout, workspaceLayout } from '../src/state';
+import { TaskService } from '../src/store';
 import { git, harness, workspace } from './helpers/e2e';
 
 const tmp = (prefix: string): string => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
@@ -147,6 +148,27 @@ test('move: what Move does not know stays in .orch, and so does .orch', async ()
   await moveLegacyState({ workspace: ws, home });
   assert.deepEqual(fs.readdirSync(path.join(ws, '.orch')).sort(), ['.gitignore', 'notes.txt']);
   assert.equal((await resolveLayout({ workspace: ws, home })).legacy, false, 'with no task in it, .orch no longer holds the project');
+});
+
+test("move: a task of the same id that comes into the work directory while Move takes the lease stays, its lease and lock with it", async (t) => {
+  const { ws, home } = legacyWorkspace();
+  const layout = await projectLayout({ workspace: ws, home });
+  const theirs = path.join(layout.tasks, 'T-2');
+  const take = TaskService.prototype.takeLease;
+  t.after(() => void (TaskService.prototype.takeLease = take));
+  TaskService.prototype.takeLease = async function (taskId, onLost) {
+    // Another window starts T-2 in the work directory, after Move looked: it runs, with its lease and lock.
+    if (taskId === 'T-2' && !fs.existsSync(theirs)) {
+      fs.mkdirSync(theirs, { recursive: true });
+      for (const f of ['run.lease', '.lock']) fs.writeFileSync(path.join(theirs, f), `${process.ppid} theirs\n`);
+    }
+    return take.call(this, taskId, onLost);
+  };
+  const r = await moveLegacyState({ workspace: ws, home });
+  assert.equal(r.tasks, 1, 'T-1 only');
+  assert.deepEqual(r.kept.map((k) => k.split(' ')[0]), ['T-2']);
+  assert.deepEqual(fs.readdirSync(theirs).sort(), ['.lock', 'run.lease'], 'its lease and lock are left alone');
+  assert.ok(fs.existsSync(path.join(ws, '.orch', 'tasks', 'T-2', 'events.ndjson')), 'ours stays in .orch');
 });
 
 test('move: a task another window runs stays, the rest move, and none moves with a lease or lock of its own', async () => {
