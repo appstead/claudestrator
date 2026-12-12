@@ -95,6 +95,14 @@ test('a terminal: opened through the host, closed when the host says its process
   assert.deepEqual(closed, [0]);
 });
 
+test("a terminal's id starts where the host says: past those of an engine before this one, whose terminals the IDE still has", () => {
+  fakeHost();
+  shim.startTerminalIdsAt(200001);
+  const a = shim.window.createTerminal({ name: 'a' });
+  const b = shim.window.createTerminal({ name: 'b' });
+  assert.deepEqual([a.id, b.id], [200001, 200002]);
+});
+
 test('the extension context keeps global state in a file, and secrets with the host', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shim-'));
   try {

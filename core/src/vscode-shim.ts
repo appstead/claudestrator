@@ -286,10 +286,21 @@ interface TerminalOptions {
   env?: Record<string, string | null | undefined>;
 }
 
+/** See `Terminal.startIdsAt`. */
+const startTerminalIdsAt = (first: number): void => Terminal.startIdsAt(first);
+
 class Terminal {
   exitStatus: { code: number | undefined } | undefined;
   private static count = 0;
   readonly id = ++Terminal.count;
+
+  /**
+   * Where this process's terminal ids start, past those of an engine before it: the IDE's terminals outlive a restart
+   * of the engine, and an id it hands out again would name an older terminal there.
+   */
+  static startIdsAt(first: number): void {
+    Terminal.count = first - 1;
+  }
 
   /** What it was opened with, as VS Code keeps it: a window finds its own terminals by their env. */
   readonly creationOptions: Readonly<TerminalOptions>;
@@ -619,5 +630,6 @@ export {
   closeDashboard,
   quietly,
   terminalClosed,
+  startTerminalIdsAt,
 };
 export type { ExtensionContext, Settings, ShimHost };
