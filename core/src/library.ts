@@ -10,7 +10,7 @@ import { CONFIG_DIR, LIBRARY_FILE, PROMPTS_DIR, editProjectConfig, editYamlFile,
 import { exists, writeAtomic, writeBelow } from './files';
 import { entryEnabled, entryPath, entrySettings, expandHome } from './config-layers';
 import { agentOf, flattenSteps } from './steps';
-import { pluginOf, withSettings } from './plugin';
+import { lackingOf, pluginOf, withSettings } from './plugin';
 import type { SettingValues } from './plugin';
 import { validateConfigLayer, validateLibraryLayer } from './protocol';
 import type { AgentLayer, ConfigLayer, CustomScenarioLayer } from './config';
@@ -54,6 +54,25 @@ async function entriesOf(file: string): Promise<LibraryEntry[]> {
   }
 }
 
+/**
+ * What a library's file holds, as the Plugins page and the side rail show it: validated first, as loading it is, so a
+ * broken manifest is the library's error rather than every screen's. A plugin made for a newer build is not validated
+ * (what it says may not be valid here): only its name and what it needs are shown.
+ */
+function describeLibrary(raw: unknown, values: SettingValues): Pick<LibraryInfo, 'agents' | 'scenarios' | 'plugin' | 'error'> {
+  const missing = lackingOf(raw);
+  if (missing.length) {
+    const m = (raw as { plugin: Record<string, unknown> }).plugin;
+    const name = typeof m.name === 'string' ? m.name : 'plugin';
+    return { agents: [], scenarios: [], plugin: { name, requires: (m.requires as unknown[]).filter((r): r is string => typeof r === 'string'), missing, triggers: [], pages: [], settings: [] } };
+  }
+  const issues = validateLibraryLayer(raw);
+  if (issues.length) return { agents: [], scenarios: [], error: issues.join('; ') };
+  const layer = raw as ConfigLayer;
+  const plugin = pluginOf(raw, values);
+  return { agents: Object.keys(layer.agents ?? {}), scenarios: Object.keys(layer.scenarios ?? {}), ...(plugin && { plugin }) };
+}
+
 /** Every library the user config and the project config list, in the order they load, with what each holds. */
 async function listLibraries(where: Where): Promise<LibraryInfo[]> {
   const out: LibraryInfo[] = [];
@@ -66,11 +85,7 @@ async function listLibraries(where: Where): Promise<LibraryInfo[]> {
       const info: LibraryInfo = { file, label: libraryLabel(file), scope, entry, enabled: entryEnabled(listed), exists: await exists(file), agents: [], scenarios: [] };
       if (info.exists) {
         try {
-          const raw = (await readYaml(file)) as ConfigLayer;
-          info.agents = Object.keys(raw.agents ?? {});
-          info.scenarios = Object.keys(raw.scenarios ?? {});
-          const plugin = pluginOf(raw, entrySettings(listed));
-          if (plugin) info.plugin = plugin;
+          Object.assign(info, describeLibrary(await readYaml(file), entrySettings(listed)));
         } catch (e) {
           info.error = (e as Error).message;
         }

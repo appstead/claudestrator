@@ -199,7 +199,7 @@ interface IntegrationHeadArgs {
 
   /** A setting of a plugin's form, as its type shows it; a change is kept in the config that lists the plugin. */
   function pluginSetting(l: LibraryView, s: PluginSettingView) {
-    const data = `data-file="${esc(l.file)}" data-path="${esc(s.path)}" data-kind="${s.type}"`;
+    const data = `data-file="${esc(l.file)}" data-path="${esc(s.path)}" data-kind="${esc(s.type)}"`;
     const v = s.value;
     let input = '';
     if (s.type === 'boolean') input = `<label class="switch"><input type="checkbox" data-change="plugin-setting" ${data} ${v === true ? 'checked' : ''} aria-label="${esc(s.label)}"><span class="track"></span></label>`;

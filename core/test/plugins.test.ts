@@ -72,6 +72,21 @@ test('plugins: one turned off can be removed, and nothing moves into it', async 
   await assert.rejects(() => libraries.setLibraryEnabled({ workspace: ws, file: lib, scope: 'project', enabled: true }), /not listed/);
 });
 
+test("plugins: a broken manifest is that library's error, never a plugin the rail and the page build on", async () => {
+  const { ws, lib } = project();
+  const backend = 'backend: { script: dist/cli.js }';
+  for (const plugin of [`{ name: x, requires: [plugin-pages], ${backend}, pages: oops }`, `{ name: x, settings: [{ path: agents.a.model, label: M, type: '"><b>inj</b>' }] }`, `{ name: x, requires: [plugin-pages], backend: { script: dist/cli.js, args: serve }, pages: [{ id: p, title: P }] }`]) {
+    fs.writeFileSync(lib, `plugin: ${plugin}\n`);
+    const [listed] = await libraries.listLibraries({ workspace: ws });
+    assert.equal(listed!.plugin, undefined, plugin);
+    assert.ok(listed!.error, plugin);
+  }
+  // One made for a newer build: its name and what it needs, nothing it says beside.
+  fs.writeFileSync(lib, 'plugin: { name: future, requires: [time-travel], pages: oops }\n');
+  const [newer] = await libraries.listLibraries({ workspace: ws });
+  assert.deepEqual(newer!.plugin, { name: 'future', requires: ['time-travel'], missing: ['time-travel'], triggers: [], pages: [], settings: [] });
+});
+
 // ---------- the page ----------
 
 const esc = (s: unknown): string => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
