@@ -4,6 +4,7 @@ import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.intellij.execution.configurations.GeneralCommandLine
+import com.intellij.ide.trustedProjects.TrustedProjects
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.PathManager
@@ -128,6 +129,8 @@ class EngineService(private val project: Project) : Disposable {
             val node = findNode() ?: return fail(gen, "Node.js was not found. Install Node.js 20 or newer, or set its path in Settings | Tools | Claudestrator.")
             val engineDir = enginePath() ?: return fail(gen, "The plugin's engine files are missing; reinstall the plugin.")
             val workDir = project.basePath ?: return fail(gen, "Open a project folder to use Claudestrator.")
+            // As VS Code does in a workspace you have not trusted: the engine reads the project's config and runs what it names.
+            if (!TrustedProjects.isProjectTrusted(project)) return fail(gen, "Trust this project to use Claudestrator: it runs the agents, checks and git hooks the project's config and repos name.")
             val cmd = GeneralCommandLine(node, engineDir.resolve("dist/sidecar.js").toString())
                 .withWorkDirectory(workDir)
                 .withParentEnvironmentType(GeneralCommandLine.ParentEnvironmentType.CONSOLE)
