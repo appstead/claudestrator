@@ -377,8 +377,17 @@ function verifyExtension(target, vsix, version) {
 }
 
 function buildPlugin(version, notes) {
-  // Plugin Verifier checks the plugin against the IDEs build.gradle.kts names (it downloads them the first time).
-  step('Build and verify the JetBrains plugin', gradlew, ['buildPlugin', 'verifyPluginStructure', 'verifyPlugin', `-PchangeNotes=${notes ? notesHtml(notes) : ''}`, '--console=plain'], { cwd: PLUGIN });
+  // The notes go in a file: on Windows the step runs through cmd.exe, which takes the HTML's <, > and & (and a
+  // commit's subject) as its own syntax.
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-release-notes-'));
+  const notesFile = path.join(tmp, 'change-notes.html');
+  fs.writeFileSync(notesFile, notes ? notesHtml(notes) : '');
+  try {
+    // Plugin Verifier checks the plugin against the IDEs build.gradle.kts names (it downloads them the first time).
+    step('Build and verify the JetBrains plugin', gradlew, ['buildPlugin', 'verifyPluginStructure', 'verifyPlugin', `-PchangeNotesFile=${notesFile}`, '--console=plain'], { cwd: PLUGIN });
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
   return path.join(PLUGIN, 'build', 'distributions', `claudestrator-${version}.zip`);
 }
 
