@@ -371,7 +371,7 @@ class PageSession implements RpcContext {
         ...reposRpc(this),
         ...settingsRpc(this),
         ...skillsRpc(this),
-        ...runsRpc(),
+        ...runsRpc(this),
         ...pluginPagesRpc(this),
       };
       HANDLERS.set(this, handlers);
