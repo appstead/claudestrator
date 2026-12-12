@@ -119,6 +119,9 @@ interface ForgeIssueRead {
 /** The most comments read of an issue: the latest say most, and every agent reads them. */
 const MAX_COMMENTS = 100;
 
+/** How many of a pull request's commits `gh pr view --json commits` gives at most: its last ones. */
+const GH_COMMITS = 100;
+
 interface FailureArgs {
   forge: CliForge;
   res: ExecResult;
@@ -177,6 +180,31 @@ function glabApi({ run, host, args, opts = {} }: GlabApiArgs): Promise<ExecResul
   return run('glab', ['api', '--hostname', host, ...args], { timeoutMs: 60000, ...opts });
 }
 
+/** How many pages of a GitLab list are read (100 to a page): past that, what was not read is said so. */
+const MAX_GITLAB_PAGES = 10;
+
+interface GlabPagesArgs {
+  run: Run;
+  host: string;
+  /** The list's endpoint, with its own query if any. */
+  endpoint: string;
+  /** Stops at the page that holds what it looks for. */
+  until?: (page: Record<string, unknown>[]) => boolean;
+}
+
+/** A GitLab list, page after page; `complete`: none was left unread. A page that cannot be read fails the whole. */
+async function glabPages({ run, host, endpoint, until }: GlabPagesArgs): Promise<{ items: Record<string, unknown>[]; complete: boolean } | { failed: ExecResult }> {
+  const items: Record<string, unknown>[] = [];
+  for (let page = 1; page <= MAX_GITLAB_PAGES; page++) {
+    const res = await glabApi({ run, host, args: [`${endpoint}${endpoint.includes('?') ? '&' : '?'}per_page=100&page=${page}`] });
+    if (res.code !== 0) return { failed: res };
+    const got = list(safeJson(res.stdout)).map(obj);
+    items.push(...got);
+    if (got.length < 100 || until?.(got)) return { items, complete: true };
+  }
+  return { items, complete: false };
+}
+
 /** Reads an issue with the forge's CLI: title, body, labels and comments (GitLab's system notes left out). */
 async function readIssue(src: ForgeIssue, run: Run): Promise<ForgeIssueRead> {
   const what = `read ${issueRef(src)}`;
@@ -196,11 +224,12 @@ async function readIssue(src: ForgeIssue, run: Run): Promise<ForgeIssueRead> {
     };
   }
   const base = `${gitlabProject(src.project)}/issues/${src.number}`;
-  const [issue, notes] = await Promise.all([glabApi({ run, host: src.host, args: [base] }), glabApi({ run, host: src.host, args: [`${base}/notes?sort=asc&order_by=created_at&per_page=${MAX_COMMENTS}`] })]);
+  const [issue, notes] = await Promise.all([glabApi({ run, host: src.host, args: [base] }), glabApi({ run, host: src.host, args: [`${base}/notes?sort=desc&order_by=created_at&per_page=${MAX_COMMENTS}`] })]);
   if (issue.code !== 0) throw failure({ forge: 'gitlab', res: issue, what });
   const data = obj(parseJson({ res: issue, forge: 'gitlab', what }));
   // Comments are a ticket's context, not the ticket: an issue whose notes cannot be read is still read.
-  const raw = notes.code === 0 ? list(parseJson({ res: notes, forge: 'gitlab', what })) : [];
+  // The newest, read newest first, in the order they were written.
+  const raw = notes.code === 0 ? list(parseJson({ res: notes, forge: 'gitlab', what })).reverse() : [];
   return {
     title: str(data.title),
     url: str(data.web_url) || `https://${src.host}/${src.project}/-/issues/${src.number}`,
@@ -472,6 +501,8 @@ async function readPullRequest({ src, run, bitbucket }: ReadPullRequestArgs): Pr
     const me = user.code === 0 ? str(obj(safeJson(user.stdout)).login) || null : null;
     // A commit by someone without an account here names no login: someone else's, too.
     const others = list(d.commits).flatMap((c) => list(obj(c).authors).map((a) => str(obj(a).login) || str(obj(a).name) || 'unknown'));
+    // gh reads a pull request's last 100 commits: with that many, one before them could be anyone's.
+    if (list(d.commits).length >= GH_COMMITS) others.push(`(more than ${GH_COMMITS - 1} commits, not all read)`);
     const notYours = notYoursWhy({ forge: 'GitHub', me, author: str(obj(d.author).login), others });
     return {
       title: str(d.title),
@@ -491,8 +522,8 @@ async function readPullRequest({ src, run, bitbucket }: ReadPullRequestArgs): Pr
   const base = `${gitlabProject(src.project)}/merge_requests/${src.number}`;
   const [mr, notes, commits, user] = await Promise.all([
     glabApi({ run, host: src.host, args: [base] }),
-    glabApi({ run, host: src.host, args: [`${base}/notes?sort=asc&order_by=created_at&per_page=${MAX_COMMENTS}`] }),
-    glabApi({ run, host: src.host, args: [`${base}/commits?per_page=100`] }),
+    glabApi({ run, host: src.host, args: [`${base}/notes?sort=desc&order_by=created_at&per_page=${MAX_COMMENTS}`] }),
+    glabPages({ run, host: src.host, endpoint: `${base}/commits` }),
     glabApi({ run, host: src.host, args: ['user'] }),
   ]);
   if (mr.code !== 0) throw failure({ forge: 'gitlab', res: mr, what });
@@ -500,7 +531,8 @@ async function readPullRequest({ src, run, bitbucket }: ReadPullRequestArgs): Pr
   // GitLab names a commit's author by the email in it: yours are the ones your account has.
   const u = user.code === 0 ? obj(safeJson(user.stdout)) : {};
   const mine = [u.email, u.commit_email, u.public_email].map(str).filter(Boolean).map((e) => e.toLowerCase());
-  const others = commits.code === 0 ? list(safeJson(commits.stdout)).map(obj).filter((c) => !mine.includes(str(c.author_email).toLowerCase())).map((c) => str(c.author_name) || str(c.author_email) || 'unknown') : ['(its commits could not be read)'];
+  // A commit not read could be anyone's.
+  const others = 'failed' in commits ? ['(its commits could not be read)'] : [...commits.items.filter((c) => !mine.includes(str(c.author_email).toLowerCase())).map((c) => str(c.author_name) || str(c.author_email) || 'unknown'), ...(commits.complete ? [] : [`(more than ${MAX_GITLAB_PAGES * 100} commits, not all read)`])];
   const notYours = notYoursWhy({ forge: 'GitLab', me: str(u.username) || null, author: str(obj(d.author).username), others });
   const refs = obj(d.diff_refs);
   return {
@@ -508,7 +540,7 @@ async function readPullRequest({ src, run, bitbucket }: ReadPullRequestArgs): Pr
     url: str(d.web_url) || prPage(src),
     body: str(d.description),
     labels: list(d.labels).map(str).filter(Boolean),
-    comments: (notes.code === 0 ? list(parseJson({ res: notes, forge: 'gitlab', what })) : [])
+    comments: (notes.code === 0 ? list(parseJson({ res: notes, forge: 'gitlab', what })).reverse() : [])
       .map(obj)
       .filter((n) => n.system !== true)
       .map((n) => ({ author: str(obj(n.author).username) || 'unknown', created: str(n.created_at), body: str(n.body) })),
@@ -686,14 +718,14 @@ async function postSummary({ src, pr, body, marker, run, bitbucket, tmp }: Summa
     return { url: str(obj(parseJson({ res, forge: 'github', what })).html_url) || pr.url, inline: 0 };
   }
   const base = `${gitlabProject(src.project)}/merge_requests/${src.number}`;
-  const [me, notes] = await Promise.all([glabApi({ run, host: src.host, args: ['user'] }), glabApi({ run, host: src.host, args: [`${base}/notes?sort=asc&order_by=created_at&per_page=100`] })]);
+  const me = await glabApi({ run, host: src.host, args: ['user'] });
   if (me.code !== 0) throw failure({ forge: 'gitlab', res: me, what });
-  if (notes.code !== 0) throw failure({ forge: 'gitlab', res: notes, what });
   const username = str(obj(parseJson({ res: me, forge: 'gitlab', what })).username);
-  const mine = list(parseJson({ res: notes, forge: 'gitlab', what }))
-    .map(obj)
-    .filter((n) => !n.system && str(obj(n.author).username) === username && str(n.body).startsWith(marker))
-    .pop();
+  const isMine = (n: Record<string, unknown>): boolean => !n.system && str(obj(n.author).username) === username && str(n.body).startsWith(marker);
+  // Newest first, and only as far as yours: an active merge request has many notes, the system's too.
+  const notes = await glabPages({ run, host: src.host, endpoint: `${base}/notes?sort=desc&order_by=created_at`, until: (page) => page.some(isMine) });
+  if ('failed' in notes) throw failure({ forge: 'gitlab', res: notes.failed, what });
+  const mine = notes.items.find(isMine);
   const nid = mine && (typeof mine.id === 'number' || typeof mine.id === 'string') ? String(mine.id) : '';
   const res = await glabApi({ run, host: src.host, args: ['--method', nid ? 'PUT' : 'POST', ...send, nid ? `${base}/notes/${nid}` : `${base}/notes`], opts: { timeoutMs: 120000 } });
   if (res.code !== 0) throw failure({ forge: 'gitlab', res, what });

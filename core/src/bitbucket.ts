@@ -110,6 +110,32 @@ const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 /** A pull request's page on bitbucket.org, from its `links.html.href`. */
 const pageOf = (pr: Record<string, unknown>): string => str(obj(obj(pr.links).html).href);
 
+/** How many pages of a list are read (100 to a page): past that, what was not read is said so. */
+const MAX_PAGES = 10;
+
+interface PagesArgs {
+  client: BitbucketClient;
+  pathAndQuery: string;
+  /** Stops at the page that holds what it looks for. */
+  until?: (values: Record<string, unknown>[]) => boolean;
+}
+
+/** A list's values, page after page as Bitbucket links them (`next`); `complete`: none was left unread. */
+async function pages({ client, pathAndQuery, until }: PagesArgs): Promise<{ values: Record<string, unknown>[]; complete: boolean }> {
+  const values: Record<string, unknown>[] = [];
+  let at: string | null = pathAndQuery;
+  for (let n = 0; at !== null && n < MAX_PAGES; n++) {
+    const page = obj(await client.request({ method: 'GET', pathAndQuery: at }));
+    const got = list(page.values).map(obj);
+    values.push(...got);
+    const next = str(page.next);
+    // Only a page of the same API: a next link elsewhere is not followed with the token.
+    at = next.startsWith(`${API}/`) ? next.slice(API.length) : null;
+    if (until?.(got)) return { values, complete: true };
+  }
+  return { values, complete: at === null };
+}
+
 /** A value inside a Bitbucket query (BBQL) string: its quotes and backslashes escaped. */
 const quoted = (value: string): string => `"${value.replace(/[\\"]/g, '\\$&')}"`;
 
@@ -198,8 +224,8 @@ async function readBitbucketPullRequest({ client, project, n }: ReadBitbucketPul
   const pr = obj(await client.request({ method: 'GET', pathAndQuery: base }));
   // Comments are a ticket's context, not the ticket: a pull request whose comments cannot be read is still read.
   const [comments, notYours] = await Promise.all([
-    client.request({ method: 'GET', pathAndQuery: `${base}/comments?pagelen=100` }).then(
-      (d) => list(obj(d).values).map(obj),
+    pages({ client, pathAndQuery: `${base}/comments?pagelen=100` }).then(
+      (p) => p.values,
       () => []
     ),
     notYoursOn({ client, base, author: obj(pr.author) }),
@@ -224,11 +250,13 @@ async function readBitbucketPullRequest({ client, project, n }: ReadBitbucketPul
  */
 async function notYoursOn({ client, base, author }: { client: BitbucketClient; base: string; author: Record<string, unknown> }): Promise<string | undefined> {
   try {
-    const [me, commits] = await Promise.all([client.request({ method: 'GET', pathAndQuery: '/user' }), client.request({ method: 'GET', pathAndQuery: `${base}/commits?pagelen=100` })]);
+    const [me, commits] = await Promise.all([client.request({ method: 'GET', pathAndQuery: '/user' }), pages({ client, pathAndQuery: `${base}/commits?pagelen=100` })]);
     const id = str(obj(me).account_id);
     if (!id) return 'who you are on Bitbucket could not be read';
     if (str(author.account_id) !== id) return `${str(author.display_name) || 'someone else'} opened it`;
-    const others = list(obj(commits).values).map((c) => obj(obj(c).author)).filter((a) => str(obj(a.user).account_id) !== id).map((a) => str(obj(a.user).display_name) || str(a.raw) || 'unknown');
+    // One not read could be anyone's.
+    if (!commits.complete) return `it has more than ${MAX_PAGES * 100} commits, and not all of them could be read`;
+    const others = commits.values.map((c) => obj(c.author)).filter((a) => str(obj(a.user).account_id) !== id).map((a) => str(obj(a.user).display_name) || str(a.raw) || 'unknown');
     return others.length ? `it has commits by ${[...new Set(others)].join(', ')}` : undefined;
   } catch {
     return 'who you are on Bitbucket, or who made its commits, could not be read';
@@ -269,12 +297,12 @@ interface PostBitbucketSummaryArgs {
 /** Posts the review as one comment, or puts it in place of the one an earlier review of yours posted. */
 async function postBitbucketSummary({ client, project, n, body, marker }: PostBitbucketSummaryArgs): Promise<string> {
   const endpoint = `${repoPath(project)}/pullrequests/${n}/comments`;
-  const [me, comments] = await Promise.all([client.request({ method: 'GET', pathAndQuery: '/user' }), client.request({ method: 'GET', pathAndQuery: `${endpoint}?pagelen=100` })]);
+  const me = await client.request({ method: 'GET', pathAndQuery: '/user' });
   const id = str(obj(me).account_id);
-  const mine = list(obj(comments).values)
-    .map(obj)
-    .filter((c) => !c.deleted && !c.inline && str(obj(c.user).account_id) === id && str(obj(c.content).raw).startsWith(marker))
-    .pop();
+  const isMine = (c: Record<string, unknown>): boolean => !c.deleted && !c.inline && str(obj(c.user).account_id) === id && str(obj(c.content).raw).startsWith(marker);
+  // Newest first: the page with yours is the last one read.
+  const comments = await pages({ client, pathAndQuery: `${endpoint}?pagelen=100&sort=-created_on`, until: (page) => page.some(isMine) });
+  const mine = comments.values.find(isMine);
   const cid = mine && (typeof mine.id === 'number' || typeof mine.id === 'string') ? String(mine.id) : '';
   const res = obj(await client.request({ method: cid ? 'PUT' : 'POST', pathAndQuery: cid ? `${endpoint}/${cid}` : endpoint, body: { content: { raw: body } } }));
   return pageOf(res) || `https://bitbucket.org/${project}/pull-requests/${n}`;

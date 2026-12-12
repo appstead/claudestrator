@@ -152,10 +152,10 @@ test('review: a GitLab merge request is read with its diff refs, and its review 
       if (endpoint.endsWith('/discussions') && sent.filter((x) => x.endpoint.endsWith('/discussions')).length === 2) return { code: 1, stdout: '', stderr: '400 Bad request - line_code can not be blank' };
       return ok({ id: 77 });
     }
-    if (endpoint.endsWith('/notes?sort=asc&order_by=created_at&per_page=100')) return ok([{ body: 'merged main', system: true }, { body: 'looks risky', author: { username: 'bob' }, created_at: '2026-11-01' }]);
+    if (endpoint.endsWith('/notes?sort=desc&order_by=created_at&per_page=100')) return ok([{ body: 'looks risky', author: { username: 'bob' }, created_at: '2026-11-01' }, { body: 'merged main', system: true }]);
     // You are me, and its commits carry one of your emails; with `bob`, one does not.
     if (endpoint === 'user') return ok({ username: 'me', email: 'me@acme.com', commit_email: 'me@users.noreply.acme.com' });
-    if (endpoint.endsWith('/commits?per_page=100')) return ok([{ author_email: 'ME@acme.com', author_name: 'Me' }, { author_email: 'me@users.noreply.acme.com', author_name: 'Me' }, ...(byBob ? [{ author_email: 'bob@acme.com', author_name: 'Bob' }] : [])]);
+    if (endpoint.endsWith('/commits?per_page=100&page=1')) return ok([{ author_email: 'ME@acme.com', author_name: 'Me' }, { author_email: 'me@users.noreply.acme.com', author_name: 'Me' }, ...(byBob ? [{ author_email: 'bob@acme.com', author_name: 'Bob' }] : [])]);
     return ok({ title: 'Dark mode', description: 'Adds it', web_url: GL_PR.url, target_branch: 'main', source_branch: 'feat/dark', sha: 'h', diff_refs: { base_sha: 'b', start_sha: 's', head_sha: 'h' }, author: { username: 'me' } });
   };
   let byBob = false;
@@ -360,6 +360,40 @@ test("review: what is published never carries a credential of the repo's files o
     redact(`the pass is hunter2hunter2, token ${gh}, db postgres://app:s3cret@db.prod.acme.io/x, local postgres://app:pw@localhost/x, port 5432`, values),
     'the pass is `[redacted]`, token `[redacted]`, db postgres://app:`[redacted]`@db.prod.acme.io/x, local postgres://app:pw@localhost/x, port 5432'
   );
+});
+
+test('review: a GitLab merge request with more commits than are read is not called yours; the newest notes are read', async () => {
+  const pages: string[] = [];
+  const commit = (n: number) => ({ author_email: n === 1 ? 'eve@x.io' : 'me@acme.com', author_name: n === 1 ? 'Eve' : 'Me' });
+  const run: Run = async (_cmd, args) => {
+    const endpoint = args[args.length - 1]!;
+    if (endpoint === 'user') return ok({ username: 'me', email: 'me@acme.com' });
+    if (endpoint.includes('/commits?')) {
+      pages.push(endpoint);
+      const page = Number(/page=(\d+)$/.exec(endpoint)![1]);
+      // Eve's commit is on the first page; 1 000 of yours follow, more than are read.
+      return ok(Array.from({ length: 100 }, (_, i) => commit(page === 1 && i === 0 ? 1 : 2)));
+    }
+    if (endpoint.includes('/notes?')) return ok([{ body: 'newest', author: { username: 'bob' } }, { body: 'older', author: { username: 'ann' } }]);
+    return ok({ title: 'x', author: { username: 'me' }, diff_refs: {} });
+  };
+  const pr = await readPullRequest({ src: GL, run, bitbucket: null });
+  assert.equal(pages.length, 10, 'ten pages, then it stops');
+  assert.match(pr.notYours ?? '', /Eve.*not all read/);
+  assert.deepEqual(pr.comments.map((c) => c.body), ['older', 'newest'], 'the newest, in the order they were written');
+});
+
+test('review: a Bitbucket pull request whose commits run past the pages read is not called yours', async () => {
+  const BB: Extract<Source, { kind: 'pr' }> = { kind: 'pr', forge: 'bitbucket', host: 'bitbucket.org', project: 'acme/shop', number: 3 };
+  const fetch = (async (url: string) => {
+    if (url.endsWith('/pullrequests/3')) return new Response(JSON.stringify({ title: 't', author: { account_id: 'acc-me' }, source: {}, destination: {} }), { status: 200 });
+    if (url.endsWith('/user')) return new Response(JSON.stringify({ account_id: 'acc-me' }), { status: 200 });
+    if (url.includes('/commits')) return new Response(JSON.stringify({ values: [{ author: { user: { account_id: 'acc-me' } } }], next: 'https://api.bitbucket.org/2.0/repositories/acme/shop/pullrequests/3/commits?page=x' }), { status: 200 });
+    return new Response(JSON.stringify({ values: [] }), { status: 200 });
+  }) as unknown as typeof globalThis.fetch;
+  const client = new BitbucketClient({ email: 'dev@acme.com', token: 'tok-123456789' }, { fetch, sleep: async () => {} });
+  const pr = await readPullRequest({ src: BB, run: async () => ({ code: 1, stdout: '', stderr: '' }), bitbucket: client });
+  assert.match(pr.notYours ?? '', /not all of them could be read/);
 });
 
 test('review: as one comment it takes the place of your last on GitLab and Bitbucket, and is added when there is none', async () => {
