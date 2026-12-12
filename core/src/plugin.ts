@@ -27,10 +27,12 @@ const CAPABILITIES: readonly string[] = [
   'plugin',
   // Your values of its settings are kept in the config, not in its file (one it writes itself, or an update replaces).
   'plugin-settings',
+  // `backend` and `pages`: a program of its own, run once you allow it, whose pages the dashboard shows.
+  'plugin-pages',
 ];
 
 type Setting = Omit<PluginSettingView, 'value' | 'own'>;
-type Manifest = Omit<PluginView, 'missing' | 'settings'> & { settings?: Setting[] };
+type Manifest = Omit<PluginView, 'missing' | 'settings' | 'pages'> & { settings?: Setting[]; pages?: PluginView['pages'] };
 /** Your values of a plugin's settings, by path, as its `libraries:` entry has them. */
 type SettingValues = Readonly<Record<string, unknown>>;
 
@@ -111,6 +113,9 @@ function pluginOf(raw: unknown, values: SettingValues = {}): PluginView | null {
     requires,
     missing: lackingOf(raw),
     triggers: m.triggers ?? [],
+    pages: m.pages ?? [],
+    ...(m.backend && { backend: { script: m.backend.script, args: m.backend.args ?? [] } }),
+    ...(m.menu && { menu: { title: m.menu.title, ...(m.menu.icon !== undefined && { icon: m.menu.icon }) } }),
     settings: (m.settings ?? []).map((s) => ({ ...s, value: valueAt(now, s.path), ...(isOwn(s.path) && { own: { base: valueAt(raw, s.path) } }) })),
   };
 }

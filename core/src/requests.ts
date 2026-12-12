@@ -160,6 +160,8 @@ const PARAMS: { [M in keyof Rpc]: Check } = {
   resetPluginSetting: obj({ file: T.str(1), path: T.str(1) }),
   moveToLibrary: obj({ library: T.str(1), 'agents?': T.arr(T.str(1)), 'scenarios?': T.arr(T.str(1)) }),
   pluginRuns: none,
+  pluginPage: obj({ file: T.str(1), page: T.re(/^[a-z][a-z0-9-]*$/, 'a page id') }),
+  allowPluginBackend: obj({ file: T.str(1) }),
   pluginRunLog: obj({ id: T.str(1), from: nullable(T.int(0)) }),
   stopPluginRun: obj({ id: T.str(1) }),
   runPluginRunAgain: obj({ id: T.str(1) }),

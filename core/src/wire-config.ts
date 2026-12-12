@@ -364,6 +364,8 @@ export interface Overview {
   languages: string[];
   /** Your other machines and their tasks, where the host reaches them (the desktop app); null elsewhere. */
   machines: MachineView[] | null;
+  /** The pages of the plugins this project loads, for the side rail: an item for each plugin. */
+  pluginMenus: PluginMenu[];
 }
 
 /** An agent in the agents page, without its (long) instructions. */
@@ -461,7 +463,24 @@ export interface PluginView {
   /** What starts it: a hook acts on these, the engine watches nothing. */
   triggers: { on: 'pr-created'; scenario: string; drafts?: boolean }[];
   settings: PluginSettingView[];
+  /** Its pages in the dashboard, served by its backend: a program of the plugin, run only once you allow it. */
+  pages: { id: string; title: string; icon?: string }[];
+  backend?: { script: string; args: string[] };
+  /** The side rail's item its pages sit under (Git); without it, the plugin's name. */
+  menu?: { title: string; icon?: string };
 }
+
+/** A plugin's pages, as the side rail lists them: an item of their own, the plugin by its library file, each page by its id. */
+export interface PluginMenu {
+  file: string;
+  plugin: string;
+  title: string;
+  icon?: string;
+  pages: { page: string; title: string; icon?: string }[];
+}
+
+/** What opening a plugin's page gives: where its backend serves it, or what you would allow to run first. */
+export type PluginPageOpen = { url: string } | { approve: { plugin: string; dir: string; script: string; args: string[] } };
 
 export type ConfigData =
   | (ConfigBase & {

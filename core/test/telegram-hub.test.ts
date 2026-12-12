@@ -32,7 +32,7 @@ function folder(ws: Workspace) {
   const did: string[] = [];
   const sessions: { route: unknown; asked: unknown[]; post: (m: unknown) => void; disposed: boolean }[] = [];
   const ops: BotOps = {
-    scenarios: async () => [{ id: 'deliver', label: 'Deliver', description: '' }],
+    scenarios: async () => [{ id: 'deliver', label: 'Deliver', description: '', takesPr: false }],
     tasks: async () => [{ taskId: `${ws.name}-1`, title: `Task of ${ws.name}`, scenario: 'Deliver', status: 'Running', state: 'running', updatedAt: '' }],
     task: async (taskId) => {
       if (!taskId.startsWith(ws.name)) throw new Error(`no task ${taskId}`);
@@ -96,7 +96,7 @@ test('hub: a peer brings its folder; its events come up, and the hub asks it, an
   assert.ok(blog.did.includes('answer blog-1 approve'));
   await remote.engine.ops.answer({ taskId: 'blog-1', option: 'push', at: 'A', confirmed: true });
   assert.ok(blog.did.includes('answer blog-1 push confirmed'), 'the person’s yes goes with the answer');
-  assert.deepEqual(await remote.engine.ops.scenarios(), [{ id: 'deliver', label: 'Deliver', description: '' }]);
+  assert.deepEqual(await remote.engine.ops.scenarios(), [{ id: 'deliver', label: 'Deliver', description: '', takesPr: false }]);
   assert.deepEqual(await remote.engine.ops.start({ text: 'Cap bets', scenario: 'deliver' }), { taskId: 'blog-2', created: true }, 'what it started, from its folder');
   await remote.engine.ops.stop('blog-2');
   await remote.engine.ops.resume('blog-2');

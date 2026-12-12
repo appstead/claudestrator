@@ -18,7 +18,7 @@ import { workspaceLayout } from '../src/state';
 function fakeOps() {
   const asked: unknown[] = [];
   const ops: BridgeOps = {
-    scenarios: async () => [{ id: 'deliver', label: 'Deliver', description: 'Plan → …' }],
+    scenarios: async () => [{ id: 'deliver', label: 'Deliver', description: 'Plan → …', takesPr: false }],
     tasks: async () => [{ taskId: 'T-1', title: 'Cap bets', scenario: 'deliver', status: 'Approve the plan', state: 'waiting', updatedAt: '2026-11-18T10:00:00Z' }],
     task: async (taskId) => {
       if (taskId !== 'T-1') throw new Error(`there is no task ${taskId}`);
@@ -232,6 +232,17 @@ test('bridge: a wait sees a task that another engine runs (the background one, a
   } finally {
     here.hooks.dispose();
     there.hooks.dispose();
+  }
+});
+
+test('bridge: the scenarios listed say which can review a pull request', async () => {
+  const ws = workspace(['api'], 'repos:\n  api: {}\nscenarios:\n  pr-look: { label: PR look, agents: [reviewer] }\n  build: { label: Build, agents: [reviewer, developer] }\n');
+  const h = await harness(ws, { FAKE_REPOS: 'api' });
+  try {
+    const listed = Object.fromEntries((await engineOps(() => h.engine).scenarios()).map((s) => [s.id, s.takesPr]));
+    assert.deepEqual([listed.deliver, listed.readiness, listed.audit, listed['pr-review'], listed['pr-look'], listed.build], [false, false, false, true, true, false], 'a developer after the reviewers, outside a Loop, changes code a PR review must not');
+  } finally {
+    h.hooks.dispose();
   }
 });
 

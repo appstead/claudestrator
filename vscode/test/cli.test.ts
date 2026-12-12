@@ -9,7 +9,7 @@ import * as path from 'path';
 
 import { parseArgs } from '../daemon/cli-args';
 import { formatTranscriptLine } from '../daemon/cli-format';
-import { installLauncher, launcherPath, launcherText, onPath, refreshLauncher } from '../src/cli-install';
+import { installLauncher, launcherPath, launcherText, onPath, pluginLauncher, refreshLauncher } from '../src/cli-install';
 import { alive, daemonPaths, prepareDirs, readInfo } from '../../core/src/daemon/discovery';
 import { exportTask } from '../../core/src/handoff-export';
 import { resolveLayout, workspaceLayout } from '../../core/src/state';
@@ -101,6 +101,19 @@ test('cli: the launcher runs this build with its Node, passes the arguments as t
   assert.match(launcherText({ ...args, host: 'desktop', workspace: "/Users/me/Claude's strator" }), /CLAUDESTRATOR_CLI_HOST=desktop CLAUDESTRATOR_CLI_VERSION='1\.2\.3' CLAUDESTRATOR_CLI_WORKSPACE='\/Users\/me\/Claude'\\''s strator' /, "the desktop app's directory, for where none is found");
   assert.equal(onPath({ dir: '/home/u/.local/bin', PATH: '/usr/bin:/home/u/.local/bin/', platform: 'linux' }), true);
   assert.equal(onPath({ dir: '/home/u/.local/bin', PATH: '/usr/bin', platform: 'linux' }), false);
+});
+
+test("cli: a plugin's backend gets this build's command line, installed or not, off the PATH", { skip: process.platform === 'win32' && 'a .cmd launcher' }, async () => {
+  const home = tmp('cs-cli-plugin-');
+  const script = path.join(home, 'cli.js');
+  fs.writeFileSync(script, 'console.log(JSON.stringify({ args: process.argv.slice(2), host: process.env.CLAUDESTRATOR_CLI_HOST }))');
+  const args = { home, platform: process.platform, node: process.execPath, script, host: 'vscode' as const, version: '1.2.3', workspace: null };
+  const file = await pluginLauncher(args);
+  assert.equal(file, path.join(home, '.claudestrator', 'plugin-cli', 'claudestrator'));
+  assert.ok(!fs.existsSync(launcherPath(args)), 'nothing is installed on the PATH');
+  assert.deepEqual(JSON.parse(execFileSync(file, ['scenarios', '--json'], { encoding: 'utf8' })) as unknown, { args: ['scenarios', '--json'], host: 'vscode' });
+  await pluginLauncher({ ...args, version: '1.2.4' });
+  assert.match(fs.readFileSync(file, 'utf8'), /CLAUDESTRATOR_CLI_VERSION='1\.2\.4'/, 'another build rewrites it');
 });
 
 interface Run {

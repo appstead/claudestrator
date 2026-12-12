@@ -298,6 +298,9 @@ const PLUGIN_SETTING: Check = (v, p) => {
   return [s.type === 'choice' ? `${at(p)}: a choice needs its options` : `${at(p)}: only a choice has options`];
 };
 
+/** A plugin's program, relative to its folder: never absolute, never out of it. */
+const PLUGIN_SCRIPT = /^(?!\/)(?![A-Za-z]:)(?!.*(^|[\\/])\.\.([\\/]|$))[^\0]{1,200}$/;
+
 const PLUGIN = T.obj({
   name: T.re(AGENT_NAME, 'a plugin name is lowercase kebab-case and starts with a letter'),
   'version?': T.str(1, 40),
@@ -305,6 +308,9 @@ const PLUGIN = T.obj({
   'requires?': T.arr(T.str(1, 60)),
   'triggers?': T.arr(T.obj({ on: T.oneOf(['pr-created']), scenario: T.str(1), 'drafts?': T.bool() })),
   'settings?': T.arr(PLUGIN_SETTING),
+  'backend?': T.obj({ script: T.re(PLUGIN_SCRIPT, 'a path inside the plugin\'s folder, such as dist/cli.js'), 'args?': T.arr(T.str(0, 200), 0, 20) }),
+  'pages?': T.arr(T.obj({ id: T.re(SCENARIO_ID, 'a page id is lowercase kebab-case and starts with a letter'), title: T.str(1, 40), 'icon?': T.str(1, 30) }), 1, 6),
+  'menu?': T.obj({ title: T.str(1, 30), 'icon?': T.str(1, 30) }),
 });
 
 /**
@@ -322,6 +328,11 @@ function validateLibraryLayer(raw: unknown): string[] {
     (asRecord(plugin).triggers as { scenario: string }[] | undefined ?? []).forEach((t, i) => {
       if (!own.includes(t.scenario)) issues.push(`plugin.triggers[${i}].scenario: "${t.scenario}" is not a scenario of this library`);
     });
+    const m = asRecord(plugin);
+    if (m.pages !== undefined && m.backend === undefined) issues.push('plugin.pages: a plugin with pages needs its backend, the program that serves them');
+    const ids = ((m.pages as { id: string }[] | undefined) ?? []).map((pg) => pg.id);
+    if (new Set(ids).size !== ids.length) issues.push('plugin.pages: each page needs an id of its own');
+    if (m.menu !== undefined && m.pages === undefined) issues.push('plugin.menu: names the side rail\'s item that holds the plugin\'s pages, and this one has none');
   }
   return [...issues, ...validateConfigLayer(rest)];
 }

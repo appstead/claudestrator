@@ -141,7 +141,7 @@ interface IntegrationHeadArgs {
 }
 
 (function () {
-  const { call, attempt, toast, icon, esc, $, $$, plural, warnTip, OUTPUT_INFO, SCENARIO_INFO, agentColor, views, patch, outlineHtml, dur, ago, EFFORT_LABEL, modelChoices, libraryMove, S, persist, servicesWaitHtml } = window.CS;
+  const { call, attempt, toast, icon, esc, $, $$, plural, warnTip, OUTPUT_INFO, SCENARIO_INFO, agentColor, views, patch, outlineHtml, dur, ago, EFFORT_LABEL, modelChoices, libraryMove, S, persist, servicesWaitHtml, go } = window.CS;
   const REPORT_SCENARIOS = ['readiness', 'audit'];
   const EFFORT_HINT: Record<string, string> = { '': 'the model\'s default', low: 'fastest, cheapest', medium: 'balanced', high: 'thorough', xhigh: 'very thorough', max: 'deepest, slowest' };
   const ALL_EFFORTS: Effort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
@@ -269,9 +269,13 @@ interface IntegrationHeadArgs {
 
   const pluginOpen = (file: string): boolean => Boolean(S.ui.pluginsOpen && S.ui.pluginsOpen[file]);
 
+  /** Where a plugin's own reviews are drawn in its tile, by its manifest's name. */
+  const runsRegion = (name: string): string => `plugin-runs-${name.replace(/[^\w-]/g, '_')}`;
+
   /**
-   * A plugin as one row of the list: on or off, its name, what it holds and where it is listed. Opened, it shows the
-   * rest: its file, its manifest's settings and triggers, and its agents and scenarios.
+   * A plugin as one tile: on or off, its name, what it holds and where it is listed; one with a manifest, the reviews
+   * it runs by itself. Opened, it shows the rest: its file, its manifest's settings and triggers, and its agents and
+   * scenarios.
    */
   function pluginCard(l: LibraryView, c: ConfigData) {
     const agents = c.ok ? new Map(c.agents.map((a) => [a.name, a])) : new Map<string, AgentView>();
@@ -291,15 +295,16 @@ interface IntegrationHeadArgs {
     const description = (l.plugin && l.plugin.description) || '';
     const holds = healthy ? `${plural(l.agents.length, 'agent')} · ${plural(l.scenarios.length, 'scenario')}` : '';
     const problem = !l.exists ? 'not found' : l.error ? 'does not load' : missing ? 'needs a newer Claudestrator' : '';
-    return `<li class="plugin-row ${l.enabled ? '' : 'off'} ${open ? 'open' : ''}" data-file="${esc(l.file)}">
+    return `<li class="plugin-tile ${l.enabled ? '' : 'off'} ${open ? 'open' : ''}" data-file="${esc(l.file)}">
       <div class="plugin-head">
         <label class="switch" title="${l.enabled ? 'On: its agents and scenarios load' : 'Off: it stays listed and does not load'}"><input type="checkbox" data-change="plugin-enabled" data-file="${esc(l.file)}" data-kind="${l.scope}" aria-label="${esc(l.label)} on" ${l.enabled ? 'checked' : ''}><span class="track"></span></label>
-        <button class="plugin-fold" data-action="plugin-fold" data-file="${esc(l.file)}" aria-expanded="${open}" title="${open ? 'Fold' : 'Show its agents, scenarios and settings'}">${icon('chevron', 'chev')}${icon('puzzle')}<span class="plugin-name">${esc(l.label)}</span>${l.plugin && l.plugin.version ? `<span class="chip small mono" title="Its plugin ${esc(l.plugin.name)}, this version">${esc(l.plugin.version)}</span>` : ''}${holds ? `<span class="muted small">${holds}</span>` : ''}${problem ? `<span class="chip small warn">${icon('alert')}${problem}</span>` : ''}${l.enabled ? '' : '<span class="chip small">off</span>'}</button>
-        <span class="chip small" title="${l.scope === 'user' ? 'Listed in ~/.claudestrator/config.yaml' : "Listed in this project's .claudestrator/config.yaml: teammates get it too"}">${l.scope === 'user' ? 'all my projects' : 'this project'}</span>
+        <button class="plugin-fold" data-action="plugin-fold" data-file="${esc(l.file)}" aria-expanded="${open}" title="${open ? 'Fold' : 'Show its agents, scenarios and settings'}">${icon('chevron', 'chev')}<span class="plugin-name">${esc(l.label)}</span>${l.plugin && l.plugin.version ? `<span class="chip small mono" title="Its plugin ${esc(l.plugin.name)}, this version">${esc(l.plugin.version)}</span>` : ''}</button>
         <button class="btn ghost sm" data-action="lib-open" data-file="${esc(l.file)}" title="Open ${esc(l.file)}" aria-label="Open its library file" ${l.exists ? '' : 'disabled'}>${icon('edit')}</button>
         <button class="btn ghost sm danger" data-action="lib-remove" data-file="${esc(l.file)}" data-kind="${l.scope}" title="Remove from the list" aria-label="Remove ${esc(l.label)}">${icon('trash')}</button>
       </div>
       ${description ? `<p class="muted small plugin-desc" title="${esc(description)}">${esc(description)}</p>` : ''}
+      <div class="plugin-meta">${holds ? `<span class="muted small">${holds}</span>` : ''}${problem ? `<span class="chip small warn">${icon('alert')}${problem}</span>` : ''}${l.enabled ? '' : '<span class="chip small">off</span>'}<span class="grow"></span><span class="chip small" title="${l.scope === 'user' ? 'Listed in ~/.claudestrator/config.yaml' : "Listed in this project's .claudestrator/config.yaml: teammates get it too"}">${l.scope === 'user' ? 'all my projects' : 'this project'}</span></div>
+      ${l.plugin ? `<div data-region="${runsRegion(l.plugin.name)}"></div>` : ''}
       ${open ? `<div class="plugin-more">
         <p class="muted small mono plugin-entry" title="Listed as ${esc(l.entry)}">${esc(l.file)}</p>
         ${status ? `<p class="muted small plugin-status">${status}</p>` : ''}
@@ -313,6 +318,15 @@ interface IntegrationHeadArgs {
     </li>`;
   }
 
+  /** One group of tiles: the scenario libraries, or the plugins with a manifest. */
+  function pluginGroup({ title, hint, libs, c }: { title: string; hint: string; libs: LibraryView[]; c: ConfigData }): string {
+    if (!libs.length) return '';
+    return `<section class="plugin-group">
+      <div class="plugin-group-head"><h2>${title}</h2><span class="muted small">${hint}</span></div>
+      <ul class="plugin-tiles">${libs.map((l) => pluginCard(l, c)).join('')}</ul>
+    </section>`;
+  }
+
   /** How much of a watched log the page keeps: its end. */
   const LOG_KEEP = 200 * 1024;
   const RUN_STATE: Record<PluginRunView['state'], { label: string; tip: string }> = {
@@ -321,13 +335,13 @@ interface IntegrationHeadArgs {
     ended: { label: 'ended', tip: 'Its process is gone without saying it stopped: it may have crashed' },
   };
 
-  /** A run as one row of Running reviews: where, what, how far, and what can be done to it. */
+  /** A run as one row of its plugin's running reviews: where, what, how far, and what can be done to it. */
   function runRow(r: PluginRunView, watched: boolean): string {
     const live = r.state === 'running';
     const stateChip = `<span class="chip small ${r.state === 'ended' ? 'warn' : ''}" title="${RUN_STATE[r.state].tip}">${live ? '<span class="spinner xs"></span>' : ''}${RUN_STATE[r.state].label}</span>`;
     return `<li class="plugin-run ${watched ? 'watched' : ''}" data-id="${esc(r.id)}">
       <div class="plugin-run-head">
-        ${stateChip}<span class="chip small mono">${esc(r.plugin)}</span>
+        ${stateChip}<span class="chip small mono plugin-run-plugin">${esc(r.plugin)}</span>
         <a class="mono" data-action="open-url" data-url="${esc(r.url)}" title="${esc(r.url)}">${esc(r.repo)}#${r.pr}</a>
         <span class="plugin-run-title" title="${esc(r.title)}">${esc(r.title)}</span>
         <span class="muted small">${esc(r.scenario)}${r.round !== null ? ` · round ${r.round}` : ''} · started ${ago(r.startedAt)}</span>
@@ -378,11 +392,24 @@ interface IntegrationHeadArgs {
       const runs = this.runs;
       if (!runs) return;
       const w = this.watching;
-      patch('plugin-runs', `<section class="card plugin-runs-card">
-        <div class="plugin-runs-head"><h2>${icon('activity')}Running reviews</h2><span class="muted small">Reviews prowl and ccpr run by themselves on this machine, in any repository: their logs, live. A review Claudestrator runs is a task.</span></div>
-        ${runs.length ? `<ul class="plugin-runs">${runs.map((r) => runRow(r, w !== null && w.id === r.id)).join('')}</ul>` : '<p class="muted small">None now. A plugin lists its review here while it runs.</p>'}
-        ${w ? '<pre class="log plugin-run-log" data-region="plugin-run-log"></pre>' : ''}
-      </section>`);
+      const list = (rs: PluginRunView[]): string => `<ul class="plugin-runs">${rs.map((r) => runRow(r, w !== null && w.id === r.id)).join('')}</ul>${w && rs.some((r) => r.id === w.id) ? '<pre class="log plugin-run-log" data-region="plugin-run-log"></pre>' : ''}`;
+      const tools = (this.c?.libraries ?? []).flatMap((l) => (l.plugin ? [{ l, name: l.plugin.name }] : []));
+      for (const { l, name } of tools) {
+        const own = runs.filter((r) => r.plugin === name);
+        const body = own.length
+          ? `<div class="plugin-tile-runs"><h4 class="sc-list-head">${icon('activity')}Running reviews</h4>${list(own)}</div>`
+          : pluginOpen(l.file)
+            ? `<p class="muted small plugin-tile-runs">${icon('activity')}No review of its own runs now. One it starts by itself, on this machine and in any repository, shows here while it runs, with its log.</p>`
+            : '';
+        patch(runsRegion(name), body);
+      }
+      // A review of a plugin this project does not list has no tile to go in.
+      const named = new Set(tools.map((t) => t.name));
+      const others = runs.filter((r) => !named.has(r.plugin));
+      patch('plugin-runs', others.length ? `<section class="card plugin-runs-card">
+        <div class="plugin-runs-head"><h2>${icon('activity')}Other running reviews</h2><span class="muted small">Reviews plugins not listed here run by themselves on this machine: their logs, live. A review Claudestrator runs is a task.</span></div>
+        ${list(others)}
+      </section>` : '');
       const pre = $('[data-region="plugin-run-log"]');
       if (!pre || !w) return;
       // Kept at its end while you are there; left where you scrolled to otherwise.
@@ -413,8 +440,10 @@ interface IntegrationHeadArgs {
           <div class="row"><button class="btn primary" data-action="lib-add">${icon('plus')}Add plugin…</button></div>
         </div>
         ${c.ok ? '' : errorsHtml(c.errors)}
-        <div data-region="plugin-runs"></div>
-        ${libs.length ? `<ul class="card plugin-rows">${libs.map((l) => pluginCard(l, c)).join('')}</ul>` : `<div class="empty-state">${icon('puzzle', 'big')}<h2>No plugins yet</h2><p class="muted">Add a folder with a <code>library.yaml</code>, or an empty folder to start one. Agents and scenarios of this project move into a plugin from the Agents and Scenarios pages.</p></div>`}`
+        ${libs.length
+          ? `${pluginGroup({ title: 'Scenarios', hint: 'Agents and scenarios you start as tasks.', libs: libs.filter((l) => !l.plugin), c })}${pluginGroup({ title: 'Tools', hint: 'Plugins with a manifest: settings, what starts them, and the reviews they run by themselves on this machine.', libs: libs.filter((l) => l.plugin), c })}`
+          : `<div class="empty-state">${icon('puzzle', 'big')}<h2>No plugins yet</h2><p class="muted">Add a folder with a <code>library.yaml</code>, or an empty folder to start one. Agents and scenarios of this project move into a plugin from the Agents and Scenarios pages.</p></div>`}
+        <div data-region="plugin-runs"></div>`
       );
       this.renderRuns();
     },
@@ -497,7 +526,7 @@ interface IntegrationHeadArgs {
       },
       'plugin-enabled': async (el) => {
         const scope = el.dataset.kind === 'user' ? 'user' : 'project';
-        const label = el.closest('.plugin-row')?.querySelector('.plugin-name')?.textContent ?? 'The plugin';
+        const label = el.closest('.plugin-tile')?.querySelector('.plugin-name')?.textContent ?? 'The plugin';
         if (await save({ method: 'setLibraryEnabled', params: { file: el.dataset.file ?? '', scope, enabled: el.checked }, ok: `${label} ${el.checked ? 'on' : 'off'}` })) {
           await window.CS.loadOverview();
           await views.plugins.load();
@@ -1801,6 +1830,90 @@ interface IntegrationHeadArgs {
         return { tone: 'error', icon: 'alert', text: `${p.branch ? `${p.branch}: ` : ''}${p.reason}` };
     }
   }
+
+  // ---------- a plugin's page ----------
+
+  /**
+   * The tokens a plugin's page is told, so that it looks like the dashboard: sent as it loads and again when the
+   * editor's theme changes, with the theme's kind.
+   */
+  const THEME_TOKENS = ['bg-app', 'bg-surface', 'bg-raised', 'bg-hover', 'bg-selected', 'code-bg', 'text-primary', 'text-secondary', 'text-link', 'text-on-accent', 'border-default', 'border-strong', 'border-focus', 'accent-default', 'accent-hover', 'button-secondary-bg', 'button-secondary-fg', 'button-secondary-hover', 'input-bg', 'input-fg', 'input-border', 'menu-bg', 'menu-fg', 'menu-selected-bg', 'menu-selected-fg', 'hue-run', 'hue-ok', 'hue-warn', 'hue-err', 'hue-blue', 'hue-green', 'hue-purple', 'hue-orange'];
+
+  function pluginTheme(): { kind: 'dark' | 'light' | 'high-contrast'; tokens: Record<string, string> } {
+    const css = getComputedStyle(document.body);
+    const b = document.body.classList;
+    const kind = b.contains('vscode-high-contrast') || b.contains('vscode-high-contrast-light') ? 'high-contrast' : b.contains('vscode-light') ? 'light' : 'dark';
+    return { kind, tokens: Object.fromEntries(THEME_TOKENS.map((t) => [t, css.getPropertyValue(`--cs-${t}`).trim()])) };
+  }
+
+  /** What a plugin's page may ask of the dashboard, read from its message: open a link outside, or open a task. */
+  function pluginAsk(data: unknown): { url: string } | { taskId: string } | null {
+    if (data === null || typeof data !== 'object') return null;
+    const { type, url, taskId } = data as { type?: unknown; url?: unknown; taskId?: unknown };
+    if (type === 'claudestrator:open-url' && typeof url === 'string' && /^https?:\/\//i.test(url)) return { url };
+    if (type === 'claudestrator:open-task' && typeof taskId === 'string' && /^[\w.-]{1,200}$/.test(taskId)) return { taskId };
+    return null;
+  }
+
+  function approveHtml(a: { plugin: string; dir: string; script: string; args: string[] }, file: string): string {
+    return `<div class="card plugin-approve">
+      <h2>${icon('shield')}${esc(a.plugin)} needs to run its program</h2>
+      <p>Its pages are served by a program of the plugin's own, run on this machine as you, with the editor's Node:</p>
+      <pre class="mono small">${esc([a.script, ...a.args].join(' '))}</pre>
+      <p class="muted small">from ${esc(a.dir)}</p>
+      <p class="small">It can do what you can on this machine. Allow it only for a plugin you trust. You are asked again if the plugin changes what it runs.</p>
+      <div class="row"><button class="btn primary" data-action="allow-plugin-backend" data-file="${esc(file)}">${icon('play')}Allow and open</button><button class="btn" data-action="nav" data-name="plugins">Back to Plugins</button></div>
+    </div>`;
+  }
+
+  /** The frame, its origin, and what listens to it while the page is on screen. */
+  let pluginFrame: { el: HTMLIFrameElement; origin: string; stop: () => void } | null = null;
+
+  views['plugin-page'] = {
+    async enter(route) {
+      const file = route.plugin ?? '';
+      const page = route.page ?? '';
+      $('#view')!.innerHTML = `<div class="plugin-page" data-region="plugin-page"><div class="loading"><div class="spinner"></div></div></div>`;
+      const r = await call('pluginPage', { file, page });
+      // Left for another screen while its backend started.
+      if (S.route !== route) return;
+      if ('approve' in r) {
+        patch('plugin-page', approveHtml(r.approve, file));
+        return;
+      }
+      const menu = S.overview?.pluginMenus.find((m) => m.file === file);
+      const link = menu && menu.pages.find((p) => p.page === page);
+      const origin = new URL(r.url).origin;
+      patch('plugin-page', `<iframe class="plugin-frame" src="${esc(r.url)}" title="${esc(menu && link ? `${link.title} · ${menu.plugin}` : 'Plugin page')}" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads"></iframe>`);
+      const el = $<HTMLIFrameElement>('.plugin-frame');
+      if (!el) return;
+      const theme = () => el.contentWindow?.postMessage({ type: 'claudestrator:theme', ...pluginTheme() }, origin);
+      // Only its own frame, from where it was opened, is heard.
+      const onMessage = (e: MessageEvent) => {
+        if (e.source !== el.contentWindow || e.origin !== origin) return;
+        if (e.data && (e.data as { type?: unknown }).type === 'claudestrator:ready') return theme();
+        const ask = pluginAsk(e.data);
+        if (!ask) return;
+        if ('url' in ask) void call('openExternal', { url: ask.url });
+        else void go({ name: 'task', taskId: ask.taskId });
+      };
+      window.addEventListener('message', onMessage);
+      el.addEventListener('load', theme);
+      const watch = new MutationObserver(theme);
+      watch.observe(document.body, { attributes: true, attributeFilter: ['class'] });
+      pluginFrame = { el, origin, stop: () => (window.removeEventListener('message', onMessage), watch.disconnect()) };
+    },
+    leave() {
+      pluginFrame?.stop();
+      pluginFrame = null;
+    },
+    actions: {
+      'allow-plugin-backend': async (el) => {
+        await call('allowPluginBackend', { file: el.dataset.file ?? '' });
+        await go(S.route);
+      },
+    },
+  };
 
   views.sync = {
     r: null,

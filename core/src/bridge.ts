@@ -6,7 +6,8 @@ import * as http from 'http';
 import * as crypto from 'crypto';
 import type { Engine } from './engine';
 import { publishes } from './protocol';
-import { scenarioLines, type ScenarioLine, type TaskLine } from './terminal';
+import { buildPipeline, takesPr } from './pipeline';
+import { scenarioLines, type ScenarioChoice, type TaskLine } from './terminal';
 import * as view from './view';
 import type { Started } from './wire';
 import { isRecord } from './narrow';
@@ -34,7 +35,7 @@ interface TaskReport {
 
 /** What the bridge does, as the host gives it: over its engine of the moment. */
 interface BridgeOps {
-  scenarios(): Promise<ScenarioLine[]>;
+  scenarios(): Promise<ScenarioChoice[]>;
   tasks(): Promise<TaskLine[]>;
   task(taskId: string): Promise<TaskReport>;
   start(args: { text: string; scenario?: string; auto?: boolean; once?: boolean }): Promise<Started>;
@@ -96,7 +97,9 @@ function engineOps(engineOf: () => Engine | null): BridgeOps {
   };
   return {
     async scenarios() {
-      return scenarioLines(await engine().config());
+      const config = await engine().config();
+      // Only a scenario of your own reviews a pull request; the built-in ones take a ticket or the workspace.
+      return scenarioLines(config).map((s) => ({ ...s, takesPr: Boolean(config.custom[s.id]) && takesPr(buildPipeline(config, { scenario: s.id })) }));
     },
     async tasks() {
       const e = engine();
