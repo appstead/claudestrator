@@ -146,6 +146,19 @@ test('global state: updates at once are written one after another, whole, and th
   }
 });
 
+test('global state: two writers of one file (two IDE projects) each keep their own keys', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shim-'));
+  try {
+    const [a, b] = await Promise.all([1, 2].map(() => shim.createContext({ storageDir: dir, extensionDir: '/app', version: '1', host: 'jetbrains' })));
+    await Promise.all(Array.from({ length: 10 }, (_, i) => (i % 2 ? a! : b!).globalState.update(`k${i}`, i)));
+    const kept = JSON.parse(fs.readFileSync(path.join(dir, 'global-state.json'), 'utf8')) as Record<string, number>;
+    assert.deepEqual(Object.keys(kept).sort(), Array.from({ length: 10 }, (_, i) => `k${i}`).sort());
+    assert.deepEqual(fs.readdirSync(dir), ['global-state.json'], 'nor a lock left');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("a file watcher: a task's folder renamed away (Move) is a folder deleted, never its log; a log deleted is one", async () => {
   const tasks = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-shim-watch-')));
   for (const id of ['T-1', 'T-2']) {

@@ -5,6 +5,7 @@
 // not modified.
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { withLock } from './file-lock';
 
 /** Flat, like VS Code's: `claudestrator.claudePath`, `claudestrator.atlassian.site`, … */
 type Settings = Record<string, unknown>;
@@ -508,20 +509,25 @@ async function fileMemento(file: string, seed?: string): Promise<Memento> {
       data = { ...data, [key]: value };
       pending.set(key, value);
       const run = queue.then(async () => {
-        const now = await fs.promises.readFile(file, 'utf8').then(stateIn, () => null);
-        if (now) data = { ...now, ...Object.fromEntries(pending) };
-        // Kept until the file has them: a write that fails leaves them for the next, which reads the file afresh.
-        const written = new Map(pending);
-        // Whole or not at all: written beside the file, then moved over it. What is written is the newest data.
-        const tmp = `${file}.${process.pid}.${writes++}.tmp`;
         await fs.promises.mkdir(path.dirname(file), { recursive: true });
-        try {
-          await fs.promises.writeFile(tmp, JSON.stringify(data));
-          await fs.promises.rename(tmp, file);
-        } catch (e) {
-          await fs.promises.rm(tmp, { force: true });
-          throw e;
-        }
+        // Read, merged and written under the file's lock: another process's write between the read and the rename
+        // would otherwise be lost.
+        const written = await withLock(`${file}.lock`, async () => {
+          const now = await fs.promises.readFile(file, 'utf8').then(stateIn, () => null);
+          if (now) data = { ...now, ...Object.fromEntries(pending) };
+          // Kept until the file has them: a write that fails leaves them for the next, which reads the file afresh.
+          const taken = new Map(pending);
+          // Whole or not at all: written beside the file, then moved over it. What is written is the newest data.
+          const tmp = `${file}.${process.pid}.${writes++}.tmp`;
+          try {
+            await fs.promises.writeFile(tmp, JSON.stringify(data));
+            await fs.promises.rename(tmp, file);
+          } catch (e) {
+            await fs.promises.rm(tmp, { force: true });
+            throw e;
+          }
+          return taken;
+        });
         for (const [key, value] of written) if (pending.get(key) === value) pending.delete(key);
       });
       queue = run.catch(() => undefined);
