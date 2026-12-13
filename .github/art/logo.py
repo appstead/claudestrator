@@ -214,13 +214,13 @@ def main():
     parts = [prism(f'glyph-{i}', [outline], TILE_DEPTH - 0.05, GLYPH_HEIGHT + 0.05, cream) for i, outline in enumerate(glyph)]
     finish(union('glyph', parts), 0.14)
 
-    # The whole icon leans back and turns a little, so its depth shows.
+    # The icon stands upright, square to the viewer: only a slight lean back shows its depth.
     pivot = bpy.data.objects.new('pivot', None)
     bpy.context.collection.objects.link(pivot)
     for obj in list(bpy.context.collection.objects):
         if obj is not pivot and obj.type == 'MESH':
             obj.parent = pivot
-    pivot.rotation_euler = (math.radians(16), math.radians(-14), math.radians(3))
+    pivot.rotation_euler = (math.radians(10), 0, 0)
     pivot.location = (0, 0, 4)
 
     # The floor only takes its shadow: the background stays transparent.
