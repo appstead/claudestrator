@@ -77,3 +77,17 @@ test('markdown: a long line or a long report renders in time that grows with its
   assert.equal(strip('Text with ```json inline and no block'), 'Text with ```json inline and no block');
   assert.equal(strip('No block at all'), 'No block at all');
 });
+
+test('markdown: a picture is drawn only as cs-img:N of the pictures given, and only a data: URI of an image', () => {
+  const md = page.renderMarkdown as unknown as (src: string, images?: readonly string[]) => string;
+  const png = 'data:image/png;base64,iVBORw0KGgo=';
+  assert.match(md('![the banner](cs-img:0)', [png]), new RegExp(`<img class="md-img" src="${png.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}" alt="the banner" loading="lazy">`));
+  assert.doesNotMatch(md('![x](cs-img:1)', [png]), /<img/, 'none of that number');
+  for (const bad of ['javascript:alert(1)', 'https://evil.test/x.png', 'data:text/html;base64,PHNjcmlwdD4=', 'data:image/png;base64,AA" onerror="alert(1)']) {
+    assert.doesNotMatch(md('![x](cs-img:0)', [bad]), /<img/, bad);
+  }
+  assert.doesNotMatch(md('![x](https://evil.test/x.png)'), /<img/, 'no picture from an address');
+  assert.doesNotMatch(md('![x](cs-img:0)'), /<img/, 'no pictures given: none drawn');
+  assert.match(md('![a "quoted" <alt>](cs-img:0)', [png]), /alt="a &quot;quoted&quot; &lt;alt&gt;"/);
+  assert.doesNotMatch(render('![x](cs-img:0)'), /<img/, 'the pictures of one render are not the next one\'s');
+});

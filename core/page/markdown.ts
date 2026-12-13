@@ -1,6 +1,11 @@
 // A small, safe Markdown renderer for plans, reviews and agent replies. Everything is escaped first;
-// only the constructs below become HTML. Exposes window.renderMarkdown(text) → html.
+// only the constructs below become HTML. Exposes window.renderMarkdown(text, images?) → html.
 (function () {
+  /**
+   * The pictures a text may show, as data: URIs: `![alt](cs-img:N)` is `images[N]`. No other picture is drawn (none
+   * from an address: the page loads nothing from outside). Set for one render only.
+   */
+  let pictures: readonly string[] = [];
   const esc = (s: unknown) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' } as Record<string, string>)[c]!);
 
   /** Bold, italics and strikethrough, in escaped text. */
@@ -23,6 +28,10 @@
     // eslint-disable-next-line no-control-regex -- NUL marks the placeholders; the text brings none of its own
     let s = String(text).replace(/\u0000/g, '');
     s = s.replace(/`([^`\n]+)`/g, (_, c: string) => hold(`<code>${esc(c)}</code>`));
+    s = s.replace(/!\[([^[\]\n]{0,300})\]\(cs-img:(\d{1,3})\)/g, (_, alt: string, n: string) => {
+      const src = pictures[Number(n)] ?? '';
+      return hold(/^data:image\/(png|jpeg|gif|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/.test(src) ? `<img class="md-img" src="${src}" alt="${esc(alt)}" loading="lazy">` : '');
+    });
     s = esc(s);
     // A label is one line of at most 300 characters: an unbounded one was read to the end from every `[` of a line
     // without `]`. Nor does a label hold a `[`, or an address a `(`: from every `[` of `[a](http://[a](http://…` the
@@ -162,7 +171,14 @@
     return open !== -1 && block.endsWith('```') && body.length > open && /\n[ \t]*$/.test(body) ? text.slice(0, at).trim() : text.trim();
   }
 
-  window.renderMarkdown = render;
+  window.renderMarkdown = (text: string, images: readonly string[] = []) => {
+    pictures = images;
+    try {
+      return render(text);
+    } finally {
+      pictures = [];
+    }
+  };
   window.stripJsonBlock = stripJsonBlock;
   window.escapeHtml = esc;
 })();
