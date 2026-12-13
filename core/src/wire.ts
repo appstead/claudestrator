@@ -7,7 +7,7 @@ import type { Checkpoint, Effort, Output, Pipeline, ScenarioStep, TaskState } fr
 import type { Chip } from './pipeline';
 import type { SoundKind } from './sounds';
 import type { DiffLine } from './lines';
-import type { Account, AccountEntry, AddedRepo, AwakeChoice, AwakeTool, BackupRestoreResult, ConfigData, Deleted, DetectData, GateConfig, HealthSummary, McpData, Overview, PickedRepos, PluginCatalogView, PluginPageOpen, PluginRunView, PluginUpdates, RepoGates, ReposData, SaveGroupParams, SaveInstructionParams, SaveScenarioParams, SetupParams, SkillScope, SkillView, StoredLimits, SyncRun } from './wire-config';
+import type { Account, AccountEntry, AddedRepo, AwakeChoice, AwakeTool, BackupRestoreResult, ConfigData, Deleted, DetectData, GateConfig, HealthSummary, McpData, Overview, PickedRepos, PluginCatalogView, PluginDetailsView, PluginPageOpen, PluginRunView, PluginUpdates, RepoGates, ReposData, SaveGroupParams, SaveInstructionParams, SaveScenarioParams, SetupParams, SkillScope, SkillView, StoredLimits, SyncRun } from './wire-config';
 import type { AtlassianUser, SettingsData, TelegramCode } from './wire-settings';
 import type { BlockedRepo, CommentResult, ComposerArgs, Live, Moved, PermissionRequest, Preview, ReviewStart, TaskScreen, TranscriptItem, WorktreeResult } from './wire-task';
 
@@ -233,6 +233,7 @@ export interface Rpc {
   restoreConfigSnapshot: { params: { scope: 'project' | 'user'; name: string }; result: { restored: boolean } };
   addLibrary: { params: void; result: { added: string | null } };
   pluginCatalog: { params: void; result: PluginCatalogView };
+  pluginDetails: { params: { name: string }; result: PluginDetailsView };
   installPlugin: { params: { from: 'catalog' | 'url'; value: string }; result: { added: string | null } };
   pluginUpdates: { params: void; result: PluginUpdates };
   updatePlugin: { params: { file: string }; result: { updated: boolean } };

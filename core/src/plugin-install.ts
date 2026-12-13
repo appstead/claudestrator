@@ -35,6 +35,8 @@ interface GitSource {
 /** A plugin of the catalog. */
 interface CatalogEntry extends GitSource {
   description: string;
+  /** Its picture, relative to the repository: shown on its card and in its popup. */
+  icon?: string;
 }
 
 interface ExecResult {
@@ -51,17 +53,22 @@ const machineRun: Run = (cmd, args, opts) => exec(cmd, args, opts);
 /** A library path inside the clone: relative, and no way out of it. */
 const insideClone = (p: string): boolean => p.length > 0 && !path.isAbsolute(p) && !p.split(/[\\/]/).includes('..') && /\.ya?ml$/i.test(p);
 
+/** A picture of the repository's: relative, no way out of it, and a kind of picture a page shows. */
+const repoPicture = (p: string): boolean => p.length > 0 && !path.isAbsolute(p) && !p.split(/[\\/]/).includes('..') && /\.(png|jpe?g|gif|webp|svg)$/i.test(p);
+
 /** The catalog's entries, narrowed: one that is not as it should be is left out, not the catalog. */
 function parseCatalog(raw: unknown): CatalogEntry[] {
   if (!isRecord(raw) || !Array.isArray(raw.plugins)) throw new Error('the plugin catalog has no list of plugins');
   return raw.plugins.flatMap((p): CatalogEntry[] => {
     if (!isRecord(p)) return [];
-    const { name, description, repo, setup, library } = p;
+    const { name, description, repo, setup, library, icon } = p;
     if (typeof name !== 'string' || !NAME.test(name) || typeof repo !== 'string' || !REPO.test(repo)) return [];
     if (!Array.isArray(setup) || !setup.every((s): s is string[] => Array.isArray(s) && s.length > 0 && s.every((w) => typeof w === 'string' && WORD.test(w)))) return [];
     const file = library === undefined ? 'library.yaml' : library;
     if (typeof file !== 'string' || !insideClone(file)) return [];
-    return [{ name, description: typeof description === 'string' ? description : '', repo, setup, library: file }];
+    const entry: CatalogEntry = { name, description: typeof description === 'string' ? description : '', repo, setup, library: file };
+    if (typeof icon === 'string' && repoPicture(icon)) entry.icon = icon;
+    return [entry];
   });
 }
 
@@ -147,11 +154,27 @@ async function gitInstallOf({ file, run = machineRun, home }: { file: string; ru
   return origin.code === 0 ? { dir, name, repo: origin.stdout.trim() } : null;
 }
 
-/** Whether two addresses name one repository: `.git`, a trailing slash and case aside (GitHub's names ignore case). */
+/**
+ * Whether two addresses name one repository: `.git`, a trailing slash and case aside (GitHub's names ignore case), and
+ * over https or ssh alike (`git@github.com:o/r`, `ssh://git@github.com/o/r`, `https://github.com/o/r`).
+ */
 const sameRepo = (a: string, b: string): boolean => {
-  const norm = (r: string): string => r.trim().replace(/\/+$/, '').replace(/\.git$/i, '').toLowerCase();
+  const norm = (r: string): string =>
+    r
+      .trim()
+      .replace(/\/+$/, '')
+      .replace(/\.git$/i, '')
+      .replace(/^(?:https:\/\/|ssh:\/\/)?(?:[\w.-]+@)?([\w.-]+)[:/]/i, '$1/')
+      .toLowerCase();
   return norm(a) === norm(b);
 };
+
+/** The repository a folder of yours was cloned from, wherever it is; null for one that is not a clone. */
+async function originOf({ dir, run = machineRun }: { dir: string; run?: Run }): Promise<string | null> {
+  if (!(await exists(dir))) return null;
+  const origin = await git({ run, cwd: dir, args: ['config', '--get', 'remote.origin.url'] });
+  return origin.code === 0 && origin.stdout.trim() ? origin.stdout.trim() : null;
+}
 
 /** How many commits its branch upstream has that the clone has not: null when that cannot be told (offline, no upstream). */
 async function behindBy({ dir, run = machineRun }: { dir: string; run?: Run }): Promise<number | null> {
@@ -176,4 +199,4 @@ async function removeInstall({ dir, home }: { dir: string; home?: string }): Pro
 }
 
 export type { CatalogEntry, GitSource, GitInstall, Run };
-export { CATALOG_URL, parseCatalog, readCatalog, sourceFromUrl, pluginsDir, installFromGit, gitInstallOf, sameRepo, behindBy, updateFromGit, removeInstall };
+export { CATALOG_URL, git, machineRun, parseCatalog, readCatalog, sourceFromUrl, pluginsDir, installFromGit, gitInstallOf, originOf, sameRepo, behindBy, updateFromGit, removeInstall };
