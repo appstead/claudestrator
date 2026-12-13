@@ -77,6 +77,7 @@ interface HealthItemArgs {
     home: 'M3 10.5 12 3l9 7.5V21a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z',
     plus: 'M12 5v14M5 12h14',
     download: 'M12 3v12m0 0-4-4m4 4 4-4M5 21h14',
+    star: 'M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z',
     upload: 'M12 15V3m0 0L8 7m4-4 4 4M5 21h14',
     play: 'M7 4.5v15l12-7.5z',
     stop: 'M6 6h12v12H6z',
@@ -384,7 +385,7 @@ interface HealthItemArgs {
     'sc-new': 'saveScenario', 'sc-edit': 'saveScenario', 'dg-save': 'saveScenario', 'sc-delete': 'deleteScenario', 'sc-restore': 'restoreScenario',
     'extra-new': 'saveGroup', 'extra-edit': 'saveGroup', 'extra-save': 'saveGroup', 'extra-delete': 'deleteGroup',
     'to-library': 'moveToLibrary', 'lib-add': 'addLibrary', 'lib-remove': 'removeLibrary',
-    'plugins-add': 'pluginCatalog', 'plugin-install': 'installPlugin', 'plugin-install-url': 'installPlugin', 'plugin-update': 'updatePlugin',
+    'plugin-details': 'pluginDetails', 'plugin-install': 'installPlugin', 'plugin-install-url': 'installPlugin', 'plugin-update': 'updatePlugin',
     'plugin-setting-reset': 'resetPluginSetting', 'plugin-review': 'startReviews',
     'run-watch': 'pluginRunLog', 'run-stop': 'stopPluginRun', 'run-again': 'runPluginRunAgain', 'run-dismiss': 'dismissPluginRun',
     'backup-save': 'backupConfig', 'backup-restore': 'restoreConfigBackup', 'snap-diff': 'configSnapshotDiff', 'snap-restore': 'restoreConfigSnapshot',
@@ -2039,12 +2040,13 @@ interface HealthItemArgs {
   }
 
   /**
-   * A message the host posted, narrowed from what arrived; null for anything else. The host posts from the window
-   * around the page (VS Code's webview) or, in JCEF, the desktop app and the phone, dispatches it with no source: a
-   * plugin's page in its frame posts from its own window and is not heard here (it has its own channel, `plugin-page`).
+   * A message the host posted, narrowed from what arrived; null for anything else. The host posts from outside the
+   * page (VS Code from a window of its webview's that is not always the page's parent) or, in JCEF, the desktop app
+   * and the phone, dispatches it with no source. A window inside the page, a plugin's page in its frame or a frame of
+   * that, is not heard here: it has its own channel (`plugin-page`).
    */
   function fromHost(source: unknown, data: unknown): HostMessage | null {
-    if (source !== null && source !== window.parent) return null;
+    if (source !== null && insidePage(source)) return null;
     if (typeof data !== 'object' || data === null) return null;
     const m = data as Record<string, unknown>;
     const str = (k: string): boolean => typeof m[k] === 'string';
@@ -2063,6 +2065,22 @@ interface HealthItemArgs {
     };
     const type = m.type;
     return typeof type === 'string' && Object.hasOwn(fits, type) && fits[type]!() ? (data as HostMessage) : null;
+  }
+  /** Whether a window is the page's own or one framed in it, at any depth: its parents lead to this window. */
+  function insidePage(source: unknown): boolean {
+    try {
+      let w = source as Window;
+      for (let depth = 0; depth < 32; depth++) {
+        if (w === window) return true;
+        const up = w.parent;
+        if (!up || up === w) return false;
+        w = up;
+      }
+      return true;
+    } catch {
+      // A window whose parent cannot even be asked is no one's we know: not heard.
+      return true;
+    }
   }
   // (end of fromHost)
 

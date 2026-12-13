@@ -154,6 +154,7 @@ const PARAMS: { [M in keyof Rpc]: Check } = {
   restoreConfigSnapshot: snapshot,
   addLibrary: none,
   pluginCatalog: none,
+  pluginDetails: obj({ name: T.str(1) }),
   installPlugin: obj({ from: T.oneOf(['catalog', 'url']), value: T.str(1) }),
   pluginUpdates: none,
   updatePlugin: obj({ file: T.str(1) }),

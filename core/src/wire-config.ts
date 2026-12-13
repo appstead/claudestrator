@@ -462,7 +462,28 @@ export interface CatalogPluginView {
   description: string;
   repo: string;
   setup: string[];
+  /** listed: this project uses it; cloned: installed for another project, to list here; null: not installed. */
   installed: 'listed' | 'cloned' | null;
+  /** The repository's owner on GitHub; null elsewhere. */
+  publisher: string | null;
+  /** Its picture, as a data: URI. */
+  icon: string | null;
+}
+
+/** A plugin of the catalog as its popup shows it: its card, its README with its pictures, what its repository says. */
+export interface PluginDetailsView extends CatalogPluginView {
+  /** The repository's page, to open outside; null when it is not on GitHub. */
+  web: string | null;
+  /** Markdown, its pictures as `![alt](cs-img:N)` for `images[N]` (a data: URI; empty when it could not be read). */
+  readme: string | null;
+  images: string[];
+  version: string | null;
+  /** When it last changed, as an ISO time. */
+  updated: string | null;
+  license: string | null;
+  stars: number | null;
+  /** Where it is (or would be) cloned. */
+  dir: string;
 }
 
 export interface PluginCatalogView {

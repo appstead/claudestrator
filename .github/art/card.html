@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<!-- The repository's social preview (?layout=social, 1280×640) and the README's banner (?layout=banner, 1280×400):
+     the 3D icon logo.py renders, the name, what it does, and its pipeline. shoot.mjs takes the pictures. -->
+<style>
+  :root { --w: 1280px; --h: 640px; --logo: 560px; --logo-x: -10px; --logo-y: 40px; --text-x: 580px; --name: 112px; --tag: 29px; --step: 18px; --gap: 26px; }
+  html, body { margin: 0; padding: 0; background: transparent; }
+  .card { position: relative; width: var(--w); height: var(--h); overflow: hidden; color: #f3ede6;
+    font-family: "Avenir Next", "SF Pro Display", -apple-system, "Segoe UI", sans-serif;
+    background:
+      radial-gradient(ellipse 46% 70% at 22% 52%, rgba(217, 119, 87, 0.30), transparent 70%),
+      radial-gradient(ellipse 40% 55% at 92% 8%, rgba(227, 137, 106, 0.10), transparent 70%),
+      linear-gradient(155deg, #1d1714 0%, #141110 55%, #0e0c0b 100%); }
+  /* The orchestra: faint lines from the conductor to its players, under everything. */
+  svg.net { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .dots { position: absolute; inset: 0; background-image: radial-gradient(rgba(250, 249, 245, 0.07) 1px, transparent 1.4px); background-size: 26px 26px;
+    mask-image: radial-gradient(ellipse 70% 80% at 70% 50%, #000 30%, transparent 75%); }
+  .logo { position: absolute; left: var(--logo-x); top: var(--logo-y); width: var(--logo); height: var(--logo); }
+  .text { position: absolute; left: var(--text-x); right: 56px; top: 0; bottom: 0; display: flex; flex-direction: column; justify-content: center; gap: var(--gap); }
+  .eyebrow { margin: 0; font-size: calc(var(--tag) * 0.62); font-weight: 700; letter-spacing: 0.18em; text-transform: uppercase; color: #e8a084; }
+  .name { margin: 0; font-size: var(--name); font-weight: 800; letter-spacing: -0.035em; line-height: 0.92;
+    background: linear-gradient(180deg, #fffdf8 0%, #f1e6da 60%, #d9c6b4 100%); -webkit-background-clip: text; background-clip: text; color: transparent;
+    filter: drop-shadow(0 6px 24px rgba(0, 0, 0, 0.45)); }
+  /* Its box reaches past the last letter's overhang: else the name's own gradient shows on the r's edge. */
+  .name b { padding-right: 0.06em; margin-right: -0.06em; font-weight: 800; background: linear-gradient(180deg, #f6b496 0%, #e3896a 45%, #c4623f 100%); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .tag { margin: 0; font-size: var(--tag); line-height: 1.32; font-weight: 500; color: #d6cbc0; }
+  .pipe { display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; white-space: nowrap; }
+  .step { display: inline-flex; align-items: center; gap: 7px; padding: 6px 12px 6px 7px; border-radius: 999px; font-size: var(--step); font-weight: 600; letter-spacing: 0.005em;
+    color: #f4dccf; background: rgba(217, 119, 87, 0.12); border: 1px solid rgba(227, 137, 106, 0.38); }
+  .step i { display: inline-flex; align-items: center; justify-content: center; width: calc(var(--step) * 1.3); height: calc(var(--step) * 1.3); border-radius: 50%;
+    font-style: normal; font-size: calc(var(--step) * 0.72); font-weight: 700; color: #1a1411; background: linear-gradient(180deg, #f2a283, #d0704d); }
+  .step.you { color: #fffaf3; background: rgba(250, 249, 245, 0.10); border-color: rgba(250, 249, 245, 0.42); }
+  .step.you i { background: linear-gradient(180deg, #fffdf8, #e5d9cc); }
+  .arrow { color: rgba(232, 160, 132, 0.7); font-size: calc(var(--step) * 1.05); font-weight: 600; }
+  .hosts { margin: 0; font-size: calc(var(--step) * 0.95); color: #a39789; font-weight: 500; letter-spacing: 0.02em; }
+  .hosts span { color: #6f655c; margin: 0 8px; }
+</style>
+</head>
+<body>
+<div class="card" id="card">
+  <div class="dots"></div>
+  <svg class="net" id="net" xmlns="http://www.w3.org/2000/svg"></svg>
+  <img class="logo" src="logo.png" alt="">
+  <div class="text">
+    <p class="eyebrow">Claude Code agents, orchestrated</p>
+    <h1 class="name">Claude<b>strator</b></h1>
+    <p class="tag" id="tag">A ticket in, reviewed draft PRs out,<br>across all your repositories.</p>
+    <div class="pipe">
+      <span class="step"><i>1</i>Plan</span><span class="arrow">›</span>
+      <span class="step you"><i>2</i>You approve</span><span class="arrow">›</span>
+      <span class="step"><i>3</i>Code &amp; tests</span><span class="arrow">›</span>
+      <span class="step"><i>4</i>Parallel review</span><span class="arrow">›</span>
+      <span class="step you"><i>5</i>You push</span>
+    </div>
+    <p class="hosts">VS Code<span>·</span>JetBrains IDEs<span>·</span>Desktop app</p>
+  </div>
+</div>
+<script>
+(() => {
+  const LAYOUTS = {
+    social: { w: 1280, h: 640, logo: 540, logoX: -20, logoY: 50, textX: 530, name: 100, tag: 28, step: 15.5, gap: 24 },
+    banner: { w: 1280, h: 400, logo: 420, logoX: 0, logoY: -10, textX: 420, name: 86, tag: 22, step: 14.5, gap: 14 },
+  };
+  const L = LAYOUTS[new URLSearchParams(location.search).get('layout')] ?? LAYOUTS.social;
+  const card = document.getElementById('card');
+  const set = (k, v) => card.style.setProperty(k, `${v}px`);
+  set('--w', L.w); set('--h', L.h); set('--logo', L.logo); set('--logo-x', L.logoX); set('--logo-y', L.logoY);
+  set('--text-x', L.textX); set('--name', L.name); set('--tag', L.tag); set('--step', L.step); set('--gap', L.gap);
+  if (L === LAYOUTS.banner) document.getElementById('tag').innerHTML = 'A ticket in, reviewed draft PRs out, across all your repositories.';
+
+  // From the conductor (the icon's centre) to players scattered on the right, each line fading out.
+  const net = document.getElementById('net');
+  const cx = L.logoX + L.logo * 0.5, cy = L.logoY + L.logo * 0.5;
+  let seed = 11;
+  const rand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  let svg = '<defs><linearGradient id="fade" gradientUnits="userSpaceOnUse" x1="' + cx + '" y1="0" x2="' + L.w + '" y2="0"><stop offset="0" stop-color="#e3896a" stop-opacity="0.32"/><stop offset="1" stop-color="#e3896a" stop-opacity="0"/></linearGradient></defs>';
+  // Their players sit along the top and bottom edges, clear of the text.
+  for (let i = 0; i < 10; i++) {
+    const top = i % 2 === 0;
+    const x = L.w * (0.42 + rand() * 0.56), y = L.h * (top ? 0.02 + rand() * 0.09 : 0.89 + rand() * 0.09);
+    const mx = cx + (x - cx) * 0.3, my = y + (cy - y) * 0.15;
+    svg += `<path d="M${cx} ${cy} Q${mx} ${my} ${x} ${y}" fill="none" stroke="url(#fade)" stroke-width="1.2"/>`;
+    svg += `<circle cx="${x}" cy="${y}" r="${2 + rand() * 2}" fill="#e3896a" fill-opacity="${0.12 + rand() * 0.2}"/>`;
+  }
+  net.innerHTML = svg;
+})();
+</script>
+</body>
+</html>

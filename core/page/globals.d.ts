@@ -46,6 +46,7 @@ type ConfigData = import('../src/wire').ConfigData;
 type LibraryView = import('../src/wire').LibraryView;
 type PluginRunView = import('../src/wire').PluginRunView;
 type PluginCatalogView = import('../src/wire').PluginCatalogView;
+type PluginDetailsView = import('../src/wire').PluginDetailsView;
 type CatalogPluginView = import('../src/wire').CatalogPluginView;
 type PluginUpdates = import('../src/wire').PluginUpdates;
 type PluginMenu = import('../src/wire').PluginMenu;
@@ -320,7 +321,7 @@ interface CSApi {
   toast(text: string, kind?: string, action?: ToastAction): void;
   icon(name: string, cls?: string): string;
   esc(s: unknown): string;
-  md(text: string): string;
+  md(text: string, images?: readonly string[]): string;
   $<T extends HTMLElement = HTMLElement>(sel: string, root?: ParentNode): T | null;
   $$<T extends HTMLElement = HTMLElement>(sel: string, root?: ParentNode): T[];
   ago(iso: string | undefined | null): string;
@@ -443,7 +444,7 @@ interface Window {
   __csSwitchWorkspace?: (id: string) => void;
   Telegram?: { WebApp?: TelegramWebApp };
   escapeHtml: (s: unknown) => string;
-  renderMarkdown: (text: string) => string;
+  renderMarkdown: (text: string, images?: readonly string[]) => string;
   stripJsonBlock: (text: string) => string;
   liveTexts: () => LiveTexts;
   loadedEdge: (items: TranscriptItem[]) => LoadedEdge;

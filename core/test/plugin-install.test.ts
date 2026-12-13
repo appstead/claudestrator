@@ -143,3 +143,29 @@ test('plugin install: no upstream to compare with is not known, not zero', { ski
   assert.equal(await behindBy({ dir: lone }), null);
   await assert.rejects(updateFromGit({ dir: lone, setup: [] }), /git could not update/);
 });
+
+test('plugin catalog: an entry may name its picture in the repository; one that leaves it or is no picture is not taken', () => {
+  const base = { name: 'x', repo: 'https://github.com/o/x', setup: [] };
+  assert.equal(parseCatalog({ plugins: [{ ...base, icon: 'design/icon.png' }] })[0]!.icon, 'design/icon.png');
+  for (const icon of ['../x.png', '/etc/x.png', 'icon.exe', '', 3]) assert.equal(parseCatalog({ plugins: [{ ...base, icon }] })[0]!.icon, undefined, String(icon));
+  const built = parseCatalog(JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'plugins', 'catalog.json'), 'utf8')) as unknown);
+  assert.ok(built.every((e) => e.icon), 'the plugins of the catalog each have one');
+});
+
+test('plugin install: one repository over https and over ssh is one; another host or owner is not', () => {
+  assert.ok(sameRepo('git@github.com:appstead/githor.git', 'https://github.com/appstead/githor.git'));
+  assert.ok(sameRepo('ssh://git@github.com/Appstead/githor', 'https://github.com/appstead/githor/'));
+  assert.ok(!sameRepo('git@gitlab.com:appstead/githor.git', 'https://github.com/appstead/githor.git'));
+  assert.ok(!sameRepo('git@github.com:other/githor.git', 'https://github.com/appstead/githor.git'));
+});
+
+test('plugin install: the repository a folder of yours was cloned from, wherever it is; none for one that is not a clone', { skip: process.platform === 'win32' }, async () => {
+  const { originOf } = await import('../src/plugin-install');
+  const dir = tmp('cs-origin-');
+  assert.equal(await originOf({ dir: path.join(dir, 'nope') }), null);
+  git(dir, 'init', '-q');
+  assert.equal(await originOf({ dir }), null);
+  git(dir, 'remote', 'add', 'origin', 'git@github.com:o/r.git');
+  fs.mkdirSync(path.join(dir, 'sub'));
+  assert.equal(await originOf({ dir: path.join(dir, 'sub') }), 'git@github.com:o/r.git', 'from a folder inside it too');
+});

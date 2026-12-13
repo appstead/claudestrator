@@ -5,14 +5,16 @@
       "description": "Git across the repositories of the workspace, with AI agents: pull requests and checkouts, reviews and fixes of failed checks.",
       "repo": "https://github.com/appstead/githor.git",
       "setup": [["npm", "ci"], ["npm", "run", "build"]],
-      "library": "library.yaml"
+      "library": "library.yaml",
+      "icon": "docs/art/hammer.png"
     },
     {
       "name": "prowl",
       "description": "Local PR review: reviewers, a fixer that pushes to the PR, one comment. Starts by itself when a pull request is opened.",
       "repo": "https://github.com/appstead/prowl.git",
       "setup": [["bash", "install.sh", "--shared", "."]],
-      "library": "library.yaml"
+      "library": "library.yaml",
+      "icon": "design/prowl-icon-256.png"
     }
   ]
 }

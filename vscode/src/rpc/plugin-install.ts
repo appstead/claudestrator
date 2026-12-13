@@ -1,16 +1,20 @@
-// Plugins from git, for the Plugins page: the catalog to pick from, an install (from it or from a repository you name)
-// once you allow what it runs, what is new upstream, and an update. core/plugin-install.ts does it; this asks you.
+// Plugins from git, for the Plugins page: the catalog to pick from, a plugin's popup (its README, pictures and what its
+// repository says), an install (from the catalog or a repository you name) once you allow what it runs, what is new
+// upstream, and an update. core/plugin-install.ts and core/plugin-details.ts do it; this asks you.
 import * as vscode from 'vscode';
 import * as path from 'path';
 
 import { exists } from '../../../core/src/files';
 import * as libraries from '../../../core/src/library';
 import * as install from '../../../core/src/plugin-install';
-import type { PluginCatalogView, PluginUpdates, RpcHandlers } from '../../../core/src/wire';
+import * as details from '../../../core/src/plugin-details';
+import type { CatalogPluginView, PluginCatalogView, PluginDetailsView, PluginUpdates, RpcHandlers } from '../../../core/src/wire';
 import type { RpcContext } from './context';
 
 /** How long what is new upstream is taken as known: a look at the Plugins page fetches no more often. */
 const UPDATES_MS = 10 * 60_000;
+/** How long a plugin's picture and popup are kept: opening it again reads nothing for ten minutes. */
+const DETAILS_MS = 10 * 60_000;
 
 /** Who uses a plugin: you in every project (the user config), or this project (its config, so teammates too). Null: neither. */
 async function askScope(name: string): Promise<'user' | 'project' | null> {
@@ -25,20 +29,69 @@ function pluginInstallRpc(ctx: RpcContext) {
   /** What is new upstream, by clone, and when it was looked at. */
   const behind = new Map<string, { at: number; behind: number | null }>();
 
+  /** A plugin's picture, and its popup, by name, and when they were read. */
+  const icons = new Map<string, { at: number; icon: Promise<string | null> }>();
+  const popups = new Map<string, { at: number; view: Promise<details.PluginDetails> }>();
+  const fresh = <T extends { at: number }>(m: Map<string, T>, key: string): T | undefined => {
+    const v = m.get(key);
+    return v && Date.now() - v.at < DETAILS_MS ? v : undefined;
+  };
+  const iconOf = (e: install.CatalogEntry): Promise<string | null> => {
+    const known = fresh(icons, e.name);
+    if (known) return known.icon;
+    const icon = details.pluginIcon({ entry: e }).catch(() => null);
+    icons.set(e.name, { at: Date.now(), icon });
+    return icon;
+  };
+
   const listed = () => libraries.listLibraries({ workspace: ctx.root });
+
+  /**
+   * The catalog's plugins as cards: whether this project lists one (its clone, a folder of yours cloned from its
+   * repository, or a plugin of its name), or it is installed for another project; its publisher and its picture.
+   */
+  async function cards(entries: install.CatalogEntry[]): Promise<CatalogPluginView[]> {
+    const libs = await listed();
+    const origins = await Promise.all(libs.map((l) => install.originOf({ dir: path.dirname(l.file) }).catch(() => null)));
+    return Promise.all(
+      entries.map(async (e) => {
+        const isListed = libs.some((l, i) => {
+          const origin = origins[i];
+          return l.plugin?.name === e.name || (origin !== null && origin !== undefined && install.sameRepo(origin, e.repo));
+        });
+        const cloned = !isListed && (await exists(path.join(install.pluginsDir(), e.name, e.library)));
+        return {
+          name: e.name,
+          description: e.description,
+          repo: e.repo,
+          setup: e.setup.map((s) => s.join(' ')),
+          installed: isListed ? ('listed' as const) : cloned ? ('cloned' as const) : null,
+          publisher: details.githubRepo(e.repo)?.owner ?? null,
+          icon: await iconOf(e),
+        };
+      })
+    );
+  }
 
   return {
     async $pluginCatalog(): Promise<PluginCatalogView> {
-      const [{ entries, online }, libs] = await Promise.all([install.readCatalog(), listed()]);
-      const installs = await Promise.all(libs.map((l) => install.gitInstallOf({ file: l.file })));
-      const plugins = await Promise.all(
-        entries.map(async (e) => {
-          const isListed = installs.some((g) => g && install.sameRepo(g.repo, e.repo));
-          const cloned = !isListed && (await exists(path.join(install.pluginsDir(), e.name, e.library)));
-          return { name: e.name, description: e.description, repo: e.repo, setup: e.setup.map((s) => s.join(' ')), installed: isListed ? ('listed' as const) : cloned ? ('cloned' as const) : null };
-        })
-      );
-      return { plugins, online };
+      const { entries, online } = await install.readCatalog();
+      return { plugins: await cards(entries), online };
+    },
+
+    /** A plugin of the catalog as its popup shows it; read again after ten minutes, or once it is installed or updated. */
+    async $pluginDetails({ name }: { name: string }): Promise<PluginDetailsView> {
+      const entry = (await install.readCatalog()).entries.find((e) => e.name === name);
+      if (!entry) throw new Error(`The plugin catalog has no ${name}`);
+      let known = fresh(popups, name);
+      if (!known) {
+        const view = details.pluginDetails({ entry });
+        known = { at: Date.now(), view };
+        popups.set(name, known);
+        view.catch(() => popups.delete(name));
+      }
+      const [card] = await cards([entry]);
+      return { ...card!, ...(await known.view), dir: path.join(install.pluginsDir(), entry.name) };
     },
 
     /**
@@ -67,6 +120,8 @@ function pluginInstallRpc(ctx: RpcContext) {
       const scope = await askScope(source.name);
       if (!scope) return none;
       const file = cloned ? path.join(dir, source.library) : await install.installFromGit({ source });
+      popups.delete(source.name);
+      icons.delete(source.name);
       try {
         const info = await libraries.addLibrary({ workspace: ctx.root, source: file, scope });
         return { added: info.label };
@@ -103,6 +158,7 @@ function pluginInstallRpc(ctx: RpcContext) {
       if (ok !== 'Update') return { updated: false };
       await install.updateFromGit({ dir: g.dir, setup });
       behind.delete(g.dir);
+      popups.delete(g.name);
       return { updated: true };
     },
   } satisfies Partial<RpcHandlers>;
