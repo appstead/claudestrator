@@ -2039,12 +2039,13 @@ interface HealthItemArgs {
   }
 
   /**
-   * A message the host posted, narrowed from what arrived; null for anything else. The host posts from the window
-   * around the page (VS Code's webview) or, in JCEF, the desktop app and the phone, dispatches it with no source: a
-   * plugin's page in its frame posts from its own window and is not heard here (it has its own channel, `plugin-page`).
+   * A message the host posted, narrowed from what arrived; null for anything else. The host posts from outside the
+   * page (VS Code from a window of its webview's that is not always the page's parent) or, in JCEF, the desktop app
+   * and the phone, dispatches it with no source. A window inside the page, a plugin's page in its frame or a frame of
+   * that, is not heard here: it has its own channel (`plugin-page`).
    */
   function fromHost(source: unknown, data: unknown): HostMessage | null {
-    if (source !== null && source !== window.parent) return null;
+    if (source !== null && insidePage(source)) return null;
     if (typeof data !== 'object' || data === null) return null;
     const m = data as Record<string, unknown>;
     const str = (k: string): boolean => typeof m[k] === 'string';
@@ -2063,6 +2064,22 @@ interface HealthItemArgs {
     };
     const type = m.type;
     return typeof type === 'string' && Object.hasOwn(fits, type) && fits[type]!() ? (data as HostMessage) : null;
+  }
+  /** Whether a window is the page's own or one framed in it, at any depth: its parents lead to this window. */
+  function insidePage(source: unknown): boolean {
+    try {
+      let w = source as Window;
+      for (let depth = 0; depth < 32; depth++) {
+        if (w === window) return true;
+        const up = w.parent;
+        if (!up || up === w) return false;
+        w = up;
+      }
+      return true;
+    } catch {
+      // A window whose parent cannot even be asked is no one's we know: not heard.
+      return true;
+    }
   }
   // (end of fromHost)
 
