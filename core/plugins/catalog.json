@@ -9,6 +9,14 @@
       "icon": "docs/art/hammer.png"
     },
     {
+      "name": "jiraffe",
+      "description": "A Jira board with AI agents: columns, cards and filters as in Jira, and the empty fields of each card, which agents fill for you to review.",
+      "repo": "https://github.com/appstead/jiraffe.git",
+      "setup": [["npm", "ci"], ["npm", "run", "build"]],
+      "library": "library.yaml",
+      "icon": "docs/art/icon.png"
+    },
+    {
       "name": "prowl",
       "description": "Local PR review: reviewers, a fixer that pushes to the PR, one comment. Starts by itself when a pull request is opened.",
       "repo": "https://github.com/appstead/prowl.git",
