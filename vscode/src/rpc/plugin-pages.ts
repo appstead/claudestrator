@@ -65,14 +65,24 @@ async function pluginMenus(root: string | null): Promise<PluginMenu[]> {
   });
 }
 
+/**
+ * Where the window's frame reaches a backend's page. VS Code Remote (SSH, WSL, a container): the backend listens on the
+ * remote machine, and the window reaches it through the port VS Code forwards, maybe under a path of its own. Locally
+ * the address stays as it is. Only the backend's origin goes through VS Code: its Uri.toString() encodes a query's = and
+ * &, and the page would find no token in it.
+ */
+async function externalUrl(url: string): Promise<string> {
+  const local = new URL(url);
+  const forwarded = new URL((await vscode.env.asExternalUri(vscode.Uri.parse(local.origin))).toString());
+  return `${forwarded.origin}${forwarded.pathname.replace(/\/$/, '')}${local.pathname}${local.search}`;
+}
+
 function pluginPagesRpc(ctx: RpcContext) {
   return {
     $pluginPage: async ({ file, page }: { file: string; page: string }) => {
       const open = await backendsOf(ctx).open({ spec: await specOf(ctx, file), page });
       if (!('url' in open)) return open;
-      // VS Code Remote (SSH, WSL, a container): the backend listens on the remote machine, the frame is on the one
-      // with the window, which reaches it through the port VS Code forwards. Locally the address stays as it is.
-      return { url: (await vscode.env.asExternalUri(vscode.Uri.parse(open.url))).toString() };
+      return { url: await externalUrl(open.url) };
     },
     $allowPluginBackend: async ({ file }: { file: string }) => {
       const spec = await specOf(ctx, file);
