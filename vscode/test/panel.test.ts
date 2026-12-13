@@ -1158,6 +1158,9 @@ function pluginCatalogHere(t: { after(fn: () => void): void }) {
   fs.mkdirSync(origin);
   run(origin, 'init', '-q', '-b', 'main');
   fs.writeFileSync(path.join(origin, 'version.txt'), '1\n');
+  fs.mkdirSync(path.join(origin, 'art'));
+  fs.writeFileSync(path.join(origin, 'art', 'shot.png'), Buffer.from('89504e470d0a1a0a', 'hex'));
+  fs.writeFileSync(path.join(origin, 'README.md'), '# kit\n\n<p align="center"><img src="art/shot.png" alt="shot"></p>\n');
   fs.writeFileSync(path.join(origin, 'make-lib.js'), "const fs = require('fs'); fs.writeFileSync('library.yaml', '# version ' + fs.readFileSync('version.txt', 'utf8') + 'agents: {}\\n');\n");
   run(origin, 'add', '.');
   run(origin, 'commit', '-q', '-m', 'one');
@@ -1166,7 +1169,7 @@ function pluginCatalogHere(t: { after(fn: () => void): void }) {
   const before = getChildEnv();
   setChildEnv({ ...before, PATH: `${path.dirname(process.execPath)}${path.delimiter}${before.PATH ?? ''}`, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `url.${hosted}/.insteadOf`, GIT_CONFIG_VALUE_0: 'https://example.test/' });
   const realFetch = globalThis.fetch;
-  globalThis.fetch = (async () => new Response(JSON.stringify({ plugins: [{ name: 'kit', description: 'A kit of agents', repo: 'https://example.test/kit.git', setup: [['node', 'make-lib.js']] }] }))) as unknown as typeof fetch;
+  globalThis.fetch = (async () => new Response(JSON.stringify({ plugins: [{ name: 'kit', description: 'A kit of agents', repo: 'https://example.test/kit.git', setup: [['node', 'make-lib.js']], icon: 'art/shot.png' }] }))) as unknown as typeof fetch;
   t.after(() => {
     setChildEnv(before);
     globalThis.fetch = realFetch;
@@ -1193,7 +1196,10 @@ test('panel: a plugin of the catalog installs after your yes, where you say; it 
   vscodeStub.window.showWarningMessage = async (m: string, o: { detail: string }) => (asked.push({ m, detail: o.detail }), answer);
   vscodeStub.window.showInformationMessage = async (_m: string, _o: unknown, ...items: string[]) => items[items.length - 1];
 
-  assert.deepEqual(await p.rpc.$pluginCatalog(), { online: true, plugins: [{ name: 'kit', description: 'A kit of agents', repo: 'https://example.test/kit.git', setup: ['node make-lib.js'], installed: null }] });
+  assert.deepEqual(await p.rpc.$pluginCatalog(), { online: true, plugins: [{ name: 'kit', description: 'A kit of agents', repo: 'https://example.test/kit.git', setup: ['node make-lib.js'], installed: null, publisher: null, icon: null }] }, 'not on GitHub and not installed: no picture to read');
+  const before = await p.rpc.$pluginDetails({ name: 'kit' });
+  assert.deepEqual([before.readme, before.web, before.dir], [null, null, dir], 'nothing to read it from yet');
+  await assert.rejects(p.rpc.$pluginDetails({ name: 'nope' }), /The plugin catalog has no nope/);
 
   answer = undefined;
   assert.deepEqual(await p.rpc.$installPlugin({ from: 'catalog', value: 'kit' }), { added: null }, 'not allowed: nothing installed');
@@ -1207,6 +1213,12 @@ test('panel: a plugin of the catalog installs after your yes, where you say; it 
   assert.match(fs.readFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'utf8'), /libraries:\s*\n\s*- ~\/\.claudestrator\/plugins\/kit\n/, 'listed in this project, as asked, from ~ so a teammate who installed it has it too');
   assert.equal((await p.rpc.$pluginCatalog()).plugins[0]!.installed, 'listed');
   await assert.rejects(p.rpc.$installPlugin({ from: 'catalog', value: 'nope' }), /The plugin catalog has no nope/);
+  // Installed, its popup is read from its clone: read again, not kept from before.
+  const shot = `data:image/png;base64,${Buffer.from('89504e470d0a1a0a', 'hex').toString('base64')}`;
+  const after = await p.rpc.$pluginDetails({ name: 'kit' });
+  assert.deepEqual([after.installed, after.readme, after.images, after.icon], ['listed', '# kit\n\n![shot](cs-img:0)', [shot], shot]);
+  assert.match(after.updated ?? '', /^\d{4}-/);
+  assert.equal((await p.rpc.$pluginCatalog()).plugins[0]!.icon, shot, 'its picture on its card, from the clone');
 
   assert.deepEqual(await p.rpc.$pluginUpdates(), { [file]: { behind: 0 } });
   kit.commit('2\n');
@@ -1260,4 +1272,25 @@ test('panel: a repository you name is cloned with nothing run; one with no libra
   fs.writeFileSync(path.join(dir, 'library.yaml'), 'agents: {}\n');
   await assert.rejects(p.rpc.$installPlugin({ from: 'catalog', value: 'kit' }), /holds another plugin of that name, from https:\/\/other\.test\/kit\.git: remove it first/);
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('panel: a plugin of the catalog listed from a folder of yours (cloned over ssh, or a plugin of its name) is installed, not offered again', { skip: process.platform === 'win32' }, async (t) => {
+  const { execFileSync } = require('child_process') as typeof import('child_process');
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(JSON.stringify({ plugins: [{ name: 'githor', repo: 'https://github.com/appstead/githor.git', setup: [] }, { name: 'prowl', repo: 'https://github.com/appstead/prowl.git', setup: [] }, { name: 'other', repo: 'https://github.com/appstead/other.git', setup: [] }] }))) as unknown as typeof fetch;
+  t.after(() => (globalThis.fetch = realFetch));
+  const ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-listed-ws-')));
+  fs.mkdirSync(path.join(ws, '.claudestrator'));
+  const mine = path.join(ws, 'mine', 'githor');
+  fs.mkdirSync(mine, { recursive: true });
+  execFileSync('git', ['init', '-q'], { cwd: mine });
+  execFileSync('git', ['remote', 'add', 'origin', 'git@github.com:appstead/githor.git'], { cwd: mine });
+  fs.writeFileSync(path.join(mine, 'library.yaml'), 'agents: {}\n');
+  const named = path.join(ws, 'mine', 'review');
+  fs.mkdirSync(named, { recursive: true });
+  fs.writeFileSync(path.join(named, 'library.yaml'), 'plugin:\n  name: prowl\nagents: {}\n');
+  fs.writeFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'libraries: [../mine/githor, ../mine/review]\n');
+  const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { root: ws, background: { cliLauncher: () => null } }, context: { subscriptions: [] } });
+  const cards = (await p.rpc.$pluginCatalog()).plugins.map((c) => [c.name, c.installed, c.publisher]);
+  assert.deepEqual(cards, [['githor', 'listed', 'appstead'], ['prowl', 'listed', 'appstead'], ['other', null, 'appstead']]);
 });
