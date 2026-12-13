@@ -1,3 +1,5 @@
+<p align="center"><img src=".github/art/banner.png" alt="Claudestrator: a ticket in, reviewed draft PRs out, across all your repositories" width="100%"></p>
+
 # Claudestrator
 
 A ticket in, reviewed draft PRs out, across several repos: a pipeline of Claude Code agents that plan, wait for your approval, write the code and tests in each repo, review it in parallel with fix rounds, and push once you confirm. What it does and how to use it: [the extension's README](vscode/README.md).
