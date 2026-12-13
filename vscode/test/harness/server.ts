@@ -113,6 +113,7 @@ const vscode = {
     workspaceFolders: [{ uri: { fsPath: ws } }],
     getConfiguration: () => ({
       get: (k: string) => settingsStore[k],
+      inspect: (k: string) => ({ key: k, globalValue: settingsStore[k] }),
       update: async (k: string, v: unknown) => {
         settingsStore[k] = v;
         listeners.forEach((fn) => fn({ affectsConfiguration: (s) => s === 'claudestrator' || s === `claudestrator.${k}` }));
