@@ -418,7 +418,7 @@
         },
         {
           "command": "claudestrator.stopTask",
-          "when": "webviewId == 'claudestrator.dashboard' && webviewSection == 'task' && taskStatus == 'running'",
+          "when": "webviewId == 'claudestrator.dashboard' && webviewSection == 'task' && (taskStatus == 'running' || taskStatus == 'queued')",
           "group": "1_task@5"
         },
         {

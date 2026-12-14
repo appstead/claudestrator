@@ -35,6 +35,7 @@ const STATUS_ICON: Record<string, [string, string]> = {
   failed: ['error', 'errorForeground'],
   interrupted: ['debug-disconnect', 'charts.orange'],
   elsewhere: ['window', 'charts.blue'],
+  queued: ['watch', 'descriptionForeground'],
   corrupt: ['warning', 'errorForeground'],
   stopped: ['debug-pause', 'descriptionForeground'],
   ready: ['debug-continue', 'descriptionForeground'],
@@ -143,7 +144,7 @@ class TaskTree implements vscode.TreeDataProvider<TreeNode> {
     item.iconPath = new vscode.ThemeIcon(icon, new vscode.ThemeColor(color));
     const tags = ['task', c.status.key];
     if (c.status.resumable) tags.push('resumable');
-    if (c.status.key === 'running') tags.push('stoppable');
+    if (c.status.key === 'running' || c.status.key === 'queued') tags.push('stoppable');
     if (c.status.key === 'waiting') tags.push('waiting');
     item.contextValue = tags.join(' ');
     item.command = { command: 'claudestrator.openTask', title: 'Open Task', arguments: [c.taskId] };
