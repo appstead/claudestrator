@@ -34,7 +34,8 @@ const vscodeStub = {
   env: { asExternalUri: async (u: { toString(): string }) => ({ toString: () => forwarded(u.toString()) }) },
   window: { onDidCloseTerminal: () => ({ dispose() {} }) } as Record<string, unknown>,
   workspace: { onDidChangeConfiguration: (fn: (e: { affectsConfiguration(s: string): boolean }) => void) => (configListeners.add(fn), { dispose: () => void configListeners.delete(fn) }), getConfiguration: () => ({ get: (k: string) => settingValues.get(k), inspect: (k: string) => ({ key: k, globalValue: settingValues.get(k) }), update: async (k: string, v: unknown) => void settingValues.set(k, v) }) },
-  Uri: { file: (fsPath: string) => ({ fsPath }), parse: (s: string) => ({ toString: () => s }) },
+  // As VS Code's own does, toString() encodes a query's = and &.
+  Uri: { file: (fsPath: string) => ({ fsPath }), parse: (s: string) => ({ toString: () => s.replace(/\?(.*)$/, (_m, q: string) => `?${q.replace(/=/g, '%3D').replace(/&/g, '%26')}`) }) },
   ThemeIcon: class {},
   EventEmitter: Emitter,
   ConfigurationTarget: { Global: 1 },
@@ -1134,9 +1135,12 @@ test("panel: a plugin's pages are in the overview; its backend runs only after y
   assert.deepEqual(asked, ['Let the plugin githor run its program?', 'Let the plugin githor run its program?']);
   assert.deepEqual(await p.rpc.$pluginPage({ file, page: 'pulls' }), { url: 'http://127.0.0.1:4790/?token=tok-abcdefghijklmnop&embed=1&page=pulls' });
   // In VS Code Remote the frame reaches the backend through the port VS Code forwards to it.
-  forwarded = (url) => url.replace('http://127.0.0.1:4790/', 'http://localhost:61234/');
+  forwarded = (url) => url.replace(/^http:\/\/127\.0\.0\.1:4790\/?$/, 'http://localhost:61234/');
   try {
     assert.deepEqual(await p.rpc.$pluginPage({ file, page: 'pulls' }), { url: 'http://localhost:61234/?token=tok-abcdefghijklmnop&embed=1&page=pulls' });
+    // Or under a path of the forwarder's own (code-server's /proxy/<port>/), the page's query kept as it is.
+    forwarded = (url) => url.replace(/^http:\/\/127\.0\.0\.1:4790\/?$/, 'https://dev.example/proxy/4790/');
+    assert.deepEqual(await p.rpc.$pluginPage({ file, page: 'pulls' }), { url: 'https://dev.example/proxy/4790/?token=tok-abcdefghijklmnop&embed=1&page=pulls' });
   } finally {
     forwarded = (url) => url;
   }
