@@ -16,7 +16,7 @@ interface Holds {
   budget: { limit: number; spent: number } | null;
 }
 
-type ReasonCode = 'running' | 'permission' | 'quiet' | 'elsewhere' | 'checkpoint' | 'stopped' | 'budget' | 'failed' | 'usage_limit' | 'busy' | 'interrupted' | 'ready' | 'corrupt';
+type ReasonCode = 'running' | 'permission' | 'quiet' | 'elsewhere' | 'checkpoint' | 'stopped' | 'budget' | 'failed' | 'usage_limit' | 'busy' | 'queued' | 'interrupted' | 'ready' | 'corrupt';
 
 interface Reason {
   code: ReasonCode;
@@ -34,6 +34,8 @@ interface ExplainInput {
   asking: number;
   /** Whether it has read its ticket yet. */
   started: boolean;
+  /** What its run waits for in the queue: the task that holds its checkouts, or the cap. */
+  queued?: string | undefined;
   holds: Holds | null;
 }
 
@@ -48,7 +50,7 @@ const money = (usd: number): string => `$${usd.toFixed(2)}`;
 const RESUMABLE = new Set(['stopped', 'failed', 'interrupted', 'ready']);
 
 /** Why the task is where it is, the main reason first; nothing for a finished task. */
-function explain({ status, stopReason, error, elsewhere, asking, started, holds }: ExplainInput): Reason[] {
+function explain({ status, stopReason, error, elsewhere, asking, started, queued, holds }: ExplainInput): Reason[] {
   const out: Reason[] = [];
   const spentAll = holds && holds.budget && holds.budget.spent >= holds.budget.limit ? holds.budget : null;
   switch (status.key) {
@@ -69,6 +71,9 @@ function explain({ status, stopReason, error, elsewhere, asking, started, holds 
           ? `The background engine runs it (process ${elsewhere.pid}), also with no window open: its steps show here as they are recorded, and Stop here stops it there.`
           : `It runs in another window${elsewhere ? ` (process ${elsewhere.pid})` : ''}: its steps show here as they are recorded, and Stop here stops it there.`,
       });
+      break;
+    case 'queued':
+      out.push({ code: 'queued', text: `It waits in the queue and starts by itself once nothing holds it back: ${firstLine(queued)}.` });
       break;
     case 'waiting':
       out.push({ code: 'checkpoint', text: `It waits for your answer: ${status.label}.` });
@@ -95,7 +100,7 @@ function explain({ status, stopReason, error, elsewhere, asking, started, holds 
   // What a Resume now would run into: said once, also when the main reason already is it.
   const has = (code: ReasonCode): boolean => out.some((r) => r.code === code);
   if (holds.usedUp && !has('usage_limit')) out.push({ code: 'usage_limit', text: `A Resume now would start no agent: ${holds.usedUp}.` });
-  if (holds.busy && !has('busy')) out.push({ code: 'busy', text: `A Resume now would not start: ${holds.busy}.` });
+  if (holds.busy && !has('busy')) out.push({ code: 'busy', text: `A Resume now would wait in the queue: ${holds.busy}.` });
   if (spentAll && !has('budget')) out.push({ code: 'budget', text: `Its budget is spent (${money(spentAll.spent)} of ${money(spentAll.limit)}, limits.budgetUsd): a Resume would stop again at once.` });
   return out;
 }

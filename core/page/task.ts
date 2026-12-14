@@ -813,7 +813,7 @@ interface FixReviewTextArgs {
       <div class="th-actions">
         ${d.status.group !== 'done' ? awakeMenu({ scope: 'task', choice: d.awake && { minutes: d.awake.until === null ? null : Math.max(1, Math.round((d.awake.until - Date.now()) / 60000)) }, until: d.awake ? d.awake.until : null }) : ''}
         ${canResume ? `<button class="btn primary" data-action="run">${icon('play')}${k === 'failed' ? 'Retry' : k === 'ready' && d.phase === 'intake' ? 'Start' : 'Resume'}</button>` : ''}
-        ${k === 'running' ? `<button class="btn" data-action="stop">${icon('stop')}Stop</button>` : ''}
+        ${k === 'running' || k === 'queued' ? `<button class="btn" data-action="stop">${icon('stop')}Stop</button>` : ''}
         ${Object.keys(d.prs || {}).length ? Object.entries(d.prs).map(([r, u]) => `<button class="btn" data-action="open-url" data-url="${esc(u)}">${icon('pr')}${esc(r)} PR</button>`).join('') : ''}
         ${handoffHtml(d)}
         <div class="menu-wrap">
@@ -896,6 +896,10 @@ interface FixReviewTextArgs {
       } else if (message.includes('\n')) body += `<pre class="log small">${esc(message.split('\n').slice(1).join('\n'))}</pre>`;
       if (d.fix === 'error') action = `${fixButton('sm')}${action}`;
       parts.push(`<div class="banner error">${icon('alert')}<div class="grow">${body}</div><div class="banner-actions">${action}</div></div>`);
+    }
+    if (d.status.key === 'queued') {
+      const worktrees = d.gitMode === 'branch' ? ' To run tasks side by side, switch Git mode to worktrees in Settings: it applies to new tasks.' : '';
+      parts.push(`<div class="banner muted">${icon('clock')}<div class="grow"><b>Queued: it starts by itself once nothing holds it back.</b><div class="small">${esc(d.queued || '')}.${worktrees}</div></div></div>`);
     }
     if (d.status.key === 'elsewhere') {
       parts.push(

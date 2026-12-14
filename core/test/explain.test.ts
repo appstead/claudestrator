@@ -45,4 +45,11 @@ test('explain: a stopped or failed task says why, and what a Resume now would ru
   assert.deepEqual(codes(input('failed', { error: { code: 'busy', message: 'T-2 is running' }, holds: holds({ busy: 'T-2 is running' }) })), ['busy']);
   assert.deepEqual(codes(input('ready', { holds: holds({ busy: 'T-2, T-3 are running, as many tasks as limits.parallelTasks (2) allows' }) })), ['ready', 'busy']);
   assert.deepEqual(codes(input('stopped', { holds: null })), ['stopped'], 'without the engine’s holds, only the status');
+  assert.deepEqual(texts(input('ready', { holds: holds({ busy: 'T-2 is running' }) }))[1], 'A Resume now would wait in the queue: T-2 is running.');
+});
+
+test('explain: a queued task says what it waits for, and that it starts by itself', () => {
+  const queued = 'T-2 is running and branch mode shares your checkouts\nmore';
+  assert.deepEqual(explain(input('queued', { queued, holds: null })), [{ code: 'queued', text: 'It waits in the queue and starts by itself once nothing holds it back: T-2 is running and branch mode shares your checkouts.' }]);
+  assert.deepEqual(codes(input('queued', { queued, holds: holds({ busy: 'T-2 is running' }) })), ['queued'], 'not resumable: what would hold a Resume is not said again');
 });

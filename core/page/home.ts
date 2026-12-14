@@ -57,7 +57,7 @@ interface Views {
   const EFFORT_HINTS: Record<string, string> = { low: 'fastest, cheapest', medium: 'balanced', high: 'thorough', xhigh: 'very thorough', max: 'deepest, slowest' };
 
   /** What a task of another machine can be asked: its question answered, a stop, a resume. */
-  const MACHINE_TONE: Record<string, string> = { waiting: 'warn', running: 'accent', elsewhere: 'accent', done: 'ok', failed: 'error', corrupt: 'error', stopped: 'muted', interrupted: 'warn', ready: 'muted' };
+  const MACHINE_TONE: Record<string, string> = { waiting: 'warn', running: 'accent', elsewhere: 'accent', queued: 'muted', done: 'ok', failed: 'error', corrupt: 'error', stopped: 'muted', interrupted: 'warn', ready: 'muted' };
 
   const RESUMABLE_STATES = ['stopped', 'failed', 'interrupted', 'ready'];
 
@@ -123,7 +123,7 @@ interface Views {
     let cta = '';
     if (t.status.key === 'waiting') cta = `<button class="btn primary sm" data-action="open-task" data-id="${t.taskId}">${icon('bell')}${esc(t.checkpoint?.id === 'approve-plan' ? 'Review plan' : t.checkpoint?.id === 'confirm-push' ? 'Review & push' : 'Decide')}</button>`;
     else if (t.status.resumable) cta = `<button class="btn sm" data-action="run" data-id="${t.taskId}">${icon('play')}${t.status.key === 'ready' && t.phase === 'intake' ? 'Start' : 'Resume'}</button>`;
-    else if (t.status.key === 'running') cta = `<button class="btn ghost sm" data-action="stop" data-id="${t.taskId}">${icon('stop')}Stop</button>`;
+    else if (t.status.key === 'running' || t.status.key === 'queued') cta = `<button class="btn ghost sm" data-action="stop" data-id="${t.taskId}">${icon('stop')}Stop</button>`;
     const prs = Object.entries(t.prs || {});
     return `<article class="task-card tone-${t.status.tone}" data-action="open-task" data-id="${t.taskId}" tabindex="0">
       <span class="tc-marker" aria-hidden="true">${icon(statusIcon(t))}</span>
@@ -140,7 +140,7 @@ interface Views {
           ${t.cost ? `<span class="muted small">${money(t.cost)}</span>` : ''}
           <span class="muted small">${ago(t.updatedAt)}</span>
         </div>
-        ${t.error ? `<div class="tc-error">${icon('alert')}${esc(t.error.message)}</div>` : t.checkpoint ? `<div class="tc-hint">${esc(t.checkpoint.hint)}</div>` : ''}
+        ${t.error ? `<div class="tc-error">${icon('alert')}${esc(t.error.message)}</div>` : t.queued ? `<div class="tc-hint">${icon('clock')}Queued: ${esc(t.queued)}</div>` : t.checkpoint ? `<div class="tc-hint">${esc(t.checkpoint.hint)}</div>` : ''}
         ${miniSteps(t.mini)}
       </div>
       <div class="tc-side">

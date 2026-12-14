@@ -193,6 +193,20 @@ test('task page: a task never run is started with Start, one stopped is resumed'
   assert.match(stopped.regions['task-header'] ?? '', /data-action="run"><i data-icon="play"><\/i>Resume<\/button>/);
 });
 
+test('task page: a queued task says what it waits for, starts by itself, and can be stopped instead of retried', async () => {
+  const queued = { status: { key: 'queued', tone: 'muted', label: 'Queued', group: 'running', resumable: false }, queued: 'CP-1504 is running and branch mode shares your checkouts', phase: 'intake', checkpointFull: null };
+  const branch = await taskScreen(queued);
+  const header = branch.regions['task-header'] ?? '';
+  assert.match(header, /data-action="stop"><i data-icon="stop"><\/i>Stop<\/button>/);
+  assert.doesNotMatch(header, /data-action="run"/, 'no Retry or Start: it starts by itself');
+  const alerts = branch.regions['task-alerts'] ?? '';
+  assert.match(alerts, /<b>Queued: it starts by itself once nothing holds it back\.<\/b><div class="small">CP-1504 is running and branch mode shares your checkouts\. To run tasks side by side, switch Git mode to worktrees in Settings/);
+  assert.doesNotMatch(alerts, /banner error/, 'nothing failed');
+  const worktree = await taskScreen({ ...queued, gitMode: 'worktree', queued: 'CP-1504 is running, as many tasks as limits.parallelTasks (1) allows' });
+  assert.match(worktree.regions['task-alerts'] ?? '', /limits\.parallelTasks \(1\) allows\.<\/div>/);
+  assert.doesNotMatch(worktree.regions['task-alerts'] ?? '', /switch Git mode/, 'worktrees already: nothing to switch');
+});
+
 test("task page: a split ticket's sub-tasks are listed with their titles and states, as the side rail has them", async () => {
   const card = (taskId: string, title: string) => ({ taskId, title, status: { label: 'Not started' } });
   const { regions } = await taskScreen(
