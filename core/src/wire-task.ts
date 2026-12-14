@@ -367,6 +367,11 @@ export interface ComposerArgs {
   scenario?: string | undefined;
   /** The id of the group the task belongs to. */
   group?: string | undefined;
+  /**
+   * Instead of `group`: the task whose group this one joins, as that task has it (the config's, as it is now, when it
+   * has one of that id), so a group made from a ticket, which only its tasks hold, is joined too.
+   */
+  groupOf?: string | undefined;
   /** The ids of the instructions every agent of the task gets. */
   instructions?: string[] | undefined;
   /** The branch the task starts from, in each repo where origin has it (`--base` in the text says the same); empty: each repo's base. */

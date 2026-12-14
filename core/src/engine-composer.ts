@@ -72,9 +72,11 @@ interface EffortForArgs {
   defaults?: Record<string, string> | undefined;
 }
 
-interface ExtrasArgs {
+export interface ExtrasArgs {
   config: Config;
   group: string | undefined;
+  /** The group of the task named by `groupOf`, as that task has it. */
+  kept?: TaskGroup | undefined;
   instructions: string[];
 }
 
@@ -235,9 +237,12 @@ export class Composer {
     return out;
   }
 
-  /** The group and instructions a task picked, as the config has them now; an id that is gone is an error. */
-  extras({ config, group, instructions }: ExtrasArgs): { group?: TaskGroup; instructions: TaskInstruction[] } {
-    const g = group ? config.groups[group] : undefined;
+  /**
+   * The group and instructions a task picked, as the config has them now; an id that is gone is an error. A group
+   * kept by another task is the config's of its id when there is one, else as that task has it (one made from a ticket).
+   */
+  extras({ config, group, kept, instructions }: ExtrasArgs): { group?: TaskGroup; instructions: TaskInstruction[] } {
+    const g = group ? config.groups[group] : kept ? (config.groups[kept.id] ?? kept) : undefined;
     if (group && !g) throw new EngineError('bad_group', `there is no group "${group}" here any more; pick another`);
     const missing = instructions.filter((id) => !config.instructions[id]);
     if (missing.length) throw new EngineError('bad_instruction', `there is no instruction ${missing.map((id) => `"${id}"`).join(', ')} here any more; pick again`);
@@ -269,7 +274,10 @@ export class Composer {
   }
 
   async start(args: ComposerArgs = {}): Promise<Started> {
-    const r = await this.create(args, (config) => this.extras({ config, group: args.group, instructions: args.instructions ?? [] }));
+    const of = args.group ? undefined : args.groupOf;
+    if (of !== undefined && !(await this.ctx.svc.exists(of))) throw new EngineError('no_task', `there is no task "${of}" to take a group from`);
+    const kept = of !== undefined ? (await this.ctx.svc.state(of)).group : undefined;
+    const r = await this.create(args, (config) => this.extras({ config, group: args.group, kept, instructions: args.instructions ?? [] }));
     await this.ctx.svc.setCurrent(r.taskId);
     return r;
   }

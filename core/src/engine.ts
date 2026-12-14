@@ -39,7 +39,7 @@ import type { Holds } from './explain';
 import { SeenTasks, memorySeen } from './seen';
 import { Permissions, type DecideArgs, type PendingPermission } from './engine-permissions';
 import { AgentSandbox, type AgentSettingsArgs } from './engine-sandbox';
-import { Composer, type ScenarioChoice, type ScenarioDefaults } from './engine-composer';
+import { Composer, type ExtrasArgs, type ScenarioChoice, type ScenarioDefaults } from './engine-composer';
 import { Repos } from './engine-repos';
 import { Tickets } from './engine-intake';
 import { ReviewInputs } from './engine-review';
@@ -122,12 +122,6 @@ interface EffortForArgs {
   fromText?: Record<string, string> | undefined;
   fromUi?: Record<string, string> | undefined;
   defaults?: Record<string, string> | undefined;
-}
-
-interface ExtrasArgs {
-  config: Config;
-  group: string | undefined;
-  instructions: string[];
 }
 
 interface WatchTurnArgs {
@@ -429,8 +423,8 @@ class Engine extends EventEmitter {
     return this.#composer.effortFor({ config, pipeline, fromText, fromUi, defaults });
   }
 
-  extras({ config, group, instructions }: ExtrasArgs): { group?: TaskGroup; instructions: TaskInstruction[] } {
-    return this.#composer.extras({ config, group, instructions });
+  extras(args: ExtrasArgs): { group?: TaskGroup; instructions: TaskInstruction[] } {
+    return this.#composer.extras(args);
   }
 
   start(args: ComposerArgs = {}): Promise<Started> {
