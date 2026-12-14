@@ -15,7 +15,7 @@ import { fixProblem } from '../../../core/src/fix';
 import { readIntent } from '../../../core/src/handoff-intent';
 import { reconcileHandoff, type Receiver } from '../../../core/src/handoff-send';
 import { startReviews } from '../../../core/src/review-links';
-import { handOverTask, moveTask } from '../../../core/src/handoff-task';
+import { handOverTask, moveTask, offerTaskOf } from '../../../core/src/handoff-task';
 import { sshPipe, sshReceiver } from '../../../core/src/handoff-ssh';
 import type { Engine } from '../../../core/src/engine';
 import type { ComposerArgs, Preview, Rpc, RpcHandlers, TaskScreen } from '../../../core/src/wire';
@@ -121,6 +121,16 @@ function taskRpc(ctx: RpcContext) {
 
     async $machineResume({ machine, taskId }: Rpc['machineResume']['params']) {
       await machines().resume(machine, taskId);
+    },
+
+    async $machineTake({ machine, taskId }: Rpc['machineTake']['params']) {
+      const go = await ctx.confirm({
+        message: `Bring ${taskId} here from ${machine}?`,
+        detail: 'It is stopped there, and comes here with its history and its branches, the work not committed yet saved as a commit. One that ran goes on here. It can no longer be run there.',
+        action: 'Bring Here',
+      });
+      if (!go) throw Object.assign(new Error('cancelled'), { code: 'cancelled' });
+      return ctx.orch.offers.bringHere({ machine, taskId });
     },
 
     async $handoffTask({ taskId, machine }: Rpc['handoffTask']['params']) {
@@ -254,8 +264,17 @@ function taskRpc(ctx: RpcContext) {
       await vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(path.join(ctx.engine.svc.dir(taskId), 'events.ndjson')));
     },
 
-    async $deleteTask({ taskId }: { taskId: string }) {
-      return deleteTask({ engine: ctx.engine, taskId, confirm: (q) => ctx.confirm(q) });
+    async $deleteTask({ taskId, confirmed }: Rpc['deleteTask']['params']) {
+      // The phone's page asked in its own dialog: the server lets the request through only with that yes.
+      return deleteTask({ engine: ctx.engine, taskId, confirm: confirmed === true ? async () => true : (q) => ctx.confirm(q) });
+    },
+
+    async $offerTask({ taskId }: Rpc['offerTask']['params']) {
+      const engine = ctx.orch.engineOf(taskId) ?? ctx.engine;
+      const to = (await engine.svc.state(taskId)).cameFrom;
+      if (!to) throw new Error(`${taskId} was started here: there is no machine to return it to`);
+      await offerTaskOf({ engine, taskId, to, machine: os.hostname() });
+      return { to };
     },
 
     async $cleanup({ taskId }: { taskId: string }) {

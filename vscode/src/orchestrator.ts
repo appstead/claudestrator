@@ -9,6 +9,7 @@ import { HookServer } from '../../core/src/hookserver';
 import { TerminalSessions } from './terminals';
 import type { Machines } from '../../core/src/machines';
 import { openMachines, type OpenMachines } from '../../core/src/machines-open';
+import { OfferTaker } from './offers';
 import { Credentials } from './credentials';
 import { McpService } from './mcp-service';
 import { HealthChecks } from './health';
@@ -375,10 +376,22 @@ class Orchestrator {
     return this.#reached?.machines ?? null;
   }
 
+  /** The tasks your other machines offer back to this one, taken in as they are listed; and Bring here. */
+  readonly offers = new OfferTaker({
+    machines: () => this.machines,
+    engine: () => this.engine,
+    claude: () => this.health.current?.claude.ok ?? false,
+    log: (level, message) => this._onEngine.fire({ name: 'log', data: { level, message } }),
+  });
+
   /** Reaches your other machines, once: a window whose dashboard was never opened holds no ssh link. */
   reachMachines(): void {
     if (this.#reached) return;
-    this.#reached = openMachines({ onChange: () => this.fire(), log: (level, message) => this._onEngine.fire({ name: 'log', data: { level, message } }) });
+    const changed = (): void => {
+      this.fire();
+      this.offers.scan();
+    };
+    this.#reached = openMachines({ onChange: changed, log: (level, message) => this._onEngine.fire({ name: 'log', data: { level, message } }) });
     this.runAside(this.#reached.reload(), 'Reading machines.yaml');
   }
 

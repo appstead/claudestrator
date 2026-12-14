@@ -23,7 +23,7 @@ fs.chmodSync(FAKE, 0o755);
 const GIT_ENV = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
 const tmp = (prefix: string): string => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
 
-const HANDOFF_USAGE = 'handoff takes receive and the folder the archive was unpacked in, send and a task, or settle, a task and a handoff id';
+const HANDOFF_USAGE = 'handoff takes receive and the folder the archive was unpacked in, send and a task, settle or taken, a task and a handoff id, or offer and a task';
 
 test('cli: the arguments say the command; a mistake in them is why, for exit code 2', () => {
   const ok = (argv: string[]) => {
@@ -42,6 +42,8 @@ test('cli: the arguments say the command; a mistake in them is why, for exit cod
   assert.deepEqual(ok(['handoff', 'send', 'T-1', '--to', 'droplet', '--json']), { ok: true, command: { cmd: 'handoff', action: 'send', taskId: 'T-1', to: 'droplet', json: true }, workspace: null });
   assert.deepEqual(ok(['handoff', 'settle', 'T-1', 'a'.repeat(32)]), { ok: true, command: { cmd: 'handoff', action: 'settle', taskId: 'T-1', handoffId: 'a'.repeat(32), json: false }, workspace: null });
   assert.deepEqual(ok(['handoff', 'receive', '/tmp/archive', '--json', '--workspace', '/w']), { ok: true, command: { cmd: 'handoff', action: 'receive', folder: '/tmp/archive', json: true }, workspace: '/w' });
+  assert.deepEqual(ok(['handoff', 'offer', 'T-1', '--tar']), { ok: true, command: { cmd: 'handoff', action: 'offer', taskId: 'T-1', tar: true, json: false }, workspace: null });
+  assert.deepEqual(ok(['handoff', 'taken', 'T-1', 'a'.repeat(32), '--refused', '--json']), { ok: true, command: { cmd: 'handoff', action: 'taken', taskId: 'T-1', handoffId: 'a'.repeat(32), refused: true, json: true }, workspace: null });
   assert.deepEqual(ok([]).command, { cmd: 'help' });
   assert.deepEqual(ok(['--skill']).command, { cmd: 'skill' });
   for (const [argv, error] of [
@@ -62,6 +64,9 @@ test('cli: the arguments say the command; a mistake in them is why, for exit cod
     [['telegram', 'unpair'], 'telegram takes pair or status'],
     [['handoff', 'send', 'T-1'], 'handoff send needs --to <machine>'],
     [['handoff', 'receive', '/x', '--to', 'box'], '--to goes with handoff send'],
+    [['handoff', 'send', 'T-1', '--to', 'box', '--tar'], '--tar goes with handoff offer'],
+    [['handoff', 'offer', 'T-1', '--refused'], '--refused goes with handoff taken'],
+    [['handoff', 'taken', 'T-1'], HANDOFF_USAGE],
     [['handoff', 'ship', '/x'], HANDOFF_USAGE],
     [['handoff', 'receive'], HANDOFF_USAGE],
     [['handoff', 'receive', '/x', '--wait'], 'handoff takes no --wait'],
