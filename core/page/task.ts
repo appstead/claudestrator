@@ -653,7 +653,7 @@ interface FixReviewTextArgs {
         const started: string[] = [];
         try {
           for (const url of urls) {
-            const r = await attempt('start', { text: url, scenario: PR_REVIEW, ...(d.group && { group: d.group.id }) });
+            const r = await attempt('start', { text: url, scenario: PR_REVIEW, ...(d.group && { groupOf: d.taskId }) });
             if (r) started.push(r.taskId);
           }
         } finally {
@@ -673,7 +673,7 @@ interface FixReviewTextArgs {
         if (!url) return;
         el.disabled = true;
         el.classList.add('busy');
-        const r = await attempt('start', { text: url, scenario: PR_REVIEW, ...(d.group && { group: d.group.id }) });
+        const r = await attempt('start', { text: url, scenario: PR_REVIEW, ...(d.group && { groupOf: d.taskId }) });
         el.disabled = false;
         el.classList.remove('busy');
         if (!r) return;

@@ -371,12 +371,12 @@ test('task page: the draft PRs a delivery opened are listed to review, each tick
   for (const o of others) assert.doesNotMatch(o.regions['task-result'] ?? '', /Review the pull requests/, 'kept local, or no PR review scenario here: nothing to review');
 });
 
-test('task page: Review starts a PR review task for each pull request ticked, in the delivery\'s group', async () => {
+test('task page: Review starts a PR review task for each pull request ticked, in the delivery\'s group as the delivery has it', async () => {
   const screen = await taskScreen(PUBLISHED, { overview: WITH_PR_REVIEW });
   await screen.view.actions['review-prs']!({});
   assert.deepEqual(sent(screen.calls), [
-    ['start', { text: 'https://github.com/acme/api/pull/12', scenario: 'pr-review', group: 'g1' }],
-    ['start', { text: 'https://github.com/acme/web/pull/7', scenario: 'pr-review', group: 'g1' }],
+    ['start', { text: 'https://github.com/acme/api/pull/12', scenario: 'pr-review', groupOf: 'CP-1089' }],
+    ['start', { text: 'https://github.com/acme/web/pull/7', scenario: 'pr-review', groupOf: 'CP-1089' }],
   ]);
 
   const one = await taskScreen(PUBLISHED, { overview: WITH_PR_REVIEW });
@@ -384,7 +384,15 @@ test('task page: Review starts a PR review task for each pull request ticked, in
   assert.match(one.regions['task-result']!, /data-url="https:\/\/github\.com\/acme\/web\/pull\/7">/, 'drawn unticked');
   assert.match(one.regions['task-result']!, /Review 1 PR<\/button>/);
   await one.view.actions['review-prs']!({});
-  assert.deepEqual(sent(one.calls), [['start', { text: 'https://github.com/acme/api/pull/12', scenario: 'pr-review', group: 'g1' }]], 'the unticked one is left out');
+  assert.deepEqual(sent(one.calls), [['start', { text: 'https://github.com/acme/api/pull/12', scenario: 'pr-review', groupOf: 'CP-1089' }]], 'the unticked one is left out');
+
+  const { group: _none, ...alone } = PUBLISHED;
+  const ungrouped = await taskScreen(alone, { overview: WITH_PR_REVIEW });
+  await ungrouped.view.actions['review-prs']!({});
+  assert.deepEqual((sent(ungrouped.calls) as [string, unknown][]).map(([, p]) => p), [
+    { text: 'https://github.com/acme/api/pull/12', scenario: 'pr-review' },
+    { text: 'https://github.com/acme/web/pull/7', scenario: 'pr-review' },
+  ], 'in no group: none asked for');
 });
 
 /** The shell with the host answering `start` as `answer` says (null: refused), and the toasts and routes recorded. */

@@ -134,7 +134,7 @@ test('fix page: a review that is over offers Fix in terminal, on Opus at high ef
   assert.deepEqual(sent(calls), [
     ['fixReview', { taskId: 'api-pr-12', model: 'opus', effort: 'high' }],
     ['fixReview', { taskId: 'api-pr-12', model: 'sonnet', effort: 'medium' }],
-    ['start', { text: 'https://github.com/acme/api/pull/12', scenario: 'pr-review', group: 'g1' }],
+    ['start', { text: 'https://github.com/acme/api/pull/12', scenario: 'pr-review', groupOf: 'api-pr-12' }],
   ]);
 
   const defaults = await taskScreen(reviewed, { ui: { reviewFixModel: 'inherit', reviewFixEffort: '' } });

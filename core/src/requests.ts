@@ -33,6 +33,7 @@ const composerShape = {
   'effort?': T.rec(T.str(), T.str()),
   'scenario?': T.str(),
   'group?': T.str(),
+  'groupOf?': T.str(1),
   'instructions?': T.arr(T.str(1)),
   'base?': T.str(),
 };

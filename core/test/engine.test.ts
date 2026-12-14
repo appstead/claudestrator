@@ -427,6 +427,45 @@ test('engine: a story can split and still be worked on as one task, and joins a 
   }
 });
 
+test("engine: a task joins another task's group as that task has it: one made from a ticket, or the config's as it is now", async () => {
+  const ws = workspace(['api'], 'repos:\n  api: {}\npipeline: [planner]\ngroups:\n  rng:\n    type: epic\n    label: RNG\n    instructions: Behind the rng flag.\n');
+  const h = await harness(ws, { FAKE_REPOS: 'api', FAKE_JIRA_CHILDREN: SUBTASKS });
+  h.engine.mcpIntake = async () => ({ server: 'Atlassian', site: 'acme.atlassian.net' });
+  const code = (c: string) => (e: Error & { code?: string }) => e.code === c;
+  try {
+    // A story whose sub-tasks became tasks: its group is made from the ticket, and only its tasks hold it.
+    const { taskId: story } = await h.engine.start({ text: 'PROJ-805' });
+    await runTask(h.engine, story);
+    await h.engine.answer({ taskId: story, checkpointId: 'split', option: 'close' });
+    const ticket = (await h.engine.svc.state(story)).group!;
+    assert.deepEqual(ticket, { id: 'proj-805', type: 'story', label: 'Cap the max bet', jira: 'PROJ-805' });
+    await assert.rejects(h.engine.start({ text: 'Review the RNG seeds', group: 'proj-805' }), code('bad_group'), 'by its id alone it is no group of the config');
+    const joined = await h.engine.start({ text: 'Review the RNG seeds', groupOf: story });
+    assert.deepEqual((await h.engine.svc.state(joined.taskId)).group, ticket, "the story's group, as the story has it");
+    const fromChild = await h.engine.start({ text: 'Review the RNG panel', groupOf: 'PROJ-806' });
+    assert.deepEqual((await h.engine.svc.state(fromChild.taskId)).group, ticket, "a sub-task's is the same");
+
+    // A group of the config: as the config has it now, not as the task kept it.
+    const config = await h.engine.config();
+    const stale = { id: 'rng', type: 'epic' as const, label: 'RNG (old)' };
+    assert.deepEqual(h.engine.extras({ config, group: undefined, kept: stale, instructions: [] }).group, config.groups['rng']);
+    const { taskId: inRng } = await h.engine.start({ text: 'Seed the wheel', group: 'rng' });
+    const next = await h.engine.start({ text: 'Spin the wheel', groupOf: inRng });
+    assert.deepEqual((await h.engine.svc.state(next.taskId)).group, { id: 'rng', type: 'epic', label: 'RNG', instructions: 'Behind the rng flag.' });
+
+    // A group named outright wins; a task in no group gives none; a task that is not there is an error.
+    const named = await h.engine.start({ text: 'Count the spins', group: 'rng', groupOf: story });
+    assert.equal((await h.engine.svc.state(named.taskId)).group!.id, 'rng');
+    const { taskId: loose } = await h.engine.start({ text: 'A loose end' });
+    const none = await h.engine.start({ text: 'Another loose end', groupOf: loose });
+    assert.equal((await h.engine.svc.state(none.taskId)).group, undefined);
+    await assert.rejects(h.engine.start({ text: 'Nowhere', groupOf: 'NOPE-1' }), code('no_task'));
+    await assert.rejects(h.engine.start({ text: 'Nowhere', groupOf: '../x' }), code('no_task'), 'not a task id at all');
+  } finally {
+    h.hooks.dispose();
+  }
+});
+
 test('engine: a story worked on alone makes no task of its sub-tasks; one whose sub-tasks cannot be tasks keeps asking', async () => {
   const ws = workspace(['api'], 'repos:\n  api: {}\npipeline: [planner]\njira: { allowedProjects: [PROJ] }\n');
   const theirs = { 'PROJ-805': [{ key: 'OTHER-5', summary: 'Theirs', type: 'Sub-task', done: false }] };
