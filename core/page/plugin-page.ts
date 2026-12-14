@@ -1,5 +1,6 @@
-// A plugin's page: served by the plugin's own backend, shown in a frame that is told the dashboard's theme and may ask
-// to open a link outside or a task. Registers `views['plugin-page']` on window.CS (app.js).
+// A plugin's page: served by the plugin's own backend, shown in a frame that is told the dashboard's theme, may ask to
+// open a link outside or a task, and passes on the shortcuts pressed in it. Registers `views['plugin-page']` on
+// window.CS (app.js).
 
 (function () {
   const { call, icon, esc, $, views, patch, S, go } = window.CS;
@@ -24,6 +25,45 @@
     if (type === 'claudestrator:open-url' && typeof url === 'string' && /^https?:\/\//i.test(url)) return { url };
     if (type === 'claudestrator:open-task' && typeof taskId === 'string' && /^[\w.-]{1,200}$/.test(taskId)) return { taskId };
     return null;
+  }
+
+  /** A key pressed in a plugin's page, as the editor reads one. */
+  interface PluginKey {
+    key: string;
+    code: string;
+    keyCode: number;
+    ctrlKey: boolean;
+    metaKey: boolean;
+    altKey: boolean;
+    shiftKey: boolean;
+    repeat: boolean;
+  }
+
+  /**
+   * A shortcut pressed in a plugin's page, read from its message: the editor never sees a key pressed in a frame of
+   * another origin. Only one with Ctrl, Cmd or Alt, or a function key, and not one the page's own text acts on (copy,
+   * paste, cut, undo, redo, select all): typing stays the page's.
+   */
+  function pluginKey(data: unknown): PluginKey | null {
+    if (data === null || typeof data !== 'object') return null;
+    const d = data as Record<string, unknown>;
+    if (d.type !== 'claudestrator:keydown' || typeof d.key !== 'string' || d.key.length > 32 || typeof d.code !== 'string' || d.code.length > 32) return null;
+    const keyCode = typeof d.keyCode === 'number' && Number.isInteger(d.keyCode) && d.keyCode >= 0 && d.keyCode < 256 ? d.keyCode : 0;
+    const k: PluginKey = { key: d.key, code: d.code, keyCode, ctrlKey: d.ctrlKey === true, metaKey: d.metaKey === true, altKey: d.altKey === true, shiftKey: d.shiftKey === true, repeat: d.repeat === true };
+    if (!k.ctrlKey && !k.metaKey && !k.altKey && !/^F\d{1,2}$/.test(k.key)) return null;
+    if ((k.ctrlKey || k.metaKey) && !k.altKey && /^[acvxyz]$/i.test(k.key)) return null;
+    return k;
+  }
+
+  /**
+   * The shortcut pressed again on this window, where the editor's webview listens for the keys pressed in it: its
+   * keybindings act as they do on any other screen.
+   */
+  function pressKey(k: PluginKey): void {
+    const ev = new KeyboardEvent('keydown', { key: k.key, code: k.code, ctrlKey: k.ctrlKey, metaKey: k.metaKey, altKey: k.altKey, shiftKey: k.shiftKey, repeat: k.repeat, bubbles: true, cancelable: true });
+    // Not part of KeyboardEventInit everywhere, and what the editor reads a key by.
+    Object.defineProperty(ev, 'keyCode', { value: k.keyCode });
+    window.dispatchEvent(ev);
   }
 
   function approveHtml(a: { plugin: string; dir: string; script: string; args: string[] }, file: string): string {
@@ -63,6 +103,8 @@
       const onMessage = (e: MessageEvent) => {
         if (e.source !== el.contentWindow || e.origin !== origin) return;
         if (e.data && (e.data as { type?: unknown }).type === 'claudestrator:ready') return theme();
+        const key = pluginKey(e.data);
+        if (key) return pressKey(key);
         const ask = pluginAsk(e.data);
         if (!ask) return;
         if ('url' in ask) void call('openExternal', { url: ask.url });
