@@ -41,14 +41,14 @@ function gate(host: 'telegram' | 'desktop' | undefined, methods?: string[]): Gat
 test('phone page: it may ask what the server told it at sign-in, and nothing when the server told it nothing; a window asks anything', () => {
   const phone = gate('telegram', ['run', 'stop']);
   assert.equal(phone.phoneMay('run'), true);
-  assert.equal(phone.phoneMay('deleteTask'), false);
+  assert.equal(phone.phoneMay('cleanup'), false);
   assert.equal(gate('telegram').phoneMay('run'), false, 'not told yet: nothing is allowed');
-  assert.equal(gate(undefined).phoneMay('deleteTask'), true);
+  assert.equal(gate(undefined).phoneMay('cleanup'), true);
   assert.equal(gate('desktop').phoneMay('setValue'), true);
 });
 
 test('phone page: the controls of requests it may not ask are not drawn; the others, and a window\'s page, are', () => {
-  const html = '<div><button data-action="stop" data-id="T-1">Stop</button><button data-action="delete-task">Delete</button><a data-action="open-artifact" data-file="x">x</a><button data-action="agent-add">Add</button></div>';
+  const html = '<div><button data-action="stop" data-id="T-1">Stop</button><button data-action="cleanup">Clean up</button><a data-action="open-artifact" data-file="x">x</a><button data-action="agent-add">Add</button></div>';
   assert.equal(gate('telegram', [...REMOTE_METHODS]).allowed(html), '<div><button data-action="stop" data-id="T-1">Stop</button></div>');
   assert.equal(gate('telegram', ['openFile', 'run']).allowed(html), '<div><button data-action="stop" data-id="T-1">Stop</button><a data-action="open-artifact" data-file="x">x</a></div>', 'one more request allowed, its controls drawn');
   assert.equal(gate('desktop').allowed(html), html);
@@ -69,8 +69,8 @@ test("phone page: a menu left with nothing the phone may do is not shown, nor wh
   const css = fs.readFileSync(path.join(__dirname, '..', '..', 'page', 'app.css'), 'utf8');
   assert.match(css, /^body\.cs-phone \.menu-wrap:not\(:has\(\.menu \[data-action\]\)\) \{ display: none; \}$/m);
   // What is left of the task's More on the phone: no control in the menu, only the button that opens it.
-  const more = '<div class="menu-wrap"><button data-action="task-menu">…</button><div class="menu"><button data-action="open-diff">Diff</button><button data-action="reveal">Reveal</button><button data-action="delete-task">Delete</button></div></div>';
-  assert.doesNotMatch(gate('telegram', [...REMOTE_METHODS]).allowed(more), /data-action="(open-diff|reveal|delete-task)"/);
+  const more = '<div class="menu-wrap"><button data-action="task-menu">…</button><div class="menu"><button data-action="open-diff">Diff</button><button data-action="reveal">Reveal</button><button data-action="cleanup">Clean up</button></div></div>';
+  assert.doesNotMatch(gate('telegram', [...REMOTE_METHODS]).allowed(more), /data-action="(open-diff|reveal|cleanup)"/);
   // Handing a task to another machine sends it away with its code: whoever holds the phone is not at the computer.
   assert.equal(REMOTE_METHODS.has('handoffTask'), false);
   assert.doesNotMatch(gate('telegram', [...REMOTE_METHODS]).allowed('<div class="menu"><button data-action="handoff" data-machine="droplet">Hand</button></div>'), /data-action="handoff"/);

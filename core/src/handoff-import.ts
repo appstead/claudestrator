@@ -248,6 +248,12 @@ function claim(file: string, who: 'import' | 'cancel'): Promise<boolean> {
   return tryTake(file, who);
 }
 
+/** Whether this handoff of the task came in here already: its log says so. Reads only; settles nothing. */
+export async function receivedHere({ layout, taskId, handoffId }: { layout: StateLayout; taskId: string; handoffId: string }): Promise<boolean> {
+  if (!TASK_ID.test(taskId) || !HANDOFF_ID.test(handoffId)) return false;
+  return receivedIn(logLines(await fs.promises.readFile(path.join(layout.tasks, taskId, TASK_FILES.events), 'utf8').catch(() => '')), handoffId);
+}
+
 export interface SettleArgs {
   layout: StateLayout;
   taskId: string;

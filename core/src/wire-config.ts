@@ -326,6 +326,8 @@ export interface MachineTask {
   state: string;
   updatedAt: string;
   checkpoint: { id: string; options: string[]; text: string } | null;
+  /** Offered back to that machine, which takes it when it reaches this one; null when not. */
+  offeredTo: string | null;
 }
 
 /** Another machine (`~/.claudestrator/machines.yaml`, the desktop app's), reached over ssh. */

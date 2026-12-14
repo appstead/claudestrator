@@ -8,6 +8,7 @@ import { resultOf } from './report';
 import { parseInvocation } from './intake';
 import { prPage } from './forge';
 import { explain, type Holds } from './explain';
+import { readIntent } from './handoff-intent';
 import type { SeenTasks } from './seen';
 import type { LiveTracker } from './live';
 import type { GroupType, OrchEvent, Source, StepRef, StepWhen, TaskState } from './types';
@@ -347,9 +348,12 @@ async function summary(engine: ViewEngine, entry: TaskEntry): Promise<Card> {
   const { steps, cost, lastStop } = await derive({ engine, taskId, state, running });
   const agentSteps = steps.filter((s) => s.kind !== 'human' || s.status !== 'pending');
   const result = resultOf(state);
+  const handing = state.handedOff ? null : await readIntent(engine.svc.dir(taskId));
   return {
     taskId,
     title: titleOf(state, taskId),
+    ...(state.cameFrom && !state.handedOff && { cameFrom: state.cameFrom }),
+    ...(handing && { handingTo: handing.to }),
     source: sourceOf(state),
     scenario: state.scenario || 'deliver',
     ...(state.scenarioLabel && { scenarioLabel: state.scenarioLabel }),

@@ -4,6 +4,7 @@
 import type { PermissionRequest, Started } from '../wire';
 import type { TaskReport, WaitUntil } from '../bridge';
 import type { ScenarioChoice, TaskLine } from '../terminal';
+import type { Offer } from '../handoff-offer';
 import { isRecord } from '../narrow';
 
 /** The protocol this build speaks. An engine of another one only drains: it finishes its tasks and exits. */
@@ -52,6 +53,8 @@ export interface DaemonCalls {
   answer: { params: { taskId: string; option: string; feedback?: string }; value: null };
   stop: { params: { taskId: string }; value: null };
   resume: { params: { taskId: string }; value: null };
+  /** Offers the task back to the machine `to`, which takes it over its own ssh link (handoff-offer.ts). */
+  offer: { params: { taskId: string; to: string }; value: Offer };
   /** Waits until the task is at one of `until`, or `timeoutMs` passed (null: as long as it takes). */
   wait: { params: { taskId: string; until: WaitUntil[]; timeoutMs: number | null }; value: { matched: WaitUntil | null; report: TaskReport } };
 }
@@ -132,6 +135,7 @@ const PARAMS: { [M in DaemonMethod]: (p: Obj) => DaemonCalls[M]['params'] | stri
   scenarios: () => ({}),
   tasks: () => ({}),
   task: taskOnly,
+  offer: (p) => (!nonEmpty(p.taskId) ? 'taskId is missing' : !nonEmpty(p.to) ? 'to is missing' : { taskId: p.taskId, to: p.to }),
   start: (p) => {
     if (!nonEmpty(p.text)) return 'text is missing';
     if (p.scenario !== undefined && !nonEmpty(p.scenario)) return 'scenario is not a name';

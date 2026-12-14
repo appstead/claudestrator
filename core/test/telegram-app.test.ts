@@ -200,17 +200,34 @@ test('mini app: a session asks only what the phone may; the answers come down it
   assert.equal(t.opened[0]!.disposed, true, 'closing ends the sessions');
 });
 
-test('mini app: the phone may not write config, approve services or delete a task: the set is pinned, and the server refuses the rest', async () => {
+test('mini app: the phone may not write config or approve services: the set is pinned, and the server refuses the rest', async () => {
   assert.deepEqual([...REMOTE_METHODS].sort(), [
-    'answer', 'boot', 'checkAwake', 'config', 'configSnapshots', 'detect', 'editPipeline', 'health', 'message', 'overview', 'permission', 'postReport',
+    'answer', 'boot', 'checkAwake', 'config', 'configSnapshots', 'deleteTask', 'detect', 'editPipeline', 'health', 'message', 'offerTask', 'overview', 'permission', 'postReport',
     'preview', 'previewScenario', 'retryComment', 'run', 'setAccount', 'setAwake', 'settings', 'skills', 'start', 'startBranches', 'stop', 'task', 'transcript', 'view',
   ]);
   const t = await served();
   try {
     const { token } = (await (await t.auth({ initData: launch() })).json()) as { token: string };
-    const refused = ['setValue', 'updateAgent', 'saveScenario', 'saveGroup', 'saveInstruction', 'setScenario', 'setPipeline', 'restoreScenario', 'approveServices', 'deleteTask', 'saveRepo', 'runGates'];
+    const refused = ['setValue', 'updateAgent', 'saveScenario', 'saveGroup', 'saveInstruction', 'setScenario', 'setPipeline', 'restoreScenario', 'approveServices', 'cleanup', 'handoffTask', 'machineTake', 'saveRepo', 'runGates'];
     for (const [i, method] of refused.entries()) assert.equal((await t.rpc(token, { type: 'req', id: i + 1, method, params: { keyPath: ['policy', 'sandbox'], value: false } })).status, 204);
     assert.deepEqual(t.opened[0]!.asked, [], 'none of them reaches the session');
+  } finally {
+    t.server.close();
+  }
+});
+
+test('mini app: a task is deleted from the phone only with the yes its dialog got', async () => {
+  const t = await served();
+  try {
+    const { token } = (await (await t.auth({ initData: launch() })).json()) as { token: string };
+    await t.rpc(token, { type: 'req', id: 1, method: 'deleteTask', params: { taskId: 'T-1' } });
+    await t.rpc(token, { type: 'req', id: 2, method: 'deleteTask', params: { taskId: 'T-1', confirmed: 'yes' } });
+    await t.rpc(token, { type: 'req', id: 3, method: 'deleteTask', params: { taskId: 'T-1', confirmed: true } });
+    assert.deepEqual(t.opened[0]!.asked.map((m) => (m as { id: number }).id), [3]);
+    assert.deepEqual(await events({ base: t.base, token, n: 2 }), [
+      { type: 'res', id: 1, ok: false, error: 'Deleting a task cannot be undone: confirm it first' },
+      { type: 'res', id: 2, ok: false, error: 'Deleting a task cannot be undone: confirm it first' },
+    ]);
   } finally {
     t.server.close();
   }

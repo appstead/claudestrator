@@ -12,6 +12,7 @@ import { openConnection, type Connection } from './daemon/client';
 import { DAEMON_PROTOCOL, type DaemonCalls } from './daemon/protocol';
 import type { TaskLine } from './terminal';
 import type { MachineTask, MachineView } from './wire';
+import type { Offer } from './handoff-offer';
 
 export type { MachineTask, MachineView };
 
@@ -186,10 +187,10 @@ class Machine {
   }
 
   /** Answers, stops or resumes one of its tasks; its list is read again after. */
-  async act<M extends 'answer' | 'stop' | 'resume'>(method: M, params: DaemonCalls[M]['params']): Promise<void> {
+  async act<M extends 'answer' | 'stop' | 'resume' | 'offer'>(method: M, params: DaemonCalls[M]['params']): Promise<DaemonCalls[M]['value']> {
     if (!this.#conn) throw new Error(`${this.config.name} is not connected`);
     try {
-      await this.#conn.call(method, params);
+      return await this.#conn.call(method, params);
     } finally {
       void this.#refresh();
     }
@@ -275,7 +276,7 @@ class Machine {
       const tasks = await Promise.all(
         lines.map(async (t): Promise<MachineTask> => {
           const report = t.state === 'waiting' ? await conn.call('task', { taskId: t.taskId }).catch(() => null) : null;
-          return { taskId: t.taskId, title: t.title, status: t.status, state: t.state, updatedAt: t.updatedAt, checkpoint: report ? report.checkpoint : null };
+          return { taskId: t.taskId, title: t.title, status: t.status, state: t.state, updatedAt: t.updatedAt, checkpoint: report ? report.checkpoint : null, offeredTo: typeof t.offeredTo === 'string' && t.offeredTo ? t.offeredTo : null };
         })
       );
       if (this.#conn !== conn) return;
@@ -349,6 +350,11 @@ export class Machines {
 
   async resume(machine: string, taskId: string): Promise<void> {
     await this.#machine(machine).act('resume', { taskId });
+  }
+
+  /** Has the machine offer one of its tasks to `to` (this one), which then takes it (handoff-take.ts). */
+  async offer({ machine, taskId, to }: { machine: string; taskId: string; to: string }): Promise<Offer> {
+    return this.#machine(machine).act('offer', { taskId, to });
   }
 
   dispose(): void {

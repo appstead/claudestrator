@@ -376,8 +376,8 @@ interface HealthItemArgs {
     'claude-terminal': 'claudeTerminal', 'open-diff': 'openDiff', 'open-repo': 'openRepo', reveal: 'revealTask', 'show-terminal': 'showTerminal',
     'resume-terminal': 'resumeTerminal', 'fix-in-chat': 'fixInChat', 'fix-review-terminal': 'fixReview', 'refine-plan': 'refinePlan', cleanup: 'cleanup', 'open-artifact': 'openFile', 'open-path': 'openFile', 'lib-open': 'openFile',
     'open-config': 'openConfig', 'open-user-config': 'openConfig', 'reveal-state': 'revealState', 'move-state': 'moveState', 'claude-login': 'claudeLogin', 'awake-install': 'installAwake',
-    'delete-task': 'deleteTask', 'approve-services': 'approveServices', 'repo-approve-services': 'approveServices',
-    'machine-answer': 'machineAnswer', 'machine-stop': 'machineStop', 'machine-resume': 'machineResume', handoff: 'handoffTask',
+    'approve-services': 'approveServices', 'repo-approve-services': 'approveServices',
+    'machine-answer': 'machineAnswer', 'machine-stop': 'machineStop', 'machine-resume': 'machineResume', 'machine-take': 'machineTake', handoff: 'handoffTask',
     'agent-instructions': 'editInstructions', 'agent-reset': 'resetAgent', 'dg-open-editor': 'editStepInstructions',
     'agent-up': 'setPipeline', 'agent-down': 'setPipeline', 'agent-add': 'setPipeline', 'agent-remove': 'setPipeline',
     'agent-add-scenario': 'setScenario', 'agent-remove-scenario': 'setScenario',
@@ -714,16 +714,24 @@ interface HealthItemArgs {
 
   /**
    * What VS Code's menu on a task of the rail offers, on the phone, which has no such menu: open it, run or stop it,
-   * not what opens something on the computer (its folder, a tab of the editor), nor deleting it (the phone may not).
+   * return it to the machine it came from, delete it; not what opens something on the computer (its folder, a tab).
    */
   function phoneTaskMenu(t: Card) {
     const id = esc(t.taskId);
     const running = t.status.key === 'running' || t.status.key === 'queued';
+    const here = !['done', 'handed', 'corrupt'].includes(t.status.key);
+    const back = t.handingTo
+      ? `<div class="menu-note muted small">${icon('send')}Waits for ${esc(t.handingTo)} to take it</div>`
+      : t.cameFrom && here
+        ? `<button data-action="tree-return" data-id="${id}" data-to="${esc(t.cameFrom)}">${icon('send')}Return to ${esc(t.cameFrom)}</button>`
+        : '';
     return `<span class="menu-wrap tree-task-menu"><button class="icon-btn" data-action="eff-menu" aria-label="What to do with ${esc(t.title)}">${icon('dots')}</button>
       <div class="menu">
         <button data-action="open-task" data-id="${id}">${icon('ext')}Open task</button>
-        ${t.status.resumable ? `<button data-action="tree-run" data-id="${id}">${icon('play')}Run / resume task</button>` : ''}
+        ${t.status.resumable && !t.handingTo ? `<button data-action="tree-run" data-id="${id}">${icon('play')}Run / resume task</button>` : ''}
         ${running ? `<button data-action="stop" data-id="${id}">${icon('stop')}Stop task</button>` : ''}
+        ${back}
+        <button class="danger" data-action="tree-delete" data-id="${id}">${icon('trash')}Delete task</button>
       </div></span>`;
   }
 
@@ -1361,6 +1369,21 @@ interface HealthItemArgs {
       closeMenus();
       await attempt('run', { taskId: el.dataset.id || '' }, 'Running');
     },
+    'tree-return': async (el) => {
+      closeMenus();
+      const r = await attempt('offerTask', { taskId: el.dataset.id || '' });
+      if (r) toast(`Stopped here: it goes on at ${r.to} as soon as Claudestrator there reaches this machine`, 'ok');
+      refreshSoon();
+    },
+    'tree-delete': async (el) => {
+      closeMenus();
+      const taskId = el.dataset.id || '';
+      const r = await attempt('deleteTask', { taskId });
+      if (!r || !r.deleted) return;
+      toast(`Deleted ${taskId}`, 'ok');
+      if (S.route.name === 'task' && S.route.taskId === taskId) go({ name: 'home' });
+      else refreshSoon();
+    },
     'open-url': (el) => call('openExternal', { url: el.dataset.url }),
     'plugin-page': (el) => go({ name: 'plugin-page', plugin: el.dataset.file ?? '', page: el.dataset.page ?? '' }),
     'open-config': () => attempt('openConfig', { which: 'project' }),
@@ -1735,6 +1758,12 @@ interface HealthItemArgs {
     },
     'machine-resume': async (el) => {
       if (await attempt('machineResume', { machine: el.dataset.machine!, taskId: el.dataset.task! }, `${el.dataset.task} goes on`)) refreshSoon();
+    },
+    'machine-take': async (el) => {
+      const taskId = el.dataset.task!;
+      const r = await attempt('machineTake', { machine: el.dataset.machine!, taskId });
+      if (r) toast(r.goesOn ? `${taskId} is here and goes on` : `${taskId} is here, stopped`, 'ok');
+      refreshSoon();
     },
     'show-all-done': () => {
       S.ui.showAllDone = true;
