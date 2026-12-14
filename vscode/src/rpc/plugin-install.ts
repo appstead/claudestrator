@@ -158,6 +158,7 @@ function pluginInstallRpc(ctx: RpcContext) {
       if (ok !== 'Update') return { updated: false };
       await install.updateFromGit({ dir: g.dir, setup });
       behind.delete(g.dir);
+      icons.delete(g.name);
       popups.delete(g.name);
       return { updated: true };
     },

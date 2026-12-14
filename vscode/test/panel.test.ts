@@ -1176,8 +1176,9 @@ function pluginCatalogHere(t: { after(fn: () => void): void }) {
     fs.rmSync(clones, { recursive: true, force: true });
   });
   return {
-    commit: (text: string) => {
+    commit: (text: string, picture?: Buffer) => {
       fs.writeFileSync(path.join(origin, 'version.txt'), text);
+      if (picture) fs.writeFileSync(path.join(origin, 'art', 'shot.png'), picture);
       run(origin, 'commit', '-q', '-am', text);
     },
   };
@@ -1221,7 +1222,8 @@ test('panel: a plugin of the catalog installs after your yes, where you say; it 
   assert.equal((await p.rpc.$pluginCatalog()).plugins[0]!.icon, shot, 'its picture on its card, from the clone');
 
   assert.deepEqual(await p.rpc.$pluginUpdates(), { [file]: { behind: 0 } });
-  kit.commit('2\n');
+  const redrawn = Buffer.from('89504e470d0a1a0a00', 'hex');
+  kit.commit('2\n', redrawn);
   assert.deepEqual(await p.rpc.$pluginUpdates(), { [file]: { behind: 0 } }, 'looked at a moment ago: not fetched again');
 
   answer = undefined;
@@ -1231,6 +1233,7 @@ test('panel: a plugin of the catalog installs after your yes, where you say; it 
   assert.deepEqual(await p.rpc.$updatePlugin({ file }), { updated: true });
   assert.match(asked.at(-1)!.detail, /pulled from https:\/\/example\.test\/kit\.git[\s\S]*runs there again, as you:\n\n {2}node make-lib\.js/);
   assert.match(fs.readFileSync(file, 'utf8'), /# version 2/, 'pulled, and set up again');
+  assert.equal((await p.rpc.$pluginCatalog()).plugins[0]!.icon, `data:image/png;base64,${redrawn.toString('base64')}`, 'its card shows the picture it was updated to');
   assert.deepEqual(await p.rpc.$pluginUpdates(), { [file]: { behind: 0 } });
   await assert.rejects(p.rpc.$updatePlugin({ file: path.join(ws, 'library.yaml') }), /was not installed from git/);
 
