@@ -120,8 +120,8 @@ const OPTION_LABEL: Record<string, string> = {
 /** The answers that need words, as the page asks for them: the bot asks for a reply first. */
 const FEEDBACK_REQUIRED: Readonly<Record<string, readonly string[]>> = { 'approve-step': ['retry'], 'approve-plan': ['change'] };
 
-const STATE_ICON: Record<string, string> = { waiting: '⏸', running: '▶️', elsewhere: '▶️', done: '✅', failed: '❌', corrupt: '❌', stopped: '⏹', interrupted: '⚠️', ready: '○' };
-const RUNNING = new Set(['running', 'elsewhere']);
+const STATE_ICON: Record<string, string> = { waiting: '⏸', running: '▶️', elsewhere: '▶️', queued: '⏳', done: '✅', failed: '❌', corrupt: '❌', stopped: '⏹', interrupted: '⚠️', ready: '○' };
+const RUNNING = new Set(['running', 'elsewhere', 'queued']);
 const RESUMABLE = new Set(['stopped', 'failed', 'interrupted', 'ready']);
 
 const HELP = [

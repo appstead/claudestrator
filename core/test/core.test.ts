@@ -2174,8 +2174,26 @@ test('view: a task without its ticket yet is titled by what was typed, without t
   const { pipeline, config: cfg } = defaultPipeline();
   const svc = new TaskService({ layout: workspaceLayout(ws) });
   const { taskId } = await svc.start({ input: 'Add the feature everywhere --auto --scenario deliver', source: { kind: 'text', text: 'Add the feature everywhere' }, auto: true, pipeline, config: cfg });
-  const engine = { isRunning: () => false, lastError: () => null, pendingPermissions: () => [], live: () => null, tracker: { cost: () => 0, usage: () => null, inTurn: () => false }, svc } as unknown as ViewEngine;
+  const engine = { isRunning: () => false, lastError: () => null, queued: () => null, pendingPermissions: () => [], live: () => null, tracker: { cost: () => 0, usage: () => null, inTurn: () => false }, svc } as unknown as ViewEngine;
   assert.equal((await summary(engine, { taskId, state: await svc.state(taskId) })).title, 'Add the feature everywhere');
+});
+
+test('view: a task whose run waits in the queue is Queued, says for what, and is no failure', async () => {
+  const ws = tmp('cs-queued-');
+  const { pipeline, config: cfg } = defaultPipeline();
+  const svc = new TaskService({ layout: workspaceLayout(ws) });
+  const { taskId } = await svc.start({ input: 'Fix the checks', source: { kind: 'text', text: 'Fix the checks' }, auto: false, pipeline, config: cfg });
+  let running = false;
+  const why = 'T-9 is running and branch mode shares your checkouts';
+  const engine = { isRunning: () => running, lastError: () => null, queued: () => why, pendingPermissions: () => [], live: () => null, tracker: { cost: () => 0, usage: () => null, inTurn: () => false }, svc } as unknown as ViewEngine;
+  const card = await summary(engine, { taskId, state: await svc.state(taskId) });
+  assert.deepEqual(card.status, { key: 'queued', label: 'Queued', tone: 'muted', group: 'running', resumable: false });
+  assert.equal(card.queued, why);
+  assert.equal(card.error, null);
+  running = true;
+  const now = await summary(engine, { taskId, state: await svc.state(taskId) });
+  assert.equal(now.status.key, 'running', 'once let in it runs');
+  assert.equal(now.queued, undefined);
 });
 
 test('config: an edit writes the whole file or nothing, keeps a linked config a link, and never writes over another window', async () => {

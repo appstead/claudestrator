@@ -107,3 +107,12 @@ test('hover text is built in resolveTreeItem, not in getTreeItem', async () => {
   }
   assert.match((tree.resolveTreeItem(tree.getTreeItem(row as Node), row as Node) as unknown as { tooltip: MarkdownString }).tooltip.value, /Task A/);
 });
+
+test('a queued task can be stopped from the tree, like a running one, and is not offered a resume', async () => {
+  const { tree } = treeOf([card('A', { status: { key: 'queued', label: 'Queued', tone: 'muted', group: 'running', resumable: false } })]);
+  await tree.refresh();
+  const [row] = rows(tree);
+  const item = tree.getTreeItem(row as Node);
+  assert.equal(item.contextValue, 'task queued stoppable');
+  assert.match(String(item.description), /Queued/);
+});

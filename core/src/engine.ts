@@ -476,20 +476,9 @@ class Engine extends EventEmitter {
     return this.#runs.runFailed(taskId, e);
   }
 
-  exclusiveHold(taskId: string): Promise<string | null> {
-    return this.#runs.exclusiveHold(taskId);
-  }
-
-  checkExclusive(taskId: string): Promise<void> {
-    return this.#runs.checkExclusive(taskId);
-  }
-
-  capacityHold(taskId: string, config?: Config): Promise<string | null> {
-    return this.#runs.capacityHold(taskId, config);
-  }
-
-  checkCapacity(taskId: string): Promise<void> {
-    return this.#runs.checkCapacity(taskId);
+  /** What the task's run waits for in the queue (another task holds its checkouts, or the cap), or null. */
+  queued(taskId: string): string | null {
+    return this.#runs.queued(taskId);
   }
 
   /** What holds the task back beside its state, for `explain`. */
@@ -830,6 +819,8 @@ class Engine extends EventEmitter {
 
   /** Stops the running agent (if any) and the task; resuming later re-runs the same step. */
   stop(taskId: string, reason?: string): Promise<void> {
+    // A queued run does not start once what held it ends.
+    this.#runs.unqueue(taskId);
     return this.#stops.stop(taskId, reason);
   }
 
@@ -874,6 +865,7 @@ class Engine extends EventEmitter {
   }
 
   remove(taskId: string): Promise<void> {
+    this.#runs.unqueue(taskId);
     return this.#stops.remove(taskId);
   }
 

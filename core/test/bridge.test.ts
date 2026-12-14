@@ -82,7 +82,7 @@ test('bridge: wait_task waits for where a task settles, by default anywhere, and
     const r = (await handleMessage(ops, call('wait_task', { taskId: 'T-1', ...bad }))) as { result: { isError?: boolean } };
     assert.equal(r.result.isError, true, JSON.stringify(bad));
   }
-  assert.deepEqual(['waiting', 'done', 'failed', 'corrupt', 'stopped', 'interrupted', 'ready', 'running', 'elsewhere'].map(settledAt), ['checkpoint', 'done', 'failed', 'failed', 'stopped', 'stopped', null, null, null], 'ready, running and elsewhere may still move');
+  assert.deepEqual(['waiting', 'done', 'failed', 'corrupt', 'stopped', 'interrupted', 'ready', 'running', 'elsewhere', 'queued'].map(settledAt), ['checkpoint', 'done', 'failed', 'failed', 'stopped', 'stopped', null, null, null, null], 'ready, running, elsewhere and queued may still move');
 });
 
 test('bridge: only a session with its token reaches it, over the loopback, and no page in a browser', async () => {

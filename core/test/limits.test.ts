@@ -63,7 +63,7 @@ test('limits: limits.parallelTasks keeps one more task from starting', async () 
     await assert.rejects(h.engine.run(b), (e: Error & { code?: string }) => e.code === 'busy' && /limits\.parallelTasks \(1\)/.test(e.message));
     const held = (await view.detail(h.engine, b)).why;
     assert.equal(held[0]!.code, 'ready');
-    assert.deepEqual(held.slice(1), [{ code: 'busy', text: `A Resume now would not start: ${a} is running, as many tasks as limits.parallelTasks (1) allows; resume ${b} when one of them finishes.` }], 'why it would not start, in the words the run refuses with');
+    assert.deepEqual(held.slice(1), [{ code: 'busy', text: `A Resume now would wait in the queue: ${a} is running, as many tasks as limits.parallelTasks (1) allows.` }], 'why it would not start, in the words the run refuses with');
 
     const resetsAt = Math.round(Date.now() / 1000) + 3600;
     h.engine.limits = { fiveHour: { pct: 100, resetsAt, status: 'rejected' }, sevenDay: undefined, at: Date.now() };
@@ -102,6 +102,73 @@ test('limits: two tasks started together in branch mode: one runs, the other wai
     const ran = refused[0]!.id === a ? b : a;
     assert.equal(refused[0]!.error.code, 'busy');
     assert.match(refused[0]!.error.message, new RegExp(`^${ran} is running and branch mode shares your checkouts`), 'it names the one that runs');
+  } finally {
+    h.hooks.dispose();
+  }
+});
+
+/** Starts `a` and `b` together, as two clicks do: the one held back is queued, with what holds it and its card then. */
+async function launchTogether(h: Awaited<ReturnType<typeof harness>>, a: string, b: string) {
+  const queued = new Map<string, { why: string; card: Promise<view.Card> }>();
+  h.engine.on('changed', (id: string) => {
+    const why = h.engine.queued(id);
+    if (why && !queued.has(id)) queued.set(id, { why, card: h.engine.svc.state(id).then((state) => view.summary(h.engine, { taskId: id, state })) });
+  });
+  h.engine.launch(a);
+  h.engine.launch(b);
+  const held = await waitFor(() => [...queued.keys()][0]);
+  return { held, ran: held === a ? b : a, why: queued.get(held)!.why, card: await queued.get(held)!.card };
+}
+
+test('limits: a task held back in branch mode waits in the queue, not failed, and starts by itself once the other ends', async () => {
+  const ws = workspace(['api'], 'repos:\n  api: {}\ngit: { mode: branch }\n');
+  const h = await harness(ws, { FAKE_REPOS: 'api' });
+  try {
+    const a = (await h.engine.start({ text: 'First thing' })).taskId;
+    const b = (await h.engine.start({ text: 'Second thing' })).taskId;
+    const { held, ran, why, card } = await launchTogether(h, a, b);
+    assert.equal(why, `${ran} is running and branch mode shares your checkouts`);
+    assert.deepEqual([card.status.key, card.status.label, card.status.resumable, card.queued, card.error], ['queued', 'Queued', false, why, null], 'queued, not Run failed');
+    const at = async (id: string) => !h.engine.isRunning(id) && (await h.engine.svc.state(id)).checkpoint?.id;
+    assert.equal(await waitFor(() => at(ran)), 'approve-plan');
+    assert.equal(await waitFor(() => at(held)), 'approve-plan', 'it ran by itself once the other waited for you');
+    assert.equal(h.engine.queued(held), null);
+    assert.equal(h.engine.lastError(held), null, 'it never failed');
+  } finally {
+    h.hooks.dispose();
+  }
+});
+
+test('limits: a queued task that you stop leaves the queue, and does not start once the other ends', async () => {
+  const ws = workspace(['api'], 'repos:\n  api: {}\ngit: { mode: branch }\n');
+  const h = await harness(ws, { FAKE_REPOS: 'api' });
+  try {
+    const a = (await h.engine.start({ text: 'First thing' })).taskId;
+    const b = (await h.engine.start({ text: 'Second thing' })).taskId;
+    const { held, ran } = await launchTogether(h, a, b);
+    await h.engine.stop(held);
+    assert.equal(h.engine.queued(held), null);
+    assert.equal((await view.summary(h.engine, { taskId: held, state: await h.engine.svc.state(held) })).status.key, 'stopped');
+    await waitFor(async () => !h.engine.isRunning(ran) && (await h.engine.svc.state(ran)).checkpoint?.id === 'approve-plan');
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(h.engine.isRunning(held), false);
+    const s = await h.engine.svc.state(held);
+    assert.deepEqual([s.status, s.phase], ['stopped', 'intake'], 'it stays where you stopped it');
+  } finally {
+    h.hooks.dispose();
+  }
+});
+
+test('limits: with limits.parallelTasks reached, one more task waits in the queue and runs once there is room', async () => {
+  const ws = workspace(['api'], 'repos:\n  api: {}\ngit: { mode: worktree }\nlimits: { parallelTasks: 1 }\n');
+  const h = await harness(ws, { FAKE_REPOS: 'api' });
+  try {
+    const a = (await h.engine.start({ text: 'First thing' })).taskId;
+    const b = (await h.engine.start({ text: 'Second thing' })).taskId;
+    const { held, ran, why } = await launchTogether(h, a, b);
+    assert.equal(why, `${ran} is running, as many tasks as limits.parallelTasks (1) allows`);
+    assert.equal(await waitFor(async () => !h.engine.isRunning(held) && (await h.engine.svc.state(held)).checkpoint?.id), 'approve-plan');
+    assert.equal(h.engine.lastError(held), null);
   } finally {
     h.hooks.dispose();
   }

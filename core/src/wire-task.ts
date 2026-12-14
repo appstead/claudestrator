@@ -103,6 +103,8 @@ export interface Card {
   checkpoint: { id: string; title: string | undefined; hint: string | undefined } | null;
   live: Live | null;
   error: TaskError | null | undefined;
+  /** What its run waits for in the queue (status `queued`): the task that holds its checkouts, or the cap. */
+  queued?: string;
   stopReason: string | undefined;
   /** It finished since you last opened it: its result is new to you. */
   unseen: boolean;

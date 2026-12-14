@@ -677,7 +677,7 @@ interface HealthItemArgs {
   /** The task's status as one icon: the cards and the rail's tree draw the same. */
   function statusIcon(t: Card) {
     const s = t.status;
-    return s.tone === 'ok' ? 'check' : s.tone === 'error' ? 'x' : s.group === 'running' ? 'activity' : s.group === 'attention' ? 'bell' : s.group === 'stopped' ? 'pause' : 'dots';
+    return s.key === 'queued' ? 'clock' : s.tone === 'ok' ? 'check' : s.tone === 'error' ? 'x' : s.group === 'running' ? 'activity' : s.group === 'attention' ? 'bell' : s.group === 'stopped' ? 'pause' : 'dots';
   }
 
   /**
@@ -718,7 +718,7 @@ interface HealthItemArgs {
    */
   function phoneTaskMenu(t: Card) {
     const id = esc(t.taskId);
-    const running = t.status.key === 'running';
+    const running = t.status.key === 'running' || t.status.key === 'queued';
     return `<span class="menu-wrap tree-task-menu"><button class="icon-btn" data-action="eff-menu" aria-label="What to do with ${esc(t.title)}">${icon('dots')}</button>
       <div class="menu">
         <button data-action="open-task" data-id="${id}">${icon('ext')}Open task</button>
@@ -797,7 +797,7 @@ interface HealthItemArgs {
 
   function taskTab(t: Card) {
     const on = S.route.name === 'task' && S.route.taskId === t.taskId;
-    const lead = t.status.group === 'running' ? '<span class="pulse"></span>' : icon(statusIcon(t));
+    const lead = t.status.group === 'running' && t.status.key !== 'queued' ? '<span class="pulse"></span>' : icon(statusIcon(t));
     return `<div class="task-tab tone-${t.status.tone} ${on ? 'active' : ''}" draggable="true" data-id="${esc(t.taskId)}">
       <button class="tab-open" data-action="open-task" data-id="${esc(t.taskId)}" data-vscode-context="${taskMenu(t)}" title="${esc(`${t.title} · ${t.taskId} · ${t.status.label}`)}"${on ? ' aria-current="page"' : ''}>${lead}<span class="tab-title">${esc(t.title)}</span></button>
       <button class="tab-x" data-action="close-tab" data-id="${esc(t.taskId)}" aria-label="${esc(`Close the tab of ${t.title}`)}" title="Close">${icon('x')}</button>

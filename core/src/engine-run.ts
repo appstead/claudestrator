@@ -1,6 +1,6 @@
 // A task's run: the lease that says which process runs it, the loop that takes the next action until the task is done,
-// stopped or waits for the user, the members of a parallel group, and what holds a run back (another task, the cap, the
-// budget).
+// stopped or waits for the user, the members of a parallel group, what holds a run back (another task, the cap, the
+// budget), and the queue of runs held back by another task until it ends.
 import { nextAction, groupPending, runOf, sameStep, spentOf } from './machine';
 import { onRepos } from './pipeline';
 import type { Holds } from './explain';
@@ -47,6 +47,9 @@ export interface RunsContext extends Logs, Emits {
   cleanup(taskId: string, force?: boolean): Promise<unknown>;
 }
 
+/** How often the queue looks whether what holds its tasks back ended in another window. */
+const QUEUE_LOOK_MS = 10_000;
+
 export class Runs {
   /** The tasks whose run lost its lease to another process: the run ends instead of working beside it. */
   readonly #leaseLost = new Set<string>();
@@ -57,6 +60,14 @@ export class Runs {
   readonly #admitting = new Set<string>();
   /** Tasks are let in one at a time: each is weighed against those let in before it. */
   #admission: Promise<void> = Promise.resolve();
+  /** What admission refused because another task holds the checkouts or the cap: those runs wait in the queue. */
+  readonly #heldBack = new WeakSet<object>();
+  /** Tasks whose run waits for a task that holds it back, in the order they came, each with what holds it. */
+  readonly #queued = new Map<string, string>();
+  /** Looks at the queue now and then while it is not empty: a task another window runs ends with no event here. */
+  #queueTimer: ReturnType<typeof setInterval> | null = null;
+  /** One look at the queue at a time. */
+  #draining: Promise<void> | null = null;
 
   constructor(
     private readonly ctx: RunsContext,
@@ -72,14 +83,73 @@ export class Runs {
       return;
     }
     this.ctx.errors.delete(taskId);
+    this.#queued.delete(taskId);
     this.run(taskId).then(
       async () => {
         if (!this.ctx.runAgain.delete(taskId)) return;
         const s = await this.ctx.svc.state(taskId).catch(() => null);
         if (s && !['done', 'stopped', 'checkpoint'].includes(nextAction(s).kind)) this.runHere(taskId);
       },
-      (e) => this.runFailed(taskId, e)
+      (e) => (this.#heldBack.has(e) ? this.#enqueue(taskId, e.message) : this.runFailed(taskId, e))
     );
+  }
+
+  /** What the task's queued run waits for, or null when it is not queued. */
+  queued(taskId: string): string | null {
+    return this.#queued.get(taskId) ?? null;
+  }
+
+  /** The task leaves the queue: it was stopped or deleted. */
+  unqueue(taskId: string): void {
+    if (this.#queued.delete(taskId)) this.ctx.emit('changed', taskId);
+  }
+
+  /** Another task holds this one back: it waits in the queue and starts once nothing does, instead of failing. */
+  #enqueue(taskId: string, why: string): void {
+    this.ctx.runAgain.delete(taskId);
+    this.#queued.set(taskId, why);
+    this.ctx.log('info', `queued: ${why}`, taskId);
+    if (!this.#queueTimer) {
+      this.#queueTimer = setInterval(() => void this.#drainQueue(), QUEUE_LOOK_MS);
+      this.#queueTimer.unref?.();
+    }
+    this.ctx.emit('changed', taskId);
+  }
+
+  /**
+   * Starts the queued tasks that nothing holds back any more, in the order they came. One that was stopped, finished
+   * or deleted meanwhile leaves the queue. Run when a run here ends, and now and then for the runs of other windows.
+   */
+  #drainQueue(): Promise<void> {
+    this.#draining ??= this.#drain().finally(() => (this.#draining = null));
+    return this.#draining;
+  }
+
+  async #drain(): Promise<void> {
+    for (const [taskId, was] of [...this.#queued]) {
+      if (!this.#queued.has(taskId)) continue;
+      const s = await this.ctx.svc.state(taskId).catch(() => null);
+      if (!s || ['done', 'stopped', 'checkpoint'].includes(nextAction(s).kind) || this.ctx.running.has(taskId)) {
+        this.#queued.delete(taskId);
+        this.ctx.emit('changed', taskId);
+        continue;
+      }
+      const hold = await this.#hold(taskId).catch(() => null);
+      if (hold === null) this.runHere(taskId);
+      else if (hold !== was) {
+        this.#queued.set(taskId, hold);
+        this.ctx.emit('changed', taskId);
+      }
+    }
+    if (!this.#queued.size && this.#queueTimer) {
+      clearInterval(this.#queueTimer);
+      this.#queueTimer = null;
+    }
+  }
+
+  /** What holds the task back from running now: another task on the same checkouts, or the cap. */
+  async #hold(taskId: string, config?: Config): Promise<string | null> {
+    return (await this.#exclusiveHold(taskId)) ?? (await this.#capacityHold(taskId, config));
   }
 
   /** What a run that threw leaves: nothing for a Stop or another window's run, else the error on the task screen and in its log. */
@@ -105,14 +175,14 @@ export class Runs {
   }
 
   /** Branch mode switches your checkouts, so two tasks with repo stages cannot run at once: what runs that this one would share them with. */
-  async exclusiveHold(taskId: string): Promise<string | null> {
+  async #exclusiveHold(taskId: string): Promise<string | null> {
     const touchesRepos = (st: TaskState): boolean => st.gitMode === 'branch' && st.pipeline.stages.some(onRepos);
     if (!touchesRepos(await this.ctx.svc.state(taskId))) return null;
     // Here, and in another window (or the background engine) on this workspace: its tasks switch the same checkouts.
     for (const other of new Set([...this.#letIn(), ...(await this.ctx.svc.runningElsewhere())])) {
       if (other === taskId) continue;
       const s = await this.ctx.svc.state(other).catch(() => null);
-      if (s && touchesRepos(s)) return `${other} is running${this.ctx.running.has(other) ? '' : ' in another window'} and branch mode shares your checkouts. Wait for it, or switch Git mode to worktrees in Settings.`;
+      if (s && touchesRepos(s)) return `${other} is running${this.ctx.running.has(other) ? '' : ' in another window'} and branch mode shares your checkouts`;
     }
     return null;
   }
@@ -122,22 +192,12 @@ export class Runs {
     return [...this.ctx.running].filter((id) => !this.#admitting.has(id));
   }
 
-  async checkExclusive(taskId: string): Promise<void> {
-    const hold = await this.exclusiveHold(taskId);
-    if (hold) throw new EngineError('busy', hold);
-  }
-
-  /** `limits.parallelTasks` caps how many tasks run agents at once; one more waits until you resume it. What holds it, if that cap does. */
-  async capacityHold(taskId: string, config?: Config): Promise<string | null> {
+  /** `limits.parallelTasks` caps how many tasks run agents at once; one more waits in the queue. What holds it, if that cap does. */
+  async #capacityHold(taskId: string, config?: Config): Promise<string | null> {
     const cap = (config ?? (await this.ctx.config())).limits.parallelTasks;
     if (cap === undefined) return null;
     const others = [...new Set([...this.#letIn(), ...(await this.ctx.svc.runningElsewhere())])].filter((id) => id !== taskId);
-    return others.length >= cap ? `${others.join(', ')} ${others.length === 1 ? 'is' : 'are'} running, as many tasks as limits.parallelTasks (${cap}) allows; resume ${taskId} when one of them finishes` : null;
-  }
-
-  async checkCapacity(taskId: string): Promise<void> {
-    const hold = await this.capacityHold(taskId);
-    if (hold) throw new EngineError('busy', hold);
+    return others.length >= cap ? `${others.join(', ')} ${others.length === 1 ? 'is' : 'are'} running, as many tasks as limits.parallelTasks (${cap}) allows` : null;
   }
 
   /**
@@ -154,7 +214,7 @@ export class Runs {
       quietMs: null,
       stallMs: this.ctx.stallMs,
       usedUp: usedUpWindow(this.ctx.limits, Date.now()),
-      busy: (await this.exclusiveHold(taskId)) ?? (config ? await this.capacityHold(taskId, config) : null),
+      busy: config ? await this.#hold(taskId, config) : await this.#exclusiveHold(taskId),
       budget: budgetUsd ? { limit: budgetUsd, spent: await this.spentUsd(taskId) } : null,
     };
   }
@@ -180,8 +240,12 @@ export class Runs {
     }
     const admit = this.#admission.then(async () => {
       try {
-        await this.checkExclusive(taskId);
-        await this.checkCapacity(taskId);
+        const hold = await this.#hold(taskId);
+        if (hold) {
+          const held = new EngineError('busy', hold);
+          this.#heldBack.add(held);
+          throw held;
+        }
       } catch (e) {
         // Out before the next is weighed: it is not running.
         this.ctx.running.delete(taskId);
@@ -261,6 +325,8 @@ export class Runs {
         this.ctx.tracker.set(taskId, null);
         ended();
         this.ctx.emit('changed', taskId);
+        // What waited for this run may start now.
+        if (this.#queued.size) void this.#drainQueue();
       }
     }
   }

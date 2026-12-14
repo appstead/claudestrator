@@ -22,6 +22,8 @@ interface ViewEngine {
   /** The background engine's process this window hands its tasks to, once it is known: a task it runs says so. */
   backgroundPid: number | null;
   lastError(taskId: string): TaskError | null | undefined;
+  /** What the task's run waits for in the queue, or null when it is not queued. */
+  queued(taskId: string): string | null;
   pendingPermissions(taskId: string): PermissionRequest[];
   live(taskId: string): Live | null;
   /** What the running agents cost so far, report of their context, and whether one works on a turn now. */
@@ -225,6 +227,8 @@ interface StatusFlags {
   /** Another process runs the task now: another window on this workspace, or the background engine. */
   elsewhere?: 'window' | 'background' | undefined;
   error?: unknown;
+  /** Its run waits in the queue for a task that holds it back. */
+  queued?: boolean;
   corrupt?: boolean;
   asking?: boolean;
 }
@@ -234,7 +238,7 @@ function statusOf(state: TaskState | null, flags: StatusFlags): Status {
   return { ...status, resumable: RESUMABLE.has(status.key) };
 }
 
-function baseStatus(state: TaskState | null, { running, elsewhere, error, corrupt, asking }: StatusFlags): Omit<Status, 'resumable'> {
+function baseStatus(state: TaskState | null, { running, elsewhere, error, queued, corrupt, asking }: StatusFlags): Omit<Status, 'resumable'> {
   if (corrupt) return { key: 'corrupt', label: 'Unreadable', tone: 'error', group: 'attention' };
   if (running && asking) return { key: 'running', label: 'Asks your permission', tone: 'warn', group: 'attention' };
   if (running) return { key: 'running', label: 'Running', tone: 'accent', group: 'running' };
@@ -253,6 +257,7 @@ function baseStatus(state: TaskState | null, { running, elsewhere, error, corrup
     return { key: 'done', label, tone: 'ok', group: 'done' };
   }
   if (state!.status === 'stopped') return { key: 'stopped', label: state!.checkpoint ? `Stopped at: ${checkpointTitle(state!.checkpoint)}` : 'Stopped', tone: 'muted', group: 'stopped' };
+  if (queued) return { key: 'queued', label: 'Queued', tone: 'muted', group: 'running' };
   if (error) return { key: 'failed', label: 'Run failed', tone: 'error', group: 'attention' };
   if (state!.running.length) return { key: 'interrupted', label: 'Interrupted', tone: 'warn', group: 'attention' };
   // A task added without a run (a ticket's sub-task) has not read its ticket yet.
@@ -338,6 +343,7 @@ async function summary(engine: ViewEngine, entry: TaskEntry): Promise<Card> {
   const pid = !running && state.status === 'active' ? await engine.svc.runsElsewhere(taskId) : null;
   const elsewhere = pid === null ? undefined : pid === engine.backgroundPid ? 'background' : 'window';
   const error = engine.lastError(taskId);
+  const queued = running ? null : engine.queued(taskId);
   const { steps, cost, lastStop } = await derive({ engine, taskId, state, running });
   const agentSteps = steps.filter((s) => s.kind !== 'human' || s.status !== 'pending');
   const result = resultOf(state);
@@ -349,10 +355,11 @@ async function summary(engine: ViewEngine, entry: TaskEntry): Promise<Card> {
     ...(state.scenarioLabel && { scenarioLabel: state.scenarioLabel }),
     ...(state.group && { group: state.group }),
     ...(result && { result: result.kind === 'readiness' ? { kind: 'readiness', verdict: result.verdict, met: result.met, total: result.criteria.length } : { kind: 'audit', counts: result.counts } }),
-    status: statusOf(state, { running, elsewhere, error, asking: engine.pendingPermissions(taskId).length > 0 }),
+    status: statusOf(state, { running, elsewhere, error, queued: queued !== null, asking: engine.pendingPermissions(taskId).length > 0 }),
     checkpoint: state.checkpoint ? { id: state.checkpoint.id, title: checkpointTitle(state.checkpoint), hint: hintOf(state) } : null,
     live: engine.live(taskId),
     error,
+    ...(queued !== null && { queued }),
     stopReason: state.status === 'stopped' && lastStop && lastStop.type === 'stopped' ? lastStop.reason : undefined,
     unseen: state.status === 'done' && engine.seen.isNew(taskId, state.updatedAt),
     round: state.review.round,
@@ -386,6 +393,7 @@ async function detail(engine: ViewEngine, taskId: string): Promise<TaskDetail> {
     elsewhere: pid === null ? null : { pid, background: inBackground },
     asking: permissions.length,
     started: state.phase !== 'intake',
+    queued: card.queued,
     // What holds it is read only where it can matter: a finished task, or one waiting for your answer, has none.
     holds: ['running', 'stopped', 'failed', 'interrupted', 'ready'].includes(card.status.key) ? await engine.holds(taskId) : null,
   });
