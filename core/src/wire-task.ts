@@ -292,6 +292,8 @@ export interface CheckpointContext {
   services?: PendingService[];
   /** After a split: the tasks the ticket's sub-tasks became. */
   children?: string[];
+  /** Before a split: the ticket's open sub-tasks, which become tasks if you say so. */
+  subtasks?: { key: string; summary: string; type: string }[];
   file?: string | undefined;
   repos?: { name: string; branch: string | null; base: string; files: number; dir: string }[];
   /** Before a push: what looks like a credential in what it would publish. */

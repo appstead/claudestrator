@@ -9,10 +9,11 @@ import { AS_TEXT, taskRepos } from './git';
 import { inGitMetadata } from './guard';
 import { placeFindings, postPreview, type ReviewPost } from './review';
 import { scanDiff } from './secrets';
+import { openSubtasks } from './engine-intake';
 import { EngineError } from './errors';
 import type { TaskService, DispatchResult } from './store';
 import type { CheckpointContext, CommentResult, PendingService } from './wire';
-import type { Checkpoint, Config, EventBody, EventOf, TaskState } from './types';
+import type { Checkpoint, Config, EventBody, EventOf, Spec, TaskGroup, TaskState } from './types';
 import type { StateLayout } from './state';
 
 /**
@@ -42,6 +43,7 @@ export interface CheckpointsContext {
   comment(s: TaskState, text: string, what?: string): Promise<CommentResult>;
   reviewToPost(s: TaskState, config: Config): Promise<ReviewPost>;
   launch(taskId: string): void;
+  splitTicket(s: TaskState, spec: Spec): Promise<{ group: TaskGroup; children: string[] } | null>;
 }
 
 export class Checkpoints {
@@ -60,8 +62,14 @@ export class Checkpoints {
     if (at !== undefined && s.checkpoint && s.checkpoint.at !== at) throw new EngineError('stale_checkpoint', 'The question changed since this page showed it (a new plan, say): look at it again and answer that one');
     // The changes go into the repos before the answer is recorded: one that cannot be written leaves the question open.
     if (checkpointId === 'protected-changes' && option === 'apply' && s.checkpoint && s.checkpoint.id === checkpointId) await this.ctx.applyProposed(s);
+    // The ticket's sub-tasks become tasks once you ask for them; none that can is no answer to record.
+    let split: { group: TaskGroup; children: string[] } | null = null;
+    if (checkpointId === 'split' && option !== 'continue' && s.checkpoint && s.checkpoint.id === 'split' && !s.children && s.spec) {
+      split = await this.ctx.splitTicket(s, s.spec);
+      if (!split) throw new EngineError('split_failed', 'None of the sub-tasks became a task (the log says why): work on this ticket alone, or try again');
+    }
     if (s.status === 'stopped' && s.checkpoint) s = (await this.ctx.dispatch(taskId, { type: 'resumed' })).state;
-    const r = await this.ctx.dispatch(taskId, { type: 'checkpoint_answered', id: checkpointId, option, ...(feedback && { feedback }), ...(checkpointId === 'post-review' && omit && omit.length && { omit }) });
+    const r = await this.ctx.dispatch(taskId, { type: 'checkpoint_answered', id: checkpointId, option, ...(feedback && { feedback }), ...(checkpointId === 'post-review' && omit && omit.length && { omit }), ...(split && { split }) });
     if (option === 'approve-post') {
       const ctx = await this.context(s, s.checkpoint);
       // Posted while the task goes on; how it went is in the task's log (`comment` never rejects).
@@ -113,7 +121,9 @@ export class Checkpoints {
         return { format: 'markdown', text: '', protectedChanges: changes, canApply: config.policy.protectedChanges !== 'off' };
       }
       case 'split':
-        return { format: 'markdown', text: '', children: s.children ?? [] };
+        // Before your answer, the sub-tasks it may split into; in logs from before that question, the tasks they became.
+        if (s.children) return { format: 'markdown', text: '', children: s.children };
+        return { format: 'markdown', text: '', subtasks: s.spec ? openSubtasks(s.source, s.spec).map(({ key, summary, type }) => ({ key, summary, type })) : [] };
       case 'gate-failure': {
         const gates = (await this.ctx.svc.events(s.taskId)).filter((e): e is EventOf<'gates_ran'> => e.type === 'gates_ran');
         const g = gates[gates.length - 1];

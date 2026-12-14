@@ -117,19 +117,33 @@ test('task page: posting sends the findings you unticked, and skipping sends non
   assert.deepEqual(sent(skipping.calls), [['answer', { taskId: 'api-pr-12', checkpointId: 'post-review', option: 'skip', at: 'now' }]]);
 });
 
-test("task page: a split ticket lists its sub-tasks, each opening its task, and asks whether it still works as one", async () => {
+test('task page: a ticket with sub-tasks lists them as Jira names them, and asks whether they become tasks', async () => {
   const { regions } = await taskScreen({
     taskId: 'CP-1124',
     source: { kind: 'jira', label: 'CP-1124', url: 'https://acme.atlassian.net/browse/CP-1124' },
-    status: { key: 'waiting', tone: 'warn', label: 'Sub-tasks added', resumable: false },
-    checkpointFull: { id: 'split', options: ['close', 'continue'], at: 'now' },
+    status: { key: 'waiting', tone: 'warn', label: 'Sub-tasks', resumable: false },
+    checkpointFull: { id: 'split', options: ['continue', 'both', 'close'], at: 'now' },
+    checkpointContext: { format: 'markdown', text: '', subtasks: [{ key: 'CP-1164', summary: '[BE] seeds <per round>', type: 'Sub-task' }] },
+  });
+  const cp = regions['task-checkpoint']!;
+  assert.match(cp, /<h2>The ticket has sub-tasks<\/h2>/);
+  assert.match(cp, /<div class="split-list"><div class="split-row">[\s\S]*?<b>CP-1164<\/b><span class="tt-title">\[BE\] seeds &lt;per round&gt;<\/span><span class="muted small">Sub-task<\/span><\/div><\/div>/, 'not a task yet: nothing to open');
+  const order = ['Only this ticket', 'This ticket and its sub-tasks', 'Only its sub-tasks'].map((l) => cp.indexOf(l));
+  assert.ok(order.every((i, k) => i > 0 && (k === 0 || i > order[k - 1]!)), `its three answers, in order: ${order.join(', ')}`);
+});
+
+test('task page: a ticket that split as it was read (an older task) lists its sub-tasks, each opening its task', async () => {
+  const { regions } = await taskScreen({
+    taskId: 'CP-1124',
+    source: { kind: 'jira', label: 'CP-1124', url: 'https://acme.atlassian.net/browse/CP-1124' },
+    status: { key: 'waiting', tone: 'warn', label: 'Sub-tasks', resumable: false },
+    checkpointFull: { id: 'split', options: ['continue', 'both', 'close'], at: 'now' },
     checkpointContext: { format: 'markdown', text: '', children: ['CP-1164', 'CP-1165'] },
   });
   const cp = regions['task-checkpoint']!;
-  assert.match(cp, /<h2>Sub-tasks added<\/h2>/);
   assert.match(cp, /<div class="split-list"><button class="split-row" data-action="open-task" data-id="CP-1164">[\s\S]*?<b>CP-1164<\/b>[\s\S]*?<button class="split-row" data-action="open-task" data-id="CP-1165">/);
-  assert.match(cp, /data-option="close" data-kind="primary"[^>]*>[\s\S]*?Close this task<\/button>/);
-  assert.match(cp, /data-option="continue"[^>]*>[\s\S]*?Work on the whole ticket too<\/button>/);
+  assert.match(cp, /data-option="continue" data-kind="primary"[^>]*>[\s\S]*?Only this ticket<\/button>/);
+  assert.match(cp, /data-option="close"[^>]*>[\s\S]*?Only its sub-tasks<\/button>/);
 });
 
 /** The task screen with the shell's awake menu recorded: what it was drawn with, and the picks it turns into choices. */
@@ -184,8 +198,8 @@ test("task page: a split ticket's sub-tasks are listed with their titles and sta
   const { regions } = await taskScreen(
     {
       taskId: 'CP-1124',
-      status: { key: 'waiting', tone: 'warn', label: 'Sub-tasks added', resumable: false },
-      checkpointFull: { id: 'split', options: ['close', 'continue'], at: 'now' },
+      status: { key: 'waiting', tone: 'warn', label: 'Sub-tasks', resumable: false },
+      checkpointFull: { id: 'split', options: ['continue', 'both', 'close'], at: 'now' },
       checkpointContext: { format: 'markdown', text: '', children: ['CP-1164', 'CP-1165'] },
     },
     { overview: { tasks: [card('CP-1164', 'CP-1164 [BE] RNG: seeds <per round>'), card('CP-1165', 'CP-1165 [FE] RNG panel')] } },

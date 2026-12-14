@@ -62,7 +62,7 @@ const CHECKPOINT_HINT: Record<string, string> = {
   'hook-failure': 'A git hook rejected the commit.',
   'confirm-push': 'Everything is committed locally. Push the branches and open draft PRs?',
   'post-review': 'The review is done. Post it to the pull request as comments?',
-  split: "The ticket's sub-tasks are tasks of their own now, in its group. Close this one, or have it work on the whole ticket too.",
+  split: 'The ticket has sub-tasks. Work on this ticket alone, or have its sub-tasks become tasks of their own too.',
 };
 
 const HUMAN_FINDINGS_HINT = "The blocking findings are about the repo's Claude Code or VS Code settings, which no agent changes: make the change yourself, then retry for another review.";

@@ -131,11 +131,12 @@ interface FixReviewTextArgs {
       options: { retry: { label: 'Retry the commit', kind: 'primary', icon: 'refresh' }, stop: { label: 'Stop task', kind: 'ghost', icon: 'stop' } },
     },
     split: {
-      title: 'Sub-tasks added',
-      lead: "The ticket's sub-tasks are tasks of their own now, in its group in the side rail, not started: start each when you want it. This task does not change code meanwhile.",
+      title: 'The ticket has sub-tasks',
+      lead: 'Work on the ticket you gave, or have its sub-tasks become tasks of their own too: they go into its group in the side rail, not started, and you start each when you want it. Nothing runs until you choose.',
       options: {
-        close: { label: 'Close this task', kind: 'primary', icon: 'check', hint: 'The sub-tasks do the work; the ticket itself is not worked on.' },
-        continue: { label: 'Work on the whole ticket too', kind: 'secondary', icon: 'play', hint: 'This task goes on as one, with the sub-tasks listed in its ticket.' },
+        continue: { label: 'Only this ticket', kind: 'primary', icon: 'play', hint: 'This task works on the whole ticket; no task is made for its sub-tasks.' },
+        both: { label: 'This ticket and its sub-tasks', kind: 'secondary', icon: 'plus', hint: 'The sub-tasks become tasks, and this task works on the whole ticket too.' },
+        close: { label: 'Only its sub-tasks', kind: 'secondary', icon: 'check', hint: 'The sub-tasks become tasks and do the work; this task closes.' },
       },
     },
     'confirm-push': {
@@ -1005,6 +1006,11 @@ interface FixReviewTextArgs {
       }
     } else if (cp.id === 'post-review') {
       body = postReviewHtml(ctx);
+    } else if (cp.id === 'split' && ctx.subtasks) {
+      // The sub-tasks it may split into, as Jira names them.
+      body = `<div class="split-list">${ctx.subtasks
+        .map((c) => `<div class="split-row">${icon('file')}<b>${esc(c.key)}</b><span class="tt-title">${esc(c.summary)}</span><span class="muted small">${esc(c.type)}</span></div>`)
+        .join('')}</div>`;
     } else if (cp.id === 'split') {
       // Each sub-task as the side rail lists it: one click opens it, to start it there.
       const cards = new Map(((S.overview && S.overview.tasks) || []).map((t) => [t.taskId, t]));

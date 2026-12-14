@@ -49,6 +49,7 @@ type OwnErrorCode =
   | 'repos_required'
   | 'running_elsewhere'
   | 'sandbox_unavailable'
+  | 'split_failed'
   | 'stale_checkpoint'
   | 'state_moved'
   | 'stopped'

@@ -266,36 +266,53 @@ test('machine: review limit, stop keeps the question, resume asks again', async 
   assert.equal(s.checkpoint!.id, 'approve-plan');
 });
 
-test('machine: a ticket that split waits for you before its first step; closed it is done, else it goes on as one task', async () => {
+test('machine: a ticket with sub-tasks waits for you before its first step: alone, with its sub-tasks as tasks too, or only them', async () => {
   const { pipeline } = defaultPipeline();
   const group = { id: 'proj-805', type: 'story' as const, label: 'RNG', jira: 'PROJ-805' };
   const jira = { kind: 'jira' as const, key: 'PROJ-805' };
-  const split: EventBody[] = [
+  const split = { group, children: ['PROJ-806', 'PROJ-807'] };
+  const asked: EventBody[] = [
     { ...createdEvent(pipeline, { source: jira, knownRepos: [] }), title: 'PROJ-805 RNG' },
-    { type: 'intake_completed', spec: { ...spec, source: jira }, split: { group, children: ['PROJ-806', 'PROJ-807'] } },
+    { type: 'intake_completed', spec: { ...spec, source: jira }, subtasks: ['PROJ-806', 'PROJ-807'] },
   ];
-  const s = rpl(timed(split));
+  const s = rpl(timed(asked));
   assert.equal(s.title, 'PROJ-805 RNG', 'named before its ticket is read');
   assert.equal(s.status, 'waiting');
-  assert.deepEqual(s.checkpoint && [s.checkpoint.id, s.checkpoint.options], ['split', ['close', 'continue']], 'no Jira-only option, and no stop: closing is the way out');
-  assert.deepEqual(s.group, group, 'it joins the group of its sub-tasks');
-  assert.deepEqual(s.children, ['PROJ-806', 'PROJ-807']);
+  assert.deepEqual(s.checkpoint && [s.checkpoint.id, s.checkpoint.options], ['split', ['continue', 'both', 'close']], 'no Jira-only option, and no stop');
+  assert.equal(s.group, undefined, 'no group before its sub-tasks are tasks');
+  assert.equal(s.children, undefined);
   assert.equal(nx(s).kind, 'checkpoint');
   assert.equal(tr(s, { type: 'stage_started', agent: 'planner', at: at(9) }).ok, false, 'no agent runs before you answer');
   assert.equal(tr(s, { type: 'checkpoint_answered', id: 'split', option: 'stop', at: at(9) }).ok, false);
   assert.equal(tr(s, { type: 'checkpoint_answered', id: 'approve-plan', option: 'approve', at: at(9) }).ok, false, 'only the question it waits at');
+  assert.equal(tr(s, { type: 'checkpoint_answered', id: 'split', option: 'close', at: at(9) }).ok, false, 'no closing without the tasks its sub-tasks became');
+  assert.equal(tr(s, { type: 'checkpoint_answered', id: 'split', option: 'both', at: at(9) }).ok, false);
 
-  const closed = passed(tr(s, { type: 'checkpoint_answered', id: 'split', option: 'close', at: at(10) })).state;
+  const alone = passed(tr(s, { type: 'checkpoint_answered', id: 'split', option: 'continue', at: at(10) })).state;
+  assert.equal(alone.status, 'active');
+  assert.equal(alone.checkpoint, null);
+  const first = nx(alone);
+  assert.ok(first.kind === 'run' && first.step.agent === 'planner', 'its first step, for the whole ticket');
+  assert.deepEqual([alone.group, alone.children], [undefined, undefined], 'no sub-task became a task');
+
+  const both = passed(tr(s, { type: 'checkpoint_answered', id: 'split', option: 'both', split, at: at(10) })).state;
+  assert.equal(both.status, 'active');
+  const next = nx(both);
+  assert.ok(next.kind === 'run' && next.step.agent === 'planner', 'it goes on too');
+  assert.deepEqual([both.group, both.children], [group, ['PROJ-806', 'PROJ-807']], 'it joins the group of its sub-tasks');
+
+  const closed = passed(tr(s, { type: 'checkpoint_answered', id: 'split', option: 'close', split, at: at(10) })).state;
   assert.deepEqual([closed.status, closed.phase, closed.outcome], ['done', 'done', 'split']);
+  assert.deepEqual(closed.children, ['PROJ-806', 'PROJ-807']);
   assert.equal(nx(closed).kind, 'done');
   assert.equal(tr(closed, { type: 'stage_started', agent: 'planner', at: at(11) }).ok, false, 'a closed task runs nothing more');
 
-  const goesOn = passed(tr(s, { type: 'checkpoint_answered', id: 'split', option: 'continue', at: at(10) })).state;
-  assert.equal(goesOn.status, 'active');
-  assert.equal(goesOn.checkpoint, null);
-  const next = nx(goesOn);
-  assert.ok(next.kind === 'run' && next.step.agent === 'planner', 'its first step, for the whole ticket');
-  assert.deepEqual(goesOn.group, group, 'still in the group of its sub-tasks');
+  // A log from before the question: its sub-tasks became tasks as it was read; it still closes or goes on.
+  const old = rpl(timed([asked[0]!, { type: 'intake_completed', spec: { ...spec, source: jira }, split }]));
+  assert.deepEqual(old.checkpoint && old.checkpoint.id, 'split');
+  assert.deepEqual([old.group, old.children], [group, ['PROJ-806', 'PROJ-807']]);
+  assert.equal(passed(tr(old, { type: 'checkpoint_answered', id: 'split', option: 'close', at: at(10) })).state.outcome, 'split');
+  assert.equal(passed(tr(old, { type: 'checkpoint_answered', id: 'split', option: 'continue', at: at(10) })).state.status, 'active');
 
   // Without sub-tasks a ticket goes straight to its first step, as before.
   const plain = rpl(timed([createdEvent(pipeline, { source: jira, knownRepos: [] }), { type: 'intake_completed', spec: { ...spec, source: jira } }]));

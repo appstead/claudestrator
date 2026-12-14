@@ -766,8 +766,11 @@ export type OrchEvent = EventBase &
         intake?: IntakeSettings | undefined;
         limits: Pick<Limits, 'reviewRounds' | 'gateAttempts'>;
       }
-    /** `split`: the ticket's sub-tasks became tasks of their own, in `group`, and the task waits for you. */
-    | { type: 'intake_completed'; spec: Spec; repos?: PlanRepo[]; plan?: PlanMeta; split?: { group: TaskGroup; children: string[] } }
+    /**
+     * `subtasks`: the keys of the ticket's open sub-tasks, and the task waits for you to say whether they become tasks
+     * of their own. `split`, in logs from before that question: they became tasks when the ticket was read.
+     */
+    | { type: 'intake_completed'; spec: Spec; repos?: PlanRepo[]; plan?: PlanMeta; subtasks?: string[]; split?: { group: TaskGroup; children: string[] } }
     | { type: 'stage_started'; agent: string; repo?: string }
     | {
         type: 'stage_completed';
@@ -794,7 +797,8 @@ export type OrchEvent = EventBase &
         protectedChanges?: ProtectedChange[];
       }
     /** `omit`: posting a pull request's review, the findings you left out (their ids, `<verdict>.<finding>`). */
-    | { type: 'checkpoint_answered'; id: string; option: string; feedback?: string; omit?: string[] }
+    /** `split`: at the `split` question, the tasks the ticket's sub-tasks became, in `group`. */
+    | { type: 'checkpoint_answered'; id: string; option: string; feedback?: string; omit?: string[]; split?: { group: TaskGroup; children: string[] } }
     | { type: 'committed'; repos: string[] }
     | { type: 'commit_failed'; repo: string; output: string }
     | { type: 'published'; prs: Record<string, string> }
