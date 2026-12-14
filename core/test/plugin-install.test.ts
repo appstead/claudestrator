@@ -11,9 +11,10 @@ import { git } from './helpers/e2e';
 
 const tmp = (prefix: string): string => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
 
-test('plugin catalog: the one built in lists githor, jiraffe and prowl, each with its setup; an entry that is not as it should be is left out', () => {
+test('plugin catalog: the one built in lists cchand, githor, jiraffe and prowl, each with its setup; an entry that is not as it should be is left out', () => {
   const built = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'plugins', 'catalog.json'), 'utf8')) as unknown;
   assert.deepEqual(parseCatalog(built).map((e) => [e.name, e.setup.map((s) => s.join(' ')), e.library]), [
+    ['cchand', ['npm ci', 'npm run build'], 'library.yaml'],
     ['githor', ['npm ci', 'npm run build'], 'library.yaml'],
     ['jiraffe', ['npm ci', 'npm run build'], 'library.yaml'],
     ['prowl', ['bash install.sh --shared .'], 'library.yaml'],
@@ -39,7 +40,7 @@ test('plugin catalog: read online when it can be, else the copy built in', async
   const online = await readCatalog({ fetch: (async () => new Response(JSON.stringify({ plugins: [{ name: 'new-one', repo: 'git@github.com:o/new-one.git', setup: [] }] }))) as unknown as typeof fetch });
   assert.deepEqual([online.online, online.entries.map((e) => e.name)], [true, ['new-one']]);
   const offline = await readCatalog({ fetch: (async () => Promise.reject(new Error('offline'))) as unknown as typeof fetch });
-  assert.deepEqual([offline.online, offline.entries.map((e) => e.name)], [false, ['githor', 'jiraffe', 'prowl']]);
+  assert.deepEqual([offline.online, offline.entries.map((e) => e.name)], [false, ['cchand', 'githor', 'jiraffe', 'prowl']]);
   const broken = await readCatalog({ fetch: (async () => new Response('<html>', { status: 200 })) as unknown as typeof fetch });
   assert.equal(broken.online, false, 'a page that is no catalog: the copy built in');
 });
