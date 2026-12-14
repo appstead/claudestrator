@@ -1,6 +1,14 @@
 {
   "plugins": [
     {
+      "name": "cchand",
+      "description": "Your Claude Code sessions on your laptops and servers: send one to a server, answer it there, bring it back or move it to another laptop.",
+      "repo": "https://github.com/appstead/cchand.git",
+      "setup": [["npm", "ci"], ["npm", "run", "build"]],
+      "library": "library.yaml",
+      "icon": "docs/assets/icon-256.png"
+    },
+    {
       "name": "githor",
       "description": "Git across the repositories of the workspace, with AI agents: pull requests and checkouts, reviews and fixes of failed checks.",
       "repo": "https://github.com/appstead/githor.git",
