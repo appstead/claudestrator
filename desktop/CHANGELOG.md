@@ -1,3 +1,11 @@
+## [0.18.0](https://github.com/appstead/claudestrator/compare/desktop-claudestrator-v0.17.0...desktop-claudestrator-v0.18.0) (2026-12-14)
+
+### Features
+
+* **core:** offer cchand in the plugin catalog ([aff79d5](https://github.com/appstead/claudestrator/commit/aff79d5c4ac4936142de24c621722e5b5a29f50f))
+* **core:** queue a run another task holds back instead of failing it ([c109633](https://github.com/appstead/claudestrator/commit/c1096335e23e754d4b4fb62b233efc08c2c4320e))
+* **vscode:** stop a queued task from the task tree and its menu ([bbb4d6a](https://github.com/appstead/claudestrator/commit/bbb4d6a83525868502eeb9e304b2a0eb0febcf2d))
+
 ## [0.17.0](https://github.com/appstead/claudestrator/compare/desktop-claudestrator-v0.16.0...desktop-claudestrator-v0.17.0) (2026-12-14)
 
 ### Features
