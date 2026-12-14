@@ -301,21 +301,30 @@ const SUBTASKS = JSON.stringify({
   ],
 });
 
-test("engine: a Jira story's sub-tasks become tasks of their own in its group, not started, and the story waits for you", async () => {
+test("engine: a Jira story with sub-tasks asks first; asked to, its sub-tasks become tasks of their own in its group, not started", async () => {
   const ws = workspace(['api'], 'repos:\n  api: {}\npipeline: [planner, developer]\n');
   const h = await harness(ws, { FAKE_REPOS: 'api', FAKE_JIRA_CHILDREN: SUBTASKS });
   h.engine.mcpIntake = async () => ({ server: 'Atlassian', site: 'acme.atlassian.net' });
   try {
     const { taskId } = await h.engine.start({ text: 'PROJ-805 --no developer', effort: { planner: 'max' } });
-    const s = await runTask(h.engine, taskId);
+    let s = await runTask(h.engine, taskId);
     assert.equal(s.checkpoint && s.checkpoint.id, 'split', JSON.stringify(h.engine.lastError(taskId)));
-    assert.deepEqual(s.checkpoint!.options, ['close', 'continue']);
-    const group = { id: 'proj-805', type: 'story', label: 'Cap the max bet', jira: 'PROJ-805' };
-    assert.deepEqual(s.group, group, 'a story of its own, named by its summary');
-    assert.deepEqual(s.children, ['PROJ-806', 'PROJ-807'], 'the open ones, by their keys; the done one and a bad key are left out');
+    assert.deepEqual(s.checkpoint!.options, ['continue', 'both', 'close']);
+    assert.deepEqual(only(await h.engine.svc.events(taskId), 'intake_completed')[0]!.subtasks, ['PROJ-806', 'PROJ-807'], 'the open ones, by their keys; the done one and a bad key are left out');
+    assert.equal(await h.engine.svc.exists('PROJ-806'), false, 'no task is made for a sub-task before you say so');
+    assert.deepEqual([s.group, s.children], [undefined, undefined]);
     assert.equal(only(await h.engine.svc.events(taskId), 'stage_started').length, 0, 'no agent of the story ran');
     assert.match(await h.engine.svc.readArtifact(taskId, 'ticket.md'), /## Sub-tasks\n\n- PROJ-806 \[BE\] RNG: seeds per round \(Sub-task\)\n- PROJ-807 \[FE\] RNG panel \(Sub-task\)\n- PROJ-808 Spike, finished \(Sub-task, done\)/);
-    assert.deepEqual((await h.engine.checkpointContext(s, s.checkpoint)).children, ['PROJ-806', 'PROJ-807']);
+    assert.deepEqual((await h.engine.checkpointContext(s, s.checkpoint)).subtasks, [
+      { key: 'PROJ-806', summary: '[BE] RNG: seeds per round', type: 'Sub-task' },
+      { key: 'PROJ-807', summary: '[FE] RNG panel', type: 'Sub-task' },
+    ]);
+
+    await h.engine.answer({ taskId, checkpointId: 'split', option: 'close' });
+    s = await h.engine.svc.state(taskId);
+    const group = { id: 'proj-805', type: 'story', label: 'Cap the max bet', jira: 'PROJ-805' };
+    assert.deepEqual(s.group, group, 'a story of its own, named by its summary');
+    assert.deepEqual(s.children, ['PROJ-806', 'PROJ-807']);
 
     for (const id of ['PROJ-806', 'PROJ-807']) {
       const child = await h.engine.svc.state(id);
@@ -332,10 +341,8 @@ test("engine: a Jira story's sub-tasks become tasks of their own in its group, n
     assert.equal((await cardOf(h.engine, 'PROJ-806')).title, 'PROJ-806 [BE] RNG: seeds per round', 'named before its ticket is read');
     assert.equal(await h.engine.svc.exists('PROJ-808'), false);
 
-    await h.engine.answer({ taskId, checkpointId: 'split', option: 'close' });
-    const closed = await h.engine.svc.state(taskId);
-    assert.equal(closed.status, 'done');
-    assert.equal(closed.outcome, 'split');
+    assert.equal(s.status, 'done');
+    assert.equal(s.outcome, 'split');
     assert.equal((await cardOf(h.engine, taskId)).status.label, 'Split into sub-tasks');
 
     // A sub-task, started: it reads its own ticket, which has none, and works as any task.
@@ -358,8 +365,10 @@ test("engine: an epic's child issues go into the epic's group, keeping what the 
   h.engine.on('log', (l: { level: string; message: string }) => void logs.push(l));
   try {
     const { taskId } = await h.engine.start({ text: 'PROJ-900', group: 'release' });
-    const s = await runTask(h.engine, taskId);
-    assert.equal(s.checkpoint && s.checkpoint.id, 'split', JSON.stringify(h.engine.lastError(taskId)));
+    const asked = await runTask(h.engine, taskId);
+    assert.equal(asked.checkpoint && asked.checkpoint.id, 'split', JSON.stringify(h.engine.lastError(taskId)));
+    await h.engine.answer({ taskId, checkpointId: 'split', option: 'close' });
+    const s = await h.engine.svc.state(taskId);
     const group = { id: 'proj-900', type: 'epic', label: 'Cap the max bet', jira: 'PROJ-900', instructions: 'Ship behind the release-2 flag.', baseBranch: 'release/2' };
     assert.deepEqual(s.group, group, "the epic's own group, with what Release 2 asked of its tasks");
     assert.deepEqual(s.children, ['PROJ-901']);
@@ -394,7 +403,7 @@ test('engine: a ticket whose sub-tasks are all done, or are tasks already, does 
   }
 });
 
-test('engine: a split story can still be worked on as one task, and joins a group the config has for its key', async () => {
+test('engine: a story can split and still be worked on as one task, and joins a group the config has for its key', async () => {
   const ws = workspace(['api'], 'repos:\n  api: {}\npipeline: [planner]\ngroups:\n  rng:\n    type: epic\n    label: RNG\n    jira: PROJ-805\n    baseBranch: feat/rng\n');
   const h = await harness(ws, { FAKE_REPOS: 'api', FAKE_JIRA_CHILDREN: SUBTASKS });
   h.engine.mcpIntake = async () => ({ server: 'Atlassian', site: 'acme.atlassian.net' });
@@ -402,10 +411,10 @@ test('engine: a split story can still be worked on as one task, and joins a grou
     const { taskId } = await h.engine.start({ text: 'PROJ-805' });
     let s = await runTask(h.engine, taskId);
     assert.equal(s.checkpoint && s.checkpoint.id, 'split');
-    assert.equal(s.group!.id, 'rng', "the config's group for PROJ-805");
-    assert.equal((await h.engine.svc.state('PROJ-806')).group!.baseBranch, 'feat/rng');
 
-    await h.engine.answer({ taskId, checkpointId: 'split', option: 'continue' });
+    await h.engine.answer({ taskId, checkpointId: 'split', option: 'both' });
+    assert.equal((await h.engine.svc.state(taskId)).group!.id, 'rng', "the config's group for PROJ-805");
+    assert.equal((await h.engine.svc.state('PROJ-806')).group!.baseBranch, 'feat/rng');
     s = await waitFor(async () => {
       const st = await h.engine.svc.state(taskId);
       return !h.engine.isRunning(taskId) && st.status === 'done' ? st : null;
@@ -413,6 +422,34 @@ test('engine: a split story can still be worked on as one task, and joins a grou
     assert.notEqual(s.outcome, 'split', 'not closed as split');
     assert.deepEqual(only(await h.engine.svc.events(taskId), 'stage_started').map((e) => e.agent), ['planner'], 'the planner worked on the whole story');
     assert.equal(s.group!.id, 'rng');
+  } finally {
+    h.hooks.dispose();
+  }
+});
+
+test('engine: a story worked on alone makes no task of its sub-tasks; one whose sub-tasks cannot be tasks keeps asking', async () => {
+  const ws = workspace(['api'], 'repos:\n  api: {}\npipeline: [planner]\njira: { allowedProjects: [PROJ] }\n');
+  const theirs = { 'PROJ-805': [{ key: 'OTHER-5', summary: 'Theirs', type: 'Sub-task', done: false }] };
+  const h = await harness(ws, { FAKE_REPOS: 'api', FAKE_JIRA_CHILDREN: JSON.stringify(theirs) });
+  h.engine.mcpIntake = async () => ({ server: 'Atlassian', site: 'acme.atlassian.net' });
+  try {
+    const { taskId } = await h.engine.start({ text: 'PROJ-805' });
+    let s = await runTask(h.engine, taskId);
+    assert.equal(s.checkpoint && s.checkpoint.id, 'split', JSON.stringify(h.engine.lastError(taskId)));
+    await assert.rejects(h.engine.answer({ taskId, checkpointId: 'split', option: 'close' }), (e: Error & { code?: string }) => e.code === 'split_failed');
+    s = await h.engine.svc.state(taskId);
+    assert.equal(s.checkpoint && s.checkpoint.id, 'split', 'the question stays open');
+    assert.equal(s.answers.length, 0);
+
+    await h.engine.answer({ taskId, checkpointId: 'split', option: 'continue' });
+    s = await waitFor(async () => {
+      const st = await h.engine.svc.state(taskId);
+      return !h.engine.isRunning(taskId) && st.status === 'done' ? st : null;
+    }, 60000);
+    assert.notEqual(s.outcome, 'split');
+    assert.deepEqual([s.group, s.children], [undefined, undefined]);
+    assert.equal(await h.engine.svc.exists('OTHER-5'), false);
+    assert.deepEqual(only(await h.engine.svc.events(taskId), 'stage_started').map((e) => e.agent), ['planner'], 'the planner worked on the whole story');
   } finally {
     h.hooks.dispose();
   }

@@ -114,7 +114,8 @@ const OPTION_LABEL: Record<string, string> = {
   'push-comment': 'Push & comment on Jira',
   local: 'Keep local',
   post: 'Post the review',
-  close: 'Close',
+  both: 'Sub-tasks too',
+  close: 'Sub-tasks only',
 };
 /** The answers that need words, as the page asks for them: the bot asks for a reply first. */
 const FEEDBACK_REQUIRED: Readonly<Record<string, readonly string[]>> = { 'approve-step': ['retry'], 'approve-plan': ['change'] };

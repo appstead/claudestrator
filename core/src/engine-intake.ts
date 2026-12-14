@@ -1,5 +1,6 @@
 // A task's ticket: its source read (a description, a GitHub or GitLab issue, a Jira issue or Confluence page over REST or
-// through an MCP server, a Linear issue, a pull request), written down, and split into tasks when it has sub-tasks.
+// through an MCP server, a Linear issue, a pull request), written down, and split into tasks when it has sub-tasks and
+// you say so.
 import type { Run } from './forge';
 import { runIntake, renderTicket, IntakeError, extractAcceptanceCriteria, otherSite, capSpec, projectAllowed, sourceName, sourceRef, parseInvocation } from './intake';
 import { childIssues, type AtlassianClient } from './atlassian';
@@ -15,7 +16,7 @@ import type { BitbucketClient } from './bitbucket';
 import type { LiveTracker } from './live';
 import type { TaskService, DispatchResult } from './store';
 import type { ComposerArgs, TranscriptItem } from './wire';
-import type { Config, EventBody, PlanMeta, Source, Spec, TaskGroup, TaskInstruction, TaskState } from './types';
+import type { ChildIssue, Config, EventBody, PlanMeta, Source, Spec, TaskGroup, TaskInstruction, TaskState } from './types';
 import { usedUpWindow, type EngineLimits, type Logs, type McpIntake, type Tracker, type TurnWatch } from './engine-shared';
 import type { Repos } from './engine-repos';
 
@@ -48,6 +49,12 @@ interface RawTicket {
   issueType?: unknown;
   children?: unknown;
   error?: unknown;
+}
+
+/** A Jira ticket's sub-tasks (an epic's child issues) not done yet: what it may split into. */
+export function openSubtasks(source: Source, spec: Spec): ChildIssue[] {
+  if (source.kind !== 'jira') return [];
+  return (spec.children ?? []).filter((c) => !c.done && c.key !== source.key);
 }
 
 /** The group a ticket that splits gives its sub-tasks: an epic's or a story's, by its type, named by its summary. */
@@ -101,20 +108,22 @@ export class Tickets {
     const plan = await this.ctx.planWithoutPlanner(await this.ctx.svc.state(s.taskId), spec);
     // A pull request's review is of its one repo, against the branch it merges into.
     const repos = spec.pr ? [{ name: spec.pr.repo, mode: 'full' as const, baseBranch: spec.pr.base }] : undefined;
-    const split = await this.splitTicket(s, spec);
-    await this.ctx.dispatch(s.taskId, { type: 'intake_completed', spec, ...(plan && { plan }), ...(repos && { repos }), ...(split && { split }) });
+    // Open sub-tasks: you say whether they become tasks of their own before anything runs.
+    const subtasks = openSubtasks(s.source, spec).map((c) => c.key);
+    await this.ctx.dispatch(s.taskId, { type: 'intake_completed', spec, ...(plan && { plan }), ...(repos && { repos }), ...(subtasks.length && { subtasks }) });
   }
 
   /**
-   * A Jira issue with sub-tasks (an epic: with child issues) splits: each one not done yet becomes a task of its own, not
-   * started, with this task's scenario, choices and instructions, in the ticket's group; the task joins it and waits for
-   * you (the `split` checkpoint). The group is the config's for the ticket's key, else one made from the ticket, keeping
-   * what the task's group asked of its tasks. A sub-task that is a task already stays as it is. Null: nothing to split.
+   * A Jira issue with sub-tasks (an epic: with child issues) splits, once you say so at the `split` question: each one
+   * not done yet becomes a task of its own, not started, with this task's scenario, choices and instructions, in the
+   * ticket's group, which the task joins. The group is the config's for the ticket's key, else one made from the ticket,
+   * keeping what the task's group asked of its tasks. A sub-task that is a task already stays as it is. Null: nothing
+   * to split.
    */
   async splitTicket(s: TaskState, spec: Spec): Promise<{ group: TaskGroup; children: string[] } | null> {
     if (s.source.kind !== 'jira') return null;
     const key = s.source.key;
-    const open = (spec.children ?? []).filter((c) => !c.done && c.key !== key);
+    const open = openSubtasks(s.source, spec);
     if (!open.length) return null;
     const config = await this.ctx.config();
     const own = Object.values(config.groups).find((g) => g.jira === key) ?? ticketGroup(key, spec);

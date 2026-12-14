@@ -212,8 +212,10 @@ function intakeCompleted(s: TaskState, e: Ev<'intake_completed'>): Transition {
   s.spec = e.spec;
   s.phase = 'stages';
   setNext({ s, step: firstRunnable({ s, pass: passSteps(s), from: 0 }), mode: 'initial' });
-  // Its sub-tasks became tasks in the ticket's group, which it joins: you choose whether it still works as one.
-  if (e.split) {
+  // A ticket with open sub-tasks waits for you: this ticket alone, or its sub-tasks as tasks of their own too.
+  if (e.subtasks && e.subtasks.length) openCheckpoint(s, 'split', { at: e.at });
+  // Logs from before that question: its sub-tasks became tasks as it was read, in the group it joins.
+  else if (e.split) {
     s.group = e.split.group;
     s.children = e.split.children;
     openCheckpoint(s, 'split', { at: e.at });
@@ -300,6 +302,7 @@ function checkpointAnswered(s: TaskState, e: Ev<'checkpoint_answered'>): Transit
   if (!cp) return fail('no_checkpoint', 'no checkpoint is open');
   if (cp.id !== e.id) return fail('wrong_checkpoint', `open checkpoint is "${cp.id}", not "${e.id}"`);
   if (!cp.options.includes(e.option)) return fail('invalid_option', `"${e.option}" is not an option of "${cp.id}": ${cp.options.join(', ')}`);
+  if (cp.id === 'split' && e.option !== 'continue' && !e.split && !s.children) return fail('invalid_option', `"${e.option}" needs the tasks the sub-tasks became`);
   s.answers.push({ id: e.id, option: e.option, ...(e.feedback && { feedback: e.feedback }), at: e.at });
   s.checkpoint = null;
   s.status = 'active';
@@ -360,7 +363,12 @@ function checkpointAnswered(s: TaskState, e: Ev<'checkpoint_answered'>): Transit
       s.finishStep = 'commit';
       break;
     case 'split':
-      // Closed: its sub-tasks do the work. Else it goes on with its first step, as the whole ticket.
+      // Its sub-tasks became tasks in the ticket's group, which it joins. Closed: they do the work. Else it goes on with
+      // its first step, as the whole ticket.
+      if (e.split) {
+        s.group = e.split.group;
+        s.children = e.split.children;
+      }
       if (e.option === 'close') finish(s, 'split');
       break;
     case 'confirm-push':

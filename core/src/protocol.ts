@@ -60,7 +60,7 @@ const CHECKPOINT_OPTIONS: Record<CheckpointId, string[]> = {
   'hook-failure': ['retry', 'stop'],
   'confirm-push': ['push', 'push-comment', 'local'],
   'post-review': ['post', 'skip'],
-  split: ['close', 'continue'],
+  split: ['continue', 'both', 'close'],
 };
 const JIRA_ONLY_OPTIONS = ['approve-post', 'push-comment'];
 /**
