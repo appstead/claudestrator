@@ -185,6 +185,7 @@ async function screen(answer: unknown) {
   const calls: [string, unknown][] = [];
   const went: unknown[] = [];
   const listeners: ((e: unknown) => void)[] = [];
+  const pressed: Record<string, unknown>[] = [];
   const frame: FakeFrame = {
     contentWindow: { posted: [], postMessage(m, o) { this.posted.push([m, o]); } },
     listeners: {},
@@ -206,14 +207,20 @@ async function screen(answer: unknown) {
   };
   const CS = new Proxy(known, { get: (t, k: string) => (k in t ? t[k] : () => '') });
   const body = { classList: { contains: (c: string) => c === 'vscode-light' } };
-  const window = { CS, addEventListener: (type: string, fn: (e: unknown) => void) => type === 'message' && listeners.push(fn), removeEventListener: (_t: string, fn: (e: unknown) => void) => listeners.splice(listeners.indexOf(fn), 1) };
+  const window = { CS, addEventListener: (type: string, fn: (e: unknown) => void) => type === 'message' && listeners.push(fn), removeEventListener: (_t: string, fn: (e: unknown) => void) => listeners.splice(listeners.indexOf(fn), 1), dispatchEvent: (e: Record<string, unknown>) => void pressed.push({ ...e, keyCode: e.keyCode }) };
+  // What a browser makes of one: its type and init, as own properties to compare.
+  class KeyboardEvent {
+    constructor(type: string, init: Record<string, unknown>) {
+      Object.assign(this, { type, ...init });
+    }
+  }
   const script = fs.readFileSync(path.join(__dirname, '..', 'page', 'plugin-page.js'), 'utf8');
   class MutationObserver { observe() {} disconnect() {} }
-  vm.runInNewContext(script, { window, document: { body, addEventListener() {} }, getComputedStyle: () => ({ getPropertyValue: (n: string) => (n === '--cs-bg-app' ? ' #fff ' : '') }), MutationObserver, URL, setTimeout, clearTimeout, console });
+  vm.runInNewContext(script, { window, document: { body, addEventListener() {} }, getComputedStyle: () => ({ getPropertyValue: (n: string) => (n === '--cs-bg-app' ? ' #fff ' : '') }), MutationObserver, KeyboardEvent, URL, setTimeout, clearTimeout, console });
   const v = views['plugin-page']!;
   await v.enter(route);
   const send = (data: unknown, from: { source?: unknown; origin?: string } = {}) => listeners.forEach((fn) => fn({ data, source: from.source ?? frame.contentWindow, origin: from.origin ?? 'http://127.0.0.1:4790' }));
-  return { regions, calls, went, frame, view: v, send, listeners };
+  return { regions, calls, went, frame, view: v, send, listeners, pressed };
 }
 
 test('plugin page: one not allowed yet asks first, and opens once you allow it', async () => {
@@ -252,4 +259,87 @@ test('plugin page: its frame is told the theme, and only it may open a link or a
 
   s.view.leave();
   assert.equal(s.listeners.length, 0, 'left, it hears nothing more');
+});
+
+test("plugin page: a shortcut pressed in its frame is pressed again on the dashboard, where the editor hears it; typing is not", async () => {
+  const s = await screen({ url: 'http://127.0.0.1:4790/?token=tok-abcdefghijklmnop&embed=1&page=pulls' });
+  const key = (k: Record<string, unknown>) => ({ type: 'claudestrator:keydown', code: '', keyCode: 0, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, repeat: false, ...k });
+  s.send(key({ key: 'p', code: 'KeyP', keyCode: 80, metaKey: true, shiftKey: true }));
+  s.send(key({ key: 'F5', code: 'F5', keyCode: 116 }));
+  s.send(key({ key: '`', code: 'Backquote', keyCode: 192, ctrlKey: true }));
+  s.send(key({ key: 'r', code: 'KeyR', keyCode: 82 }));
+  s.send(key({ key: 'c', code: 'KeyC', keyCode: 67, metaKey: true }));
+  s.send(key({ key: 'Z', code: 'KeyZ', keyCode: 90, ctrlKey: true, shiftKey: true }));
+  s.send(key({ key: 'x'.repeat(40), metaKey: true }));
+  s.send(key({ key: 'b', code: 'KeyB', keyCode: 66, metaKey: true }), { origin: 'http://127.0.0.1:9999' });
+  assert.deepEqual(s.pressed.map((e) => [e.key, e.keyCode, e.metaKey, e.ctrlKey, e.shiftKey]), [
+    ['p', 80, true, false, true],
+    ['F5', 116, false, false, false],
+    ['`', 192, false, true, false],
+  ], 'shortcuts only: not a plain key, not copy or undo, which the page acts on, not one too long or from elsewhere');
+  assert.equal(s.pressed[0]!.type, 'keydown');
+  assert.equal(s.pressed[0]!.bubbles, true);
+  assert.deepEqual(s.calls.filter(([m]) => m !== 'pluginPage'), [], 'nothing asked of the host');
+});
+
+test('plugin page: which shortcuts go on, read from what the frame posts, and what each carries', async () => {
+  const s = await screen({ url: 'http://127.0.0.1:4790/?token=tok-abcdefghijklmnop&embed=1&page=pulls' });
+  const key = (k: Record<string, unknown>) => ({ type: 'claudestrator:keydown', code: '', keyCode: 0, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, repeat: false, ...k });
+  const goesOn = (k: Record<string, unknown>): boolean => {
+    const before = s.pressed.length;
+    s.send(key(k));
+    return s.pressed.length > before;
+  };
+  // Shortcuts: a modifier, or a function key.
+  assert.equal(goesOn({ key: 'f', code: 'KeyF', keyCode: 70, altKey: true, shiftKey: true }), true, 'Alt alone (Shift+Alt+F)');
+  assert.equal(goesOn({ key: 'Enter', code: 'Enter', keyCode: 13, ctrlKey: true }), true, 'Ctrl+Enter');
+  assert.equal(goesOn({ key: 'c', code: 'KeyC', keyCode: 67, ctrlKey: true, altKey: true }), true, 'Ctrl+Alt+C is no copy');
+  assert.equal(goesOn({ key: 'F12', code: 'F12', keyCode: 123 }), true);
+  assert.equal(goesOn({ key: 'F1', code: 'F1', keyCode: 112, shiftKey: true }), true);
+  // The page's own: typing, and what its text fields act on.
+  for (const k of [
+    { key: 'F', code: 'KeyF', keyCode: 70, shiftKey: true },
+    { key: 'Escape', code: 'Escape', keyCode: 27 },
+    { key: 'Enter', code: 'Enter', keyCode: 13, shiftKey: true },
+    { key: 'Fn', code: '', keyCode: 0 },
+    ...['a', 'c', 'v', 'x', 'y', 'z'].map((c) => ({ key: c, code: `Key${c.toUpperCase()}`, keyCode: c.toUpperCase().charCodeAt(0), metaKey: true })),
+    ...['A', 'C', 'V', 'X', 'Y', 'Z'].map((c) => ({ key: c, code: `Key${c}`, keyCode: c.charCodeAt(0), ctrlKey: true, shiftKey: true })),
+  ]) {
+    assert.equal(goesOn(k), false, JSON.stringify(k));
+  }
+  // What is not a key as the page posts one.
+  for (const bad of [null, 'keydown', 42, { type: 'claudestrator:keydown' }, { type: 'claudestrator:keyup', key: 'p', code: 'KeyP', metaKey: true }]) {
+    const before = s.pressed.length;
+    s.send(bad);
+    assert.equal(s.pressed.length, before, JSON.stringify(bad));
+  }
+  assert.equal(goesOn({ key: 'p', code: 5, metaKey: true }), false, 'a code that is no text');
+  assert.equal(goesOn({ key: 'p', code: 'K'.repeat(33), metaKey: true }), false, 'a code too long');
+  assert.equal(goesOn({ key: 'k'.repeat(32), code: 'KeyK', metaKey: true }), true, 'a key of 32 characters is the longest');
+  assert.equal(goesOn({ key: 'p', code: 'KeyP', keyCode: 80, metaKey: true }), true);
+  const before = s.pressed.length;
+  s.send(key({ key: 'b', code: 'KeyB', keyCode: 66, metaKey: true }), { source: {} });
+  assert.equal(s.pressed.length, before, "another window's, even of the same origin");
+
+  // What a pressed key carries: its keyCode only when it is one, and its modifiers as booleans.
+  s.pressed.length = 0;
+  s.send({ type: 'claudestrator:keydown', key: 'p', code: 'KeyP', keyCode: 80.5, metaKey: 'yes', ctrlKey: true, repeat: true });
+  s.send({ type: 'claudestrator:keydown', key: 'p', code: 'KeyP', keyCode: 300, ctrlKey: true });
+  s.send({ type: 'claudestrator:keydown', key: 'p', code: 'KeyP', keyCode: -1, ctrlKey: true });
+  s.send({ type: 'claudestrator:keydown', key: 'p', code: 'KeyP', keyCode: 255, ctrlKey: true });
+  assert.deepEqual(s.pressed.map((e) => [e.keyCode, e.metaKey, e.ctrlKey, e.altKey, e.shiftKey, e.repeat]), [
+    [0, false, true, false, false, true],
+    [0, false, true, false, false, false],
+    [0, false, true, false, false, false],
+    [255, false, true, false, false, false],
+  ]);
+  assert.deepEqual([s.pressed[0]!.type, s.pressed[0]!.bubbles, s.pressed[0]!.cancelable, s.pressed[0]!.key, s.pressed[0]!.code], ['keydown', true, true, 'p', 'KeyP']);
+  assert.deepEqual(s.frame.contentWindow.posted.filter(([m]) => (m as { type?: string }).type !== 'claudestrator:theme'), [], 'nothing is posted back to the frame');
+});
+
+test('plugin page: left, its frame presses no key', async () => {
+  const s = await screen({ url: 'http://127.0.0.1:4790/?token=tok-abcdefghijklmnop&embed=1&page=pulls' });
+  s.view.leave();
+  s.send({ type: 'claudestrator:keydown', key: 'p', code: 'KeyP', keyCode: 80, metaKey: true });
+  assert.deepEqual(s.pressed, []);
 });
