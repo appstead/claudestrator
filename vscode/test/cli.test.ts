@@ -301,3 +301,60 @@ test('cli: telegram pair makes a code for the bot of the environment, and status
   fs.writeFileSync(path.join(home, '.claudestrator', 'telegram.json'), JSON.stringify({ paired: { botId: 123456789, userId: 42, chatId: 42, name: 'Ada' }, pending: null }));
   assert.equal(JSON.parse(cli(['telegram', 'status', '--json']).stdout).paired, 'Ada');
 });
+
+test('cli: handoff offer --to has the engine stop the task and offer it; the list says to whom, it runs nowhere meanwhile, and a refusal keeps it here', { skip: process.platform === 'win32' && 'named pipes; checked by hand' }, async () => {
+  const home = tmp('cs-cli-offer-home-');
+  const state = tmp('cs-cli-offer-fake-');
+  const ws = tmp('cs-cli-offer-ws-');
+  const repo = path.join(ws, 'api');
+  fs.mkdirSync(repo);
+  const g = (...a: string[]) => execFileSync('git', a, { cwd: repo, env: { ...process.env, ...GIT_ENV }, stdio: 'ignore' });
+  g('init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(repo, 'README.md'), '# api\n');
+  g('add', '.');
+  g('commit', '-q', '-m', 'init');
+  fs.mkdirSync(path.join(ws, '.claudestrator'));
+  fs.writeFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'pipeline: [planner, developer]\nrepos:\n  api: {}\n');
+  const version = `cli-offer-${process.pid}`;
+  const paths = daemonPaths({ home, workspace: ws, host: 'vscode', version });
+  await prepareDirs(paths);
+  fs.writeFileSync(paths.settings, JSON.stringify({ 'claudestrator.claudePath': FAKE }));
+  const env: NodeJS.ProcessEnv = { ...process.env, ...GIT_ENV, HOME: home, FAKE_STATE: state, FAKE_LOG: path.join(state, 'calls.ndjson'), FAKE_REPOS: 'api', CLAUDESTRATOR_CLI_VERSION: version };
+  delete env.CLAUDESTRATOR_AGENT;
+  const cli = (args: string[]): Promise<Run> =>
+    new Promise((resolve) => {
+      const child = spawn(process.execPath, [CLI, ...args], { cwd: repo, env });
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', (d) => (stdout += d));
+      child.stderr.on('data', (d) => (stderr += d));
+      child.on('close', (code) => resolve({ code, stdout, stderr }));
+    });
+  try {
+    const started = await cli(['start', 'Plan the feature', '--wait', '--until', 'checkpoint', '--json']);
+    assert.equal(started.code, 0, started.stderr);
+    const taskId = (JSON.parse(started.stdout) as { report: { taskId: string } }).report.taskId;
+
+    const offered = await cli(['handoff', 'offer', taskId, '--to', 'laptop', '--json']);
+    assert.equal(offered.code, 0, offered.stderr);
+    const offer = (JSON.parse(offered.stdout) as { offer: { to: string; handoffId: string; goesOn: boolean } }).offer;
+    assert.deepEqual([offer.to, offer.goesOn], ['laptop', true], 'it waited at a question: it goes on there, and asks it again');
+    const listed = JSON.parse((await cli(['tasks', '--json'])).stdout) as { taskId: string; offeredTo?: string; state: string }[];
+    assert.deepEqual(listed.map((t) => [t.taskId, t.offeredTo, t.state]), [[taskId, 'laptop', 'stopped']]);
+    assert.deepEqual(JSON.parse((await cli(['handoff', 'offer', taskId, '--json'])).stdout), { offer }, 'what it offers, read again');
+    assert.equal((await cli(['handoff', 'offer', taskId, '--to', 'laptop', '--json'])).code, 0, 'the same offer, made again');
+    const other = await cli(['handoff', 'offer', taskId, '--to', 'thinkpad', '--json']);
+    assert.equal(other.code, 1);
+    assert.match(other.stderr, /not settled yet/);
+    const resumed = await cli(['resume', taskId]);
+    assert.equal(resumed.code, 1, 'nothing runs it here while it is offered');
+
+    const refused = await cli(['handoff', 'taken', taskId, offer.handoffId, '--refused', '--json']);
+    assert.equal(refused.code, 0, refused.stderr);
+    assert.deepEqual(JSON.parse((await cli(['handoff', 'offer', taskId, '--json'])).stdout), { offer: null });
+    assert.equal((await cli(['resume', taskId])).code, 0, 'refused there, it goes on here');
+  } finally {
+    const info = await readInfo(paths).catch(() => null);
+    if (info) process.kill(info.pid, 'SIGKILL');
+  }
+});
