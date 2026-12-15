@@ -13,6 +13,7 @@ import { finishOffer, offerArchive, offerTask, readOffer, type OfferArgs } from 
 import { parseOfferAnswer, takeOffer, type OfferLink } from '../src/handoff-take';
 import { offerBack } from '../src/handoff-task';
 import { TaskService } from '../src/store';
+import { summary, type ViewEngine } from '../src/view';
 import { workspaceLayout } from '../src/state';
 import { git, workspace } from './helpers/e2e';
 import { BRANCH, commit, plannedJournal, reposOf, task, taskFolder } from './helpers/handoff';
@@ -187,4 +188,18 @@ test('offerBack: a task that runs is stopped and offered to go on there; one sto
   const refused = engine('waiting', false);
   await assert.rejects(offerBack({ taskId: 'T-1', engine: refused.engine, to: 'laptop', offer: async () => ({ status: 'refused', blocks: [{ code: 'not_stopped', message: 'busy' }] }) }), /busy/);
   assert.deepEqual(refused.did, ['stop to hand it to laptop', 'resume here']);
+});
+
+test("handoff offer: a task's card says the machine it waits to be taken by, then, taken, the one it came from; one handed on says neither", async () => {
+  const s = scene();
+  const viewOf = (svc: TaskService) => ({ isRunning: () => false, lastError: () => null, queued: () => null, pendingPermissions: () => [], live: () => null, tracker: { cost: () => 0, usage: () => null, inTurn: () => false }, svc }) as unknown as ViewEngine;
+  const card = async (svc: TaskService) => summary(viewOf(svc), { taskId: 'T-1', state: (await svc.state('T-1'))! });
+  assert.equal((await card(s.store)).handingTo, undefined);
+  assert.equal((await offerTask(s.args)).status, 'offered');
+  assert.equal((await card(s.store)).handingTo, 'laptop', 'Return asked: it waits for the laptop');
+  assert.equal((await s.take()).status, 'taken');
+  const there = await card(s.store);
+  assert.deepEqual([there.handingTo, there.cameFrom], [undefined, undefined], 'gone: nothing more to say there');
+  const here = await card(s.dstStore);
+  assert.deepEqual([here.cameFrom, here.handingTo], ['droplet', undefined], 'the phone can return it there');
 });
