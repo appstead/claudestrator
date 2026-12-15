@@ -47,12 +47,15 @@ export class OfferTaker {
     this.#me = args.me ?? os.hostname();
   }
 
-  /** Takes in each task offered to this machine that was not tried yet. */
+  /** Takes in each task offered to this machine that was not tried yet; one offered again after is tried again. */
   scan(): void {
+    const offered = new Set<string>();
     for (const m of this.#a.machines()?.list() ?? []) {
       for (const t of m.tasks) {
         const key = `${m.name}/${t.taskId}`;
-        if (t.offeredTo !== this.#me || this.#tried.has(key) || this.#busy.has(key)) continue;
+        if (t.offeredTo !== this.#me) continue;
+        offered.add(key);
+        if (this.#tried.has(key) || this.#busy.has(key)) continue;
         this.#tried.add(key);
         void this.#take(m.name, t.taskId).then(
           (r) => this.#tell({ machine: m.name, taskId: t.taskId, r }),
@@ -60,6 +63,7 @@ export class OfferTaker {
         );
       }
     }
+    for (const key of this.#tried) if (!offered.has(key)) this.#tried.delete(key);
   }
 
   /** Has `machine` offer the task to this one, then takes it in: "Bring here". Throws why it did not come. */

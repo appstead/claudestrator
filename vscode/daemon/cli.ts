@@ -277,6 +277,10 @@ async function run({ command, client, ws, b }: RunArgs): Promise<number> {
         }
         return show(result, () => `${command.taskId} is on ${machine.name}, stopped; resume it there: ssh ${machine.ssh} then claudestrator resume ${command.taskId}`);
       }
+      if (command.action === 'offer' && command.to !== null) {
+        const offer = await client.call({ method: 'offer', params: { taskId: command.taskId, to: command.to } });
+        return show({ offer }, () => `${command.taskId} is stopped here and offered to ${offer.to}: it goes on there as soon as Claudestrator there reaches this machine`);
+      }
       if (command.action === 'offer') {
         const layout = await resolveLayout({ workspace: ws });
         const offer = await readOffer({ layout, taskId: command.taskId });

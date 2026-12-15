@@ -63,3 +63,16 @@ test('offers: Bring here has the machine offer the task to this one, then takes 
   const none = scene({ 'T-3': { status: 'none', reason: 'T-3 is offered to thinkpad, not to laptop' } });
   await assert.rejects(none.taker.bringHere({ machine: 'droplet', taskId: 'T-3' }), /offered to thinkpad/);
 });
+
+test('offers: one no longer offered is forgotten, so an offer of it again is taken in again', async () => {
+  const s = scene({ 'T-1': new Error('ssh: connection reset') });
+  const views = (offeredTo: string | null): MachineView[] => [{ name: 'droplet', state: 'connected', error: null, retryAt: null, tasks: [task('T-1', offeredTo)] }];
+  s.taker.scan();
+  await settle();
+  s.set(views(null));
+  s.taker.scan();
+  s.set(views('laptop'));
+  s.taker.scan();
+  await settle();
+  assert.deepEqual(s.did, ['take droplet T-1 as laptop', 'take droplet T-1 as laptop']);
+});
