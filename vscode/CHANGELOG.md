@@ -1,3 +1,9 @@
+## [0.37.0](https://github.com/appstead/claudestrator/compare/claudestrator-v0.36.0...claudestrator-v0.37.0) (2026-12-15)
+
+### Features
+
+* **core:** return a task to the laptop it came from, bring one here, delete one from the phone ([#56](https://github.com/appstead/claudestrator/issues/56)) ([999cb49](https://github.com/appstead/claudestrator/commit/999cb497e44909c459bb57ff53a5d14ab2fe0466))
+
 ## [0.36.0](https://github.com/appstead/claudestrator/compare/claudestrator-v0.35.0...claudestrator-v0.36.0) (2026-12-14)
 
 ### Features
