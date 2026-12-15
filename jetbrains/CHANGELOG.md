@@ -1,3 +1,9 @@
+## [0.30.0](https://github.com/appstead/claudestrator/compare/jetbrains-claudestrator-v0.29.0...jetbrains-claudestrator-v0.30.0) (2026-12-15)
+
+### Features
+
+* **core:** return a task to the laptop it came from, bring one here, delete one from the phone ([#56](https://github.com/appstead/claudestrator/issues/56)) ([999cb49](https://github.com/appstead/claudestrator/commit/999cb497e44909c459bb57ff53a5d14ab2fe0466))
+
 ## [0.29.0](https://github.com/appstead/claudestrator/compare/jetbrains-claudestrator-v0.28.0...jetbrains-claudestrator-v0.29.0) (2026-12-14)
 
 ### Features
