@@ -55,11 +55,12 @@ async function ignoredNames(git: GitRepo): Promise<string[]> {
     .slice(0, MAX_IGNORED);
 }
 
-async function checkRepo({ repo, branch }: { repo: TaskRepo; branch: string }): Promise<{ blocks: HandoffBlock[]; repo?: RepoHandoff }> {
+async function checkRepo({ repo, branch, received }: { repo: TaskRepo; branch: string; received: boolean }): Promise<{ blocks: HandoffBlock[]; repo?: RepoHandoff }> {
   const { name, dir, base, git } = repo;
   if (!(await git.isRepo())) {
-    // A worktree the task has not made yet holds nothing to take; your own checkout missing is something to put right.
-    const notYet = dir !== repo.checkout && !(await exists(dir));
+    // A worktree the task has not made yet holds nothing to take, nor does a checkout of a task received here that this
+    // machine never had: its branch is where it came from. Your own checkout missing is something to put right.
+    const notYet = (dir !== repo.checkout || received) && !(await exists(dir));
     return { blocks: notYet ? [] : [{ code: 'not_repo', repo: name, message: `${dir} is not a git repository` }] };
   }
   // The task has not started on this repo.
@@ -86,7 +87,7 @@ export async function checkSource({ state, repos }: { state: TaskState; repos: r
   const found: RepoHandoff[] = [];
   if (branch) {
     for (const repo of repos) {
-      const one = await checkRepo({ repo, branch });
+      const one = await checkRepo({ repo, branch, received: state.cameFrom !== undefined });
       blocks.push(...one.blocks);
       if (one.repo) found.push(one.repo);
     }
