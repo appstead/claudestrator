@@ -165,7 +165,10 @@ export interface Rpc {
   openDiff: { params: { taskId: string }; result: Void };
   openRepo: { params: { taskId: string; repo: string }; result: Void };
   revealTask: { params: { taskId: string }; result: Void };
-  deleteTask: { params: { taskId: string }; result: { deleted: boolean } };
+  /** Deletes a task after your yes: the computer's modal, or the phone's own dialog, which sends `confirmed`. */
+  deleteTask: { params: { taskId: string; confirmed?: boolean | undefined }; result: { deleted: boolean } };
+  /** Offers a task that came from another machine back to it: stopped here, it goes on there once that machine takes it. */
+  offerTask: { params: { taskId: string }; result: { to: string } };
   cleanup: { params: { taskId: string }; result: WorktreeResult[] };
   resumeTerminal: { params: { taskId: string; key: string }; result: Void };
   fixInChat: { params: { taskId: string; model?: string | undefined; effort?: Effort | undefined }; result: Void };
@@ -204,6 +207,8 @@ export interface Rpc {
   machineResume: { params: { machine: string; taskId: string }; result: Void };
   /** Hands a stopped task, with its branches and history, to another machine (after your yes); it goes on there and no longer runs here. */
   handoffTask: { params: { taskId: string; machine: string }; result: Moved };
+  /** Brings a task of another machine here: it offers it to this one, which takes it in; one that ran goes on here. */
+  machineTake: { params: { machine: string; taskId: string }; result: { goesOn: boolean } };
   setAwake: { params: { taskId: string; awake: AwakeChoice | null }; result: Void };
   skills: { params: void; result: SkillView[] };
   /** Writes the skill into the scope's skills folder, over an older version. */

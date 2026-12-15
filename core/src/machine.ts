@@ -49,6 +49,7 @@ function transition(state: TaskState | null, event: OrchEvent): Transition {
   if (event.type === 'received') {
     if (s.status !== 'stopped') return fail('not_stopped', 'a task is received stopped; it is resumed after');
     s.pathMoves = [...(s.pathMoves ?? []), ...event.moves];
+    s.cameFrom = event.from;
     return ok(s);
   }
   if (s.status === 'stopped') return fail('task_stopped', 'task is stopped; send resumed first');

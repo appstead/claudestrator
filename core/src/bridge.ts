@@ -9,6 +9,7 @@ import { publishes } from './protocol';
 import { buildPipeline, takesPr } from './pipeline';
 import { scenarioLines, type ScenarioChoice, type TaskLine } from './terminal';
 import * as view from './view';
+import { readOffer } from './handoff-offer';
 import type { Started } from './wire';
 import { isRecord } from './narrow';
 
@@ -104,9 +105,13 @@ function engineOps(engineOf: () => Engine | null): BridgeOps {
     async tasks() {
       const e = engine();
       const cards = await Promise.all((await e.svc.list()).map((entry) => view.summary(e, entry)));
-      return cards
-        .map((c) => ({ taskId: c.taskId, title: c.title, scenario: c.scenarioLabel || c.scenario, status: c.status.label, state: c.status.key, updatedAt: c.updatedAt }))
-        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      const lines = await Promise.all(
+        cards.map(async (c): Promise<TaskLine> => {
+          const offer = await readOffer({ layout: e.layout, taskId: c.taskId });
+          return { taskId: c.taskId, title: c.title, scenario: c.scenarioLabel || c.scenario, status: c.status.label, state: c.status.key, updatedAt: c.updatedAt, ...(offer && { offeredTo: offer.to }) };
+        })
+      );
+      return lines.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
     },
     async task(taskId) {
       const e = engine();

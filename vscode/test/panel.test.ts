@@ -1301,3 +1301,58 @@ test('panel: a plugin of the catalog listed from a folder of yours (cloned over 
   const cards = (await p.rpc.$pluginCatalog()).plugins.map((c) => [c.name, c.installed, c.publisher]);
   assert.deepEqual(cards, [['githor', 'listed', 'appstead'], ['prowl', 'listed', 'appstead'], ['other', null, 'appstead']]);
 });
+
+test("panel: Return sends a task back to the machine it came from, as the laptop takes it; one begun here has none to go to", async () => {
+  const { workspace, git } = await import('../../core/test/helpers/e2e');
+  const { BRANCH, commit, plannedJournal, taskFolder } = await import('../../core/test/helpers/handoff');
+  const { TaskService } = await import('../../core/src/store');
+  const { readOffer } = await import('../../core/src/handoff-offer');
+  const ws = workspace(['api'], '');
+  const api = path.join(ws, 'api');
+  git(api, 'config', 'user.name', 't');
+  git(api, 'config', 'user.email', 't@t');
+  git(api, 'checkout', '-q', '-b', BRANCH);
+  fs.writeFileSync(path.join(api, 'bets.txt'), 'cap\n');
+  git(api, 'add', '.');
+  commit(api, 'cap bets');
+  const { dir } = taskFolder(ws);
+  fs.rmSync(path.join(dir, '.lock'));
+  fs.rmSync(path.join(dir, 'run.lease'));
+  fs.writeFileSync(path.join(dir, 'events.ndjson'), plannedJournal());
+  const layout = workspaceLayout(ws);
+  const svc = new TaskService({ layout });
+  const engine = { svc, layout, workspace: ws, isRunning: () => false, stop: async () => {}, settled: async () => {}, resume: async () => {}, config: async () => ({ repos: {}, baseBranch: 'main' }) };
+  const p = integrationsPanel({ engine, engineOf: () => engine });
+
+  await assert.rejects(p.rpc.$offerTask({ taskId: 'T-1' }), /T-1 was started here: there is no machine to return it to/);
+  fs.appendFileSync(path.join(dir, 'events.ndjson'), `${JSON.stringify({ seq: 4, type: 'received', handoffId: 'b'.repeat(32), from: 'droplet', moves: [], at: '2026-12-07T10:00:00.000Z' })}\n`);
+  assert.deepEqual(await p.rpc.$offerTask({ taskId: 'T-1' }), { to: 'droplet' });
+  assert.equal((await readOffer({ layout, taskId: 'T-1' }))?.to, 'droplet', 'offered there, for it to take');
+});
+
+test('panel: Bring here asks first, then has the machine offer the task to this one and takes it in; Delete from the phone asks nothing more', async () => {
+  const brought: unknown[] = [];
+  const p = integrationsPanel({ offers: { bringHere: async (a: unknown) => (brought.push(a), { goesOn: true }) } });
+  const asked: string[] = [];
+  let answer: string | undefined;
+  vscodeStub.window.showWarningMessage = async (text: string) => (asked.push(text), answer);
+  try {
+    await assert.rejects(p.rpc.$machineTake({ machine: 'box', taskId: 'T-2' }), /cancelled/);
+    assert.deepEqual([asked, brought], [['Bring T-2 here from box?'], []], 'nothing without your yes');
+    answer = 'Bring Here';
+    assert.deepEqual(await p.rpc.$machineTake({ machine: 'box', taskId: 'T-2' }), { goesOn: true });
+    assert.deepEqual(brought, [{ machine: 'box', taskId: 'T-2' }]);
+
+    const done: string[] = [];
+    const engine = { svc: { state: async () => ({ source: { kind: 'text', text: 'x' }, gitMode: 'branch', repos: [] }), runsElsewhere: async () => null, dir: () => '/state/tasks/T-1' }, isRunning: () => false, stop: async () => {}, settled: async () => {}, cleanup: async () => [], remove: async () => void done.push('remove') };
+    const del = integrationsPanel({ engine });
+    asked.length = 0;
+    answer = undefined;
+    assert.deepEqual(await del.rpc.$deleteTask({ taskId: 'T-1' }), { deleted: false }, 'from the computer: its own modal');
+    assert.equal(asked.length, 1);
+    assert.deepEqual(await del.rpc.$deleteTask({ taskId: 'T-1', confirmed: true }), { deleted: true }, "the phone's yes, from Telegram's dialog");
+    assert.deepEqual([asked.length, done], [1, ['remove']]);
+  } finally {
+    delete vscodeStub.window.showWarningMessage;
+  }
+});

@@ -90,6 +90,8 @@
     if (m.method === 'answer' && typeof checkpointId === 'string' && typeof option === 'string' && publishing[checkpointId]?.includes(option)) question = `“${option}” sends this out. Send it?`;
     else if (m.method === 'postReport') question = 'Post this report on the Jira issue?';
     else if (m.method === 'retryComment') question = 'Post this comment on the Jira issue again?';
+    else if (m.method === 'deleteTask') question = `Delete task ${String((m.params as { taskId?: unknown } | undefined)?.taskId ?? '')}? Its log, plan and reports go; branches and commits stay. This cannot be undone.`;
+    else if (m.method === 'offerTask') question = `Stop task ${String((m.params as { taskId?: unknown } | undefined)?.taskId ?? '')} here and return it to the machine it came from?`;
     if (!question) return Promise.resolve(message);
     const ask = question;
     return new Promise((resolve) => {

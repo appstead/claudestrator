@@ -714,6 +714,8 @@ export interface TaskState {
   handedOff?: { handoffId: string; to: string };
   /** Where the task's folders were before each machine it came from, oldest first (see `mapPath`). */
   pathMoves?: PathMove[];
+  /** The machine it was last received from, as that one named itself: where "Return" sends it back. */
+  cameFrom?: string;
 }
 
 // ---------- events ----------

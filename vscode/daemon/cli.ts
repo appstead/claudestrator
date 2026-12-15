@@ -17,7 +17,8 @@ import { botIdOf, botTokenFrom, httpTelegram, parseMe } from '../../core/src/rem
 import { importTask, settleImport } from '../../core/src/handoff-import';
 import { reconcileHandoff } from '../../core/src/handoff-send';
 import { handOverTask, sendFailure } from '../../core/src/handoff-task';
-import { sshPipe, sshReceiver } from '../../core/src/handoff-ssh';
+import { sshPipe, sshReceiver, tarOf } from '../../core/src/handoff-ssh';
+import { finishOffer, offerArchive, readOffer } from '../../core/src/handoff-offer';
 import { machinesFile, parseMachines, sshProcess } from '../../core/src/machines';
 import { TaskService } from '../../core/src/store';
 import { resolveLayout } from '../../core/src/state';
@@ -275,6 +276,25 @@ async function run({ command, client, ws, b }: RunArgs): Promise<number> {
           return 1;
         }
         return show(result, () => `${command.taskId} is on ${machine.name}, stopped; resume it there: ssh ${machine.ssh} then claudestrator resume ${command.taskId}`);
+      }
+      if (command.action === 'offer' && command.to !== null) {
+        const offer = await client.call({ method: 'offer', params: { taskId: command.taskId, to: command.to } });
+        return show({ offer }, () => `${command.taskId} is stopped here and offered to ${offer.to}: it goes on there as soon as Claudestrator there reaches this machine`);
+      }
+      if (command.action === 'offer') {
+        const layout = await resolveLayout({ workspace: ws });
+        const offer = await readOffer({ layout, taskId: command.taskId });
+        if (!command.tar) return show({ offer }, () => (offer ? `${command.taskId} is offered to ${offer.to} (handoff ${offer.handoffId})` : `${command.taskId} is offered to no machine`));
+        if (!offer) throw new CliError('no_offer', `${command.taskId} is offered to no machine`);
+        const tarred = tarOf(offerArchive(layout, command.taskId));
+        tarred.stream.pipe(process.stdout);
+        await tarred.done;
+        return 0;
+      }
+      if (command.action === 'taken') {
+        const layout = await resolveLayout({ workspace: ws });
+        const r = await finishOffer({ store: new TaskService({ layout }), layout, taskId: command.taskId, handoffId: command.handoffId, received: !command.refused });
+        return show(r, () => (r.handedOff ? `${command.taskId} is handed off: it goes on at the machine that took it` : `${command.taskId} stays here, stopped`));
       }
       if (command.action === 'settle') {
         const settled = await settleImport({ layout: await resolveLayout({ workspace: ws }), taskId: command.taskId, handoffId: command.handoffId });

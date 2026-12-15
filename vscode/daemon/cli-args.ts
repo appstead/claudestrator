@@ -19,6 +19,13 @@ export type CliCommand =
   | { cmd: 'handoff'; action: 'settle'; taskId: string; handoffId: string; json: boolean }
   /** Hands a stopped task to a machine of ~/.claudestrator/machines.yaml, over ssh. */
   | { cmd: 'handoff'; action: 'send'; taskId: string; to: string; json: boolean }
+  /**
+   * What this machine offers of a task (handoff-offer.ts); with `tar`, its archive, as a tar stream on stdout; with
+   * `to`, offers it to that machine first (stopped here if it runs), as Return on the phone does.
+   */
+  | { cmd: 'handoff'; action: 'offer'; taskId: string; to: string | null; tar: boolean; json: boolean }
+  /** The machine offered the task says it came in there (or was refused): it is handed off here, or kept. */
+  | { cmd: 'handoff'; action: 'taken'; taskId: string; handoffId: string; refused: boolean; json: boolean }
   /** The Telegram bot of this machine: a code to pair it with you (send it to the bot), and whom it answers. */
   | { cmd: 'telegram'; action: 'pair' | 'status'; json: boolean }
   /** Starts the engine if none runs; with --print, prints how to reach it (its socket and token), for the desktop's ssh. */
@@ -41,6 +48,9 @@ export const USAGE = `claudestrator: start, follow, answer and stop Claudestrato
   claudestrator handoff receive <folder> [--json]   takes in a task another machine handed over (its archive, unpacked in <folder>)
   claudestrator handoff send <task> --to <machine> [--json]   hands a stopped task to a machine of ~/.claudestrator/machines.yaml
   claudestrator handoff settle <task> <handoff> [--json]   says whether that task came in, and stops an import of it still on its way
+  claudestrator handoff offer <task> [--to <machine> | --tar] [--json]   what this machine offers of the task; --to: offer it
+                                   to that machine (it stops here), which takes it when it next reaches this one; --tar: its archive
+  claudestrator handoff taken <task> <handoff> [--refused] [--json]   the machine offered it took it in (or refused it)
   claudestrator telegram pair | telegram status [--json]   pairs this machine's Telegram bot (TELEGRAM_BOT_TOKEN) with you
   claudestrator --skill        what a Claude Code session needs to know to use it (its claudestrator-cli skill)
 
@@ -52,7 +62,7 @@ export const USAGE = `claudestrator: start, follow, answer and stop Claudestrato
 
 /** Options that take a value. */
 const VALUED = new Set(['--workspace', '--to', '--scenario', '--repos', '--until', '--timeout', '--feedback', '--lines']);
-const FLAGS = new Set(['--json', '--once', '--wait', '--yes', '--follow', '--when-idle', '--print', '--help', '-h', '--skill']);
+const FLAGS = new Set(['--json', '--once', '--wait', '--yes', '--follow', '--when-idle', '--print', '--help', '-h', '--skill', '--tar', '--refused']);
 
 /** The options each command takes, besides --workspace. */
 const TAKES: Record<string, readonly string[]> = {
@@ -67,7 +77,7 @@ const TAKES: Record<string, readonly string[]> = {
   answer: ['--feedback', '--yes', '--json'],
   log: ['--follow', '--lines'],
   daemon: ['--when-idle', '--print', '--json'],
-  handoff: ['--json', '--to'],
+  handoff: ['--json', '--to', '--tar', '--refused'],
   telegram: ['--json'],
 };
 
@@ -171,14 +181,19 @@ export function parseArgs(argv: readonly string[]): Parsed {
     }
     case 'handoff': {
       const [action, first, second] = rest;
-      if (has('--to') && action !== 'send') return { ok: false, error: '--to goes with handoff send' };
+      if (has('--to') && action !== 'send' && action !== 'offer') return { ok: false, error: '--to goes with handoff send or offer' };
+      if (has('--tar') && action !== 'offer') return { ok: false, error: '--tar goes with handoff offer' };
+      if (has('--to') && has('--tar')) return { ok: false, error: '--to offers the task, --tar sends what is offered: one of them' };
+      if (has('--refused') && action !== 'taken') return { ok: false, error: '--refused goes with handoff taken' };
       if (action === 'receive' && rest.length === 2 && first) return { ok: true, command: { cmd, action, folder: first, json }, workspace };
       if (action === 'send' && rest.length === 2 && first) {
         const to = one('--to');
         return to ? { ok: true, command: { cmd, action, taskId: first, to, json }, workspace } : { ok: false, error: 'handoff send needs --to <machine>' };
       }
       if (action === 'settle' && rest.length === 3 && first && second) return { ok: true, command: { cmd, action, taskId: first, handoffId: second, json }, workspace };
-      return { ok: false, error: 'handoff takes receive and the folder the archive was unpacked in, send and a task, or settle, a task and a handoff id' };
+      if (action === 'offer' && rest.length === 2 && first) return { ok: true, command: { cmd, action, taskId: first, to: one('--to'), tar: has('--tar'), json }, workspace };
+      if (action === 'taken' && rest.length === 3 && first && second) return { ok: true, command: { cmd, action, taskId: first, handoffId: second, refused: has('--refused'), json }, workspace };
+      return { ok: false, error: 'handoff takes receive and the folder the archive was unpacked in, send and a task, settle or taken, a task and a handoff id, or offer and a task' };
     }
     case 'telegram': {
       const [action] = rest;

@@ -8,12 +8,15 @@ import * as os from 'os';
 import * as path from 'path';
 
 import { handOverTask } from '../../core/src/handoff-task';
+import { offerTask } from '../../core/src/handoff-offer';
+import { sshOfferLink, takeOffer } from '../../core/src/handoff-take';
+import { importTask } from '../../core/src/handoff-import';
 import { sshPipe, sshReceiver } from '../../core/src/handoff-ssh';
 import { sshProcess, type MachineConfig } from '../../core/src/machines';
 import { resolveLayout, workspaceLayout } from '../../core/src/state';
 import { TaskService } from '../../core/src/store';
 import { git, workspace } from '../../core/test/helpers/e2e';
-import { BRANCH, commit, plannedJournal, taskFolder } from '../../core/test/helpers/handoff';
+import { BRANCH, commit, plannedJournal, reposOf, taskFolder } from '../../core/test/helpers/handoff';
 
 const CLI = path.join(__dirname, '..', 'daemon', 'cli.js');
 const FAKE = path.join(__dirname, '..', '..', 'core', 'test', 'fixtures', 'fake-claude.js');
@@ -170,4 +173,51 @@ test('handoff over ssh: a task handed to the droplet comes back with the work do
   assert.equal(git(path.join(s.src, 'api'), 'show', `${BRANCH}:more.txt`), 'done on the droplet');
   const theirs = await new TaskService({ layout: await resolveLayout({ workspace: s.dst }) }).current('T-1');
   assert.equal(theirs?.handedOff?.to, 'laptop');
+});
+
+test('handoff over ssh: a task on the droplet is offered back to the laptop, which fetches it over its own link and takes it in; the droplet learns it went', async () => {
+  const s = await scene({ dst: 'clone' });
+  assert.equal((await s.send(s.machine)).status, 'handed_off');
+  const thereLayout = await resolveLayout({ workspace: s.dst });
+  const there = new TaskService({ layout: thereLayout });
+  assert.equal((await there.current('T-1'))?.cameFrom, 'laptop', 'the droplet knows where it came from');
+  const offered = await offerTask({ taskId: 'T-1', store: there, repos: reposOf(s.dst, (await there.current('T-1'))!), layout: thereLayout, workspace: s.dst, machine: 'droplet', to: 'laptop', goesOn: false });
+  assert.equal(offered.status, 'offered', JSON.stringify(offered));
+
+  const hereLayout = workspaceLayout(s.src);
+  const link = sshOfferLink({ machine: s.machine, ssh: sshProcess() });
+  const receive = (archive: string) => importTask({ archive, layout: hereLayout, workspace: s.src, here: { config: { agents: { planner: {}, developer: {} }, repos: {}, baseBranch: 'main' } as never, claude: true } });
+  const r = await takeOffer({ taskId: 'T-1', link, me: 'laptop', layout: hereLayout, receive });
+  assert.deepEqual(r, { status: 'taken', taskId: 'T-1', goesOn: false });
+  const back = await new TaskService({ layout: hereLayout }).current('T-1');
+  assert.deepEqual([back?.status, back?.handedOff, back?.cameFrom], ['stopped', undefined, 'droplet']);
+  assert.equal((await new TaskService({ layout: thereLayout }).current('T-1'))?.handedOff?.to, 'laptop');
+  assert.equal(await link.offer('T-1'), null, 'nothing left offered there');
+  await assert.rejects(sshOfferLink({ machine: { ...s.machine, ssh: 'nowhere' }, ssh: sshProcess() }).offer('T-1'), /droplet did not say what it offers \(ssh 255\): ssh: Could not resolve hostname nowhere/);
+});
+
+test('handoff over ssh: a task offered back from a droplet that never had one of its repos goes back all the same, its branch as the laptop kept it', async () => {
+  const s = await scene({ dst: 'clone' });
+  assert.equal((await s.send(s.machine)).status, 'handed_off');
+  fs.rmSync(path.join(s.dst, 'api'), { recursive: true });
+  const thereLayout = await resolveLayout({ workspace: s.dst });
+  const there = new TaskService({ layout: thereLayout });
+  const state = (await there.current('T-1'))!;
+  const offered = await offerTask({ taskId: 'T-1', store: there, repos: reposOf(s.dst, state), layout: thereLayout, workspace: s.dst, machine: 'droplet', to: 'laptop', goesOn: false });
+  assert.equal(offered.status, 'offered', JSON.stringify(offered));
+  const hereLayout = workspaceLayout(s.src);
+  const before = git(path.join(s.src, 'api'), 'rev-parse', BRANCH);
+  const receive = (archive: string) => importTask({ archive, layout: hereLayout, workspace: s.src, here: { config: { agents: { planner: {}, developer: {} }, repos: {}, baseBranch: 'main' } as never, claude: true } });
+  const r = await takeOffer({ taskId: 'T-1', link: sshOfferLink({ machine: s.machine, ssh: sshProcess() }), me: 'laptop', layout: hereLayout, receive });
+  assert.deepEqual(r, { status: 'taken', taskId: 'T-1', goesOn: false });
+  assert.equal(git(path.join(s.src, 'api'), 'rev-parse', BRANCH), before);
+
+});
+
+test('handoff over ssh: a task begun here whose checkout is gone is not offered: its work may be in it', async () => {
+  const s = await scene({ dst: 'clone' });
+  fs.renameSync(path.join(s.src, 'api'), path.join(s.src, 'api-moved'));
+  const layout = workspaceLayout(s.src);
+  const begun = await offerTask({ taskId: 'T-1', store: s.store, repos: reposOf(s.src, (await s.store.current('T-1'))!), layout, workspace: s.src, machine: 'laptop', to: 'droplet', goesOn: false });
+  assert.ok(begun.status === 'refused' && begun.blocks[0]?.code === 'not_repo', JSON.stringify(begun));
 });

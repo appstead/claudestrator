@@ -56,8 +56,11 @@ async function engine(dir: string, token: string): Promise<Engine> {
             r.msg.method === 'tasks'
               ? [
                   { taskId: 'T-2', title: 'Rate limits', scenario: 'deliver', status: 'Plan approval', state: 'waiting', updatedAt: '2026-11-30T10:00:00Z' },
-                  { taskId: 'T-1', title: 'Login fix', scenario: 'deliver', status: 'Done', state: 'done', updatedAt: '2026-11-29T10:00:00Z' },
+                  { taskId: 'T-3', title: 'Bets cap', scenario: 'deliver', status: 'Stopped', state: 'stopped', updatedAt: '2026-11-29T12:00:00Z', offeredTo: 'laptop' },
+                  { taskId: 'T-1', title: 'Login fix', scenario: 'deliver', status: 'Done', state: 'done', updatedAt: '2026-11-29T10:00:00Z', offeredTo: 7 },
                 ]
+              : r.msg.method === 'offer'
+                ? { handoffId: 'a'.repeat(32), to: 'laptop', goesOn: false, at: 'now' }
               : r.msg.method === 'task'
                 ? { taskId: 'T-2', checkpoint: { id: 'approve-plan', options: ['approve', 'change', 'stop'], text: '## Plan' } }
                 : null;
@@ -174,7 +177,7 @@ test('machines: each connects on its own; one down tries again later and later, 
       { name: 'old', ssh: 'old', workspace: '/app', cli: '/c' },
     ]);
     await until(() => view('box').state === 'connected', 'box to connect');
-    assert.deepEqual(view('box').tasks.map((t) => [t.taskId, t.checkpoint && t.checkpoint.id]), [['T-2', 'approve-plan'], ['T-1', null]], 'with the question of the one that waits');
+    assert.deepEqual(view('box').tasks.map((t) => [t.taskId, t.checkpoint && t.checkpoint.id, t.offeredTo]), [['T-2', 'approve-plan', null], ['T-3', null, 'laptop'], ['T-1', null, null]], 'with the question of the one that waits, and the machine one is offered to');
     assert.equal(fs.statSync(path.join(dir, 'sockets')).mode & 0o777, 0o700);
 
     await until(() => view('down').state === 'unreachable', 'down to fail');
@@ -191,6 +194,8 @@ test('machines: each connects on its own; one down tries again later and later, 
     await machines.answer({ machine: 'box', taskId: 'T-2', option: 'change', feedback: 'Keep v1' });
     assert.deepEqual(box.calls.filter((c) => c.method === 'answer'), [{ method: 'answer', params: { taskId: 'T-2', option: 'change', feedback: 'Keep v1' } }]);
     await assert.rejects(machines.stop('down', 'T-1'), /down is not connected/);
+    assert.equal((await machines.offer({ machine: 'box', taskId: 'T-3', to: 'laptop' })).to, 'laptop');
+    assert.deepEqual(box.calls.filter((c) => c.method === 'offer'), [{ method: 'offer', params: { taskId: 'T-3', to: 'laptop' } }]);
 
     box.kill();
     await until(() => view('box').state === 'unreachable', 'box to notice its connection closed');

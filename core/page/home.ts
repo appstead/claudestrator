@@ -80,9 +80,11 @@ interface Views {
              <div class="row">${cp.options.map((o) => `<button class="btn sm" data-action="machine-answer" ${attrs} data-option="${esc(o)}">${esc(o)}</button>`).join('')}</div>`
           : '';
         const stop = ['running', 'elsewhere', 'waiting'].includes(t.state) ? `<button class="btn ghost sm" data-action="machine-stop" ${attrs}>${icon('pause')}Stop</button>` : '';
-        const resume = RESUMABLE_STATES.includes(t.state) ? `<button class="btn ghost sm" data-action="machine-resume" ${attrs}>${icon('play')}Resume</button>` : '';
+        const resume = RESUMABLE_STATES.includes(t.state) && !t.offeredTo ? `<button class="btn ghost sm" data-action="machine-resume" ${attrs}>${icon('play')}Resume</button>` : '';
+        const take = !['done', 'handed', 'corrupt'].includes(t.state) ? `<button class="btn ghost sm" data-action="machine-take" ${attrs} title="It is stopped there and goes on here">${icon('download')}Bring here</button>` : '';
+        const offered = t.offeredTo ? `<span class="badge tone-accent" title="It comes to ${esc(t.offeredTo)} as soon as Claudestrator there reaches ${esc(m.name)}">to ${esc(t.offeredTo)}</span>` : '';
         return `<div class="machine-task card">
-          <div class="row"><b class="grow">${esc(t.taskId)} · ${esc(t.title)}</b><span class="badge tone-${MACHINE_TONE[t.state] || 'muted'}">${esc(t.status)}</span><span class="muted small">${esc(ago(t.updatedAt))}</span>${stop}${resume}</div>
+          <div class="row"><b class="grow">${esc(t.taskId)} · ${esc(t.title)}</b>${offered}<span class="badge tone-${MACHINE_TONE[t.state] || 'muted'}">${esc(t.status)}</span><span class="muted small">${esc(ago(t.updatedAt))}</span>${stop}${resume}${take}</div>
           ${answer}
         </div>`;
       };

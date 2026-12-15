@@ -299,6 +299,8 @@ class PageServer {
     }
     // A report or a comment posted on the Jira issue is sent out too.
     if (POSTS_OUT.has(msg.method) && p.confirmed !== true) return this.#push(s, { type: 'res', id: msg.id, ok: false, error: 'This posts on the Jira issue: confirm it first' });
+    // Deleting cannot be undone: the computer asks in a modal, which the phone has not.
+    if (msg.method === 'deleteTask' && p.confirmed !== true) return this.#push(s, { type: 'res', id: msg.id, ok: false, error: 'Deleting a task cannot be undone: confirm it first' });
     s.handle.onMessage(msg);
   }
 

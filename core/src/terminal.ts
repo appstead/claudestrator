@@ -43,6 +43,8 @@ interface TaskLine {
   /** Its status's key: `waiting` for a question, `running`, `elsewhere`, `done`, `failed`, `stopped`… */
   state: string;
   updatedAt: string;
+  /** Offered to that machine (handoff-offer.ts), which takes it when it next reaches this one. */
+  offeredTo?: string;
 }
 
 /** The workspace's scenarios: the built-in ones not removed, then its own (built in, from libraries, or written). */

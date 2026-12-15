@@ -109,7 +109,8 @@ const PARAMS: { [M in keyof Rpc]: Check } = {
   openDiff: task,
   openRepo: obj({ taskId: id, repo: id }),
   revealTask: task,
-  deleteTask: task,
+  deleteTask: obj({ taskId: id, 'confirmed?': T.bool() }),
+  offerTask: task,
   cleanup: task,
   resumeTerminal: obj({ taskId: id, key: id }),
   fixInChat: obj({ taskId: id, 'model?': T.re(MODEL_ID, 'a model alias or id, e.g. opus'), 'effort?': T.oneOf(EFFORTS) }),
@@ -133,6 +134,7 @@ const PARAMS: { [M in keyof Rpc]: Check } = {
   machineStop: obj({ machine: id, taskId: id }),
   machineResume: obj({ machine: id, taskId: id }),
   handoffTask: obj({ taskId: id, machine: id }),
+  machineTake: obj({ machine: id, taskId: id }),
   checkAwake: none,
   skills: none,
   addSkill: obj({ name: id, scope: T.oneOf(['user', 'project']) }),
@@ -200,7 +202,7 @@ function parsePageRequest(msg: unknown): Parsed | null {
 const REMOTE_METHODS: ReadonlySet<keyof Rpc> = new Set<keyof Rpc>([
   'boot', 'view', 'overview', 'health', 'detect', 'config', 'settings', 'skills', 'checkAwake', 'configSnapshots', 'setAccount',
   'task', 'transcript', 'run', 'stop', 'answer', 'message', 'permission', 'setAwake', 'postReport', 'retryComment', 'editPipeline',
-  'preview', 'start', 'startBranches', 'previewScenario',
+  'preview', 'start', 'startBranches', 'previewScenario', 'offerTask', 'deleteTask',
 ]);
 
 /** A Claude Code session id as the CLI makes them; anything else never reaches a terminal's command line. */

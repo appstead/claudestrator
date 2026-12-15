@@ -1,7 +1,9 @@
 // What an engine answers over its socket, over an Orchestrator: the background engine's (engine.ts) and the desktop
 // app's (desktop/src/engine/serve.ts) say the same, apart from settings, which only the background engine takes from a
 // window, and drain, which only it does.
+import * as os from 'os';
 import { engineOps } from '../../core/src/bridge';
+import { offerTaskOf } from '../../core/src/handoff-task';
 import { DAEMON_PROTOCOL } from '../../core/src/daemon/protocol';
 import type { DaemonCalls, DaemonMethod, FromDaemon, HostSettings, Secrets } from '../../core/src/daemon/protocol';
 import type { EngineEvent } from '../../core/src/wire';
@@ -96,6 +98,11 @@ export function engineCalls(a: CallsArgs): <M extends DaemonMethod>(method: M, p
       case 'resume':
         await (await ops({ ready: true })).resume((params as DaemonCalls['resume']['params']).taskId);
         return null;
+      case 'offer': {
+        const { taskId, to } = params as DaemonCalls['offer']['params'];
+        const orch = await a.orchestrator();
+        return offerTaskOf({ engine: orch.engineOf(taskId) ?? orch.engine!, taskId, to, machine: os.hostname() });
+      }
       case 'wait':
         return (await ops({ ready: false })).wait(params as DaemonCalls['wait']['params']);
       default: {

@@ -94,6 +94,10 @@ export interface TaskSource {
 export interface Card {
   taskId: string;
   title: string;
+  /** The machine it was received from, while it is here: "Return" sends it back there. */
+  cameFrom?: string;
+  /** On its way to that machine (handed or offered over, not settled yet): nothing runs it here meanwhile. */
+  handingTo?: string;
   source: TaskSource | null;
   scenario: string;
   scenarioLabel?: string;
