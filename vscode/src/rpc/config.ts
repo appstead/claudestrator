@@ -101,8 +101,8 @@ function configRpc(ctx: RpcContext) {
 
     // ---------- task groups and instructions ----------
 
-    async $saveGroup({ id, type, label, jira, instructions, defaultInstructions, baseBranch }: SaveGroupParams) {
-      return { id: await cfg.saveGroup({ workspace: ctx.root, id, type, label, jira, instructions, defaultInstructions, baseBranch }) };
+    async $saveGroup({ id, type, label, jira, instructions, defaultInstructions, baseBranch, oneBranch }: SaveGroupParams) {
+      return { id: await cfg.saveGroup({ workspace: ctx.root, id, type, label, jira, instructions, defaultInstructions, baseBranch, oneBranch }) };
     },
 
     async $deleteGroup({ id }: { id: string }) {
