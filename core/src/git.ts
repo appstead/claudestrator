@@ -5,7 +5,7 @@ import * as path from 'path';
 import { spawn } from 'child_process';
 import { exists, ownTemp } from './files';
 import { ORCH_DIR, type StateLayout } from './state';
-import { branchName } from './machine';
+import { branchName, sharedBranch } from './machine';
 import type { Config, TaskState } from './types';
 import type { BlockedRepo as Blocked } from './wire';
 
@@ -353,8 +353,12 @@ class GitRepo {
       ref = base;
       at = await sha(`refs/heads/${base}`);
     }
-    if (!at) return null;
-    const head = await sha('HEAD');
+    return at ? this.standing({ ref, sha: at, fetched }) : null;
+  }
+
+  /** How the checkout stands against where a task branch starts. */
+  async standing({ ref, sha: at, fetched }: Pick<StartPoint, 'ref' | 'sha' | 'fetched'>): Promise<StartPoint> {
+    const head = (await this.git('rev-parse', '--verify', '--quiet', 'HEAD^{commit}')).stdout.trim();
     const counts = head ? (await this.git('rev-list', '--left-right', '--count', `${at}...${head}`)).stdout.trim().split(/\s+/).map(Number) : [];
     return { ref, sha: at, fetched, branch: await this.branch(), head: head || null, behind: counts[0] || 0, ahead: counts[1] || 0, dirty: (await this.dirty()).length };
   }
@@ -510,12 +514,16 @@ interface StartPoint {
 /** Whether the checkout is the start point as it is: same commit, nothing uncommitted. */
 const atStart = (p: StartPoint): boolean => p.head === p.sha && p.dirty === 0;
 
-/** A repo of a task: where its checkout is, where the task works, and the base branch. */
+/**
+ * A repo of a task: where its checkout is, where the task works, what its changes are measured from (`base`: the base
+ * branch, or the commit the task joined a shared branch at) and the branch its PR goes into (`target`).
+ */
 interface TaskRepo {
   name: string;
   checkout: string;
   dir: string;
   base: string;
+  target: string;
   git: GitRepo;
 }
 
@@ -549,8 +557,84 @@ function taskRepos({ workspace, layout, state, config, names }: TaskReposArgs): 
     const dir = state.gitMode === 'worktree' || state.source.kind === 'pr' ? layout.worktree(state.taskId, name) : checkout;
     // A pull request's fixes start at the commit its review read: what the task changed is from there.
     const pr = state.spec && state.spec.pr && state.spec.pr.repo === name ? state.spec.pr : null;
-    return { name, checkout, dir, base: (pr && pr.headSha) || (planned && planned.baseBranch) || (r && r.baseBranch) || (config && config.baseBranch) || 'main', git: new GitRepo(dir) };
+    const target = (pr && pr.headSha) || (planned && planned.baseBranch) || (r && r.baseBranch) || (config && config.baseBranch) || 'main';
+    return { name, checkout, dir, base: (state.starts && state.starts[name]) || target, target, git: new GitRepo(dir) };
   });
+}
+
+/**
+ * What a push of the task branch is measured from: the repo's base; for a branch the group's tasks share, the branch
+ * as origin has it (its commits there are out already), else the branch its PR goes into: an earlier task may have kept
+ * its commits local, and this push publishes them too.
+ */
+async function pushBase({ repo, state, branch }: { repo: TaskRepo; state: TaskState; branch: string }): Promise<string> {
+  if (!sharedBranch(state)) return repo.base;
+  return (await repo.git.git('rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`)).code === 0 ? branch : repo.target;
+}
+
+/** The linked worktree (never the main one) that has `branch` checked out. */
+async function worktreeOf(g: GitRepo, branch: string): Promise<{ dir: string; locked: boolean } | null> {
+  const blocks = (await g.git('worktree', 'list', '--porcelain')).stdout.split('\n\n').slice(1);
+  for (const block of blocks) {
+    const lines = block.split('\n');
+    if (!lines.includes(`branch refs/heads/${branch}`)) continue;
+    const dir = (lines.find((l) => l.startsWith('worktree ')) || '').slice('worktree '.length);
+    return { dir, locked: lines.some((l) => l === 'locked' || l.startsWith('locked ')) };
+  }
+  return null;
+}
+
+/**
+ * Where the next task goes on, on the branch its group's tasks share: nowhere yet (`new`: it starts from the base), at
+ * the newer of the branch here and origin's (`behind`: the one here must move forward to it), or why it cannot.
+ */
+type SharedStart = { kind: 'new' } | { kind: 'at'; ref: string; sha: string; fetched: boolean; behind: boolean } | { kind: 'blocked'; problem: string };
+
+async function sharedStart(main: GitRepo, branch: string): Promise<SharedStart> {
+  const sha = async (ref: string): Promise<string> => (await main.git('rev-parse', '--verify', '--quiet', `${ref}^{commit}`)).stdout.trim();
+  const ours = `refs/heads/${branch}`;
+  const theirs = `refs/remotes/origin/${branch}`;
+  const fetched = (await main.gitWith({ timeoutMs: SLOW_GIT_MS }, 'fetch', '--no-tags', 'origin', `+${ours}:${theirs}`)).code === 0;
+  const local = await sha(ours);
+  const remote = await sha(theirs);
+  // Origin answered that it has no such branch: what was last fetched of it is gone.
+  if (!fetched && (await main.gitWith({ timeoutMs: 30000 }, 'ls-remote', '--exit-code', '--heads', 'origin', ours)).code === 2) {
+    const pushed = remote !== '' || (await main.git('config', '--get', `branch.${branch}.merge`)).stdout.trim() === ours;
+    if (local && pushed) return { kind: 'blocked', problem: `origin has no ${branch} any more (its PR was merged or closed?), and the one here still has the old commits; delete it here (git branch -D ${branch}) to start it again from the base` };
+    if (remote) await main.git('update-ref', '-d', theirs);
+    return local ? { kind: 'at', ref: branch, sha: local, fetched: true, behind: false } : { kind: 'new' };
+  }
+  if (!remote) return local ? { kind: 'at', ref: branch, sha: local, fetched, behind: false } : { kind: 'new' };
+  const contains = async (older: string, newer: string): Promise<boolean> => (await main.git('merge-base', '--is-ancestor', older, newer)).code === 0;
+  if (local && (await contains(remote, local))) return { kind: 'at', ref: branch, sha: local, fetched, behind: false };
+  if (!local || (await contains(local, remote))) return { kind: 'at', ref: `origin/${branch}`, sha: remote, fetched, behind: true };
+  return { kind: 'blocked', problem: `${branch} here and on origin each have commits the other does not; bring them together (git pull --rebase on that branch), then retry` };
+}
+
+interface HeldElsewhereArgs {
+  main: GitRepo;
+  branch: string;
+  layout: StateLayout;
+  worktree: boolean;
+}
+
+/**
+ * The worktree of an earlier task that still has the shared branch checked out, to be let go of (git checks a branch
+ * out once); or why it may not be: it is not a task's, or has work of its own.
+ */
+async function heldElsewhere({ main, branch, layout, worktree }: HeldElsewhereArgs): Promise<{ dir: string } | { problem: string } | null> {
+  if (worktree && (await main.branch()) === branch) return { problem: `${branch} is checked out in ${main.dir}; switch it to another branch` };
+  const held = await worktreeOf(main, branch);
+  if (!held) return null;
+  if (!(await exists(held.dir))) {
+    // Its folder is gone and git still counts it: the branch is free once git forgets it.
+    await main.git('worktree', 'prune');
+    return null;
+  }
+  const root = await fs.promises.realpath(layout.worktrees).catch(() => layout.worktrees);
+  const tasks = !path.relative(root, held.dir).startsWith('..');
+  if (!tasks || held.locked || (await new GitRepo(held.dir).dirty()).length) return { problem: `${branch} is checked out in ${held.dir}${tasks && !held.locked ? ', with uncommitted changes; commit or discard them' : '; switch it to another branch'}` };
+  return { dir: held.dir };
 }
 
 interface PrepareResult {
@@ -564,7 +648,7 @@ interface PrepareResult {
 /** Why the task's repos could not be put on its branch. */
 type PrepareErrorCode = 'no_plan' | 'repos_not_ready' | 'switch_failed';
 type Prepared =
-  | { ok: true; branch: string; repos: PrepareResult[] }
+  | { ok: true; branch: string; repos: PrepareResult[]; starts?: Record<string, string> }
   | { ok: false; code: PrepareErrorCode; error: string; branch?: string; blocked?: Blocked[] };
 
 interface PrepareReposArgs {
@@ -572,18 +656,35 @@ interface PrepareReposArgs {
   layout: StateLayout;
   state: TaskState;
   config: RepoLookup | null | undefined;
+  /** Whether a task is not finished: one that is lets the next of its group have the branch they share. */
+  taskUnfinished?(taskId: string): Promise<boolean>;
+}
+
+/** Where a new task branch starts: origin's base after a fetch, else as last fetched, else the local branch. */
+async function baseStart(main: GitRepo, base: string): Promise<{ from: string; note: { note?: string } }> {
+  // A big repo or a slow network takes longer than git's usual two minutes here.
+  const fetch = await main.gitWith({ timeoutMs: SLOW_GIT_MS }, 'fetch', 'origin', base);
+  const fetched = fetch.code === 0;
+  const from = fetched || (await main.git('rev-parse', '--verify', '--quiet', `origin/${base}`)).code === 0 ? `origin/${base}` : base;
+  return { from, note: fetched ? {} : { note: `fetch failed${fetch.code === 124 ? ' (timed out)' : ''}; branched from the local ref` } };
 }
 
 /**
  * Puts every plan repo on the task branch. All-or-nothing: if any repo is not ready, nothing changes.
  * Branch mode switches the user's checkout (which must be clean); worktree mode adds a worktree per repo
- * and never touches the checkout. Idempotent.
+ * and never touches the checkout. Idempotent. A branch the group's tasks share goes on from where the last of them left
+ * it, here or on origin, and `starts` says at which commit.
  */
-async function prepareRepos({ workspace, layout, state, config }: PrepareReposArgs): Promise<Prepared> {
+async function prepareRepos({ workspace, layout, state, config, taskUnfinished }: PrepareReposArgs): Promise<Prepared> {
   const branch = branchName(state);
   if (!branch) return { ok: false, code: 'no_plan', error: 'no plan yet, so no branch name; prepare repos after the plan is approved' };
   const repos = taskRepos({ workspace, layout, state, config, names: state.repos.map((r) => r.name) });
   const worktree = state.gitMode === 'worktree';
+  const shared = sharedBranch(state) !== null;
+  const joined = state.starts ?? {};
+  /** Of the repos that join the shared branch now: where each goes on, and the earlier task's worktree that lets go of it. */
+  const joins = new Map<string, Exclude<SharedStart, { kind: 'blocked' }>>();
+  const held = new Map<string, string>();
 
   const blocked: Blocked[] = [];
   for (const { name, checkout, dir, git } of repos) {
@@ -594,14 +695,26 @@ async function prepareRepos({ workspace, layout, state, config }: PrepareReposAr
     }
     // A branch another task made (two tasks planned the same name before either started) holds that task's work.
     const owner = (await main.git('config', '--get', `branch.${branch}.${OWNER_KEY}`)).stdout.trim();
-    if (owner && owner !== state.taskId) {
-      blocked.push({ kind: 'branch_taken', repo: name, dir: checkout, problem: `the branch ${branch} holds the work of task ${owner}; plan this task again for another branch` });
+    if (owner && owner !== state.taskId && (!shared || !taskUnfinished || (await taskUnfinished(owner)))) {
+      blocked.push({ kind: 'branch_taken', repo: name, dir: checkout, problem: `the branch ${branch} holds the work of task ${owner}; ${shared ? "the group's tasks share it one after another: finish that one, or delete it" : 'plan this task again for another branch'}` });
       continue;
     }
-    if ((await git.isRepo()) && (await git.branch()) === branch) continue;
+    const here = (await git.isRepo()) && (await git.branch()) === branch;
+    if (here && (!shared || joined[name])) continue;
+    if (shared) {
+      const start = joined[name] ? null : await sharedStart(main, branch);
+      const holder = here ? null : await heldElsewhere({ main, branch, layout, worktree });
+      const problem = start && start.kind === 'blocked' ? start.problem : holder && 'problem' in holder ? holder.problem : null;
+      if (problem) {
+        blocked.push({ kind: 'branch_taken', repo: name, dir: checkout, problem });
+        continue;
+      }
+      if (start && start.kind !== 'blocked') joins.set(name, start);
+      if (holder && 'dir' in holder) held.set(name, holder.dir);
+    }
     // A folder there already is someone's: a worktree a deleted task kept for its unsaved work, say. It is never
     // removed to make room.
-    if (worktree) {
+    if (worktree && !here) {
       if (await exists(dir)) blocked.push({ kind: 'folder_taken', repo: name, dir, problem: `${dir} is there already (a worktree an earlier task with this id kept?); remove it, or commit or save its work first` });
       continue;
     }
@@ -613,17 +726,35 @@ async function prepareRepos({ workspace, layout, state, config }: PrepareReposAr
   const results: PrepareResult[] = [];
   /** What this call changed, to put back if a later repo fails: all or nothing. */
   const undo: (() => Promise<unknown>)[] = [];
+  const starts: Record<string, string> = {};
   for (const { name, checkout, dir, base, git } of repos) {
+    const join = joins.get(name);
+    const main = new GitRepo(checkout);
+    const ownerKey = `branch.${branch}.${OWNER_KEY}`;
+    // The shared branch is this task's now, and the commit it is at is where the task's own work starts.
+    const takeBranch = async (): Promise<void> => {
+      const before = (await main.git('config', '--get', ownerKey)).stdout.trim();
+      undo.push(() => (before ? main.git('config', ownerKey, before) : main.git('config', '--unset', ownerKey)));
+      await main.git('config', ownerKey, state.taskId);
+      if (join) starts[name] = (await git.git('rev-parse', 'HEAD')).stdout.trim();
+    };
+    const forward = (): Promise<ExecResult> => git.git('merge', '--ff-only', `refs/remotes/origin/${branch}`);
     if ((await git.isRepo()) && (await git.branch()) === branch) {
+      const r = join && join.kind === 'at' && join.behind ? await forward() : null;
+      if (r && r.code !== 0) {
+        results.push({ repo: name, dir, status: 'failed', error: r.stderr.trim() });
+        break;
+      }
+      if (join) await takeBranch();
       results.push({ repo: name, dir, status: 'ready' });
       continue;
     }
-    const main = new GitRepo(checkout);
-    // A big repo or a slow network takes longer than git's usual two minutes here.
-    const fetch = await main.gitWith({ timeoutMs: SLOW_GIT_MS }, 'fetch', 'origin', base);
-    const fetched = fetch.code === 0;
-    const from = fetched || (await main.git('rev-parse', '--verify', '--quiet', `origin/${base}`)).code === 0 ? `origin/${base}` : base;
-    const note = fetched ? {} : { note: `fetch failed${fetch.code === 124 ? ' (timed out)' : ''}; branched from the local ref` };
+    const { from, note } = join && join.kind === 'at' ? { from: join.ref, note: {} } : joined[name] ? { from: joined[name], note: {} } : await baseStart(main, base);
+    const holder = held.get(name);
+    if (holder) {
+      const freed = await new GitRepo(holder).git('switch', '--detach');
+      if (freed.code === 0) undo.push(() => new GitRepo(holder).git('switch', branch));
+    }
     const had = await main.hasBranch(branch);
     const dropBranch = (): Promise<unknown> => (had ? Promise.resolve() : main.git('branch', '-D', branch));
     let r: ExecResult;
@@ -651,8 +782,10 @@ async function prepareRepos({ workspace, layout, state, config }: PrepareReposAr
       r = had ? await main.git('switch', branch) : await main.git('switch', '-c', branch, from);
       if (r.code === 0 && back) undo.push(async () => (await main.git('switch', ...back), dropBranch()));
     }
+    if (r.code === 0 && had && join && join.kind === 'at' && join.behind) r = await forward();
     // The branch says which task it is for; `git branch -D` (the undo) removes this with it.
-    if (r.code === 0 && !had) await main.git('config', `branch.${branch}.${OWNER_KEY}`, state.taskId);
+    if (r.code === 0 && shared) await takeBranch();
+    else if (r.code === 0 && !had) await main.git('config', `branch.${branch}.${OWNER_KEY}`, state.taskId);
     results.push(r.code !== 0 ? { repo: name, dir, status: 'failed', error: r.stderr.trim() } : had && !worktree ? { repo: name, dir, status: 'switched' } : { repo: name, dir, status: 'created', from, ...note });
     if (r.code !== 0) break;
   }
@@ -661,7 +794,7 @@ async function prepareRepos({ workspace, layout, state, config }: PrepareReposAr
     for (const step of undo.reverse()) await step();
     return { ok: false, code: 'switch_failed', error: `${failed.map((f) => `${f.repo}: ${f.error}`).join('\n')}\nThe repos prepared before it were put back as they were.`, branch };
   }
-  return { ok: true, branch, repos: results };
+  return { ok: true, branch, repos: results, ...(Object.keys(starts).length && { starts }) };
 }
 
 /**
@@ -707,4 +840,4 @@ async function removeWorktrees({ workspace, layout, state, config, force = false
 }
 
 export type { ExecResult, ExecOptions, TaskRepo, Prepared, PrepareErrorCode, PrepareResult, StartPoint };
-export { nonInteractiveGit, HOST_GIT, AS_TEXT, OWNER_KEY, writeStagingDirs, exec, launch, setShim, setChildEnv, getChildEnv, GitRepo, branchAt, taskRepos, repoCheckout, prepareRepos, taskDiff, removeWorktrees, isOwn, atStart, SLOW_GIT_MS };
+export { nonInteractiveGit, HOST_GIT, AS_TEXT, OWNER_KEY, writeStagingDirs, exec, launch, setShim, setChildEnv, getChildEnv, GitRepo, branchAt, taskRepos, pushBase, worktreeOf, sharedStart, repoCheckout, prepareRepos, taskDiff, removeWorktrees, isOwn, atStart, SLOW_GIT_MS };

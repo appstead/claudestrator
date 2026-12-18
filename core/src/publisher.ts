@@ -5,11 +5,11 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { EngineError } from './errors';
 import { ownTemp } from './files';
-import { getChildEnv, taskRepos, SLOW_GIT_MS, type TaskRepo } from './git';
+import { getChildEnv, pushBase, taskRepos, SLOW_GIT_MS, type TaskRepo } from './git';
 import { runShell, sandboxNote, withoutCredentials } from './gates';
 import { changeRequests, ForgeError, issueLine, postReview, postSummary, prRef, type PostedComments, type Remote, type Run } from './forge';
-import { branchName } from './machine';
-import { commitSubject, prBody, prTitle } from './pr';
+import { branchName, sharedBranch } from './machine';
+import { commitSubject, openingTitle, prBody, prTitle, withTaskSection } from './pr';
 import { sourceRef } from './intake';
 import { shq, type Launcher } from './sandbox';
 import type { BitbucketClient } from './bitbucket';
@@ -174,7 +174,9 @@ class Publisher {
     const branch = branchName(s) as string;
     const taskDir = host.svc.dir(s.taskId);
     const all = taskRepos({ workspace: host.workspace, layout: host.layout, state: s, config, names: s.repos.map((r) => r.name) });
-    const changed = await Promise.all(all.map(async (r) => (await r.git.branchChanges(r.base, branch)).length > 0));
+    const shared = sharedBranch(s) !== null;
+    const from = new Map(await Promise.all(all.map(async (r) => [r.name, await pushBase({ repo: r, state: s, branch })] as const)));
+    const changed = await Promise.all(all.map(async (r) => (await r.git.branchChanges(from.get(r.name)!, branch)).length > 0));
     const repos = all.filter((_, i) => changed[i]);
     const prs = { ...s.prs };
     await host.ensureSandbox(config);
@@ -186,12 +188,16 @@ class Publisher {
     const cannot = repos.filter((r) => !prs[r.name] && requests.get(r.name)!.problem);
     if (cannot.length) throw new EngineError('pr_failed', cannot.map((r) => `${r.name}: ${requests.get(r.name)!.problem}`).join('\n'));
     const tmp = await ownTemp('pr-');
-    const bodyFile = async (repo: string): Promise<string> => {
+    /** The PR's description, in a file. `body`: what a PR the group's tasks share says now; this task's section joins it. */
+    const bodyFile = async (repo: string, body = ''): Promise<string> => {
       const f = path.join(tmp, `${repo}.md`);
       const closes = issueLine({ source: s.source, remote: remotes.get(repo) ?? null, prs: repos.length });
-      await fs.promises.writeFile(f, await prBody({ state: await host.svc.state(s.taskId), repo, taskDir, language: config.language, prs, forbidAttribution: config.policy.forbidAiAttribution, ...(closes && { issueLine: closes }) }));
+      const own = await prBody({ state: await host.svc.state(s.taskId), repo, taskDir, language: config.language, prs, forbidAttribution: config.policy.forbidAiAttribution, ...(closes && { issueLine: closes }) });
+      await fs.promises.writeFile(f, shared ? withTaskSection({ body, taskId: s.taskId, title: prTitle(s, config.policy.forbidAiAttribution), section: own }) : own);
       return f;
     };
+    /** The repos whose PR was there already: one the group's tasks share gets this task's section. */
+    const joined = new Set<string>();
     // Stop ends a pre-push hook that runs, and nothing after it is pushed or opened; a resume finds what was.
     const run = host.stoppable(s.taskId);
     const stopped = (): Promise<boolean> => this.#stopped(s.taskId, run);
@@ -207,7 +213,8 @@ class Publisher {
           // `.lfsconfig` says where the upload goes, and it runs here, outside the sandbox, with your credentials: one
           // the agents changed could send the files to any host, committed or only in the working tree (git-ignored, so
           // no diff shows it). You read it and push yourself.
-          if ((await r.git.branchChanges(r.base, branch)).includes('.lfsconfig') || (await r.git.lfsConfigChanged(r.base))) {
+          const since = from.get(r.name)!;
+          if ((await r.git.branchChanges(since, branch)).includes('.lfsconfig') || (await r.git.lfsConfigChanged(since))) {
             throw new EngineError('push_failed', `${r.name}: the agents changed .lfsconfig, which says where Git LFS uploads the files; check it and push this branch yourself`);
           }
           host.setLive(s.taskId, { phase: 'publishing', text: `Uploading ${r.name}'s Git LFS files` });
@@ -219,19 +226,24 @@ class Publisher {
         // The hook has run, in the sandbox; git would run it again outside.
         const push = await r.git.gitWith({ timeoutMs: SLOW_GIT_MS, signal: run.signal }, 'push', '--no-verify', '-u', 'origin', branch);
         if (await stopped()) return;
-        if (push.code !== 0) throw new EngineError('push_failed', `${r.name}: ${push.stderr.trim()}`);
+        if (push.code !== 0) {
+          // Never forced: a fix pushed to the group's PR while this task worked keeps its place under the task's commit.
+          const moved = shared && /non-fast-forward|fetch first|rejected/.test(push.stderr);
+          throw new EngineError('push_failed', moved ? `${r.name}: origin's ${branch} has commits that came after this task started (a fix to its PR?); bring them in, then retry: git -C ${shq(r.dir)} pull --rebase origin ${branch}` : `${r.name}: ${push.stderr.trim()}`);
+        }
         // A retry after a partial failure (or a Stop mid-publish) finds the PR it already opened.
         const forge = requests.get(r.name)!;
         const open = await forge.findOpen(branch, run.signal);
         if (await stopped()) return;
         if (open) {
           prs[r.name] = open;
+          joined.add(r.name);
           await host.svc.record(s.taskId, { type: 'pr_opened', repo: r.name, url: open });
           continue;
         }
         const draft = config.policy.draftPrsOnly;
         host.setLive(s.taskId, { phase: 'publishing', text: `Opening a ${draft ? 'draft ' : ''}${forge.noun} in ${r.name}` });
-        const pr = await forge.create({ base: r.base, head: branch, title: prTitle(s, config.policy.forbidAiAttribution), bodyFile: await bodyFile(r.name), draft, signal: run.signal });
+        const pr = await forge.create({ base: r.target, head: branch, title: openingTitle(s, config.policy.forbidAiAttribution), bodyFile: await bodyFile(r.name), draft, signal: run.signal });
         if (!pr.ok && (await stopped())) return;
         if (!pr.ok) throw new EngineError('pr_failed', `${r.name}: ${pr.error}`);
         prs[r.name] = pr.value;
@@ -239,12 +251,15 @@ class Publisher {
         await host.svc.record(s.taskId, { type: 'pr_opened', repo: r.name, url: pr.value });
       }
       if (await stopped()) return;
-      // Every body lists the others, so link them once all exist.
-      if (Object.keys(prs).length > 1) {
-        for (const r of repos) {
-          const edit = await requests.get(r.name)!.setBody(prs[r.name]!, await bodyFile(r.name));
-          if (!edit.ok) host.log('warn', `${prs[r.name]} was opened, but its description could not list the other PRs: ${edit.error}`, s.taskId);
-        }
+      // Every body lists the others, so link them once all exist; one the group's tasks share gets this task's section.
+      const several = Object.keys(prs).length > 1;
+      for (const r of repos.filter((x) => several || (shared && joined.has(x.name)))) {
+        const forge = requests.get(r.name)!;
+        const url = prs[r.name]!;
+        const now = shared ? await forge.body(url) : null;
+        // What it says could not be read: it is not written over.
+        const edit = now && !now.ok ? now : await forge.setBody(url, await bodyFile(r.name, now ? now.value : ''));
+        if (!edit.ok) host.log('warn', `${url} ${joined.has(r.name) ? 'has the commits, but its description could not be updated' : 'was opened, but its description could not list the other PRs'}: ${edit.error}`, s.taskId);
       }
     } finally {
       run.release();

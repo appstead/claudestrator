@@ -898,7 +898,7 @@ interface FixReviewTextArgs {
       parts.push(`<div class="banner error">${icon('alert')}<div class="grow">${body}</div><div class="banner-actions">${action}</div></div>`);
     }
     if (d.status.key === 'queued') {
-      const worktrees = d.gitMode === 'branch' ? ' To run tasks side by side, switch Git mode to worktrees in Settings: it applies to new tasks.' : '';
+      const worktrees = d.gitMode === 'branch' && !d.group?.oneBranch ? ' To run tasks side by side, switch Git mode to worktrees in Settings: it applies to new tasks.' : '';
       parts.push(`<div class="banner muted">${icon('clock')}<div class="grow"><b>Queued: it starts by itself once nothing holds it back.</b><div class="small">${esc(d.queued || '')}.${worktrees}</div></div></div>`);
     }
     if (d.status.key === 'elsewhere') {
@@ -980,7 +980,7 @@ interface FixReviewTextArgs {
       const plan = d.plan;
       const questions = plan ? plan.openQuestions : [];
       body = `
-        ${plan ? `<div class="plan-meta"><span class="chip">${esc(plan.type)}</span><span class="chip mono">${icon('branch')}${esc(`${plan.type}/${d.source && d.source.kind !== 'text' && d.source.kind !== 'confluence' ? `${d.taskId}-` : ''}${plan.slug}`)}</span>${plan.repos.map((r) => `<span class="chip" ${r.baseBranch ? `title="The task's branch starts from ${esc(r.baseBranch)}, and its PR goes into it"` : ''}>${icon('repo')}${esc(r.name)}${r.mode === 'tests_only' ? ' · tests only' : ''}${r.baseBranch ? ` · from ${esc(r.baseBranch)}` : ''}</span>`).join('')}</div>` : ''}
+        ${plan ? `<div class="plan-meta"><span class="chip">${esc(plan.type)}</span><span class="chip mono">${icon('branch')}${esc(d.branch ?? '')}</span>${plan.repos.map((r) => `<span class="chip" ${r.baseBranch ? `title="The task's branch starts from ${esc(r.baseBranch)}, and its PR goes into it"` : ''}>${icon('repo')}${esc(r.name)}${r.mode === 'tests_only' ? ' · tests only' : ''}${r.baseBranch ? ` · from ${esc(r.baseBranch)}` : ''}</span>`).join('')}</div>` : ''}
         ${questions.length ? `<div class="questions"><h4>${icon('info')}Open questions</h4><p class="muted small q-lead">${answers && answers.changed ? 'Your answers go to the planner, which revises the plan; you approve that one.' : waits ? 'The planner proposes an answer to each: pick one or write yours, and it revises the plan with them.' : "The planner's answers are picked: Approve plan goes with them. Pick another or write yours, and it revises the plan first."}</p>${questions.map(questionHtml).join('')}</div>` : ''}
         <div class="doc-frame"><div class="markdown">${md(stripJsonBlock(ctx.text || ''))}</div></div>
         ${ctx.file ? `<button class="link small" data-action="open-artifact" data-file="${esc(ctx.file)}" data-preview="1">${icon('ext')}Open the plan in an editor</button>` : ''}`;

@@ -3,12 +3,15 @@
 import test from 'node:test';
 import * as assert from 'node:assert/strict';
 
+import { branchName } from '../src/machine';
+import type { TaskState } from '../src/types';
 import { sent, taskScreen } from './helpers/task-page';
 
 /** The plan waiting for approval, of a task from `source`. */
 const planScreen = (taskId: string, source: Record<string, unknown> | null) => ({
   taskId,
   source,
+  branch: branchName({ taskId, source: source ?? { kind: 'text' }, plan: { type: 'feat', slug: 'validate-signup' } } as unknown as TaskState),
   status: { key: 'waiting', tone: 'warn', label: 'Approve the plan', resumable: false },
   checkpointFull: { id: 'approve-plan' as const, options: ['approve', 'change', 'stop'], at: 'now' },
   checkpointContext: { format: 'markdown' as const, text: '## Summary\n\nDo it.' },

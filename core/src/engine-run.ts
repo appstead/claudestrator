@@ -1,7 +1,7 @@
 // A task's run: the lease that says which process runs it, the loop that takes the next action until the task is done,
 // stopped or waits for the user, the members of a parallel group, what holds a run back (another task, the cap, the
 // budget), and the queue of runs held back by another task until it ends.
-import { nextAction, groupPending, runOf, sameStep, spentOf } from './machine';
+import { nextAction, groupPending, runOf, sameStep, sharedBranch, spentOf } from './machine';
 import { onRepos } from './pipeline';
 import type { Holds } from './explain';
 import type { LiveTracker } from './live';
@@ -147,9 +147,33 @@ export class Runs {
     }
   }
 
-  /** What holds the task back from running now: another task on the same checkouts, or the cap. */
+  /** What holds the task back from running now: another task on the same branch or checkouts, or the cap. */
   async #hold(taskId: string, config?: Config): Promise<string | null> {
-    return (await this.#exclusiveHold(taskId)) ?? (await this.#capacityHold(taskId, config));
+    return (await this.#taskHold(taskId)) ?? (await this.#capacityHold(taskId, config));
+  }
+
+  /** The task that holds this one back, whatever the cap: one on the branch its group shares, or on the same checkouts. */
+  async #taskHold(taskId: string): Promise<string | null> {
+    return (await this.#branchHold(taskId)) ?? (await this.#exclusiveHold(taskId));
+  }
+
+  /**
+   * The tasks of a group with one branch run one after another: the next plans and works on what the ones before it
+   * left there. What holds it: one that runs, or one that has work on the branch and is not finished (it waits for you,
+   * or is stopped).
+   */
+  async #branchHold(taskId: string): Promise<string | null> {
+    const own = await this.ctx.svc.state(taskId);
+    const branch = sharedBranch(own);
+    if (!branch || !own.pipeline.stages.some(onRepos)) return null;
+    const running = new Set([...this.#letIn(), ...(await this.ctx.svc.runningElsewhere())]);
+    for (const { taskId: other, state: s } of await this.ctx.svc.list()) {
+      if (other === taskId || !s || s.status === 'done' || sharedBranch(s) !== branch || !s.pipeline.stages.some(onRepos)) continue;
+      const runs = running.has(other);
+      // Two that both have work there (one came from another machine) do not wait for each other: git's own check stands.
+      if (runs || (s.starts && !own.starts)) return `${other} ${runs ? 'is running' : 'is not finished'}, and the tasks of "${own.group!.label}" share one branch (${branch}), one after another${runs ? '' : `: finish ${other}, or delete it`}`;
+    }
+    return null;
   }
 
   /** What a run that threw leaves: nothing for a Stop or another window's run, else the error on the task screen and in its log. */
@@ -214,7 +238,7 @@ export class Runs {
       quietMs: null,
       stallMs: this.ctx.stallMs,
       usedUp: usedUpWindow(this.ctx.limits, Date.now()),
-      busy: config ? await this.#hold(taskId, config) : await this.#exclusiveHold(taskId),
+      busy: config ? await this.#hold(taskId, config) : await this.#taskHold(taskId),
       budget: budgetUsd ? { limit: budgetUsd, spent: await this.spentUsd(taskId) } : null,
     };
   }

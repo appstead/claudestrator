@@ -63,6 +63,9 @@ export interface StepsContext {
 }
 
 export class Steps {
+  /** The tasks whose repos are being prepared: the members of a parallel group start at once, and the first prepares for all. */
+  readonly #preparing = new Map<string, Promise<void>>();
+
   constructor(private readonly ctx: StepsContext) {}
 
   /**
@@ -180,13 +183,28 @@ export class Steps {
     }
     if (!this.ctx.prepared.has(s.taskId)) {
       live({ phase: 'preparing', step, text: `Preparing branch ${branchName(s)}` });
-      const p = await prepareRepos({ workspace: this.ctx.workspace, layout: this.ctx.layout, state: s, config });
-      if (!p.ok) throw new EngineError(p.code, `${p.error}${p.blocked ? `: ${p.blocked.map((b) => `${b.repo} (${b.problem})`).join(', ')}` : ''}`, { blocked: p.blocked });
-      // A worktree made now (worktree mode) has only what git holds.
-      if (s.gitMode === 'worktree') for (const r of p.repos.filter((x) => x.status === 'created')) await this.ctx.setUpWorktree(s, config, r.repo);
-      this.ctx.prepared.add(s.taskId);
+      let making = this.#preparing.get(s.taskId);
+      if (!making) {
+        making = this.#prepare(s, config).finally(() => this.#preparing.delete(s.taskId));
+        this.#preparing.set(s.taskId, making);
+      }
+      await making;
     }
     if (step.repo) return { repoDir: taskRepos({ workspace: this.ctx.workspace, layout: this.ctx.layout, state: s, config, names: [step.repo] })[0]!.dir, workRepos: [] };
     return { repoDir: undefined, workRepos: taskRepos({ workspace: this.ctx.workspace, layout: this.ctx.layout, state: s, config, names: stepRepos(s, step) }).map((r) => ({ name: r.name, dir: r.dir })) };
+  }
+
+  /** Puts the task's repos on its branch, or on the one its group's tasks share. */
+  async #prepare(s: TaskState, config: Config): Promise<void> {
+    const taskUnfinished = async (taskId: string): Promise<boolean> => {
+      const other = await this.ctx.svc.current(taskId).catch(() => null);
+      return other !== null && other.status !== 'done';
+    };
+    const p = await prepareRepos({ workspace: this.ctx.workspace, layout: this.ctx.layout, state: s, config, taskUnfinished });
+    if (!p.ok) throw new EngineError(p.code, `${p.error}${p.blocked ? `: ${p.blocked.map((b) => `${b.repo} (${b.problem})`).join(', ')}` : ''}`, { blocked: p.blocked });
+    if (p.starts) await this.ctx.dispatch(s.taskId, { type: 'branch_joined', branch: p.branch, starts: p.starts });
+    // A worktree made now (worktree mode) has only what git holds.
+    if (s.gitMode === 'worktree') for (const r of p.repos.filter((x) => x.status === 'created')) await this.ctx.setUpWorktree(s, config, r.repo);
+    this.ctx.prepared.add(s.taskId);
   }
 }

@@ -171,6 +171,11 @@ function bitbucketRequests(remote: Remote, client: BitbucketClient | null): Chan
       if (!made.ok) return made;
       return pageOf(made.value) ? { ok: true, value: pageOf(made.value) } : { ok: false, error: 'Bitbucket opened no pull request it could name' };
     },
+    async body(url) {
+      const id = url.match(/\/pull-requests\/(\d+)/);
+      if (!id) return { ok: false, error: `${url} is not a Bitbucket pull request's address` };
+      return call(async (c) => str(obj(await c.request({ method: 'GET', pathAndQuery: `${repo}/pullrequests/${id[1]}` })).description));
+    },
     async setBody(url, bodyFile) {
       const id = url.match(/\/pull-requests\/(\d+)/);
       if (!id) return { ok: false, error: `${url} is not a Bitbucket pull request's address` };

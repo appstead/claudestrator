@@ -338,6 +338,7 @@ groups:                         # what a task can belong to, picked in the compo
     jira: PROJ-123
     instructions: Refund endpoints live under /v2/refunds.   # every task in it follows them
     baseBranch: feat/checkout   # its tasks start from it, and their PRs go into it
+    oneBranch: true             # optional: its tasks run one after another on one branch (feat/PROJ-123-checkout-revamp), one PR per repo for them all; off: a branch and PRs per task
 instructions:                   # ticked per task in the composer; every agent of the task follows them
   no-new-deps:
     label: No new dependencies

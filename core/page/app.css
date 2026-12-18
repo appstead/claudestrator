@@ -1484,7 +1484,9 @@ p.plugin-tile-runs { display: flex; align-items: center; gap: 6px; }
 .extra-select .sc-current { font-weight: var(--cs-weight-medium); color: var(--cs-text-secondary); }
 .extra-select .sc-current.picked { color: var(--cs-text-primary); font-weight: var(--cs-weight-strong); border-color: color-mix(in srgb, var(--cs-border-focus) 55%, var(--cs-border-strong)); }
 .extra-select .sc-current.picked .ic { color: var(--cs-border-focus); }
-.extra-select .sc-item .icon-btn { align-self: center; width: 24px; height: 24px; }
+/* The menu's own button padding would push the icon out of its square. */
+.extra-select .sc-item .icon-btn { align-self: center; justify-content: center; width: 24px; height: 24px; padding: 0; }
+.extra-select .sc-item .icon-btn:last-child { margin-right: 6px; }
 .extra-select .sc-item .extra-del:hover { color: var(--cs-status-err-text); }
 .extra-text { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; }
 .extra-empty { padding: 6px 10px; }

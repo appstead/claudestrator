@@ -6,7 +6,7 @@
 import test, { after, before } from 'node:test';
 import * as assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -641,6 +641,37 @@ test('composer: Stay awake names the tool of each system and whether this one ha
   // This machine's own tool, as the host found it.
   await b.eval(`(async () => { window.__overview = {}; await window.CS.loadOverview(); window.CS.views.home.renderAwake(); return true; })()`);
   if (process.platform === 'darwin') assert.match(await textOf(`${menu}.querySelector('.awake-tool')`), /caffeinate, built into macOS: installed/);
+});
+
+test('composer: a group has one branch for its tasks only when you tick it, and says so', async () => {
+  const config = () => readFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'utf8');
+  const box = `document.querySelector('[data-change="extra-one-branch"]')`;
+  const save = async (toast) => {
+    await b.eval(`document.querySelector('[data-action="extra-save"]').click(); true`);
+    await until(`!document.querySelector('.extra-editor')`, toast);
+  };
+  await b.eval(`window.CS.go({ name: 'home' }); true`);
+  await until(`!!document.querySelector('[data-action="extra-new"][data-kind="group"]')`, 'the groups menu');
+  await b.eval(`document.querySelector('[data-action="extra-new"][data-kind="group"]').click(); true`);
+  await until(`!!${box}`, 'the group editor');
+  assert.equal(await b.eval(`${box}.checked`), false, 'off by default');
+  await b.eval(`(() => { const i = document.querySelector('[data-key="extra-label"]'); i.value = 'Billing'; i.dispatchEvent(new Event('input', { bubbles: true })); ${box}.click(); return true; })()`);
+  await save('the group is added');
+  assert.match(config(), /billing:[\s\S]*oneBranch: true/);
+  assert.match(await textOf(`document.querySelector('.group-select .menu')`) || (await b.eval(`document.querySelector('.group-select .menu').textContent`)), /one branch/);
+  // Its Edit and Delete: each icon in the middle of its square, the last one clear of the menu's edge.
+  await b.eval(`document.querySelector('.group-select').classList.add('open'); true`);
+  const tools = await b.eval(`[...document.querySelectorAll('.group-select .sc-item .icon-btn')].map((x) => { const r = x.getBoundingClientRect(), i = x.firstElementChild.getBoundingClientRect(), m = x.closest('.sc-item').getBoundingClientRect(); return { x: Math.round(i.left + i.width / 2 - r.left - r.width / 2), y: Math.round(i.top + i.height / 2 - r.top - r.height / 2), edge: m.right - r.right }; })`);
+  assert.equal(tools.length, 2);
+  for (const t of tools) assert.ok(t.x === 0 && t.y === 0 && t.edge >= 6, JSON.stringify(tools));
+  if (process.env.UI_SHOT_MENU) await b.shot(process.env.UI_SHOT_MENU, { viewport: true });
+  await b.eval(`document.querySelector('[data-action="extra-edit"][data-kind="group"][data-id="billing"]').click(); true`);
+  await until(`!!${box}`, 'the group editor again');
+  assert.equal(await b.eval(`${box}.checked`), true, 'it is there as saved');
+  if (process.env.UI_SHOT) await b.shot(process.env.UI_SHOT, { viewport: true });
+  await b.eval(`${box}.click(); true`);
+  await save('the group is saved');
+  assert.doesNotMatch(config(), /oneBranch/, 'unticked, it is gone');
 });
 
 test('rail: the workspace is named with a folder icon, or a repo icon when it is a git repository itself', async () => {

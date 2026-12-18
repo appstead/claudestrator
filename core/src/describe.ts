@@ -58,6 +58,8 @@ function describeEvent(e: OrchEvent): Described | null {
       return { tone: e.status === 'fail' ? 'error' : e.status === 'pass' ? 'ok' : 'dim', icon: 'beaker', text: `Checks in ${e.repo || (e.repos || []).join(', ')} (attempt ${e.attempt}): ${e.status}` };
     case 'checkpoint_answered':
       return { tone: 'strong', icon: 'person', text: `You answered "${CHECKPOINT_TITLE[e.id] || e.id}": ${e.option}${e.feedback ? ` — "${e.feedback}"` : ''}` };
+    case 'branch_joined':
+      return { tone: 'normal', icon: 'git-branch', text: `On ${e.branch}, the branch its group's tasks share: ${Object.keys(e.starts).join(', ')}` };
     case 'committed':
       return { tone: 'normal', icon: 'git-commit', text: `Committed: ${e.repos.join(', ') || 'nothing to commit'}` };
     case 'commit_failed':

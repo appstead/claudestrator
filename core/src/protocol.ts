@@ -84,7 +84,7 @@ const isInfoEvent = (e: OrchEvent): e is InfoEvent => INFO_EVENTS.has(e.type);
 
 const STATE_EVENTS = new Set<string>([
   'task_created', 'intake_completed', 'stage_started', 'stage_completed', 'stage_failed',
-  'checkpoint_answered', 'committed', 'commit_failed', 'published', 'review_posted', 'stopped', 'resumed', 'handed_off', 'received', 'pipeline_changed',
+  'checkpoint_answered', 'branch_joined', 'committed', 'commit_failed', 'published', 'review_posted', 'stopped', 'resumed', 'handed_off', 'received', 'pipeline_changed',
 ]);
 
 const isBlocking = (f: { severity: string }): boolean => f.severity !== 'minor';
@@ -420,7 +420,7 @@ const SANDBOX_LIST = 100;
 
 /** A branch name git takes as one (`main`, `release/2.x`): no leading `-`, which git would read as an option, and no `..`. */
 const BRANCH_PATTERN = /^(?!-)(?!.*\.\.)(?!.*\/\/)[A-Za-z0-9][A-Za-z0-9._/-]*$/;
-const GROUP = T.obj({ type: T.oneOf(GROUP_TYPES), label: T.str(1, 80), 'jira?': T.re(JIRA_KEY, 'a Jira key looks like PROJ-123'), 'instructions?': T.str(1), 'defaultInstructions?': T.arr(entryId), 'baseBranch?': T.re(BRANCH_PATTERN, 'a branch name, e.g. feat/checkout-revamp') });
+const GROUP = T.obj({ type: T.oneOf(GROUP_TYPES), label: T.str(1, 80), 'jira?': T.re(JIRA_KEY, 'a Jira key looks like PROJ-123'), 'instructions?': T.str(1), 'defaultInstructions?': T.arr(entryId), 'baseBranch?': T.re(BRANCH_PATTERN, 'a branch name, e.g. feat/checkout-revamp'), 'oneBranch?': T.bool() });
 const BRANCH = T.re(BRANCH_PATTERN, 'a branch name, e.g. main or release/2.x');
 
 /** A `libraries:` entry. What a value of its `settings` may be, the plugin's manifest says (plugin.ts). */

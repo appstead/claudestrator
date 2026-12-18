@@ -4,7 +4,8 @@ import * as path from 'path';
 import { BRANCH_PATTERN } from './protocol';
 import { onRepos } from './pipeline';
 import { changeRequests, parseRemote, sameHost, type Remote, type Run } from './forge';
-import { GitRepo, taskRepos, type StartPoint } from './git';
+import { GitRepo, sharedStart, taskRepos, type StartPoint } from './git';
+import { sharedBranch } from './machine';
 import { exists } from './files';
 import { filterAsync } from './tool-policy';
 import { EngineError } from './errors';
@@ -122,15 +123,18 @@ export class Repos {
   /**
    * Where the task branch of each of these repos would start, and how its checkout stands against that: what a planner
    * is told, so it plans against the code the task will work on rather than what happens to be checked out. A repo a
-   * plan already gave a base keeps it.
+   * plan already gave a base keeps it. On the branch the group's tasks share, that is where the last of them left it.
    */
   async startPoints(state: TaskState, config: Config, names: string[]): Promise<Map<string, { base: string; start: StartPoint | null }>> {
     const planned = await this.withStartBase(state, config, names.map((name) => state.repos.find((r) => r.name === name) ?? { name, mode: 'full' as const }));
     const out = new Map<string, { base: string; start: StartPoint | null }>();
+    const shared = sharedBranch(state);
     await Promise.all(
       planned.map(async (r) => {
         const [repo] = taskRepos({ workspace: this.ctx.workspace, layout: this.ctx.layout, state: { ...state, repos: planned }, config, names: [r.name] });
-        out.set(r.name, { base: repo!.base, start: await new GitRepo(repo!.checkout).startPoint(repo!.base) });
+        const git = new GitRepo(repo!.checkout);
+        const at = shared && (await git.isRepo()) ? await sharedStart(git, shared) : null;
+        out.set(r.name, { base: repo!.target, start: at && at.kind === 'at' ? await git.standing(at) : await git.startPoint(repo!.target) });
       })
     );
     return out;

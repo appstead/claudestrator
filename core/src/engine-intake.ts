@@ -128,7 +128,7 @@ export class Tickets {
     const config = await this.ctx.config();
     const own = Object.values(config.groups).find((g) => g.jira === key) ?? ticketGroup(key, spec);
     const before = s.group;
-    const group: TaskGroup = { ...own, ...(!own.instructions && before && before.instructions && { instructions: before.instructions }), ...(!own.baseBranch && before && before.baseBranch && { baseBranch: before.baseBranch }) };
+    const group: TaskGroup = { ...own, ...(!own.instructions && before && before.instructions && { instructions: before.instructions }), ...(!own.baseBranch && before && before.baseBranch && { baseBranch: before.baseBranch }), ...(before && before.oneBranch && { oneBranch: true }) };
     const no = parseInvocation(s.input).flags.no ?? [];
     const children: string[] = [];
     for (const c of open) {

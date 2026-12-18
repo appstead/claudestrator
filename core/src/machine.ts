@@ -82,6 +82,9 @@ function transition(state: TaskState | null, event: OrchEvent): Transition {
     }
     case 'checkpoint_answered':
       return checkpointAnswered(s, event);
+    case 'branch_joined':
+      s.starts = { ...s.starts, ...event.starts };
+      return ok(s);
     case 'committed':
       if (s.phase !== 'finish' || s.finishStep !== 'commit') return fail('not_committing', 'nothing to commit at this point');
       delete s.lastFailure;
@@ -967,17 +970,30 @@ function inputsFor({ s, step, output }: InputsForArgs): string[] {
 const unique = <T>(xs: T[]): T[] => [...new Set(xs)];
 
 /**
+ * The branch a task shares with the other tasks of its group (`oneBranch`), or null: `feat/<KEY>-<group id>`, the same
+ * for each of them whatever its plan says. A pull request's review is on that pull request, in no group's branch.
+ */
+function sharedBranch(s: Pick<TaskState, 'group' | 'source'>): string | null {
+  if (!s.group || !s.group.oneBranch || s.source.kind === 'pr') return null;
+  const { id, jira } = s.group;
+  // A group made from a ticket has the ticket's key for an id already.
+  return `feat/${jira ? (id === jira.toLowerCase() ? jira : `${jira}-${id}`) : id}`;
+}
+
+/**
  * `<type>/<KEY>-<slug>` for a task of an issue (Jira, Linear: whose integrations link a branch by its key; GitHub,
- * GitLab: `api-12`), `<type>/<slug>` otherwise. Null until a plan exists.
+ * GitLab: `api-12`), `<type>/<slug>` otherwise; its group's when that has one for all its tasks. Null until a plan exists.
  */
 function branchName(s: TaskState): string | null {
   // A pull request is fixed on a branch of the task's own, which its push sends to the pull request's branch; one only
   // reviewed has none.
   if (s.source.kind === 'pr') return s.pipeline.stages.some(onRepos) ? `claudestrator/${s.taskId}` : null;
   if (!s.plan) return null;
+  const shared = sharedBranch(s);
+  if (shared) return shared;
   const key = s.source.kind !== 'text' && s.source.kind !== 'confluence' ? `${s.taskId}-` : '';
   return `${s.plan.type}/${key}${s.plan.slug}`;
 }
 
 export type { NextAction, RunAction, SessionTotals };
-export { MAX_EMPTY_ROUNDS, fixesPushed, reviewedVerdicts, waitsForFindings, groupSteps, groupPending, blockingQuestions, onlyHumanFindings, sessionTotals, spentOf, transition, replay, canPush, passSteps, editableFrom, stepRepos, nextAction, runOf, artifactPath, branchName, sameStep, unknownRepos, TASK_FILES };
+export { MAX_EMPTY_ROUNDS, fixesPushed, reviewedVerdicts, waitsForFindings, groupSteps, groupPending, blockingQuestions, onlyHumanFindings, sessionTotals, spentOf, transition, replay, canPush, passSteps, editableFrom, stepRepos, nextAction, runOf, artifactPath, branchName, sharedBranch, sameStep, unknownRepos, TASK_FILES };

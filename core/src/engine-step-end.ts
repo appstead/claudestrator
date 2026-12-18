@@ -1,7 +1,7 @@
 // The end of an agent's step: its checks (gates) in the repos it worked in, its report read and corrected, and the step
 // recorded as completed with its plan, verdict or report.
 import * as path from 'path';
-import { artifactPath, branchName, unknownRepos } from './machine';
+import { artifactPath, branchName, sharedBranch, unknownRepos } from './machine';
 import { humanFinding } from './protected';
 import { GitRepo, taskRepos } from './git';
 import { runGates, type RepoGates } from './gates';
@@ -184,6 +184,8 @@ export class StepEnd {
       });
       return r;
     }
+    // The branch the group's tasks share is there for the task to go on from.
+    if (sharedBranch(state)) return r;
     const branch = branchName({ ...state, plan: r.plan })!;
     const taken = await this.ctx.branchTaken(state, config, branch, r.plan.repos.map((x) => x.name));
     if (taken.length) return { ok: false, error: `the branch ${branch} is there already in ${taken.join(', ')}, with other work on it; choose another slug` };

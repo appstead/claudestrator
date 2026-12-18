@@ -135,7 +135,7 @@ function resolveConfig(layers: Layer[], opts: { flags?: Flags | undefined; readF
     const ticks = g.defaultInstructions ?? [];
     for (const x of ticks.filter((t) => !merged.instructions[t])) diags.push({ level: 'warning', code: 'unknown_instruction', message: `group "${id}" ticks the instruction "${x}", which is not defined; it is left out` });
     const known = ticks.filter((t) => merged.instructions[t]);
-    groups[id] = { id, type: g.type, label: g.label, ...(g.jira && { jira: g.jira }), ...(g.instructions && { instructions: g.instructions }), ...(known.length && { defaultInstructions: known }), ...(g.baseBranch && { baseBranch: g.baseBranch }) };
+    groups[id] = { id, type: g.type, label: g.label, ...(g.jira && { jira: g.jira }), ...(g.instructions && { instructions: g.instructions }), ...(known.length && { defaultInstructions: known }), ...(g.baseBranch && { baseBranch: g.baseBranch }), ...(g.oneBranch && { oneBranch: true }) };
   }
 
   const errors = diags.filter((d) => d.level === 'error');
