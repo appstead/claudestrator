@@ -278,6 +278,8 @@ interface ChangeRequests {
   /** The open one from `branch`, or null: a retry after a partial publish finds what it opened. */
   findOpen(branch: string, signal?: AbortSignal): Promise<string | null>;
   create(args: CreateArgs): Promise<Outcome<string>>;
+  /** Its description as it is now. */
+  body(url: string): Promise<Outcome<string>>;
   setBody(url: string, bodyFile: string): Promise<Outcome<true>>;
   /** Those that mention `term` (an issue key), open or not. */
   search(term: string): Promise<Outcome<ChangeRequestItem[]>>;
@@ -301,6 +303,10 @@ function githubRequests(dir: string, run: Run): ChangeRequests {
       if (res.code !== 0) return { ok: false, error: res.stderr.trim() || res.stdout.trim() };
       const url = res.stdout.trim().split('\n').reverse().find((l) => /^https?:\/\//.test(l.trim()));
       return { ok: true, value: url ? url.trim() : res.stdout.trim() };
+    },
+    async body(url) {
+      const res = await gh(['pr', 'view', url, '--json', 'body', '--jq', '.body']);
+      return res.code === 0 ? { ok: true, value: res.stdout.trimEnd() } : { ok: false, error: lastLines(res) || `gh exited with ${res.code}` };
     },
     async setBody(url, bodyFile) {
       const res = await gh(['pr', 'edit', url, '--body-file', bodyFile], { timeoutMs: 120000 });
@@ -384,6 +390,17 @@ function gitlabRequests({ remote, dir, run }: GitlabRequestsArgs): ChangeRequest
         // below
       }
       return { ok: false, error: `glab opened no merge request it could name: ${res.stdout.slice(0, 200)}` };
+    },
+    async body(url) {
+      const iid = url.match(/\/merge_requests\/(\d+)/);
+      if (!iid) return { ok: false, error: `${url} is not a merge request's address` };
+      const res = await api([`${project}/merge_requests/${iid[1]}`]);
+      if (res.code !== 0) return { ok: false, error: lastLines(res) || `glab exited with ${res.code}` };
+      try {
+        return { ok: true, value: str(obj(JSON.parse(res.stdout)).description) };
+      } catch {
+        return { ok: false, error: `glab answered about ${url} with something other than JSON` };
+      }
     },
     async setBody(url, bodyFile) {
       const iid = url.match(/\/merge_requests\/(\d+)/);

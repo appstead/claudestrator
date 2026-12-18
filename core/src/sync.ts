@@ -15,7 +15,7 @@
 //     removes is added or removed there too
 import * as path from 'path';
 import { exists } from './files';
-import { GitRepo, OWNER_KEY } from './git';
+import { GitRepo, OWNER_KEY, worktreeOf } from './git';
 import type { Deleted, KeptBranch, MergedBranch, PullOutcome, RepoSync } from './wire';
 
 /** A run of git that never waits for a password: missing credentials fail it at once instead. */
@@ -170,18 +170,6 @@ async function isMerged(g: GitRepo, ref: string, base: string, { nested = false,
     if ((await index.trees(other)).has(tree) && (await isMerged(g, other, base, { nested: true, index }))) return true;
   }
   return false;
-}
-
-/** The linked worktree (never the main one) that has `branch` checked out. */
-async function worktreeOf(g: GitRepo, branch: string): Promise<{ dir: string; locked: boolean } | null> {
-  const blocks = (await g.git('worktree', 'list', '--porcelain')).stdout.split('\n\n').slice(1);
-  for (const block of blocks) {
-    const lines = block.split('\n');
-    if (!lines.includes(`branch refs/heads/${branch}`)) continue;
-    const dir = (lines.find((l) => l.startsWith('worktree ')) || '').slice('worktree '.length);
-    return { dir, locked: lines.some((l) => l === 'locked' || l.startsWith('locked ')) };
-  }
-  return null;
 }
 
 /** Why a checkout cannot go without losing something; null when nothing in it would be lost. */

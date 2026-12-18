@@ -146,7 +146,7 @@ const PARAMS: { [M in keyof Rpc]: Check } = {
   previewScenario: obj({ agents: T.arr(obj({ name: T.str(1), ...stepBlocks })), 'auto?': T.bool() }),
   deleteScenario: byId,
   restoreScenario: byId,
-  saveGroup: obj({ 'id?': T.str(), type: T.oneOf(GROUP_TYPES), label: T.str(), 'jira?': T.str(), 'instructions?': T.str(), 'defaultInstructions?': T.arr(T.str(1)), 'baseBranch?': T.str() }),
+  saveGroup: obj({ 'id?': T.str(), type: T.oneOf(GROUP_TYPES), label: T.str(), 'jira?': T.str(), 'instructions?': T.str(), 'defaultInstructions?': T.arr(T.str(1)), 'baseBranch?': T.str(), 'oneBranch?': T.bool() }),
   deleteGroup: byId,
   saveInstruction: obj({ 'id?': T.str(), label: T.str(), text: T.str() }),
   deleteInstruction: byId,

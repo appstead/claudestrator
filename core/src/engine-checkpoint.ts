@@ -5,7 +5,7 @@ import * as path from 'path';
 import { publishes } from './protocol';
 import { branchName, onlyHumanFindings, reviewedVerdicts } from './machine';
 import { isInstructionsOnly } from './protected';
-import { AS_TEXT, taskRepos } from './git';
+import { AS_TEXT, pushBase, taskRepos } from './git';
 import { inGitMetadata } from './guard';
 import { placeFindings, postPreview, type ReviewPost } from './review';
 import { scanDiff } from './secrets';
@@ -143,11 +143,12 @@ export class Checkpoints {
         const branch = branchName(s) as string;
         for (const r of taskRepos({ workspace: this.ctx.workspace, layout: this.ctx.layout, state: s, config, names: s.repos.map((x) => x.name) })) {
           // What will be pushed is the task branch, whatever is checked out now.
-          const files = await r.git.branchChanges(r.base, branch);
-          const range = `${await r.git.baseRef(r.base, branch)}..${branch}`;
+          const from = await pushBase({ repo: r, state: s, branch });
+          const files = await r.git.branchChanges(from, branch);
+          const range = `${await r.git.baseRef(from, branch)}..${branch}`;
           const log = await r.git.git('--no-pager', 'log', '--stat', '--format=%h %s', range);
-          repos.push({ name: r.name, branch, base: r.base, files: files.length, dir: r.dir });
-          parts.push(`${r.name} (${branch} → ${r.base})\n${log.stdout.trim() || 'no commits'}`);
+          repos.push({ name: r.name, branch, base: r.target, files: files.length, dir: r.dir });
+          parts.push(`${r.name} (${branch} → ${r.target})\n${log.stdout.trim() || 'no commits'}`);
           // What the push would publish: a credential an agent wrote, or a hook that runs when you use git here.
           const hooksAt = await r.git.hooksDir();
           const relHooks = hooksAt && !inGitMetadata(hooksAt) ? path.relative(r.dir, hooksAt).split(path.sep).join('/') : undefined;

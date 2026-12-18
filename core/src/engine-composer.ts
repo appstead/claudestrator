@@ -5,7 +5,7 @@ import * as path from 'path';
 import { loadConfig, PR_REVIEW } from './config';
 import { EFFORTS, REPO_NAME, SCENARIOS } from './protocol';
 import { buildPipeline, scenarioKind, reposBeforePlan, takesPr } from './pipeline';
-import { branchName } from './machine';
+import { branchName, sharedBranch } from './machine';
 import { parseInvocation, classifyInput, detectScenario, planFromTicket, projectAllowed, type Classified, type Invocation } from './intake';
 import { prFetchRef, prRef } from './forge';
 import { GitRepo } from './git';
@@ -157,6 +157,8 @@ export class Composer {
     if (!r.ok) throw new EngineError('repos_required', r.error);
     const plan = planFromTicket({ spec, input: s.source.kind === 'text' ? s.source.text : s.input, repos: r.repos });
     plan.repos = await this.ctx.withStartBase(s, config, plan.repos);
+    // The branch the group's tasks share is there for the task to go on from.
+    if (sharedBranch(s)) return plan;
     for (let n = 2; (await this.ctx.branchTaken(s, config, branchName({ ...s, plan })!, r.repos)).length; n++) plan.slug = `${planFromTicket({ spec, input: '', repos: [] }).slug}-${n}`;
     return plan;
   }

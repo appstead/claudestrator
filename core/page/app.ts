@@ -1510,7 +1510,7 @@ interface HealthItemArgs {
     },
     'extra-new': (el) => {
       closeMenus();
-      S.ui.extraEdit = { kind: el.dataset.kind === 'group' ? 'group' : 'instruction', type: 'epic', label: '', jira: '', text: '', defaults: [], baseBranch: '' };
+      S.ui.extraEdit = { kind: el.dataset.kind === 'group' ? 'group' : 'instruction', type: 'epic', label: '', jira: '', text: '', defaults: [], baseBranch: '', oneBranch: false };
       persist();
       views.home.renderExtras();
       $('[data-key="extra-label"]')?.focus();
@@ -1521,8 +1521,8 @@ interface HealthItemArgs {
       const id = el.dataset.id;
       const g = el.dataset.kind === 'group' && c ? c.groups.find((x) => x.id === id) : undefined;
       const x = el.dataset.kind === 'instruction' && c ? c.instructions.find((y) => y.id === id) : undefined;
-      if (g) S.ui.extraEdit = { kind: 'group', id, type: g.type, label: g.label, jira: g.jira ?? '', text: g.instructions ?? '', defaults: g.defaultInstructions ?? [], baseBranch: g.baseBranch ?? '' };
-      else if (x) S.ui.extraEdit = { kind: 'instruction', id, type: 'epic', label: x.label, jira: '', text: x.text, defaults: [], baseBranch: '' };
+      if (g) S.ui.extraEdit = { kind: 'group', id, type: g.type, label: g.label, jira: g.jira ?? '', text: g.instructions ?? '', defaults: g.defaultInstructions ?? [], baseBranch: g.baseBranch ?? '', oneBranch: g.oneBranch ?? false };
+      else if (x) S.ui.extraEdit = { kind: 'instruction', id, type: 'epic', label: x.label, jira: '', text: x.text, defaults: [], baseBranch: '', oneBranch: false };
       else return;
       persist();
       views.home.renderExtras();
@@ -1545,7 +1545,7 @@ interface HealthItemArgs {
     'extra-save': async () => {
       const e = S.ui.extraEdit;
       if (!e) return;
-      const r = e.kind === 'group' ? await attempt('saveGroup', { id: e.id, type: e.type, label: e.label, jira: e.jira || undefined, instructions: e.text, defaultInstructions: e.defaults, baseBranch: e.baseBranch || undefined }) : await attempt('saveInstruction', { id: e.id, label: e.label, text: e.text });
+      const r = e.kind === 'group' ? await attempt('saveGroup', { id: e.id, type: e.type, label: e.label, jira: e.jira || undefined, instructions: e.text, defaultInstructions: e.defaults, baseBranch: e.baseBranch || undefined, oneBranch: e.oneBranch }) : await attempt('saveInstruction', { id: e.id, label: e.label, text: e.text });
       if (!r) return;
       // What the draft's group ticked before the save: a saved group is picked with what it ticks now.
       const before = groupTicks(S.draft.group);
@@ -1846,6 +1846,10 @@ interface HealthItemArgs {
     },
     'extra-type': (el) => {
       if (S.ui.extraEdit) S.ui.extraEdit = { ...S.ui.extraEdit, type: asGroupType(el.value) };
+      persist();
+    },
+    'extra-one-branch': (el) => {
+      if (S.ui.extraEdit) S.ui.extraEdit = { ...S.ui.extraEdit, oneBranch: el.checked };
       persist();
     },
     'scd-label': (el) => {

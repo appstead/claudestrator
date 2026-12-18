@@ -213,6 +213,7 @@ export interface SaveGroupParams {
   instructions?: string | undefined;
   defaultInstructions?: string[] | undefined;
   baseBranch?: string | undefined;
+  oneBranch?: boolean | undefined;
 }
 
 export interface SaveInstructionParams {

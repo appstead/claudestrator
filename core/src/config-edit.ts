@@ -739,13 +739,14 @@ interface SaveGroupArgs {
   instructions?: string | undefined;
   defaultInstructions?: string[] | undefined;
   baseBranch?: string | undefined;
+  oneBranch?: boolean | undefined;
 }
 
 /**
  * Creates or changes a task group: an epic, a story or a plain group, with an optional Jira key (`cp-123` is written
  * `PROJ-123`), optional instructions for every task in it, and the instructions it ticks when picked. Returns its id.
  */
-async function saveGroup({ workspace, home, id, type, label, jira, instructions, defaultInstructions = [], baseBranch }: SaveGroupArgs): Promise<string> {
+async function saveGroup({ workspace, home, id, type, label, jira, instructions, defaultInstructions = [], baseBranch, oneBranch = false }: SaveGroupArgs): Promise<string> {
   const r = await loadConfig({ workspace, home });
   const ticks = [...new Set(defaultInstructions)];
   const missing = ticks.filter((x) => !(r.ok && r.config.instructions[x]));
@@ -755,7 +756,7 @@ async function saveGroup({ workspace, home, id, type, label, jira, instructions,
   const text = (instructions || '').trim();
   const base = (baseBranch || '').trim();
   if (base && !BRANCH_PATTERN.test(base)) throw new Error(`"${baseBranch}" is not a branch name (e.g. feat/checkout-revamp)`);
-  const value: GroupLayer = { type, label: label.trim(), ...(key && { jira: key }), ...(text && { instructions: text }), ...(ticks.length && { defaultInstructions: ticks }), ...(base && { baseBranch: base }) };
+  const value: GroupLayer = { type, label: label.trim(), ...(key && { jira: key }), ...(text && { instructions: text }), ...(ticks.length && { defaultInstructions: ticks }), ...(base && { baseBranch: base }), ...(oneBranch && { oneBranch }) };
   return saveEntry({ workspace, section: 'groups', existing: r.ok ? r.config.groups : {}, id, value });
 }
 

@@ -386,6 +386,11 @@ export interface TaskGroup {
    * `feat/checkout-revamp`. Elsewhere, and where a plan names another, the repo's base as before.
    */
   baseBranch?: string;
+  /**
+   * Its tasks work on one branch (`sharedBranch`), one after another, each adding its commit to it, and one PR per repo
+   * is for them all. Without it every task has a branch and PRs of its own.
+   */
+  oneBranch?: boolean;
 }
 
 /** Instructions the user wrote once and picks per task; every agent of the task gets them. */
@@ -697,6 +702,11 @@ export interface TaskState {
   reports: Report[];
   answers: Answer[];
   prs: Record<string, string>;
+  /**
+   * On the branch its group's tasks share: the commit each repo was at when the task joined it. What the task changed is
+   * from there; the commits before are the earlier tasks'.
+   */
+  starts?: Record<string, string>;
   /** A pull request's review, once posted to it. */
   reviewPosted?: { url: string; inline: number };
   /** The findings of a pull request's review you left out of what is posted. */
@@ -801,6 +811,8 @@ export type OrchEvent = EventBase &
     /** `omit`: posting a pull request's review, the findings you left out (their ids, `<verdict>.<finding>`). */
     /** `split`: at the `split` question, the tasks the ticket's sub-tasks became, in `group`. */
     | { type: 'checkpoint_answered'; id: string; option: string; feedback?: string; omit?: string[]; split?: { group: TaskGroup; children: string[] } }
+    /** The task's repos are on the branch its group's tasks share: the commit each was at then (`TaskState.starts`). */
+    | { type: 'branch_joined'; branch: string; starts: Record<string, string> }
     | { type: 'committed'; repos: string[] }
     | { type: 'commit_failed'; repo: string; output: string }
     | { type: 'published'; prs: Record<string, string> }

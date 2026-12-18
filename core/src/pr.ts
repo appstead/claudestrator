@@ -2,7 +2,8 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { AI_CREDIT } from './guard';
-import type { TaskState } from './types';
+import { sharedBranch } from './machine';
+import type { TaskGroup, TaskState } from './types';
 
 interface PrLabels {
   what: string;
@@ -53,6 +54,36 @@ const commitSubject = (state: TaskState, forbidAttribution = false): string => (
 /** A Jira or Linear task's PR title ends with its key, which links the PR to the issue there (`… (CP-12)`). */
 const prTitle = (state: TaskState, forbidAttribution = false): string => `${state.plan!.type}: ${planTitle(state, forbidAttribution)}${state.source.kind === 'jira' || state.source.kind === 'linear' ? ` (${state.taskId})` : ''}`;
 
+/** The title of the one PR the group's tasks share: the group's name and Jira key, not those of the task that opened it. */
+const groupPrTitle = ({ label, jira }: TaskGroup, forbidAttribution = false): string => `feat: ${((forbidAttribution ? withoutAttribution(label) : label).replace(/\s+/g, ' ').trim() || jira) ?? 'group'}${jira ? ` (${jira})` : ''}`;
+
+/** The title a task's PR opens with. */
+const openingTitle = (state: TaskState, forbidAttribution = false): string => (state.group && sharedBranch(state) ? groupPrTitle(state.group, forbidAttribution) : prTitle(state, forbidAttribution));
+
+interface TaskSectionArgs {
+  /** The PR's description as it is now; empty for a new PR. */
+  body: string;
+  taskId: string;
+  title: string;
+  section: string;
+}
+
+/**
+ * The description of a PR several tasks share, with this task's section in it: in place of the one it has, else at the
+ * end. What the other tasks, or you, wrote there stays. One with no room left gets the task's title alone.
+ */
+function withTaskSection({ body, taskId, title, section }: TaskSectionArgs): string {
+  const [start, end] = [`<!-- task ${taskId} -->`, `<!-- /task ${taskId} -->`];
+  const from = body.indexOf(start);
+  const to = from === -1 ? -1 : body.indexOf(end, from);
+  const put = (text: string): string => {
+    const own = `${start}\n# ${title}\n${text ? `\n${text.trim()}\n` : ''}${end}`;
+    if (to !== -1) return `${body.slice(0, from)}${own}${body.slice(to + end.length)}`;
+    return body.trim() ? `${body.trimEnd()}\n\n${own}\n` : `${own}\n`;
+  };
+  return [put(section), put('')].find((x) => x.length <= MAX_BODY) ?? body;
+}
+
 interface PrBodyArgs {
   state: TaskState;
   repo: string;
@@ -102,4 +133,4 @@ async function prBody({ state, repo, taskDir, language, prs = {}, forbidAttribut
 }
 
 export type { PrBodyArgs };
-export { commitSubject, prTitle, prBody, planSummary };
+export { commitSubject, prTitle, openingTitle, prBody, planSummary, withTaskSection };

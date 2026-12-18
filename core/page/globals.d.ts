@@ -154,6 +154,8 @@ interface ExtraEdit {
   defaults: string[];
   /** A group's: the branch its tasks start from where a repo's origin has it. */
   baseBranch: string;
+  /** A group's: its tasks share one branch and one PR per repo. */
+  oneBranch: boolean;
 }
 
 /** Small interface state that survives a reload: which groups are folded, which scenario is being edited. */

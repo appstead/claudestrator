@@ -3,7 +3,7 @@ import * as path from 'path';
 import { fixOf } from './review-rules';
 import { parsePlanMeta, parseVerdict, parseReadiness, parseAudit, parseWork } from './protocol';
 import { deriveTaskId, sourceRef } from './intake';
-import type { RunAction } from './machine';
+import { sharedBranch, type RunAction } from './machine';
 import type { StartPoint } from './git';
 import type { Audit, GroupType, NextMode, Output, ParseResult, PlanMeta, Readiness, TaskState, Verdict, WorkReport } from './types';
 
@@ -119,6 +119,8 @@ function buildAgentPrompt({ state, next, taskDir, language, repoDir, workRepos, 
   if (next.mode === 'fix') lines.push(`Fix the ${fixOf(state.pipeline.reviewLoop).join(' and ')} findings; leave the others.`);
   if (rerun) lines.push('', 'An earlier run of this step was interrupted before it finished (stopped, or VS Code closed). Its repositories may already hold part of its work: look at git status and git diff first, keep what is right and finish the rest.');
   if (state.group) lines.push(`Part of the ${GROUP_TYPE[state.group.type]} "${state.group.label}"${state.group.jira ? ` (Jira ${state.group.jira})` : ''}.`);
+  const shared = sharedBranch(state);
+  if (shared) lines.push(`Its tasks share one branch, ${shared}, and one PR per repo, and run one after another: the branch holds the work of the earlier ones, and this task's goes on top as one commit per repo, which Claudestrator makes.${next.output === 'verdict' ? " The diff is this task's work alone." : ''}`);
   if (next.step.repo) lines.push(`Repository: ${next.step.repo} at ${repoDir}. Work only there.`);
   if (workRepos && workRepos.length) {
     lines.push('', 'Repositories of this task (cover the changes in every one of them; work only there):', ...workRepos.map((r) => `- ${r.name} at ${r.dir}`));
@@ -173,6 +175,7 @@ function buildAgentPrompt({ state, next, taskDir, language, repoDir, workRepos, 
   }
   // The start you chose holds wherever origin has it: the planner names no other there.
   if (next.output === 'plan' && state.baseBranch) lines.push(`The user chose ${state.baseBranch} for this task to start from, in each repo where origin has it, and its PRs go into it: Claudestrator sets it as baseBranch of those repos, whatever the plan names. Name a baseBranch only for a repo that has no ${state.baseBranch}.`);
+  else if (next.output === 'plan' && shared) lines.push(`Leave baseBranch out: the task goes on from ${shared} where a repo has it, and Claudestrator starts it from the right base where not. Plan no branches, commits or PRs: those are Claudestrator's.`);
   // Where the group's tasks start: the planner leaves baseBranch out for those repos, or names another on purpose.
   else if (next.output === 'plan' && state.group && state.group.baseBranch) lines.push(`Tasks of "${state.group.label}" start from ${state.group.baseBranch} in each repo where origin has that branch, and their PRs go into it: Claudestrator sets it as baseBranch of a repo your plan names none for. Name another only when this task must start elsewhere.`);
   if (next.output === 'plan') lines.push(`${SETTINGS_FILES} are not an agent's to write: a change the task needs there goes to the user to apply. Say in the plan which of those files change, and how.`);
