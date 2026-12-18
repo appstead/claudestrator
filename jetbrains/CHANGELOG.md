@@ -1,3 +1,9 @@
+## [0.31.0](https://github.com/appstead/claudestrator/compare/jetbrains-claudestrator-v0.30.0...jetbrains-claudestrator-v0.31.0) (2026-12-18)
+
+### Features
+
+* **core:** one branch for a group's tasks, as an option of the group ([#57](https://github.com/appstead/claudestrator/issues/57)) ([62f8012](https://github.com/appstead/claudestrator/commit/62f8012101bbce3ea0e2b3911211c40b03f0316e))
+
 ## [0.30.0](https://github.com/appstead/claudestrator/compare/jetbrains-claudestrator-v0.29.0...jetbrains-claudestrator-v0.30.0) (2026-12-15)
 
 ### Features
