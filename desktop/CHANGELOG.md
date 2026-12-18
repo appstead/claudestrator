@@ -1,3 +1,9 @@
+## [0.20.0](https://github.com/appstead/claudestrator/compare/desktop-claudestrator-v0.19.0...desktop-claudestrator-v0.20.0) (2026-12-18)
+
+### Features
+
+* **core:** one branch for a group's tasks, as an option of the group ([#57](https://github.com/appstead/claudestrator/issues/57)) ([62f8012](https://github.com/appstead/claudestrator/commit/62f8012101bbce3ea0e2b3911211c40b03f0316e))
+
 ## [0.19.0](https://github.com/appstead/claudestrator/compare/desktop-claudestrator-v0.18.0...desktop-claudestrator-v0.19.0) (2026-12-15)
 
 ### Features
