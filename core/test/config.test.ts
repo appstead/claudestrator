@@ -564,6 +564,7 @@ test("config: a switch you flip in the dashboard approves what it wrote, and not
     await config.setProjectValue({ workspace: ws, keyPath: ['policy', 'localPorts'], value: true });
     const r = passed(await config.loadConfig({ workspace: ws, home }));
     assert.equal(r.config.policy.localPorts, true, 'your switch works');
+    assert.equal(r.config.policy.autoWiden, false, 'and opening the sandbox unasked stays off until you say so');
     assert.equal(r.config.policy.sandbox, true, "the repo's own loosening still waits");
     assert.ok(r.warnings.some((w) => w.code === 'project_unapproved'));
   } finally {

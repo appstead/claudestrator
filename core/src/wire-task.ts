@@ -24,6 +24,7 @@ import type {
   StoredPipeline,
   TaskGroup,
   TaskInstruction,
+  LeftToUser,
 } from './types';
 import type { Chip } from './pipeline';
 import type { FlowItem } from './flow';
@@ -304,6 +305,10 @@ export interface CheckpointContext {
   repos?: { name: string; branch: string | null; base: string; files: number; dir: string }[];
   /** Before a push: what looks like a credential in what it would publish. */
   secrets?: (SecretFinding & { repo: string })[];
+  /** Before a push: what the agents left to you (a check that could not run here, a choice they made). */
+  forUser?: LeftToUser[];
+  /** Before a push: what the sandbox opened for this task without asking (`policy.autoWiden`). */
+  widened?: string;
   /** Before a push: changed files git runs as hooks, here or on your machine later. */
   hooks?: { repo: string; file: string }[];
   /**

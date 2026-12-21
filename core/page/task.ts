@@ -758,7 +758,7 @@ interface FixReviewTextArgs {
       return { ...ui, title: 'The sandbox refused the git hook something', lead: 'The hook runs in the sandbox, like the checks, and was refused what the note under its output names. No change to the code fixes that: allow it in Settings → Safety, or change the hook, then retry the commit.' };
     }
     if (cp.id !== 'agent-failure') return ui;
-    const blocked = cp.blocked ? { title: "The agent can't go on", lead: 'It reported what stops it (below) and stopped there rather than work around it. A retry runs into the same thing until its cause changes: fix that first (the plan, the branch, the sandbox in Settings → Safety), or tell the agent what to do instead.' } : {};
+    const blocked = cp.blocked ? { title: "The agent can't go on", lead: 'It reported what stops it (below), could not settle it when asked to, and stopped there rather than work around it. A retry runs into the same thing until its cause changes: fix that first (the plan, the branch, the sandbox in Settings → Safety), or tell the agent what to do instead.' } : {};
     return { ...ui, ...blocked };
   }
 
@@ -996,6 +996,11 @@ interface FixReviewTextArgs {
         .join('')}</div>
         <div class="row"><button class="btn sm" data-action="open-diff">${icon('file')}Review the combined diff</button></div>
         <details class="log-details"><summary>Commits</summary><pre class="log">${esc(ctx.text || '')}</pre></details>`;
+      const left = ctx.forUser || [];
+      if (left.length) {
+        body += `<div class="banner warn">${icon('user')}<div class="grow"><b>The agents left this to you.</b> Checks that could not run here, choices they made, faults outside the task.<ul>${left.map((x) => `<li>${esc(x.text)} <span class="muted">${esc(x.agent)}${x.repo ? ` @ ${esc(x.repo)}` : ''}</span></li>`).join('')}</ul></div></div>`;
+      }
+      if (ctx.widened) body += `<div class="banner warn">${icon('shield')}<div class="grow"><b>The sandbox was opened for this task.</b> An agent or a check needed: ${esc(ctx.widened)}. Settings → Safety says whether that happens without asking.</div></div>`;
       // Read from what the push would publish: you decide, with it in front of you.
       const secrets = ctx.secrets || [];
       if (secrets.length) {

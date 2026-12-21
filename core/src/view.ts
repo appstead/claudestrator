@@ -186,7 +186,9 @@ function stepsOf(events: OrchEvent[], state: TaskState, { running }: { running: 
     const after = state.running[0] || (state.checkpoint && state.checkpoint.step) || null;
     const current = after || state.next;
     if (state.repos.length) {
-      const pass = passSteps(state);
+      const fix = state.bugFix;
+      const whole = passSteps(state);
+      const pass = fix ? [...fix.left, ...whole.slice(whole.findIndex((p) => p.stage === fix.back.stage && sameStep(p, fix.back)))] : whole;
       const i = current ? pass.findIndex((p) => p.stage === current.stage && sameStep(p, current)) : -1;
       const rest = i === -1 ? (current || state.checkpoint ? [] : pass) : pass.slice(after ? i + 1 : i);
       for (const p of rest) {

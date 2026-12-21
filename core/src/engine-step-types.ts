@@ -3,7 +3,7 @@ import type { ClaudeSession, TurnResult } from './runner';
 import { workReport, type StageReport } from './prompt';
 import type { NextAction, RunAction } from './machine';
 import type { Live, TranscriptItem } from './wire';
-import type { Config, ProtectedChange, Stage, Step, TaskState, WorkReport } from './types';
+import type { Config, ProtectedChange, Stage, Step, TaskState, TestBug, WorkReport } from './types';
 
 /** The outputs that are a report on the whole task rather than a change or a verdict. */
 export const REPORT_OUTPUTS = new Set(['readiness', 'audit']);
@@ -23,6 +23,13 @@ export interface RunStepOptions {
 /** The step's agent as the task runs it. */
 export type StepAgent = Config['agents'][string];
 
+/** `blocked`: the agent said it cannot go on; `again`: it runs again at once; `bugs`: they go to the developers first. */
+export interface FailOptions {
+  blocked?: boolean;
+  again?: boolean;
+  bugs?: TestBug[];
+}
+
 /** A run of an agent's step, as `runStep` works through it: what each of its phases reads and writes. */
 export interface StepRun {
   s: TaskState;
@@ -41,7 +48,7 @@ export interface StepRun {
   workRepos: { name: string; dir: string }[];
   live(l: Live | null): void;
   emitItem(item: TranscriptItem): void;
-  fail(error: string, opts?: { blocked?: boolean }): Promise<unknown>;
+  fail(error: string, opts?: FailOptions): Promise<unknown>;
   /** The changes to the repos' settings the step made, kept for you. */
   kept(): Promise<ProtectedChange[]>;
 }
@@ -59,11 +66,14 @@ export interface StepSession {
   say(text: string): void;
 }
 
+/** What a code or tests step says of its work; null for a step of another output. */
+export const workOf = (stage: Stage, t: TurnResult): WorkReport | null => (stage.output === 'code' || stage.output === 'tests' ? workReport(t.report, t.structured) : null);
+
 /**
  * Why a code or tests step says it cannot go on (its report's `blocked`), or null: a report that does not read as one
  * says nothing of it.
  */
 export function blockedBy({ stage, label }: Pick<StepRun, 'stage' | 'label'>, t: TurnResult): string | null {
-  const w: WorkReport | null = stage.output === 'code' || stage.output === 'tests' ? workReport(t.report, t.structured) : null;
+  const w = workOf(stage, t);
   return w && w.status === 'blocked' ? `${label} reports it cannot go on${w.blockers.length ? `: ${w.blockers.join('; ')}` : ''}` : null;
 }

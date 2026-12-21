@@ -12,12 +12,13 @@ interface PrLabels {
   related: string;
   gates: string;
   findings: string;
+  byHand: string;
   none: string;
   failed: string;
 }
 
-const UK: PrLabels = { what: 'Що', why: 'Навіщо', repos: 'Порядок мерджу', related: "Пов'язані PR", gates: 'Гейти', findings: "Нотатки рев'ю", none: 'немає', failed: 'червоні, відправлено за рішенням людини' };
-const EN: PrLabels = { what: 'What', why: 'Why', repos: 'Merge order', related: 'Related PRs', gates: 'Gates', findings: 'Review notes', none: 'none', failed: "red, shipped by a human's decision" };
+const UK: PrLabels = { what: 'Що', why: 'Навіщо', repos: 'Порядок мерджу', related: "Пов'язані PR", gates: 'Гейти', findings: "Нотатки рев'ю", byHand: 'Перевірити вручну', none: 'немає', failed: 'червоні, відправлено за рішенням людини' };
+const EN: PrLabels = { what: 'What', why: 'Why', repos: 'Merge order', related: 'Related PRs', gates: 'Gates', findings: 'Review notes', byHand: 'To check by hand', none: 'none', failed: "red, shipped by a human's decision" };
 
 /** The first section of the plan's Markdown (its summary, every line of it), for the PR body. */
 async function planSummary(taskDir: string, state: TaskState): Promise<string> {
@@ -110,6 +111,7 @@ async function prBody({ state, repo, taskDir, language, prs = {}, forbidAttribut
   // A step across all repos (the tester) left its checks red in some of them; each PR mentions it.
   const failed = state.gateFailures.filter((g) => !g.repo || g.repo === repo);
   const findings = state.review.openFindings.filter((f) => !f.repo || f.repo === repo);
+  const byHand = (state.forUser ?? []).filter((x) => !x.repo || x.repo === repo);
   const summary = (await planSummary(taskDir, state)) || (state.spec && state.spec.title) || '';
   const listed = findings.slice(0, MAX_FINDINGS).map((f) => `- [${f.severity}] ${f.file ? `\`${f.file}${f.line ? `:${f.line}` : ''}\` ` : ''}${f.problem}${f.fix ? ` → ${f.fix}` : ''}`);
   if (findings.length > MAX_FINDINGS) listed.push(`- … ${findings.length - MAX_FINDINGS} more in the task's review`);
@@ -122,6 +124,7 @@ async function prBody({ state, repo, taskDir, language, prs = {}, forbidAttribut
     failed.length ? failed.map((g) => `- ${g.agent}: ${t.failed}`).join('\n') : `_${t.none}_`,
     `## ${t.findings}`,
     listed.length ? listed.join('\n') : `_${t.none}_`,
+    ...(byHand.length ? [`## ${t.byHand}`, byHand.map((x) => `- ${x.text}`).join('\n')] : []),
     `## ${t.related}`,
     related,
     `## ${t.repos}`,

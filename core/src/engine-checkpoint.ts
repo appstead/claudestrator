@@ -11,6 +11,7 @@ import { placeFindings, postPreview, type ReviewPost } from './review';
 import { scanDiff } from './secrets';
 import { openSubtasks } from './engine-intake';
 import { EngineError } from './errors';
+import { wideningText } from './widen';
 import type { TaskService, DispatchResult } from './store';
 import type { CheckpointContext, CommentResult, PendingService } from './wire';
 import type { Checkpoint, Config, EventBody, EventOf, Spec, TaskGroup, TaskState } from './types';
@@ -156,7 +157,7 @@ export class Checkpoints {
           secrets.push(...scan.secrets.map((f) => ({ repo: r.name, ...f })));
           hooks.push(...scan.hooks.map((file) => ({ repo: r.name, file })));
         }
-        const value: CheckpointContext = { format: 'log', text: parts.join('\n\n'), repos, ...(secrets.length && { secrets }), ...(hooks.length && { hooks }) };
+        const value: CheckpointContext = { format: 'log', text: parts.join('\n\n'), repos, ...(secrets.length && { secrets }), ...(hooks.length && { hooks }), ...(s.forUser?.length && { forUser: s.forUser }), ...(s.widened && { widened: wideningText(s.widened) }) };
         this.ctx.questionContext.set(s.taskId, { id: cp.id, at: cp.at, value });
         return value;
       }

@@ -393,7 +393,7 @@ The events that tell the story:
 
 - \`task_created\`: the input, the source, the scenario, the pipeline (\`pipeline.stages\`), the context files, the git mode, the limits.
 - \`intake_completed\`: the ticket as read (\`spec\`); a task without a planner gets its repos here. With \`subtasks\`, the Jira ticket has those open sub-tasks and the task waits at \`split\`. (\`split\`, in older logs: they became the tasks it names, \`children\`, in its \`group\`.)
-- \`stage_started\` / \`stage_completed\` / \`stage_failed\`: each step, by \`agent\` and \`repo\`. \`stage_completed.artifact\` is its report's path; it carries the step's \`plan\`, \`verdict\`, \`readiness\` or \`audit\`, and \`gates\` (\`pass\`, \`fail\` or \`none\`). \`stage_failed.error\` says why, with \`blocked: true\` when the agent said it cannot go on.
+- \`stage_started\` / \`stage_completed\` / \`stage_failed\`: each step, by \`agent\` and \`repo\`. \`stage_completed.artifact\` is its report's path; it carries the step's \`plan\`, \`verdict\`, \`readiness\` or \`audit\`, \`forUser\` (what a code or tests step leaves to the user, shown before the push), and \`gates\` (\`pass\`, \`fail\` or \`none\`). \`stage_failed.error\` says why, with \`blocked: true\` when the agent said it cannot go on.
 - \`gates_ran\`: a step's checks, with \`status\`, \`attempt\` and \`summary\`.
 - \`checkpoint_answered\`: the user's answer at a checkpoint, with the \`option\` and any \`feedback\`. At \`split\`, \`both\` and \`close\` carry \`split\`: the tasks the sub-tasks became (\`children\`) and their \`group\`.
 - \`agent_stopped\`, \`agent_progress\`: a session's \`sessionId\`, \`costUsd\`, \`turns\`, \`model\`, \`effort\`, \`configDir\`.
@@ -424,7 +424,7 @@ Logs and transcripts can be megabytes. Search them; do not read them whole: \`gr
 
 - A check fails in Claudestrator but passes in a terminal: the sandbox. Its log ends with what it refused (EPERM, a read-only file system, \`CONNECT tunnel failed, response 403\`, \`listen EPERM\`, no Docker). The fix is a setting (\`policy.writable\`, \`network\`, \`localPorts\`, \`checkEnv\`), never a change to the code; the claudestrator-config skill has the table.
 - A check fails at once and no attempt helps: it timed out, or its \`dir\` is not there. Fix the check in the config.
-- An agent is blocked: the plan does not hold, the branch lacks code the plan assumes, or a test found a bug in code the tester may not change. Its reason is in \`stage_failed.error\` and its report. The user answers with feedback (Retry), changes the plan, or fixes the cause.
+- An agent is blocked, also after it was asked once to settle that itself: the plan does not hold, the branch lacks code the plan assumes, or the tests still show a bug after the developers had two rounds at it (\`stage_failed.bugs\`). Its reason is in \`stage_failed.error\` and its report. The user answers with feedback (Retry), changes the plan, or fixes the cause.
 - The same failure again after a Retry: nothing changed between the attempts. Something must change first: a setting, the branch, the instructions, or the feedback.
 - The task stopped by itself: a budget (\`limits.budgetUsd\`), the account's usage limit (the task says when it resets), or an agent that showed no sign of work for 20 minutes.
 - A step is "interrupted": the window that ran it closed. Resume runs the step again.

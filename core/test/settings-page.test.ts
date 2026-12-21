@@ -16,14 +16,14 @@ const blank: unknown = new Proxy(function () {}, {
 /** `o`, with a blank for what it lacks; not a promise (no `then`), so it can be awaited. */
 const withBlanks = <T extends object>(o: T): T => new Proxy(o, { get: (t, k) => (k in t ? (t as Record<string | symbol, unknown>)[k] : k === 'then' ? undefined : blank) });
 
-async function settingsPage({ state, desktop = false, answers = {} }: { state: unknown; desktop?: boolean; answers?: Record<string, unknown> }) {
+async function settingsPage({ state, desktop = false, answers = {}, policy }: { state: unknown; desktop?: boolean; policy?: object; answers?: Record<string, unknown> }) {
   const regions: Record<string, string> = {};
   const attempts: [string, unknown][] = [];
   const toasts: [string, string][] = [];
   let loads = 0;
   const views: Record<string, { enter(r: unknown): Promise<void>; load(): Promise<void>; actions: Record<string, (el: unknown) => unknown> }> = {};
   const settings = withBlanks({ root: '/ws', workspaceFolder: undefined, state, health: withBlanks({ checking: true }) });
-  const config = withBlanks({ ok: false, errors: [], warnings: [], languages: [] });
+  const config = withBlanks({ ok: Boolean(policy), ...(policy && { config: withBlanks({ policy: withBlanks(policy) }) }), errors: [], warnings: [], languages: [] });
   const known: Record<string, unknown> = {
     views,
     esc,
@@ -45,7 +45,7 @@ async function settingsPage({ state, desktop = false, answers = {} }: { state: u
   vm.runInNewContext(script, { window, document: { body: {}, addEventListener() {} }, setTimeout, clearTimeout, console });
   await views.settings!.load();
   const workspace = (regions.settings ?? '').match(/<section class="card settings-card" id="sec-workspace">[\s\S]*?<\/section>/)?.[0] ?? '';
-  return { workspace, attempts, toasts, view: views.settings!, loads: () => loads };
+  return { html: regions.settings ?? '', workspace, attempts, toasts, view: views.settings!, loads: () => loads };
 }
 
 test('settings page: a project in the work directory says where its tasks are, with Open, and offers no Move', async () => {
@@ -91,4 +91,12 @@ test('settings page: the desktop shows the same in its Claudestrator directory s
   assert.match(workspace, /Claudestrator directory[\s\S]*data-action="reveal-state"/);
   const none = await settingsPage({ state: null });
   assert.doesNotMatch(none.workspace, /reveal-state/);
+});
+
+test('settings page: opening the sandbox without asking is a switch of its own, off until you turn it on, that says what it risks', async () => {
+  const state = { root: '/ws/.orch', inOrch: false, legacy: null };
+  const box = async (autoWiden: boolean): Promise<string> => (await settingsPage({ state, policy: { sandbox: true, autoWiden, network: [], writable: [], checkEnv: [] } })).html.match(/<label class="check-line"><input[^>]*data-path="policy\.autoWiden"[\s\S]*?<\/label>/)![0];
+  assert.doesNotMatch(await box(false), / checked/);
+  assert.match(await box(true), /data-change="set-bool" data-path="policy\.autoWiden" checked/);
+  assert.match(await box(true), /can be sent your code/);
 });

@@ -172,6 +172,7 @@ function resolveConfig(layers: Layer[], opts: { flags?: Flags | undefined; readF
         writable: merged.policy.writable ?? [],
         checkEnv: merged.policy.checkEnv ?? [],
         protectedChanges: merged.policy.protectedChanges ?? 'ask',
+        autoWiden: merged.policy.autoWiden ?? false,
       },
       context,
       git: { mode: merged.gitMode ?? 'branch' },

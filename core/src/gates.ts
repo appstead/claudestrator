@@ -295,7 +295,7 @@ async function runGates({ repo, dir, logDir, timeoutMs = 15 * 60000, force = fal
       // Out of time is not an error an agent can fix by changing code (a slow suite, a hung service), nor is a local port
       // or Docker the sandbox refuses: it goes to you.
       const unfixable = r.killed === 'timeout' ? `it ran out of its ${Math.round(limitMs / 1000)}s (a longer one is its timeout, in seconds)` : refused === 'localPort' ? 'the sandbox refused a test a local port (policy.localPorts)' : refused === 'docker' ? 'the sandbox gives a test no Docker: name the services it needs on the repo (repos.<name>.services in config.yaml), or start them yourself (Settings → Safety: local ports, variables checks get)' : undefined;
-      results.push({ repo: repo.name, gate: gate.name, status: 'fail', log, ms, tail, ...(unfixable && { unfixable }) });
+      results.push({ repo: repo.name, gate: gate.name, status: 'fail', log, ms, tail, ...(unfixable && { unfixable }), ...(refused === 'localPort' && { needsLocalPorts: true as const }) });
       lines.push(`FAIL ${repo.name} ${gate.name} (exit ${r.code}; cd ${repo.name}/${gate.dir ?? '.'} && ${gate.cmd}) log: ${log}\n${tail.split('\n').map((l) => `    ${l}`).join('\n')}`);
     }
   }

@@ -3,8 +3,9 @@
 import { CHECKPOINT_OPTIONS, INTAKE, JIRA_ONLY_OPTIONS, REPO_NAME, isInfoEvent } from './protocol';
 import { onRepos, reposBeforePlan } from './pipeline';
 import { stepRuns } from './conditions';
+import { mergeWidening } from './widen';
 import { findingsToFix, fixOf, mergedFindings, overLimits } from './review-rules';
-import type { Checkpoint, CheckpointId, Finding, NextMode, Output, OrchEvent, PlanMeta, PlanQuestion, PlanRepo, ProtectedChange, RecordedVerdict, ReviewLoop, Stage, Step, StepRef, TaskState, Transition, TransitionErrorCode } from './types';
+import type { Checkpoint, CheckpointId, Finding, NextMode, Output, OrchEvent, PlanMeta, PlanQuestion, PlanRepo, ProtectedChange, RecordedVerdict, ReviewLoop, Stage, Step, StepRef, TestBug, TaskState, Transition, TransitionErrorCode } from './types';
 
 /** The event of one type: `Ev<'stopped'>`. */
 type Ev<T extends OrchEvent['type']> = Extract<OrchEvent, { type: T }>;
@@ -77,11 +78,25 @@ function transition(state: TaskState | null, event: OrchEvent): Transition {
         settleGroup(s, event.at);
         return ok(s);
       }
+      if (event.again) {
+        setNext({ s, step, mode: 'retry' });
+        return ok(s);
+      }
+      const fixers = event.bugs ? bugFixSteps(s, step, event.bugs) : [];
+      if (event.bugs && fixers.length) {
+        s.bugFix = { bugs: event.bugs, left: fixers, back: step };
+        s.bugRounds = (s.bugRounds ?? 0) + 1;
+        setNext({ s, step: fixers[0]!, mode: 'bugs' });
+        return ok(s);
+      }
       openCheckpoint(s, 'agent-failure', { at: event.at, step, reason: event.error, ...(event.blocked && { blocked: true }) });
       return ok(s);
     }
     case 'checkpoint_answered':
       return checkpointAnswered(s, event);
+    case 'sandbox_widened':
+      s.widened = mergeWidening(s.widened, event);
+      return ok(s);
     case 'branch_joined':
       s.starts = { ...s.starts, ...event.starts };
       return ok(s);
@@ -278,6 +293,8 @@ function stageCompleted(s: TaskState, e: Ev<'stage_completed'>): Transition {
     case 'code':
     case 'tests':
       if (e.protectedChanges && e.protectedChanges.length) s.proposed = mergeProposed(s.proposed ?? [], e.protectedChanges);
+      // A step run again was told what it left before, and says anew what still holds.
+      if (s.forUser || e.forUser) s.forUser = [...(s.forUser ?? []).filter((x) => !sameStep(x, step)), ...(e.forUser ?? []).map((text) => ({ agent: step.agent, ...(step.repo && { repo: step.repo }), text }))];
       if (e.gates === 'fail') openCheckpoint(s, 'gate-failure', { at: e.at, step });
       else afterWork({ s, step, at: e.at });
       return ok(s);
@@ -410,6 +427,8 @@ function editableFrom(s: TaskState): number {
   // A parallel group counts whole, as it runs at once.
   while (stages[at]!.group !== undefined && at + 1 < stages.length && stages[at + 1]!.group === stages[at]!.group) at++;
   if (s.review.fixing && reviewLoop) at = Math.max(at, reviewLoop.end);
+  // The tests step the developers fix bugs for runs again after them.
+  if (s.bugFix) at = Math.max(at, s.bugFix.back.stage);
   return at + 1;
 }
 
@@ -561,6 +580,13 @@ interface AdvanceArgs {
 
 /** Moves on after `from`; where the scenario says You approve after it, the task waits for you first. */
 function advance({ s, from, at, approved = false }: AdvanceArgs): void {
+  const fix = s.bugFix;
+  if (fix && fix.left[0] && sameStep(fix.left[0], from)) {
+    fix.left.shift();
+    setNext({ s, step: fix.left[0] ?? fix.back, mode: fix.left[0] ? 'bugs' : 'retest' });
+    return;
+  }
+  if (fix && sameStep(fix.back, from)) delete s.bugFix;
   const pass = passSteps(s);
   const i = pass.findIndex((p) => p.stage === from.stage && sameStep(p, from));
   if (!approved && i >= 0 && waitsForYou({ s, step: from, rest: pass.slice(i + 1) })) return openApproval({ s, step: from, at });
@@ -568,6 +594,27 @@ function advance({ s, from, at, approved = false }: AdvanceArgs): void {
   const next = i >= 0 ? firstRunnable({ s, pass, from: i + 1 }) : null;
   if (next && s.rerun && next.stage === s.rerun.stage) setNext({ s, step: next, mode: 'retry', feedback: s.rerun.feedback });
   else setNext({ s, step: next, mode: s.review.fixing ? 'fix' : 'initial' });
+}
+
+/** How often in a review round the tests hand bugs to the developers before one is yours to look at. */
+const MAX_BUG_ROUNDS = 2;
+
+/**
+ * The developers' steps that fix the bugs a tests step found: the last code stage before it, in the repos the bugs are
+ * in (in each of them, when a bug names none the task has). None when no agent may fix them (a scenario without a code
+ * stage, a repo planned for tests only) or the rounds are spent: then the bugs are yours.
+ */
+function bugFixSteps(s: TaskState, step: Step, bugs: readonly TestBug[]): Step[] {
+  const { stages } = s.pipeline;
+  if (!bugs.length || stages[step.stage]!.output !== 'tests' || (s.bugRounds ?? 0) >= MAX_BUG_ROUNDS) return [];
+  const stage = stages.reduce((last, st, i) => (i < step.stage && st.output === 'code' && stepRuns(s, st.when) ? i : last), -1);
+  if (stage === -1) return [];
+  const { agent, scope } = stages[stage]!;
+  const named = bugs.map((b) => b.repo ?? step.repo);
+  const known = named.every((n) => s.repos.some((r) => r.name === n));
+  const repos = s.repos.filter((r) => (known ? named.includes(r.name) : r.mode !== 'tests_only'));
+  if (!repos.length || repos.some((r) => r.mode === 'tests_only')) return [];
+  return scope === 'repo' ? repos.map((r) => ({ stage, agent, repo: r.name })) : [{ stage, agent }];
 }
 
 interface WaitsForYouArgs {
@@ -734,6 +781,7 @@ function startFixRound(s: TaskState, feedback: string | null): void {
   s.review.verdicts = [];
   s.review.round += 1;
   s.review.fixing = true;
+  delete s.bugRounds;
   s.review.roundFeedback = feedback;
   setNext({ s, step: firstRunnable({ s, pass: passSteps(s), from: 0 }), mode: 'fix', feedback });
 }
@@ -996,4 +1044,4 @@ function branchName(s: TaskState): string | null {
 }
 
 export type { NextAction, RunAction, SessionTotals };
-export { MAX_EMPTY_ROUNDS, fixesPushed, reviewedVerdicts, waitsForFindings, groupSteps, groupPending, blockingQuestions, onlyHumanFindings, sessionTotals, spentOf, transition, replay, canPush, passSteps, editableFrom, stepRepos, nextAction, runOf, artifactPath, branchName, sharedBranch, sameStep, unknownRepos, TASK_FILES };
+export { bugFixSteps, MAX_EMPTY_ROUNDS, fixesPushed, reviewedVerdicts, waitsForFindings, groupSteps, groupPending, blockingQuestions, onlyHumanFindings, sessionTotals, spentOf, transition, replay, canPush, passSteps, editableFrom, stepRepos, nextAction, runOf, artifactPath, branchName, sharedBranch, sameStep, unknownRepos, TASK_FILES };

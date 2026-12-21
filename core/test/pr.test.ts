@@ -44,6 +44,13 @@ test("pr: the plan's title is one line in the commit and the PR, and AI credit s
   assert.match(await prBody({ state, repo: 'api', taskDir: dir, language: 'English' }), /Generated with Claude Code/, 'without the policy it is left as written');
 });
 
+test('pr: what the agents left to you is in the PR of its repo, and no section is there without it', async () => {
+  const { state, dir } = task('Cap bets', 'Done.');
+  assert.doesNotMatch(await prBody({ state, repo: 'api', taskDir: dir, language: 'English' }), /To check by hand/);
+  state.forUser = [{ agent: 'developer', repo: 'api', text: 'open the page' }, { agent: 'developer', repo: 'web', text: 'not here' }, { agent: 'tester', text: 'run the smoke' }];
+  assert.match(await prBody({ state, repo: 'api', taskDir: dir, language: 'English' }), /## To check by hand\n\n- open the page\n- run the smoke\n\n## Related PRs/);
+});
+
 test('pr: a long plan or many findings make a PR body GitHub still takes', async () => {
   const { state, dir } = task('Cap bets', 'x'.repeat(100000));
   state.review.openFindings = Array.from({ length: 400 }, (_, i) => ({ severity: 'minor', repo: 'api', file: `f${i}.ts`, line: 1, problem: 'p'.repeat(300), fix: 'f' }));

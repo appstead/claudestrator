@@ -2,7 +2,7 @@
 // for what agents hand back (plan and verdict blocks) and for config layers.
 // The on-disk formats match the claudestrator CLI and plugin, so both can work on the same tasks.
 
-import type { Audit, AuditFinding, CheckpointId, Effort, Finding, GroupType, IntakeSettings, JsonObject, OrchEvent, Output, ParseResult, PlanMeta, Readiness, ReadinessValue, ReadinessVerdict, ReportSeverity, Runs, Scenario, Severity, CriterionStatus, WorkReport } from './types';
+import type { Audit, AuditFinding, CheckpointId, Effort, Finding, GroupType, IntakeSettings, JsonObject, OrchEvent, Output, ParseResult, PlanMeta, Readiness, ReadinessValue, ReadinessVerdict, ReportSeverity, Runs, Scenario, Severity, CriterionStatus, WorkReport, TestBug, Widening } from './types';
 
 import { PROTECTED_MODES } from './protected';
 import { SOUND_LEVELS } from './sounds';
@@ -84,7 +84,7 @@ const isInfoEvent = (e: OrchEvent): e is InfoEvent => INFO_EVENTS.has(e.type);
 
 const STATE_EVENTS = new Set<string>([
   'task_created', 'intake_completed', 'stage_started', 'stage_completed', 'stage_failed',
-  'checkpoint_answered', 'branch_joined', 'committed', 'commit_failed', 'published', 'review_posted', 'stopped', 'resumed', 'handed_off', 'received', 'pipeline_changed',
+  'checkpoint_answered', 'sandbox_widened', 'branch_joined', 'committed', 'commit_failed', 'published', 'review_posted', 'stopped', 'resumed', 'handed_off', 'received', 'pipeline_changed',
 ]);
 
 const isBlocking = (f: { severity: string }): boolean => f.severity !== 'minor';
@@ -439,7 +439,7 @@ const CONFIG_LAYER = T.obj({
   'jira?': T.obj({ 'allowedProjects?': T.arr(T.str(1)) }),
   // The sandbox's lists go to sandbox-runtime as its settings: a few entries each, never an unbounded list to validate.
   // `protectedBranches` and `allowNoVerify` are an older config's, read for nothing (`RetiredPolicy`): they still load.
-  'policy?': T.obj({ 'protectedBranches?': T.arr(T.str(1), 0, SANDBOX_LIST), 'draftPrsOnly?': T.bool(), 'forbidAiAttribution?': T.bool(), 'allowNoVerify?': T.bool(), 'sandbox?': T.bool(), 'localPorts?': T.bool(), 'network?': T.arr(T.re(/^[A-Za-z0-9*.:[\]-]+$/, 'a host name, e.g. npm.acme.corp or *.acme.corp'), 0, SANDBOX_LIST), 'writable?': T.arr(T.re(/^(~[\\/]|\/|[A-Za-z]:[\\/])(?=.*[^\\/~.\s])/, 'a folder below ~ or the filesystem root, e.g. ~/.cache/go-build'), 0, SANDBOX_LIST), 'checkEnv?': T.arr(T.re(/^[A-Za-z_][A-Za-z0-9_]*$/, 'a variable name, e.g. DATABASE_URL'), 0, SANDBOX_LIST), 'protectedChanges?': T.oneOf(PROTECTED_MODES) }),
+  'policy?': T.obj({ 'protectedBranches?': T.arr(T.str(1), 0, SANDBOX_LIST), 'draftPrsOnly?': T.bool(), 'forbidAiAttribution?': T.bool(), 'allowNoVerify?': T.bool(), 'sandbox?': T.bool(), 'localPorts?': T.bool(), 'network?': T.arr(T.re(/^[A-Za-z0-9*.:[\]-]+$/, 'a host name, e.g. npm.acme.corp or *.acme.corp'), 0, SANDBOX_LIST), 'writable?': T.arr(T.re(/^(~[\\/]|\/|[A-Za-z]:[\\/])(?=.*[^\\/~.\s])/, 'a folder below ~ or the filesystem root, e.g. ~/.cache/go-build'), 0, SANDBOX_LIST), 'checkEnv?': T.arr(T.re(/^[A-Za-z_][A-Za-z0-9_]*$/, 'a variable name, e.g. DATABASE_URL'), 0, SANDBOX_LIST), 'protectedChanges?': T.oneOf(PROTECTED_MODES), 'autoWiden?': T.bool() }),
   'git?': T.obj({ 'mode?': T.oneOf(['branch', 'worktree']) }),
   'editor?': T.str(1),
   'workDir?': T.re(/^(~$|~[\\/]|\/|[A-Za-z]:[\\/])/, 'a folder from ~ or the filesystem root, e.g. ~/claudestrator'),
@@ -547,15 +547,25 @@ function parseVerdict(raw: unknown): ParseResult<RawVerdict> {
 }
 
 const WORK = T.obj({ status: T.oneOf(['done', 'blocked']), 'blockers?': T.arr(T.str()) }, { strict: false });
+/** What goes with the status: each part that does not read is left out, and the status holds. */
+const FOR_USER = T.arr(T.str());
+const NEEDS = T.obj({ 'network?': T.arr(T.str()), 'writable?': T.arr(T.str()), 'localPorts?': T.bool() }, { strict: false });
+const BUG = T.obj({ 'repo?': T.str(), 'file?': T.str(), problem: T.str(1) }, { strict: false });
+const lines = (xs: string[] | undefined): string[] => (xs ?? []).map((x) => x.trim()).filter(Boolean);
 
 /**
  * A code or tests stage's status. Lenient where the others are strict: a report without one (an older CLI, an agent
- * of your own that never says) is done, as before; only `blocked` changes what happens next.
+ * of your own that never says) is done, as before; `blocked` changes what happens next, `forUser` is only shown to you.
  */
 function parseWork(raw: unknown): WorkReport {
-  const v = dropNulls(raw) as { status?: string; blockers?: string[] };
-  if (WORK(v, '').length || v.status !== 'blocked') return { status: 'done', blockers: [] };
-  return { status: 'blocked', blockers: (v.blockers || []).map((b) => b.trim()).filter(Boolean) };
+  const none: WorkReport = { status: 'done', blockers: [], forUser: [], needs: { network: [], writable: [], localPorts: false }, bugs: [] };
+  const v = asRecord(dropNulls(raw)) as { status?: string; blockers?: string[]; forUser?: string[]; needs?: Partial<Widening>; bugs?: TestBug[] };
+  if (WORK(v, '').length) return none;
+  const forUser = FOR_USER(v.forUser, '').length ? [] : lines(v.forUser);
+  if (v.status !== 'blocked') return { ...none, forUser };
+  const needs = NEEDS(v.needs, '').length ? none.needs : { network: lines(v.needs!.network), writable: lines(v.needs!.writable), localPorts: v.needs!.localPorts === true };
+  const bugs = (Array.isArray(v.bugs) ? v.bugs : []).filter((b) => !BUG(b, '').length).map((b) => ({ ...(b.repo && { repo: b.repo }), ...(b.file && { file: b.file }), problem: b.problem }));
+  return { status: 'blocked', blockers: lines(v.blockers), forUser, needs, bugs };
 }
 
 // ---------- report scenarios ----------
