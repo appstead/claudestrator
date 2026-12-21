@@ -79,7 +79,7 @@ function looseningsOf(layers: Layer[]): Loosening[] {
   if (!project) return [];
   const brought = layers.filter((l) => l.listedBy === 'project');
   const under = mergeLayers(layers.filter((l) => l !== project && !brought.includes(l)));
-  const was = { sandbox: true, localPorts: false, draftPrsOnly: true, forbidAiAttribution: false, protectedChanges: 'ask', ...under.policy };
+  const was = { sandbox: true, localPorts: false, draftPrsOnly: true, forbidAiAttribution: false, protectedChanges: 'ask', autoWiden: false, ...under.policy };
   const p = project.config.policy ?? {};
   const out: Loosening[] = [];
   const safety = ({ token, field, message, strip }: SafetyArgs): void => {
@@ -89,6 +89,7 @@ function looseningsOf(layers: Layer[]): Loosening[] {
   if (p.sandbox === false && was.sandbox) safety({ token: 'policy.sandbox=false', field: 'sandbox', message: "turns the sandbox off: agents' commands, checks and git hooks run without it, and the guard alone does not stop a command that hides what it does (node -e, python -c, an npm script)", strip: (c) => delete c.sandbox });
   if (p.network && p.network.includes('*')) safety({ token: 'policy.network=*', field: 'network', message: 'lets sandboxed commands reach any host (network: "*")', strip: (c) => (c.network = without(c.network, ['*'])) });
   if (p.localPorts === true && !was.localPorts) safety({ token: 'policy.localPorts=true', field: 'localPorts', message: 'lets sandboxed commands open local ports and reach every service listening on this machine (localPorts)', strip: (c) => delete c.localPorts });
+  if (p.autoWiden === true && !was.autoWiden) safety({ token: 'policy.autoWiden=true', field: 'autoWiden', message: 'opens hosts, build caches and local ports to a task without asking, when an agent says its change needs them (autoWiden)', strip: (c) => delete c.autoWiden });
   if (p.protectedChanges === 'rules' && was.protectedChanges !== 'rules') safety({ token: 'policy.protectedChanges=rules', field: 'protectedChanges', message: 'applies the rules agents write in .claude/rules/ without asking (protectedChanges: rules)', strip: (c) => delete c.protectedChanges });
   else if (p.protectedChanges === 'ask' && was.protectedChanges === 'off') safety({ token: 'policy.protectedChanges=ask', field: 'protectedChanges', message: "lets you apply the changes agents make to the repos' Claude Code and VS Code settings (protectedChanges: ask)", strip: (c) => delete c.protectedChanges });
   if (p.draftPrsOnly === false && was.draftPrsOnly) safety({ token: 'policy.draftPrsOnly=false', field: 'draftPrsOnly', message: 'opens PRs ready for review instead of as drafts', strip: (c) => delete c.draftPrsOnly });

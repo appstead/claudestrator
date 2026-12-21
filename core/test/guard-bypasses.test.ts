@@ -4,7 +4,7 @@ import * as assert from 'node:assert/strict';
 
 import { guardBash, inGitMetadata, type GuardContext } from '../src/guard';
 
-const policy = { draftPrsOnly: true, forbidAiAttribution: false, sandbox: true, localPorts: false, network: [], writable: [], checkEnv: [], protectedChanges: 'ask' as const };
+const policy = { draftPrsOnly: true, forbidAiAttribution: false, sandbox: true, localPorts: false, network: [], writable: [], checkEnv: [], protectedChanges: 'ask' as const, autoWiden: false };
 const agent: GuardContext = { policy, cwd: '/ws/api', workspace: '/ws', home: '/home/u', isRepoRoot: async (d) => d === '/ws/api' || d === '/ws/web', readFile: async () => null, writeRoots: ['/ws/api'] };
 
 async function expect({ refused, allowed }: { refused: string[]; allowed: string[] }): Promise<void> {

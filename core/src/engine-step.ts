@@ -1,8 +1,11 @@
 // One step of a task, from its start to its end: where it works, what it reads, its session, its checks and its report.
 // The phases are the modules beside this one (engine-step-session.ts, engine-step-end.ts); this is the order they run in.
 import { prepareRepos, taskRepos } from './git';
-import { branchName, sameStep, stepRepos } from './machine';
+import * as os from 'os';
+import { branchName, bugFixSteps, sameStep, stepRepos } from './machine';
+import { widened, wideningFor } from './widen';
 import { onRepos } from './pipeline';
+import { settlePrompt } from './prompt';
 import { EngineError } from './errors';
 import type { LiveTracker } from './live';
 import type { TaskService, DispatchResult } from './store';
@@ -13,7 +16,7 @@ import { stepLabel, transcriptKey, usedUpWindow, type EngineLimits } from './eng
 import type { KeepProposalsArgs, Proposal } from './engine-protected';
 import type { StartSessionArgs } from './engine-step-session';
 import type { CompleteStepArgs } from './engine-step-end';
-import { blockedBy, type ReadReport, type RunStepOptions, type StepAgent, type StepNext, type StepRun, type StepSession } from './engine-step-types';
+import { blockedBy, workOf, type ReadReport, type RunStepOptions, type StepAgent, type StepNext, type StepRun, type StepSession } from './engine-step-types';
 import type { RecordStoppedArgs } from './engine-turns';
 import type { StateLayout } from './state';
 
@@ -33,6 +36,7 @@ export interface StepWorkRepos {
 /** What running a step reads of the engine. */
 export interface StepsContext {
   readonly workspace: string;
+  readonly home: string | undefined;
   readonly layout: StateLayout;
   readonly svc: TaskService;
   readonly tracker: LiveTracker;
@@ -76,7 +80,7 @@ export class Steps {
   async runStep(s: TaskState, next: StepNext, { member = false, budgetUsd }: RunStepOptions = {}): Promise<void> {
     const taskId = s.taskId;
     const step = next.step;
-    const config = await this.ctx.config();
+    const config = widened(await this.ctx.config(), s);
     const stage = s.pipeline.stages[step.stage]!;
     const label = stepLabel(step);
     const live = (l: Live | null): void => (member ? this.ctx.tracker.setMember({ taskId, member: label, live: l }) : this.ctx.tracker.set(taskId, l));
@@ -128,10 +132,10 @@ export class Steps {
       emitItem: this.ctx.emitter(taskId, key),
       kept,
       /** Ends the step for you to decide; `blocked`: the agent said it cannot go on, rather than ended without a report. */
-      fail: async (error, { blocked = false } = {}) => {
+      fail: async (error, { blocked = false, again = false, bugs } = {}) => {
         const usedUpNow = usedUpWindow(this.ctx.limits, Date.now());
         const protectedChanges = await kept();
-        return this.ctx.dispatch(taskId, { type: 'stage_failed', agent: step.agent, ...(step.repo && { repo: step.repo }), error: usedUpNow ? `${error} (${usedUpNow})` : error, ...(blocked && { blocked: true }), ...(protectedChanges.length && { protectedChanges }) });
+        return this.ctx.dispatch(taskId, { type: 'stage_failed', agent: step.agent, ...(step.repo && { repo: step.repo }), error: usedUpNow ? `${error} (${usedUpNow})` : error, ...(blocked && { blocked: true }), ...(again && { again: true as const }), ...(bugs && { bugs }), ...(protectedChanges.length && { protectedChanges }) });
       },
     };
     const agent = this.ctx.stepAgent(s, step, config);
@@ -150,15 +154,35 @@ export class Steps {
       if (!first) return;
       if (!first.ok) return void (await run.fail(first.error || 'the agent failed'));
 
-      // A code or tests stage that says it cannot go on stops here, for you to decide, rather than run the checks,
-      // the tester and a review on work it did not do. A tester's bug in code it may not change goes to its checks
-      // once, so you see them red, and not back to it to fix.
-      if (stage.output === 'code' && blockedBy(run, ss.t)) return void (await run.fail(blockedBy(run, ss.t)!, { blocked: true }));
-      const gates = await this.ctx.stepGates(run, ss);
-      if (gates === null) return;
-      // Blocked with its checks green (or none): a tester that found what it cannot settle stops here too, and so does a
-      // developer that said so while fixing its checks.
-      if (gates !== 'fail' && blockedBy(run, ss.t)) return void (await run.fail(blockedBy(run, ss.t)!, { blocked: true }));
+      // A code or tests stage that says it cannot go on is asked once to settle that itself; still blocked, it stops
+      // here for you to decide, rather than run the checks, the tester and a review on work it did not do.
+      let asked = false;
+      const goesOn = async (): Promise<boolean> => {
+        const blocked = blockedBy(run, ss.t);
+        if (!blocked) return true;
+        if (!asked) {
+          asked = true;
+          return (await this.#settle(run, ss, blocked)) && goesOn();
+        }
+        const opened = await this.#widen(run, ss);
+        await run.fail(blocked, { blocked: true, again: opened });
+        return false;
+      };
+      if (stage.output === 'code' && !(await goesOn())) return;
+      let gates: 'none' | 'pass' | 'fail' | null;
+      for (;;) {
+        gates = await this.ctx.stepGates(run, ss);
+        if (gates === null) return;
+        const blocked = blockedBy(run, ss.t);
+        if (!blocked) break;
+        // Bugs its tests show go to the developers, whatever the checks say, and the tester goes on after them.
+        const bugs = workOf(stage, ss.t)?.bugs ?? [];
+        if (bugFixSteps(run.state, step, bugs).length) return void (await run.fail(blocked, { blocked: true, bugs }));
+        if (gates === 'fail') break;
+        // Blocked with its checks green (or none): a tester that found what it cannot settle, or a developer that said so
+        // while fixing its checks. What it changed to settle it goes through the checks again.
+        if (!(await goesOn())) return;
+      }
       const parsed = await this.ctx.stepReport(run, ss);
       if (!parsed) return;
       await this.ctx.completeStep(run, ss.t, { parsed, gates, emptyDiff: Boolean(review && review.emptyDiff) });
@@ -170,6 +194,27 @@ export class Steps {
       this.ctx.tracker.sessionEnded(taskId, key);
       await this.ctx.recordStopped({ taskId, agent: step.agent, session, t: ss.t, cwd, transcript: key });
     }
+  }
+
+  /** Asks a blocked agent, in its session, to settle what it can itself. False when the step ended (stopped, or it failed). */
+  async #settle(run: StepRun, ss: StepSession, blocked: string): Promise<boolean> {
+    await this.ctx.svc.record(run.taskId, { type: 'note', message: `${blocked}. Asked to settle it itself before you are` });
+    ss.say(settlePrompt());
+    run.live({ phase: 'agent', step: run.step, key: run.key, text: `${run.label} is settling what blocks it` });
+    const t = await ss.turn();
+    if (!t) return false;
+    if (t.ok) return true;
+    await run.fail(t.error || 'the agent failed while settling what blocks it');
+    return false;
+  }
+
+  /** Opens for the task what a blocked agent says its change needs, where `policy.autoWiden` lets it; whether it did. */
+  async #widen({ taskId, step, stage, config }: StepRun, ss: StepSession): Promise<boolean> {
+    const needs = workOf(stage, ss.t)?.needs;
+    const open = needs && wideningFor({ needs, policy: config.policy, home: this.ctx.home ?? os.homedir(), events: await this.ctx.svc.events(taskId) });
+    if (!open) return false;
+    await this.ctx.dispatch(taskId, { type: 'sandbox_widened', agent: step.agent, ...(step.repo && { repo: step.repo }), ...open });
+    return true;
   }
 
   /** Where a step works: its repo (prepared on the task branch first), or every repo of a `repos` stage's pass. */

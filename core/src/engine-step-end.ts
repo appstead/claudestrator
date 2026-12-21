@@ -6,13 +6,14 @@ import { humanFinding } from './protected';
 import { GitRepo, taskRepos } from './git';
 import { runGates, type RepoGates } from './gates';
 import { parseStageReport, type StageReport } from './prompt';
+import { widened, wideningFor } from './widen';
 import type { TurnResult } from './runner';
 import type { TaskService } from './store';
 import type { Launcher } from './sandbox';
 import type { Repos } from './engine-repos';
 import type { PrepareServicesArgs, ServiceEnv } from './engine-services';
 import type { Stoppable } from './publisher';
-import { REPORT_OUTPUTS, blockedBy, type ReadReport, type StepRun, type StepSession } from './engine-step-types';
+import { REPORT_OUTPUTS, blockedBy, workOf, type ReadReport, type StepRun, type StepSession } from './engine-step-types';
 import type { Logs } from './engine-shared';
 import type { Config, EventBody, GatesStatus } from './types';
 import type { DispatchResult } from './store';
@@ -55,7 +56,8 @@ export class StepEnd {
    * spent; red ones go back to the agent. What they came to, or null when the step ended (stopped, or it failed).
    */
   async stepGates(run: StepRun, ss: StepSession): Promise<'none' | 'pass' | 'fail' | null> {
-    const { taskId, step, stage, config, label, key, state, repoDir, workRepos } = run;
+    const { taskId, step, stage, label, key, state, repoDir, workRepos } = run;
+    let { config } = run;
     // The repos whose checks run after this step: its own, or every repo a `repos` stage worked in.
     const targets = (stage.scope === 'repo' ? [{ name: step.repo as string, dir: repoDir }] : workRepos).filter((r): r is { name: string; dir: string } => Boolean(r.dir && config.repos[r.name] && config.repos[r.name]!.gates.length));
     if (!targets.length) return 'none';
@@ -110,6 +112,15 @@ export class StepEnd {
       await this.ctx.svc.record(taskId, { type: 'gates_ran', agent: step.agent, ...(step.repo ? { repo: step.repo } : { repos: targets.map((r) => r.name) }), status: g.status, attempt, summary: g.summary });
       run.emitItem({ type: 'gates', status: g.status, attempt, summary: g.summary, results: g.results });
       if (g.status !== 'fail') return g.status === 'pass' ? 'pass' : 'none';
+      // A local port a check needs, where the policy opens it by itself: the checks again, at no attempt of the agent's.
+      const ports = runs.some((x) => x.results.some((r) => r.needsLocalPorts)) && wideningFor({ needs: { network: [], writable: [], localPorts: true }, policy: config.policy, home: '/', events: await this.ctx.svc.events(taskId) });
+      if (ports) {
+        const { state: now } = await this.ctx.dispatch(taskId, { type: 'sandbox_widened', agent: step.agent, ...(step.repo && { repo: step.repo }), ...ports });
+        config = widened(config, now);
+        run.config = config;
+        attempt--;
+        continue;
+      }
       // A check the agent cannot fix (out of time, its folder missing) goes to you at once, not into paid turns.
       const unfixable = runs.some((x) => x.results.some((r) => r.status === 'fail' && r.unfixable));
       if (attempt >= config.limits.gateAttempts || unfixable || blockedBy(run, ss.t)) return 'fail';
@@ -196,6 +207,7 @@ export class StepEnd {
   async completeStep(run: StepRun, t: TurnResult, { parsed, gates, emptyDiff }: CompleteStepArgs): Promise<void> {
     const { taskId, step, stage, config, state } = run;
     const protectedChanges = await run.kept();
+    const forUser = workOf(stage, t)?.forUser ?? [];
     const artifact = artifactPath({ output: stage.output, agent: step.agent, round: state.review.round, repo: step.repo });
     // The artifact reads as before: the report, then its data as a json block (structured output comes apart).
     const text = t.structured !== undefined ? `${t.report}\n\n\`\`\`json\n${JSON.stringify(t.structured, null, 2)}\n\`\`\`` : t.report;
@@ -212,6 +224,7 @@ export class StepEnd {
       ...(parsed.audit && { audit: parsed.audit }),
       ...(emptyDiff && { emptyDiff: true }),
       ...(protectedChanges.length && { protectedChanges }),
+      ...(forUser.length && { forUser }),
       gates,
     });
     // A plan may name repos the task did not work in yet: the next step prepares them (those on the branch stay).

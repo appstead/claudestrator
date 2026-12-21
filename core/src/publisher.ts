@@ -1,6 +1,7 @@
 // What a task does with its work once its stages are through: commits it on the task branch (the repo's hooks in the
 // sandbox, signed outside it), pushes it after the pre-push hook ran in the sandbox, opens draft PRs or MRs, and posts
 // a pull request's review.
+import { widened } from './widen';
 import * as fs from 'fs';
 import * as path from 'path';
 import { EngineError } from './errors';
@@ -76,7 +77,7 @@ class Publisher {
   async commit(s: TaskState): Promise<void> {
     const host = this.#host;
     host.setLive(s.taskId, { phase: 'committing', text: 'Committing' });
-    const config = await host.config();
+    const config = widened(await host.config(), s);
     await host.ensureSandbox(config);
     const subject = commitSubject(s, config.policy.forbidAiAttribution);
     const ref = sourceRef(s.source);
@@ -206,7 +207,7 @@ class Publisher {
         if (prs[r.name]) continue;
         if (await stopped()) return;
         host.setLive(s.taskId, { phase: 'publishing', text: `Checking ${r.name} before the push` });
-        const refused = await this.prePush({ r, branch, config, signal: run.signal });
+        const refused = await this.prePush({ r, branch, config: widened(config, s), signal: run.signal });
         if (await stopped()) return;
         if (refused) throw new EngineError('push_failed', `${r.name}: the pre-push hook failed:\n${refused}`);
         if (await r.git.usesLfs()) {
@@ -295,7 +296,7 @@ class Publisher {
     const run = host.stoppable(s.taskId);
     try {
       host.setLive(s.taskId, { phase: 'publishing', text: `Checking ${r.name} before the push` });
-      const refused = await this.prePush({ r, branch, config, signal: run.signal, to });
+      const refused = await this.prePush({ r, branch, config: widened(config, s), signal: run.signal, to });
       if (await this.#stopped(s.taskId, run)) return;
       if (refused) throw new EngineError('push_failed', `${r.name}: the pre-push hook failed:\n${refused}`);
       if (await r.git.usesLfs()) {

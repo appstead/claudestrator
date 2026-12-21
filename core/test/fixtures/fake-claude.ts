@@ -283,6 +283,10 @@ function main(): void {
         }
         // FAKE_BLOCKED=developer: the plan does not hold, and the developer says so instead of working around it.
         if (process.env.FAKE_BLOCKED === 'developer') return reply(`The plan names table bets_v2, which does not exist.\n\`\`\`json\n${JSON.stringify({ status: 'blocked', blockers: ['the plan names table bets_v2, which does not exist'] })}\n\`\`\``, uuid);
+        // FAKE_NEEDS: blocked by the sandbox until what it names (JSON) is opened for the task.
+        if (process.env.FAKE_NEEDS && !/Opened for this task/.test(prompt)) return reply(`The change needs it.\n\`\`\`json\n${JSON.stringify({ status: 'blocked', blockers: ['the sandbox refuses it'], needs: JSON.parse(process.env.FAKE_NEEDS) })}\n\`\`\``, uuid);
+        // FAKE_SETTLES: it cannot run a check here and stops for it; asked to settle that itself, it leaves it to the user.
+        if (process.env.FAKE_SETTLES === 'developer') return reply(`No browser starts here.\n\`\`\`json\n${JSON.stringify({ status: 'blocked', blockers: ['the visual check needs a real browser'] })}\n\`\`\``, uuid);
         // FAKE_DEV_NO_TEXT: no text at all, the report only in the status it hands over (as agents end on StructuredOutput).
         if (process.env.FAKE_DEV_NO_TEXT) return reply(`\n\`\`\`json\n${JSON.stringify({ status: 'done', report: '## Developer report\nChanged feature.txt.' })}\n\`\`\``, uuid);
         return reply(`Changed feature.txt.\n\`\`\`json\n${JSON.stringify({ status: 'done' })}\n\`\`\``, uuid);
@@ -292,6 +296,13 @@ function main(): void {
         const section = (prompt.match(/Repositories of this task[^\n]*\n((?:- .+\n?)+)/) || [])[1] || '';
         const dirs = [...section.matchAll(/^- \S+ at (.+)$/gm)].map((m) => m[1]);
         for (const dir of dirs.length ? dirs : [repoDir]) tool({ name: 'Write', input: { file_path: path.join(dir!, 'feature.test.txt'), content: 'test\n' } });
+        if (process.env.FAKE_SETTLES === 'tester') return reply(`No browser starts here.\n\`\`\`json\n${JSON.stringify({ status: 'blocked', blockers: ['the visual check needs a real browser'] })}\n\`\`\``, uuid);
+        // FAKE_BUGS: its test shows a bug, named for the developers: the first time only, or (`always`) each time.
+        const reported = path.join(state!, 'bugs-reported');
+        if (process.env.FAKE_BUGS && (process.env.FAKE_BUGS === 'always' || !fs.existsSync(reported))) {
+          fs.writeFileSync(reported, '1');
+          return reply(`A new test fails.\n\`\`\`json\n${JSON.stringify({ status: 'blocked', blockers: ['discount() goes negative'], bugs: [{ repo: 'api', file: 'src/price.js', problem: 'discount() goes negative over 100%' }] })}\n\`\`\``, uuid);
+        }
         // FAKE_BLOCKED=tester: its test shows a bug in code it may not change, which it leaves failing.
         if (process.env.FAKE_BLOCKED === 'tester') return reply(`The new test fails: discount() returns a negative price over 100%.\n\`\`\`json\n${JSON.stringify({ status: 'blocked', blockers: ['discount() returns a negative price for percent > 100 (src/price.js:6)'] })}\n\`\`\``, uuid);
         return reply(`Added feature.test.txt in ${dirs.length || 1} repo(s).`, uuid);
@@ -384,6 +395,14 @@ function main(): void {
       }
       // FAKE_BLOCKED_ON_GATES=<role>: asked to fix its red checks, it says it cannot.
       else if (/^Gates failed/.test(text) && process.env.FAKE_BLOCKED_ON_GATES === role) reply(`The check needs a database this machine does not have.\n\`\`\`json\n${JSON.stringify({ status: 'blocked', blockers: ['the check needs a database'] })}\n\`\`\``, m.uuid);
+      // FAKE_ON_SETTLE: asked to settle what blocks it, its turn fails (`error`) or never ends until interrupted (`hang`).
+      else if (/^You reported that you cannot go on/.test(text) && process.env.FAKE_ON_SETTLE === 'error') out({ type: 'result', subtype: 'success', is_error: true, result: 'the model is gone', total_cost_usd: cost, num_turns: 1, user_message_uuids: [m.uuid] });
+      else if (/^You reported that you cannot go on/.test(text) && process.env.FAKE_ON_SETTLE === 'hang') hanging = m.uuid;
+      else if (/^You reported that you cannot go on/.test(text)) {
+        const still = process.env.FAKE_BLOCKED === 'developer' ? 'the plan names table bets_v2, which does not exist' : process.env.FAKE_BLOCKED_ON_GATES === role ? 'the check needs a database' : process.env.FAKE_NEEDS ? 'the sandbox refuses it' : process.env.FAKE_BUGS ? 'discount() goes negative' : null;
+        const status = still ? { status: 'blocked', blockers: [still], ...(process.env.FAKE_NEEDS && { needs: JSON.parse(process.env.FAKE_NEEDS) }) } : { status: 'done', forUser: ['open the page in a browser: the visual check did not run here'] };
+        reply(`Went through the blockers.\n\`\`\`json\n${JSON.stringify(status)}\n\`\`\``, m.uuid);
+      }
       else if (role === 'planner' && /repos this workspace does not have|named more than once|the report has no text|origin has no branch/.test(text)) plan(process.env.FAKE_REPOS || 'api', m.uuid);
       else if (role === 'planner' && /choose another slug/.test(text)) plan(process.env.FAKE_REPOS || 'api', m.uuid, { slug: 'add-feature-again' });
       else reply(`Follow-up handled: ${text.split('\n')[0]!.slice(0, 60)}`, m.uuid);

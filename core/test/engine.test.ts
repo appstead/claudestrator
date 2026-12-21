@@ -1116,6 +1116,7 @@ test('engine: a developer that cannot go on stops the step for you, and a blocke
     assert.equal(s.checkpoint && s.checkpoint.id, 'agent-failure');
     assert.match(s.checkpoint!.reason!, /developer @ api reports it cannot go on: the plan names table bets_v2/);
     assert.equal(s.checkpoint!.blocked, true, 'blocked, not stopped early');
+    assert.equal(only(await h.engine.svc.events(taskId), 'note').filter((e) => /Asked to settle it itself/.test(e.message)).length, 1, 'asked once, then it is yours');
     assert.equal((await view.summary(h.engine, { taskId, state: s })).status.label, 'An agent is blocked');
     const started = only(await h.engine.svc.events(taskId), 'stage_started').map((e) => e.agent);
     assert.deepEqual(started, ['planner', 'developer'], 'no checks, tester or review on work it did not do');
@@ -1140,6 +1141,93 @@ test('engine: a developer that cannot go on stops the step for you, and a blocke
     assert.match(prompt, /Checks that are still red: the user chose to go on past them[\s\S]*1 failing: discount over 100%/);
   } finally {
     h.hooks.dispose();
+  }
+});
+
+test('engine: a developer blocked by a check it cannot run settles it when asked, and the task goes on to the push with it left to you', async () => {
+  const ws = workspace(['api'], `pipeline: [planner, developer, reviewer]\nrepos:\n  api:\n    gates:\n      - { name: test, cmd: 'true' }\n`);
+  const h = await harness(ws, { FAKE_REPOS: 'api', FAKE_SETTLES: 'developer' });
+  try {
+    const { taskId } = await h.engine.start({ text: 'Add the feature', auto: true });
+    const s = await runTask(h.engine, taskId);
+    assert.equal(s.checkpoint && s.checkpoint.id, 'confirm-push', JSON.stringify(s.checkpoint));
+    const left = [{ agent: 'developer', repo: 'api', text: 'open the page in a browser: the visual check did not run here' }];
+    assert.deepEqual(s.forUser, left);
+    assert.deepEqual((await view.detail(h.engine, taskId)).steps.filter((st) => st.agent === 'developer' && st.key).length, 1, 'the same step, not a retry');
+    assert.deepEqual((await h.engine.checkpointContext(s, s.checkpoint)).forUser, left, 'the push question shows it');
+    const events = await h.engine.svc.events(taskId);
+    assert.equal(only(events, 'stage_failed').length, 0);
+    assert.equal(only(events, 'gates_ran').length, 1, 'the checks run after it is settled');
+    const reviewer = (await view.detail(h.engine, taskId)).steps.find((st) => st.agent === 'reviewer' && st.key)!;
+    const prompt = text((await h.engine.svc.readTranscript({ taskId, key: reviewer.key! })).find((i) => i.type === 'prompt')!.text);
+    assert.match(prompt, /- developer @ api: open the page in a browser/, 'the reviewer knows of it');
+  } finally {
+    h.hooks.dispose();
+  }
+});
+
+test('engine: a bug the tests show goes to the developer and back to the tester without asking; one still there after two rounds is yours', async () => {
+  const run = async (bugs: string) => {
+    const ws = workspace(['api'], 'pipeline: [planner, developer, tester, reviewer]\nrepos:\n  api: {}\n');
+    const h = await harness(ws, { FAKE_REPOS: 'api', FAKE_BUGS: bugs });
+    try {
+      const { taskId } = await h.engine.start({ text: 'Add the feature', auto: true });
+      const s = await runTask(h.engine, taskId);
+      const steps = (await view.detail(h.engine, taskId)).steps.filter((st) => st.key);
+      const prompts = await Promise.all(steps.map(async (st) => text((await h.engine.svc.readTranscript({ taskId, key: st.key! })).find((i) => i.type === 'prompt')!.text)));
+      return { s, agents: steps.map((st) => st.agent), prompts };
+    } finally {
+      h.hooks.dispose();
+    }
+  };
+  const fixed = await run('once');
+  assert.equal(fixed.s.checkpoint!.id, 'confirm-push', JSON.stringify(fixed.s.checkpoint));
+  assert.deepEqual(fixed.agents, ['planner', 'developer', 'tester', 'developer', 'tester', 'reviewer']);
+  assert.match(fixed.prompts[3]!, /Mode: bugs[\s\S]*- api\/src\/price\.js: discount\(\) goes negative over 100%/);
+  assert.match(fixed.prompts[4]!, /Mode: retest/);
+  assert.equal(fixed.s.bugFix, undefined);
+
+  const stuck = await run('always');
+  assert.deepEqual(stuck.agents, ['planner', 'developer', 'tester', 'developer', 'tester', 'developer', 'tester']);
+  assert.equal(stuck.s.checkpoint!.id, 'agent-failure');
+  assert.match(stuck.s.checkpoint!.reason!, /tester reports it cannot go on: discount\(\) goes negative/);
+});
+
+test('engine: with policy.autoWiden a check refused a local port runs again with it, at no attempt of the agent', async () => {
+  const ws = workspace(['api'], `pipeline: [planner, developer]\nlimits: { gateAttempts: 1 }\npolicy: { autoWiden: true }\nrepos:\n  api:\n    gates:\n      - { name: test, cmd: 'test -f .ran || { touch .ran; echo "Error: listen EPERM: operation not permitted 127.0.0.1"; exit 1; }' }\n`);
+  const h = await harness(ws, { FAKE_REPOS: 'api' });
+  try {
+    const { taskId } = await h.engine.start({ text: 'Add the feature', auto: true });
+    const s = await runTask(h.engine, taskId);
+    assert.equal(s.checkpoint!.id, 'confirm-push', JSON.stringify(s.checkpoint));
+    assert.equal(s.widened!.localPorts, true);
+    assert.deepEqual(only(await h.engine.svc.events(taskId), 'gates_ran').map((e) => [e.attempt, e.status]), [[1, 'fail'], [1, 'pass']]);
+  } finally {
+    h.hooks.dispose();
+  }
+});
+
+test('engine: with policy.autoWiden a developer the sandbox stops gets what it names, for this task; without it, or for what is never opened, you are asked', async () => {
+  const run = async (autoWiden: boolean, needs: object) => {
+    const ws = workspace(['api'], `pipeline: [planner, developer]\npolicy: { autoWiden: ${autoWiden} }\nrepos:\n  api: {}\n`);
+    const h = await harness(ws, { FAKE_REPOS: 'api', FAKE_NEEDS: JSON.stringify(needs) });
+    try {
+      const { taskId } = await h.engine.start({ text: 'Add the feature', auto: true });
+      const s = await runTask(h.engine, taskId);
+      return { s, developers: only(await h.engine.svc.events(taskId), 'stage_started').filter((e) => e.agent === 'developer').length, context: await h.engine.checkpointContext(s, s.checkpoint) };
+    } finally {
+      h.hooks.dispose();
+    }
+  };
+  const opened = await run(true, { network: ['cdn.playwright.dev'] });
+  assert.equal(opened.s.checkpoint!.id, 'confirm-push', JSON.stringify(opened.s.checkpoint));
+  assert.deepEqual(opened.s.widened, { network: ['cdn.playwright.dev'], writable: [], localPorts: false });
+  assert.equal(opened.developers, 2);
+  assert.equal(opened.context.widened, 'hosts cdn.playwright.dev', 'shown before the push');
+  for (const asked of [await run(false, { network: ['cdn.playwright.dev'] }), await run(true, { network: ['github.com', '*'], writable: ['~/.ssh'] })]) {
+    assert.equal(asked.s.checkpoint!.id, 'agent-failure');
+    assert.equal(asked.s.widened, undefined);
+    assert.equal(asked.developers, 1);
   }
 });
 

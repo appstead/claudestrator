@@ -1,4 +1,5 @@
 // One human line per persisted event, for the activity timeline.
+import { wideningText } from './widen';
 import type { Checkpoint, OrchEvent } from './types';
 
 const at = (agent: string, repo?: string): string => `${agent}${repo ? ` @ ${repo}` : ''}`;
@@ -50,14 +51,18 @@ function describeEvent(e: OrchEvent): Described | null {
         verdict = ` · ${e.audit.findings.length} findings (${['critical', 'high', 'medium', 'low'].map((sev) => `${n(sev)} ${sev}`).join(', ')})`;
         if (n('critical') || n('high')) tone = 'warn';
       }
-      return { tone, icon: 'check', text: `${at(e.agent, e.repo)} finished${verdict}${e.gates === 'fail' ? ' · checks red' : e.gates === 'pass' ? ' · checks green' : ''}`, artifact: e.artifact };
+      return { tone, icon: 'check', text: `${at(e.agent, e.repo)} finished${verdict}${e.gates === 'fail' ? ' · checks red' : e.gates === 'pass' ? ' · checks green' : ''}${e.forUser?.length ? ` · left to you: ${e.forUser.join('; ')}` : ''}`, artifact: e.artifact };
     }
     case 'stage_failed':
+      if (e.bugs) return { tone: 'warn', icon: 'beaker', text: `${at(e.agent, e.repo)} found bugs, handed to the developers: ${e.bugs.map((b) => b.problem).join('; ')}` };
+      if (e.again) return { tone: 'warn', icon: 'play', text: `${at(e.agent, e.repo)} runs again with the sandbox widened` };
       return { tone: 'error', icon: 'error', text: e.blocked ? e.error : `${at(e.agent, e.repo)} failed: ${e.error}` };
     case 'gates_ran':
       return { tone: e.status === 'fail' ? 'error' : e.status === 'pass' ? 'ok' : 'dim', icon: 'beaker', text: `Checks in ${e.repo || (e.repos || []).join(', ')} (attempt ${e.attempt}): ${e.status}` };
     case 'checkpoint_answered':
       return { tone: 'strong', icon: 'person', text: `You answered "${CHECKPOINT_TITLE[e.id] || e.id}": ${e.option}${e.feedback ? ` — "${e.feedback}"` : ''}` };
+    case 'sandbox_widened':
+      return { tone: 'warn', icon: 'note', text: `The sandbox opened for this task, which ${at(e.agent, e.repo)} needed: ${wideningText(e)}` };
     case 'branch_joined':
       return { tone: 'normal', icon: 'git-branch', text: `On ${e.branch}, the branch its group's tasks share: ${Object.keys(e.starts).join(', ')}` };
     case 'committed':

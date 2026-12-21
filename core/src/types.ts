@@ -23,7 +23,7 @@ export type CriterionStatus = 'met' | 'partial' | 'not_met' | 'unverifiable';
 export type ReadinessVerdict = 'ready' | 'not_ready' | 'needs_check';
 export type GitMode = 'branch' | 'worktree';
 export type CheckpointId = 'approve-step' | 'approve-plan' | 'gate-failure' | 'agent-failure' | 'review-limit' | 'protected-changes' | 'hook-failure' | 'confirm-push' | 'post-review' | 'split';
-export type NextMode = 'initial' | 'retry' | 'replan' | 'fix';
+export type NextMode = 'initial' | 'retry' | 'replan' | 'fix' | 'bugs' | 'retest';
 export type GroupType = 'epic' | 'story' | 'group';
 
 /** Untyped JSON as it comes from disk, the CLI or an agent. Narrow before use. */
@@ -199,11 +199,40 @@ export interface Verdict {
 
 /**
  * What a code or tests stage says of its own work: done, or blocked by what it cannot settle itself (a plan that does
- * not hold, a bug in code a tester may not change). Blocked stops the step at once for you to decide.
+ * not hold, a bug in code a tester may not change). Blocked goes back to it once to settle, then stops for you.
  */
 export interface WorkReport {
   status: 'done' | 'blocked';
   blockers: string[];
+  /** What it leaves to you without stopping: a check that cannot run here, a choice it made, a fault outside its part. */
+  forUser: string[];
+  /** Blocked by the sandbox: what would have to be open for the change to be made. */
+  needs: Widening;
+  /** A tests stage: the bugs its tests show in code that is not its to change, for the developers. */
+  bugs: TestBug[];
+}
+
+/** What the sandbox opens on top of the policy, as `Policy` has it. */
+export type Widening = Pick<Policy, 'network' | 'writable' | 'localPorts'>;
+
+export interface TestBug {
+  repo?: string;
+  file?: string;
+  problem: string;
+}
+
+/** Bugs a tests step handed to the developers: their steps still to run (the first is next or runs), then `back`. */
+export interface BugFix {
+  bugs: TestBug[];
+  left: Step[];
+  back: Step;
+}
+
+/** What a step left to you, shown before the push. */
+export interface LeftToUser {
+  agent: string;
+  repo?: string;
+  text: string;
 }
 
 export interface Criterion {
@@ -431,6 +460,11 @@ export interface Policy {
    * at once and asks for the rest, `off` only tells you, for you to make it.
    */
   protectedChanges: ProtectedMode;
+  /**
+   * When an agent cannot make its change without what the sandbox refuses, open that for the task and run the step
+   * again, without asking: named hosts, build caches, local ports (`widen.ts`).
+   */
+  autoWiden: boolean;
 }
 
 export type ProtectedMode = 'off' | 'ask' | 'rules';
@@ -720,6 +754,14 @@ export interface TaskState {
   lastFailure?: { id: CheckpointId; step?: Step; reason: string };
   /** Changes agents made to the repos' settings, waiting for you since their step ended. */
   proposed?: ProtectedChange[];
+  /** What the code and tests steps leave to you, each step's as its latest run said. */
+  forUser?: LeftToUser[];
+  /** What the sandbox opened for this task (`policy.autoWiden`). */
+  widened?: Widening;
+  /** Bugs the tests showed, while the developers fix them and until the tests step ends well. */
+  bugFix?: BugFix;
+  /** How often this review round's tests handed bugs back. */
+  bugRounds?: number;
   /** Set once the task was handed to another machine (`to`): it goes on there, and nothing more is done to it here. */
   handedOff?: { handoffId: string; to: string };
   /** Where the task's folders were before each machine it came from, oldest first (see `mapPath`). */
@@ -798,6 +840,8 @@ export type OrchEvent = EventBase &
         emptyDiff?: boolean;
         /** A code or tests stage: what it changed of the repos' settings, which no agent writes, kept for you. */
         protectedChanges?: ProtectedChange[];
+        /** A code or tests stage: what it leaves to you (`WorkReport.forUser`). */
+        forUser?: string[];
       }
     | {
         type: 'stage_failed';
@@ -805,6 +849,10 @@ export type OrchEvent = EventBase &
         repo?: string;
         error: string;
         blocked?: boolean;
+        /** The sandbox was widened for it: the step runs again at once. */
+        again?: true;
+        /** A tests stage: its bugs go to the developers, and the step runs again after them. */
+        bugs?: TestBug[];
         /** What the step changed of the repos' settings before it failed, kept for you as when it completes. */
         protectedChanges?: ProtectedChange[];
       }
@@ -812,6 +860,7 @@ export type OrchEvent = EventBase &
     /** `split`: at the `split` question, the tasks the ticket's sub-tasks became, in `group`. */
     | { type: 'checkpoint_answered'; id: string; option: string; feedback?: string; omit?: string[]; split?: { group: TaskGroup; children: string[] } }
     /** The task's repos are on the branch its group's tasks share: the commit each was at then (`TaskState.starts`). */
+    | ({ type: 'sandbox_widened'; agent: string; repo?: string } & Widening)
     | { type: 'branch_joined'; branch: string; starts: Record<string, string> }
     | { type: 'committed'; repos: string[] }
     | { type: 'commit_failed'; repo: string; output: string }

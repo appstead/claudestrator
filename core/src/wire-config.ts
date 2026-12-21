@@ -698,6 +698,8 @@ export interface GateResult {
   tail?: string;
   /** Why the agent cannot fix this failure (the check ran out of time, its folder is not there): it goes to you. */
   unfixable?: string;
+  /** The sandbox refused it a local port. */
+  needsLocalPorts?: true;
 }
 
 export interface RepoGates {

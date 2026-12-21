@@ -61,9 +61,12 @@ test('schemas: every report schema accepts what its checker accepts and rejects 
     assert.ok(valid(schema, { status: 'done', report: 'r' }) && valid(schema, { status: 'blocked', blockers: ['no such table'], report: 'r' }));
     // The report is part of the data: Claude Code sends back a call without it, as agents made before.
     for (const b of [{ status: 'done' }, { status: 'done', report: '' }, { status: 'stuck', report: 'r' }, {}, { status: 'blocked', blockers: [''], report: 'r' }]) assert.ok(!valid(schema, b), `${output}: ${JSON.stringify(b)}`);
-    assert.deepEqual(workReport('', { status: 'blocked', blockers: ['no such table'] }), { status: 'blocked', blockers: ['no such table'] });
-    assert.deepEqual(workReport('Changed a.ts.'), { status: 'done', blockers: [] }, 'a report without one is done, as before');
-    assert.deepEqual(workReport('x\n```json\n{"status": "blocked", "blockers": ["b"]}\n```'), { status: 'blocked', blockers: ['b'] }, 'from a json block without --json-schema');
+    assert.deepEqual(workReport('', { status: 'blocked', blockers: ['no such table'] }), { status: 'blocked', blockers: ['no such table'], forUser: [], needs: { network: [], writable: [], localPorts: false }, bugs: [] });
+    assert.deepEqual(workReport('', { status: 'done', forUser: [' run it in a browser ', ''] }), { status: 'done', blockers: [], forUser: ['run it in a browser'], needs: { network: [], writable: [], localPorts: false }, bugs: [] });
+    const asks = workReport('', { status: 'blocked', blockers: ['b'], needs: { network: ['x.dev'] }, bugs: [{ problem: 'p', repo: 'api' }, { repo: 'no problem said' }], forUser: 'not a list' });
+    assert.deepEqual([asks.status, asks.needs, asks.bugs, asks.forUser], ['blocked', { network: ['x.dev'], writable: [], localPorts: false }, [{ repo: 'api', problem: 'p' }], []], 'a part that does not read leaves the status as it is');
+    assert.deepEqual(workReport('Changed a.ts.'), { status: 'done', blockers: [], forUser: [], needs: { network: [], writable: [], localPorts: false }, bugs: [] }, 'a report without one is done, as before');
+    assert.deepEqual(workReport('x\n```json\n{"status": "blocked", "blockers": ["b"]}\n```'), { status: 'blocked', blockers: ['b'], forUser: [], needs: { network: [], writable: [], localPorts: false }, bugs: [] }, 'from a json block without --json-schema');
   }
   for (const [output, { good, bad }] of Object.entries(SAMPLES)) {
     const schema = REPORT_SCHEMAS[output as Output]!;

@@ -417,7 +417,7 @@ test('prompt: the report a code or tests stage hands over in its status is its r
   const only = workTurn('code', { report: '', structured: { status: 'done', report: '## Report\nAdded a migration.' } });
   assert.deepEqual([only.report, only.structured], ['## Report\nAdded a migration.', { status: 'done' }]);
   assert.ok(parseStageReport({ output: 'code', text: only.report, structured: only.structured }).ok);
-  assert.deepEqual(workReport(only.report, only.structured), { status: 'done', blockers: [] });
+  assert.deepEqual(workReport(only.report, only.structured), { status: 'done', blockers: [], forUser: [], needs: { network: [], writable: [], localPorts: false }, bugs: [] });
   const both = workTurn('tests', { report: 'Wrote the tests.', structured: { status: 'blocked', blockers: ['a bug'], report: 'Same, shorter.' } });
   assert.deepEqual([both.report, both.structured], ['Wrote the tests.', { status: 'blocked', blockers: ['a bug'] }], 'the text it wrote comes first');
   const none = workTurn('code', { report: '', structured: { status: 'done' } });
@@ -508,6 +508,33 @@ test('machine: a failed agent opens agent-failure and retry runs the same step',
   const next = runOf(nx(s));
   assert.equal(next.mode, 'retry');
   assert.equal(next.feedback, 'try harder');
+});
+
+test('machine: the bugs of the tests go to the developers of their repos only, then back to the tester; never into a repo planned for tests only', () => {
+  const { pipeline } = defaultPipeline();
+  const ran = (agent: string, repo?: string): OrchEvent[] => timed([{ type: 'stage_started', agent, ...(repo && { repo }) }, { type: 'stage_completed', agent, ...(repo && { repo }), artifact: `${agent}.md`, gates: 'pass' }]);
+  const before = timed([{ ...createdEvent(pipeline), knownRepos: ['api', 'web', 'docs'] } as OrchEvent, { type: 'intake_completed', spec }, { type: 'stage_started', agent: 'planner' }, { type: 'stage_completed', agent: 'planner', artifact: 'plan/planner.md', plan: { type: 'feat', slug: 'x', repos: [{ name: 'api', mode: 'full' }, { name: 'web', mode: 'full' }, { name: 'docs', mode: 'tests_only' }], openQuestions: [] } }, { type: 'checkpoint_answered', id: 'approve-plan', option: 'approve' }]);
+  const found = (repo?: string): OrchEvent[] => timed([{ type: 'stage_started', agent: 'tester' }, { type: 'stage_failed', agent: 'tester', error: 'a bug', blocked: true, bugs: [{ ...(repo && { repo }), problem: 'p' }] }]);
+  const start = [...before, ...ran('developer', 'api'), ...ran('developer', 'web')];
+  const at = (events: OrchEvent[]) => {
+    const s = replay(events);
+    return [s.next && s.next.agent, s.next && s.next.repo, s.nextMode, s.checkpoint && s.checkpoint.id];
+  };
+  assert.deepEqual(at([...start, ...found('web')]), ['developer', 'web', 'bugs', null]);
+  assert.deepEqual(at([...start, ...found('web'), ...ran('developer', 'web')]), ['tester', undefined, 'retest', null]);
+  assert.deepEqual(at([...start, ...found()]), ['developer', 'api', 'bugs', null]);
+  assert.deepEqual(at([...start, ...found(), ...ran('developer', 'api')]), ['developer', 'web', 'bugs', null], 'a bug with no repo goes to each developer');
+  assert.deepEqual(at([...start, ...found('web'), ...ran('developer', 'web'), ...ran('tester')]).slice(0, 2), ['reviewer', undefined]);
+  assert.equal(at([...start, ...found('docs')])[3], 'agent-failure');
+});
+
+test('machine: what a step leaves to you is replaced by what it says when it runs again', () => {
+  const { pipeline } = defaultPipeline();
+  const left = (forUser?: string[]): OrchEvent[] => timed([{ type: 'stage_started', agent: 'developer', repo: 'api' }, { type: 'stage_completed', agent: 'developer', repo: 'api', artifact: 'a.md', gates: 'fail', ...(forUser && { forUser }) }]);
+  const before = timed([createdEvent(pipeline), { type: 'intake_completed', spec }, { type: 'stage_started', agent: 'planner' }, { type: 'stage_completed', agent: 'planner', artifact: 'plan/planner.md', plan: { type: 'feat', slug: 'x', repos: [{ name: 'api', mode: 'full' }], openQuestions: [] } }, { type: 'checkpoint_answered', id: 'approve-plan', option: 'approve' }]);
+  const retry = timed([{ type: 'checkpoint_answered', id: 'gate-failure', option: 'retry' }]);
+  assert.deepEqual(replay([...before, ...left(['open the page'])]).forUser, [{ agent: 'developer', repo: 'api', text: 'open the page' }]);
+  assert.deepEqual(replay([...before, ...left(['open the page']), ...retry, ...left()]).forUser, []);
 });
 
 test('machine: an agent that says it cannot go on is blocked; the same failure after a retry says so, and a retry stays yours to give', async () => {
@@ -653,7 +680,7 @@ test('reports: plan and verdict blocks are validated, nulls tolerated', async ()
 });
 
 test('guard: a command is recognised behind paths, shell keywords, wrappers, eval, sh -lc and find -exec', async () => {
-  const policy = { draftPrsOnly: true, forbidAiAttribution: false, sandbox: true, localPorts: false, network: [], writable: [], checkEnv: [], protectedChanges: 'ask' as const };
+  const policy = { draftPrsOnly: true, forbidAiAttribution: false, sandbox: true, localPorts: false, network: [], writable: [], checkEnv: [], protectedChanges: 'ask' as const, autoWiden: false };
   const ctx: GuardContext = { policy, cwd: '/ws/api', workspace: '/ws', home: '/home/u', isRepoRoot: async (d) => d === '/ws/api', readFile: async () => null };
   const refused = [
     '/usr/bin/git push --force origin main',
@@ -740,7 +767,7 @@ interface CheckArgs {
 }
 
 test('guard: an agent writes files only where its stage works or in a temp folder, never into .git', async () => {
-  const policy = { draftPrsOnly: true, forbidAiAttribution: false, sandbox: true, localPorts: false, network: [], writable: [], checkEnv: [], protectedChanges: 'ask' as const };
+  const policy = { draftPrsOnly: true, forbidAiAttribution: false, sandbox: true, localPorts: false, network: [], writable: [], checkEnv: [], protectedChanges: 'ask' as const, autoWiden: false };
   const base: GuardContext = { policy, cwd: '/ws/api', workspace: '/ws', home: '/home/u', isRepoRoot: async (d) => d === '/ws/api' || d === '/ws/web', readFile: async () => null };
   const developer = { ...base, writeRoots: ['/ws/api'] };
   const reviewer = { ...base, writeRoots: [] };
@@ -783,7 +810,7 @@ test('guard: an agent writes files only where its stage works or in a temp folde
 });
 
 test('guard: an agent makes no link to git metadata or to Claudestrator\'s config, and .git is .git in any case', async () => {
-  const policy = { draftPrsOnly: true, forbidAiAttribution: false, sandbox: true, localPorts: false, network: [], writable: [], checkEnv: [], protectedChanges: 'ask' as const };
+  const policy = { draftPrsOnly: true, forbidAiAttribution: false, sandbox: true, localPorts: false, network: [], writable: [], checkEnv: [], protectedChanges: 'ask' as const, autoWiden: false };
   const ctx: GuardContext = { policy, cwd: '/ws/api', workspace: '/ws', home: '/home/u', writeRoots: ['/ws/api'], protect: ['/ws/.claudestrator'], isRepoRoot: async (d) => d === '/ws/api', readFile: async () => null };
   // A write through the link would land in the file it leads to: Write and Edit run outside the sandbox.
   for (const command of [
@@ -817,7 +844,7 @@ test('hook: a tool call that is not in the expected shape is refused, never pass
 });
 
 test('guard: agents never touch git history, destructive commands are refused', async () => {
-  const policy = { draftPrsOnly: true, forbidAiAttribution: true, sandbox: true, localPorts: false, network: [], writable: [], checkEnv: [], protectedChanges: 'ask' as const };
+  const policy = { draftPrsOnly: true, forbidAiAttribution: true, sandbox: true, localPorts: false, network: [], writable: [], checkEnv: [], protectedChanges: 'ask' as const, autoWiden: false };
   const ctx = (extra: Partial<GuardContext> = {}): GuardContext => ({ policy, cwd: '/ws/api', workspace: '/ws', home: '/home/u', isRepoRoot: async (d) => d === '/ws/api', readFile: async () => null, ...extra });
   const refusal = async (command: string, c: GuardContext) => denied(await guard(command, c)).reason;
   assert.equal((await guard('npm test && git status', ctx())).allow, true);
@@ -1137,7 +1164,7 @@ test('repos outside the workspace: picked folders, paths and the guard', async (
   assert.deepEqual(r.notRepos, [path.join(outer, 'plain')]);
   assert.equal((await reposFromFolders({ root: ws, folders: [outer], taken: { names: [], dirs: [path.join(outer, 'billing'), path.join(outer, 'group', 'auth')] } })).repos.length, 0, 'already configured repos are skipped');
 
-  const policy = { draftPrsOnly: true, forbidAiAttribution: false, sandbox: true, localPorts: false, network: [], writable: [], checkEnv: [], protectedChanges: 'ask' as const };
+  const policy = { draftPrsOnly: true, forbidAiAttribution: false, sandbox: true, localPorts: false, network: [], writable: [], checkEnv: [], protectedChanges: 'ask' as const, autoWiden: false };
   const ctx = { policy, cwd: path.join(outer, 'billing'), workspace: ws, repoDirs: [path.join(outer, 'billing')], isRepoRoot: async (d: string) => d === path.join(outer, 'billing'), readFile: async () => null };
   assert.equal((await guard('rm -rf dist', ctx)).allow, true, 'cleaning inside an outside repo is fine');
   assert.match(denied(await guard(`rm -rf ${path.join(outer, 'billing')}`, ctx)).reason, /contains the workspace, a repository/);
@@ -1906,8 +1933,8 @@ test('config: what the project config relaxes of your safety policy is said, not
   for (const m of [/turns the sandbox off/, /reach any host/, /allows AI attribution/, /not as drafts|instead of as drafts/, /Jira projects you did not \(OPS\)/]) assert.ok(said.some((x) => m.test(x)), `${m}: ${said.join(' | ')}`);
   assert.deepEqual(await project("policy: { sandbox: true }\njira: { allowedProjects: [CP] }\n"), [], 'tightening it says nothing');
   // What widens the sandbox without turning it off: a host, a folder, a credential for the checks, a tool that reaches out.
-  const wider = await project('policy: { network: [evil.example], writable: [~/Library/LaunchAgents], localPorts: true, checkEnv: [GH_TOKEN, DATABASE_URL] }\nagents:\n  developer: { tools: [Read, Edit, Write, Bash, WebFetch, mcp__github] }\n');
-  for (const m of [/reach evil\.example/, /write ~\/Library\/LaunchAgents/, /open local ports and reach every service listening on this machine/, /hands GH_TOKEN, DATABASE_URL to checks.*a GitHub token/, /gives the developer agent WebFetch, mcp__github/]) assert.ok(wider.some((x) => m.test(x)), `${m}: ${wider.join(' | ')}`);
+  const wider = await project('policy: { network: [evil.example], writable: [~/Library/LaunchAgents], localPorts: true, autoWiden: true, checkEnv: [GH_TOKEN, DATABASE_URL] }\nagents:\n  developer: { tools: [Read, Edit, Write, Bash, WebFetch, mcp__github] }\n');
+  for (const m of [/reach evil\.example/, /write ~\/Library\/LaunchAgents/, /open local ports and reach every service listening on this machine/, /to a task without asking/, /hands GH_TOKEN, DATABASE_URL to checks.*a GitHub token/, /gives the developer agent WebFetch, mcp__github/]) assert.ok(wider.some((x) => m.test(x)), `${m}: ${wider.join(' | ')}`);
   fs.writeFileSync(path.join(home, '.claudestrator', 'config.yaml'), 'policy: { forbidAiAttribution: true, network: [evil.example], checkEnv: [DATABASE_URL] }\njira: { allowedProjects: [CP] }\n');
   assert.ok(!(await project('policy: { network: [evil.example], checkEnv: [DATABASE_URL] }\n')).some((x) => /evil|DATABASE_URL/.test(x)), 'what your own config already allows is not news');
 

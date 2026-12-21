@@ -44,6 +44,11 @@ test('fix page: an error a run ended with gets a small Fix in chat before Retry;
 
   const push = await taskScreen({ status: hookFailure.status, checkpointFull: { id: 'confirm-push', options: ['push', 'local'], at: 'now' }, checkpointContext: { format: 'log', text: '' }, fix: null });
   assert.doesNotMatch(push.regions['task-checkpoint']!, /fix-in-chat/);
+  assert.doesNotMatch(push.regions['task-checkpoint']!, /left this to you/);
+
+  const left = await taskScreen({ status: hookFailure.status, checkpointFull: { id: 'confirm-push', options: ['push', 'local'], at: 'now' }, checkpointContext: { format: 'log', text: '', widened: 'hosts <a>.dev', forUser: [{ agent: 'developer', repo: 'api', text: 'open <the> page' }] }, fix: null });
+  assert.match(left.regions['task-checkpoint']!, /The sandbox was opened for this task\.[\s\S]*hosts &lt;a&gt;\.dev/);
+  assert.match(left.regions['task-checkpoint']!, /The agents left this to you\.[\s\S]*<li>open &lt;the&gt; page <span class="muted">developer @ api<\/span>/);
 });
 
 test('fix page: the pick is remembered, shown on the button, and sent with the click', async () => {
