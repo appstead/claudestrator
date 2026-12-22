@@ -187,6 +187,8 @@ esac
     h.engine.runHere(b);
     const why = await waitFor(() => h.engine.queued(b));
     assert.match(why, new RegExp(`^${a} is not finished, and the tasks of "Billing" share one branch \\(${BRANCH}\\)`));
+    assert.equal(await h.engine.canUseWorktree(b), false, 'a worktree of its own would not free the shared branch');
+    await assert.rejects(h.engine.useWorktree(b), /share one branch/);
 
     await h.engine.answer({ taskId: a, checkpointId: 'confirm-push', option: 'push', args: { confirmed: true } });
     // The next one's work is its own, once the first is out of the way.

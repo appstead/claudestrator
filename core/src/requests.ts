@@ -101,6 +101,8 @@ const PARAMS: { [M in keyof Rpc]: Check } = {
   transcript: obj({ taskId: id, key: id }),
   run: task,
   stop: task,
+  useWorktree: obj({ taskId: id, 'bases?': T.rec(T.str(1), T.str(1)) }),
+  repoStarts: task,
   answer: obj({ taskId: id, checkpointId: id, option: id, 'feedback?': T.str(), 'at?': T.str(1), 'omit?': T.arr(T.str(1)), 'confirmed?': T.bool() }),
   postReport: task,
   retryComment: obj({ taskId: id, seq: T.int(1) }),
@@ -201,7 +203,7 @@ function parsePageRequest(msg: unknown): Parsed | null {
  */
 const REMOTE_METHODS: ReadonlySet<keyof Rpc> = new Set<keyof Rpc>([
   'boot', 'view', 'overview', 'health', 'detect', 'config', 'settings', 'skills', 'checkAwake', 'configSnapshots', 'setAccount',
-  'task', 'transcript', 'run', 'stop', 'answer', 'message', 'permission', 'setAwake', 'postReport', 'retryComment', 'editPipeline',
+  'task', 'transcript', 'run', 'stop', 'useWorktree', 'repoStarts', 'answer', 'message', 'permission', 'setAwake', 'postReport', 'retryComment', 'editPipeline',
   'preview', 'start', 'startBranches', 'previewScenario', 'offerTask', 'deleteTask',
 ]);
 

@@ -84,7 +84,7 @@ export interface TicketsContext extends Logs {
   repoOfPr: Repos['repoOfPr'];
   forgeHostKnown: Repos['forgeHostKnown'];
   planWithoutPlanner(s: TaskState, spec: Spec): Promise<PlanMeta | undefined>;
-  create(args: ComposerArgs, extrasOf: (config: Config) => { group?: TaskGroup; instructions: TaskInstruction[]; title?: string }): Promise<{ taskId: string; created: boolean }>;
+  create(args: ComposerArgs, extrasOf: (config: Config) => { group?: TaskGroup; instructions: TaskInstruction[]; title?: string; baseBranches?: Record<string, string> }): Promise<{ taskId: string; created: boolean }>;
 }
 
 export class Tickets {
@@ -133,7 +133,7 @@ export class Tickets {
     const children: string[] = [];
     for (const c of open) {
       try {
-        const r = await this.ctx.create({ key: c.key, auto: s.auto, no, effort: s.effort, scenario: s.scenarioName ?? s.scenario, ...(s.baseBranch && { base: s.baseBranch }) }, () => ({ group, instructions: s.instructions, title: `${c.key} ${c.summary}`.trim() }));
+        const r = await this.ctx.create({ key: c.key, auto: s.auto, no, effort: s.effort, scenario: s.scenarioName ?? s.scenario, ...(s.baseBranch && { base: s.baseBranch }) }, () => ({ group, instructions: s.instructions, title: `${c.key} ${c.summary}`.trim(), ...(s.baseBranches && { baseBranches: s.baseBranches }) }));
         children.push(r.taskId);
       } catch (e) {
         this.ctx.log('warn', `${c.key} did not become a task: ${(e as Error).message}`, s.taskId);

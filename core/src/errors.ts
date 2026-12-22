@@ -31,6 +31,7 @@ type OwnErrorCode =
   | 'no_report'
   | 'not_jira'
   | 'pipeline_fixed'
+  | 'not_queued'
   | 'pipeline_locked'
   | 'post_failed'
   | 'pr_checkout_failed'
@@ -58,7 +59,8 @@ type OwnErrorCode =
   | 'handoff_pending'
   | 'use_start'
   | 'wrong_branch'
-  | 'wrong_scenario';
+  | 'wrong_scenario'
+  | 'worktree_refused';
 
 /** Every code an engine error carries: its own, a refused event's, a ticket's that could not be read, a branch's. */
 type EngineErrorCode = OwnErrorCode | TransitionErrorCode | IntakeErrorCode | PrepareErrorCode;

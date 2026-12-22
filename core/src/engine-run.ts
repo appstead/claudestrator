@@ -1,11 +1,13 @@
 // A task's run: the lease that says which process runs it, the loop that takes the next action until the task is done,
 // stopped or waits for the user, the members of a parallel group, what holds a run back (another task, the cap, the
 // budget), and the queue of runs held back by another task until it ends.
-import { nextAction, groupPending, runOf, sameStep, sharedBranch, spentOf } from './machine';
+import { branchName, nextAction, groupPending, runOf, sameStep, sharedBranch, spentOf } from './machine';
+import { GitRepo, repoCheckout } from './git';
 import { onRepos } from './pipeline';
 import type { Holds } from './explain';
 import type { LiveTracker } from './live';
 import type { Services } from './services';
+import type { Repos } from './engine-repos';
 import type { TaskService } from './store';
 import type { DispatchResult } from './store';
 import { EngineError } from './errors';
@@ -24,6 +26,7 @@ export interface RunFailure {
 
 /** What a run reads of the engine. */
 export interface RunsContext extends Logs, Emits {
+  readonly workspace: string;
   readonly svc: TaskService;
   readonly tracker: LiveTracker;
   readonly services: Services;
@@ -38,6 +41,8 @@ export interface RunsContext extends Logs, Emits {
   readonly errors: Map<string, { code: string; message: string; blocked?: BlockedRepo[]; at: string }>;
   readonly prepared: Set<string>;
   config(): Promise<Config>;
+  checkedBases: Repos['checkedBases'];
+  withStartBase: Repos['withStartBase'];
   dispatch(taskId: string, body: EventBody): Promise<Extract<DispatchResult, { ok: true }>>;
   intake(s: TaskState): Promise<void>;
   runStep(s: TaskState, next: StepNext, opts?: RunStepOptions): Promise<void>;
@@ -104,6 +109,46 @@ export class Runs {
     if (this.#queued.delete(taskId)) this.ctx.emit('changed', taskId);
   }
 
+  /** Whether a queued task could start in worktrees of its own: the checkouts hold it, and it has no work in them yet. */
+  async canUseWorktree(taskId: string): Promise<boolean> {
+    return this.#queued.has(taskId) && (await this.#exclusiveHold(taskId)) !== null && (await this.#worktreeProblem(taskId)) === null;
+  }
+
+  /** Moves a queued task to worktrees of its own, so that it does not wait for the checkouts, and starts it; `bases`: the repos you picked another start branch for. */
+  async useWorktree(taskId: string, bases: Record<string, string> = {}): Promise<void> {
+    const why = this.#queued.get(taskId);
+    if (why === undefined) throw new EngineError('not_queued', `${taskId} does not wait in the queue any more`);
+    const problem = await this.#worktreeProblem(taskId);
+    if (problem) throw new EngineError('worktree_refused', problem);
+    const config = await this.ctx.config();
+    const s = await this.ctx.svc.state(taskId);
+    const baseBranches = await this.ctx.checkedBases(s, config, bases);
+    const repos = baseBranches && s.repos.length ? await this.ctx.withStartBase({ ...s, baseBranches }, config, s.repos) : null;
+    // Out of the queue first: it must not start in the checkouts while its mode changes.
+    if (!this.#queued.delete(taskId)) throw new EngineError('not_queued', `${taskId} does not wait in the queue any more`);
+    try {
+      await this.ctx.dispatch(taskId, { type: 'worktree_chosen', ...(baseBranches && { baseBranches }), ...(repos && { repos }) });
+    } catch (e) {
+      this.#enqueue(taskId, why);
+      throw e;
+    }
+    this.runHere(taskId);
+  }
+
+  /** Why the task cannot move to worktrees, or null: its branch, once made, may be in a checkout with uncommitted work. */
+  async #worktreeProblem(taskId: string): Promise<string | null> {
+    const s = await this.ctx.svc.state(taskId);
+    if (s.gitMode === 'worktree') return `${taskId} works in worktrees already`;
+    if (sharedBranch(s)) return `the tasks of "${s.group!.label}" share one branch, one after another`;
+    const branch = branchName(s);
+    if (!branch) return null;
+    const config = await this.ctx.config();
+    for (const { name } of s.repos) {
+      if (await new GitRepo(repoCheckout({ workspace: this.ctx.workspace, config, name })).hasBranch(branch)) return `${name} has the branch ${branch} already, and the task's work may be in your checkout`;
+    }
+    return null;
+  }
+
   /** Another task holds this one back: it waits in the queue and starts once nothing does, instead of failing. */
   #enqueue(taskId: string, why: string): void {
     this.ctx.runAgain.delete(taskId);
@@ -135,6 +180,8 @@ export class Runs {
         continue;
       }
       const hold = await this.#hold(taskId).catch(() => null);
+      // It left the queue while it was weighed: stopped, or moved to worktrees.
+      if (!this.#queued.has(taskId)) continue;
       if (hold === null) this.runHere(taskId);
       else if (hold !== was) {
         this.#queued.set(taskId, hold);

@@ -20,7 +20,7 @@ import { legacyState, moveLegacyState, type MoveResult } from './state-move';
 import { Services, ServiceApprovals, processRunner, type ServiceRunner, type ServiceStatus } from './services';
 import { type PromptRepo, type StageReport } from './prompt';
 import { renderReport, jiraText } from './report';
-import type { Live, PendingService, PermissionRequest, RepoStatus } from './wire';
+import type { Live, PendingService, PermissionRequest, RepoStart, RepoStatus } from './wire';
 import type { ClaudeRunner, ClaudeSession, SessionRequest, TurnResult } from './runner';
 import { type HookServer, type Decision, type ToolCall } from './hookserver';
 import { GITHUB_TOKENS } from './settings';
@@ -431,7 +431,7 @@ class Engine extends EventEmitter {
     return this.#composer.start(args);
   }
 
-  create(args: ComposerArgs, extrasOf: (config: Config) => { group?: TaskGroup; instructions: TaskInstruction[]; title?: string }): Promise<{ taskId: string; created: boolean }> {
+  create(args: ComposerArgs, extrasOf: (config: Config) => { group?: TaskGroup; instructions: TaskInstruction[]; title?: string; baseBranches?: Record<string, string> }): Promise<{ taskId: string; created: boolean }> {
     return this.#composer.create(args, extrasOf);
   }
 
@@ -479,6 +479,25 @@ class Engine extends EventEmitter {
   /** What the task's run waits for in the queue (another task holds its checkouts, or the cap), or null. */
   queued(taskId: string): string | null {
     return this.#runs.queued(taskId);
+  }
+
+  /** Whether a queued task could start now in worktrees of its own. */
+  canUseWorktree(taskId: string): Promise<boolean> {
+    return this.#runs.canUseWorktree(taskId);
+  }
+
+  /** Moves a queued task to worktrees of its own and starts it, instead of waiting for the checkouts; `bases`: the repos you picked another start branch for. */
+  useWorktree(taskId: string, bases?: Record<string, string>): Promise<void> {
+    return this.#runs.useWorktree(taskId, bases);
+  }
+
+  /** Where each repo of the task would start, and the branches it could start from instead. */
+  async repoStarts(taskId: string): Promise<RepoStart[]> {
+    return this.#repos.repoStarts(await this.svc.state(taskId));
+  }
+
+  checkedBases(state: TaskState, config: Config, bases: Record<string, string>): Promise<Record<string, string> | undefined> {
+    return this.#repos.checkedBases(state, config, bases);
   }
 
   /** What holds the task back beside its state, for `explain`. */

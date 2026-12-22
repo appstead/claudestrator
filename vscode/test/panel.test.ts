@@ -926,6 +926,17 @@ test("panel: an answer from the page reaches the engine as the person's own, so 
   assert.deepEqual(calls, [{ taskId: 'T-1', checkpointId: 'confirm-push', option: 'push', args: { feedback: undefined, at: 'A', omit: undefined, confirmed: true } }]);
 });
 
+test('panel: Run in a worktree reaches the engine with the branches picked, once Claude Code is ready', async () => {
+  const calls: unknown[] = [];
+  const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, {
+    orch: { health: { ensureReady: async () => void calls.push('ready') }, engine: { useWorktree: async (...a: unknown[]) => void calls.push(a), repoStarts: async (id: string) => [id] } },
+  });
+  await p.rpc.$useWorktree({ taskId: 'T-1', bases: { api: 'release/2.x' } });
+  await p.rpc.$useWorktree({ taskId: 'T-2' });
+  assert.deepEqual(await p.rpc.$repoStarts({ taskId: 'T-1' }), ['T-1']);
+  assert.deepEqual(calls, ['ready', ['T-1', { api: 'release/2.x' }], 'ready', ['T-2', undefined]]);
+});
+
 /** A panel over a workspace folder, whose config names these repos' gates; `ask` answers the dialog, and what it was asked is returned. */
 function confirmingPanel({ gates, answer }: { gates: Record<string, { name: string; cmd: string; dir?: string }[]>; answer: string | undefined }) {
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-confirm-'));

@@ -186,6 +186,10 @@ interface FixReviewTextArgs {
     prPick: Record<string, boolean>;
     /** Whether the reviews of the ticked pull requests are being started. */
     reviewing: boolean;
+    /** Where each repo of a queued task would start, and could, once asked for its worktrees' pickers. */
+    starts: RepoStart[] | null;
+    /** The repos another start branch is picked for. */
+    bases: Record<string, string>;
   } = {
     taskId: '',
     d: null,
@@ -203,6 +207,8 @@ interface FixReviewTextArgs {
     answers: { at: null, byQ: {} },
     prPick: {},
     reviewing: false,
+    starts: null,
+    bases: {},
   };
 
   const VERDICT_UI: Record<string, { label: string; icon: string; tone: string; lead: string }> = {
@@ -299,7 +305,7 @@ interface FixReviewTextArgs {
 
   views.task = {
     async enter(route) {
-      Object.assign(T, { taskId: route.taskId ?? '', d: null, viewKey: null, follow: true, edge: null, loading: false, held: [], live: window.liveTexts(), cpKey: null, sev: 'all', tab: S.ui.taskTab || 'output', prPick: {}, reviewing: false });
+      Object.assign(T, { taskId: route.taskId ?? '', d: null, viewKey: null, follow: true, edge: null, loading: false, held: [], live: window.liveTexts(), cpKey: null, sev: 'all', tab: S.ui.taskTab || 'output', prPick: {}, reviewing: false, starts: null, bases: {} });
       $('#view')!.innerHTML = `
         <div class="page task-page">
           <button class="back" data-action="go-home">${icon('back')}All tasks</button>
@@ -376,6 +382,8 @@ interface FixReviewTextArgs {
       const switched = want !== T.viewKey;
       T.viewKey = want;
       this.render();
+      if (!d.canUseWorktree) Object.assign(T, { starts: null, bases: {} });
+      else if (!T.starts) void loadStarts();
       if (switched || first) await this.loadTranscript();
     },
     async loadTranscript() {
@@ -471,6 +479,9 @@ interface FixReviewTextArgs {
       }
     },
     actions: {
+      'use-worktree': async () => {
+        await attempt('useWorktree', { taskId: T.taskId, ...(Object.keys(T.bases).length && { bases: T.bases }) }, 'Started in its own worktree');
+      },
       'task-awake': async (el) => {
         closeMenus();
         if (await attempt('setAwake', { taskId: T.taskId, awake: awakePick(el.dataset.minutes) })) await views.task.load(false);
@@ -698,6 +709,12 @@ interface FixReviewTextArgs {
       },
     },
     changes: {
+      'worktree-base': (el) => {
+        const repo = el.dataset.repo!;
+        const { [repo]: _, ...others } = T.bases;
+        // Left where it would start anyway, a repo is not a pick: its plan may still name another.
+        T.bases = T.starts?.some((s) => s.repo === repo && s.base === el.value) ? others : { ...others, [repo]: el.value };
+      },
       'task-awake-hours': async (el) => {
         const awake = awakeHours(el.value);
         if (!awake) return;
@@ -875,6 +892,27 @@ interface FixReviewTextArgs {
     return `<li><code>${esc(b.repo)}</code>: ${esc(b.problem)}${files}${advice ? `<div class="muted small">${advice}</div>` : ''}</li>`;
   }
 
+  /** Where a queued task's worktrees can start: asked once while it waits. */
+  async function loadStarts(): Promise<void> {
+    const taskId = T.taskId;
+    const asked: RepoStart[] = (T.starts = []);
+    const starts = await call('repoStarts', { taskId }).catch(() => asked);
+    if (T.starts !== asked || !T.d) return;
+    T.starts = starts;
+    patch('task-alerts', alertsHtml(T.d));
+  }
+
+  /** A picker per repo of the branch its worktree starts from, on where it would start anyway. */
+  function startsHtml(): string {
+    if (!T.starts?.length) return '';
+    const rows = T.starts.map(({ repo, base, branches }) => {
+      const picked = T.bases[repo] ?? base;
+      const options = branches.includes(base) ? branches : [base, ...branches];
+      return `<label><span class="mono small">${esc(repo)}</span><select class="input" data-change="worktree-base" data-repo="${esc(repo)}" aria-label="Start ${esc(repo)} from branch">${options.map((b) => `<option value="${esc(b)}" ${b === picked ? 'selected' : ''}>${esc(b)}</option>`).join('')}</select></label>`;
+    });
+    return `<div class="repo-starts" title="Each repo's worktree starts from this branch, and its PR goes into it">${rows.join('')}</div>`;
+  }
+
   function alertsHtml(d: TaskScreen) {
     const parts: string[] = [whyHtml(d), ...d.terminals.map(terminalHtml)];
     if (d.error && d.status.key === 'failed') {
@@ -898,8 +936,9 @@ interface FixReviewTextArgs {
       parts.push(`<div class="banner error">${icon('alert')}<div class="grow">${body}</div><div class="banner-actions">${action}</div></div>`);
     }
     if (d.status.key === 'queued') {
-      const worktrees = d.gitMode === 'branch' && !d.group?.oneBranch ? ' To run tasks side by side, switch Git mode to worktrees in Settings: it applies to new tasks.' : '';
-      parts.push(`<div class="banner muted">${icon('clock')}<div class="grow"><b>Queued: it starts by itself once nothing holds it back.</b><div class="small">${esc(d.queued || '')}.${worktrees}</div></div></div>`);
+      const worktrees = d.canUseWorktree ? ' Or start it now in a separate worktree: your checkouts stay as they are. To have that for every new task, switch Git mode to worktrees in Settings.' : '';
+      const start = d.canUseWorktree ? `<div class="banner-actions"><button class="btn sm primary" data-action="use-worktree">${icon('branch')}Run in a worktree</button></div>` : '';
+      parts.push(`<div class="banner muted">${icon('clock')}<div class="grow"><b>Queued: it starts by itself once nothing holds it back.</b><div class="small">${esc(d.queued || '')}.${worktrees}</div>${d.canUseWorktree ? startsHtml() : ''}</div>${start}</div>`);
     }
     if (d.status.key === 'elsewhere') {
       parts.push(

@@ -3,7 +3,7 @@ import * as path from 'path';
 import { fixOf } from './review-rules';
 import { parsePlanMeta, parseVerdict, parseReadiness, parseAudit, parseWork } from './protocol';
 import { deriveTaskId, sourceRef } from './intake';
-import { sharedBranch, type RunAction } from './machine';
+import { sharedBranch, type RunAction, startsText } from './machine';
 import { wideningText } from './widen';
 import type { StartPoint } from './git';
 import type { Audit, GroupType, NextMode, Output, ParseResult, PlanMeta, Readiness, TaskState, Verdict, WorkReport } from './types';
@@ -204,7 +204,8 @@ function buildAgentPrompt({ state, next, taskDir, language, repoDir, workRepos, 
     if (checkEnv?.length) lines.push(`${checkEnv.join(', ')} reach Claudestrator's checks and git hooks only (policy.checkEnv), never your shell, which gets none of the user's credentials. A test that needs one (an integration suite and its database's URL) runs in those checks after your step, and their result is the one that counts: do not run it yourself, and a variable missing from your shell is no blocker.`);
   }
   // The start you chose holds wherever origin has it: the planner names no other there.
-  if (next.output === 'plan' && state.baseBranch) lines.push(`The user chose ${state.baseBranch} for this task to start from, in each repo where origin has it, and its PRs go into it: Claudestrator sets it as baseBranch of those repos, whatever the plan names. Name a baseBranch only for a repo that has no ${state.baseBranch}.`);
+  if (next.output === 'plan' && state.baseBranches) lines.push(`The user chose where this task starts, and where its PRs go, in these repos: ${startsText(state.baseBranches)}. Claudestrator sets that as their baseBranch, whatever the plan names.`);
+  if (next.output === 'plan' && state.baseBranch) lines.push(`The user chose ${state.baseBranch} for this task to start from, in each ${state.baseBranches ? 'other ' : ''}repo where origin has it, and its PRs go into it: Claudestrator sets it as baseBranch of those repos, whatever the plan names. Name a baseBranch only for a repo that has no ${state.baseBranch}.`);
   else if (next.output === 'plan' && shared) lines.push(`Leave baseBranch out: the task goes on from ${shared} where a repo has it, and Claudestrator starts it from the right base where not. Plan no branches, commits or PRs: those are Claudestrator's.`);
   // Where the group's tasks start: the planner leaves baseBranch out for those repos, or names another on purpose.
   else if (next.output === 'plan' && state.group && state.group.baseBranch) lines.push(`Tasks of "${state.group.label}" start from ${state.group.baseBranch} in each repo where origin has that branch, and their PRs go into it: Claudestrator sets it as baseBranch of a repo your plan names none for. Name another only when this task must start elsewhere.`);

@@ -97,6 +97,12 @@ function transition(state: TaskState | null, event: OrchEvent): Transition {
     case 'sandbox_widened':
       s.widened = mergeWidening(s.widened, event);
       return ok(s);
+    case 'worktree_chosen':
+      if (s.gitMode === 'worktree') return fail('worktree_already', 'the task works in worktrees already');
+      s.gitMode = 'worktree';
+      if (event.baseBranches) s.baseBranches = event.baseBranches;
+      if (event.repos) s.repos = event.repos;
+      return ok(s);
     case 'branch_joined':
       s.starts = { ...s.starts, ...event.starts };
       return ok(s);
@@ -163,6 +169,7 @@ function created(e: Ev<'task_created'>): TaskState {
     ...(e.scenarioName && { scenarioName: e.scenarioName, scenarioLabel: e.scenarioLabel }),
     ...(e.group && { group: e.group }),
     ...(e.baseBranch && { baseBranch: e.baseBranch }),
+    ...(e.baseBranches && { baseBranches: e.baseBranches }),
     instructions: e.instructions ?? [],
     auto: e.auto,
     pipeline: e.pipeline,
@@ -1028,6 +1035,9 @@ function sharedBranch(s: Pick<TaskState, 'group' | 'source'>): string | null {
   return `feat/${jira ? (id === jira.toLowerCase() ? jira : `${jira}-${id}`) : id}`;
 }
 
+/** The start branches chosen per repo, in words: `release/2.x in api, main in web`. */
+const startsText = (bases: Record<string, string>): string => Object.entries(bases).map(([repo, branch]) => `${branch} in ${repo}`).join(', ');
+
 /**
  * `<type>/<KEY>-<slug>` for a task of an issue (Jira, Linear: whose integrations link a branch by its key; GitHub,
  * GitLab: `api-12`), `<type>/<slug>` otherwise; its group's when that has one for all its tasks. Null until a plan exists.
@@ -1044,4 +1054,4 @@ function branchName(s: TaskState): string | null {
 }
 
 export type { NextAction, RunAction, SessionTotals };
-export { bugFixSteps, MAX_EMPTY_ROUNDS, fixesPushed, reviewedVerdicts, waitsForFindings, groupSteps, groupPending, blockingQuestions, onlyHumanFindings, sessionTotals, spentOf, transition, replay, canPush, passSteps, editableFrom, stepRepos, nextAction, runOf, artifactPath, branchName, sharedBranch, sameStep, unknownRepos, TASK_FILES };
+export { bugFixSteps, MAX_EMPTY_ROUNDS, fixesPushed, reviewedVerdicts, waitsForFindings, groupSteps, groupPending, blockingQuestions, onlyHumanFindings, sessionTotals, spentOf, transition, replay, canPush, passSteps, editableFrom, stepRepos, nextAction, runOf, artifactPath, branchName, startsText, sharedBranch, sameStep, unknownRepos, TASK_FILES };

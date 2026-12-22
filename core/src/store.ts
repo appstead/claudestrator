@@ -218,6 +218,7 @@ interface StartRequest {
   scenarioLabel?: string | undefined;
   group?: TaskGroup | undefined;
   baseBranch?: string | undefined;
+  baseBranches?: Record<string, string> | undefined;
   instructions?: TaskInstruction[] | undefined;
   auto: boolean;
   pipeline: Pick<Pipeline, 'mode' | 'stages' | 'reviewLoop' | 'prPush' | 'prPost' | 'prPostWhen'>;
@@ -513,6 +514,7 @@ class TaskService {
       ...(req.scenarioName && { scenarioName: req.scenarioName, scenarioLabel: req.scenarioLabel }),
       ...(req.group && { group: req.group }),
       ...(req.baseBranch && { baseBranch: req.baseBranch }),
+      ...(req.baseBranches && { baseBranches: req.baseBranches }),
       ...(req.instructions && req.instructions.length && { instructions: req.instructions }),
       auto: req.auto,
       pipeline: { mode: req.pipeline.mode, stages: req.pipeline.stages, reviewLoop: req.pipeline.reviewLoop, ...(req.pipeline.prPush && { prPush: req.pipeline.prPush }), ...(req.pipeline.prPost && { prPost: req.pipeline.prPost }), ...(req.pipeline.prPostWhen && { prPostWhen: req.pipeline.prPostWhen }) },

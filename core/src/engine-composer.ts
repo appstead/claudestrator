@@ -288,7 +288,7 @@ export class Composer {
    * Creates a task, not started, from what the composer says; `extrasOf` gives its group and instructions: the ones the
    * composer picked, or (a ticket's sub-task) its parent's, with the sub-task's key and summary for a title.
    */
-  async create({ text = '', auto = false, no = [], key, effort = {}, scenario, base, once = false }: ComposerArgs, extrasOf: (config: Config) => { group?: TaskGroup; instructions: TaskInstruction[]; title?: string }): Promise<Started> {
+  async create({ text = '', auto = false, no = [], key, effort = {}, scenario, base, once = false }: ComposerArgs, extrasOf: (config: Config) => { group?: TaskGroup; instructions: TaskInstruction[]; title?: string; baseBranches?: Record<string, string> }): Promise<Started> {
     const inv = parseInvocation(text);
     if (!inv.input && !(key || inv.key)) throw new EngineError('no_input', 'Describe the task, or paste a Jira key, an issue (#12) or a link to an issue or a Confluence page');
     const flags = { no: [...new Set([...(inv.flags.no || []), ...no])], ...(inv.flags.only && { only: inv.flags.only }) };

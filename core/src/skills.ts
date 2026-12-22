@@ -398,7 +398,7 @@ The events that tell the story:
 - \`checkpoint_answered\`: the user's answer at a checkpoint, with the \`option\` and any \`feedback\`. At \`split\`, \`both\` and \`close\` carry \`split\`: the tasks the sub-tasks became (\`children\`) and their \`group\`.
 - \`agent_stopped\`, \`agent_progress\`: a session's \`sessionId\`, \`costUsd\`, \`turns\`, \`model\`, \`effort\`, \`configDir\`.
 - \`committed\`, \`commit_failed\` (with the hook's \`output\`), \`pr_opened\`, \`published\`, \`review_posted\`, \`jira_comment\`.
-- \`stopped\` (with its \`reason\`), \`resumed\`, \`pipeline_changed\`, \`note\`.
+- \`stopped\` (with its \`reason\`), \`resumed\`, \`pipeline_changed\`, \`worktree_chosen\` (a queued task got worktrees of its own), \`note\`.
 - \`transition_rejected\`: Claudestrator refused an event as not fitting the task's state; worth reporting as a bug with the task's id.
 
 A transcript's key is the \`seq\` of its step's \`stage_started\`, four digits, then the agent and the repo: \`0007-developer-api.ndjson\`. Its lines are \`prompt\`, \`text\`, \`thinking\`, \`tool_use\`, \`tool_result\`, \`user\` (what the user sent the agent), \`gates\`, \`blocked\` and \`turn_end\` items.

@@ -80,6 +80,13 @@ export interface ConfigSnapshot {
 }
 
 /** Every request the page can make: its parameters and what comes back. */
+/** Where a task's branch starts in a repo (`base`), and the branches the repo's origin has, as last fetched. */
+export interface RepoStart {
+  repo: string;
+  base: string;
+  branches: string[];
+}
+
 export interface Rpc {
   boot: { params: void; result: Boot };
   /** Which task the page shows (null: none): only its agent's output is sent. */
@@ -156,6 +163,10 @@ export interface Rpc {
   transcript: { params: { taskId: string; key: string }; result: TranscriptItem[] };
   run: { params: { taskId: string }; result: Void };
   stop: { params: { taskId: string }; result: Void };
+  /** A queued task: into worktrees of its own (a repo in `bases` from the branch named there, the others where they would start anyway), and started. */
+  useWorktree: { params: { taskId: string; bases?: Record<string, string> | undefined }; result: Void };
+  /** Where each repo of a task would start, and what it could start from instead. */
+  repoStarts: { params: { taskId: string }; result: RepoStart[] };
   /** `at`: when the question the page showed was asked; another one asked since (a new plan) is not answered by it. */
   answer: { params: { taskId: string; checkpointId: string; option: string; feedback?: string | undefined; at?: string | undefined; omit?: string[] | undefined; confirmed?: boolean | undefined }; result: Void };
   postReport: { params: { taskId: string }; result: CommentResult };

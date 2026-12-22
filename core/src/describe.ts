@@ -1,4 +1,5 @@
 // One human line per persisted event, for the activity timeline.
+import { startsText } from './machine';
 import { wideningText } from './widen';
 import type { Checkpoint, OrchEvent } from './types';
 
@@ -63,6 +64,8 @@ function describeEvent(e: OrchEvent): Described | null {
       return { tone: 'strong', icon: 'person', text: `You answered "${CHECKPOINT_TITLE[e.id] || e.id}": ${e.option}${e.feedback ? ` — "${e.feedback}"` : ''}` };
     case 'sandbox_widened':
       return { tone: 'warn', icon: 'note', text: `The sandbox opened for this task, which ${at(e.agent, e.repo)} needed: ${wideningText(e)}` };
+    case 'worktree_chosen':
+      return { tone: 'strong', icon: 'git-branch', text: `You moved the task to worktrees of its own${e.baseBranches ? `, from ${startsText(e.baseBranches)}` : ''}, instead of waiting for your checkouts` };
     case 'branch_joined':
       return { tone: 'normal', icon: 'git-branch', text: `On ${e.branch}, the branch its group's tasks share: ${Object.keys(e.starts).join(', ')}` };
     case 'committed':

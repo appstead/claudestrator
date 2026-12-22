@@ -246,6 +246,8 @@ export type TaskDetail = Omit<Card, 'result'> & {
   input: string;
   auto: boolean;
   gitMode: GitMode;
+  /** Queued for the checkouts, it could start now in worktrees of its own (`useWorktree`). */
+  canUseWorktree: boolean;
   effort: Record<string, Effort>;
   model: Record<string, string>;
   instructions: TaskInstruction[];
