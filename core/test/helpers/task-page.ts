@@ -27,10 +27,12 @@ interface ScreenOptions {
   shell?: Record<string, unknown>;
   /** What the overview holds (`S.overview`): the tasks the side rail lists. */
   overview?: Record<string, unknown>;
+  /** Where each repo of the task would start, as the host lists them. */
+  starts?: { repo: string; base: string; branches: string[] }[];
 }
 
 /** `screen` is what the host sends that the test sets; the rest is a task waiting at nothing. */
-async function taskScreen(screen: Record<string, unknown>, { ui = {}, elements = {}, shell = {}, overview = {} }: ScreenOptions = {}) {
+async function taskScreen(screen: Record<string, unknown>, { ui = {}, elements = {}, shell = {}, overview = {}, starts = [] }: ScreenOptions = {}) {
   const regions: Record<string, string> = {};
   const calls: Calls = { attempts: [], persisted: 0 };
   const picks = [node(), node()];
@@ -41,7 +43,7 @@ async function taskScreen(screen: Record<string, unknown>, { ui = {}, elements =
     ticket: '', pipelineEdit: null, flow: [], fix: null, terminals: [], why: [], taskDir: '/ws/.orch/tasks/T-1', ...screen,
   };
   const S = { route: { name: 'task', taskId: d.taskId }, overview: { defaults: null, ...overview }, ui: { ...ui }, draft: {} };
-  const views: Record<string, { enter(r: unknown): Promise<void>; actions: Record<string, (el: unknown) => unknown>; changes: Record<string, (el: unknown) => unknown>; inputs: Record<string, (el: unknown) => unknown> }> = {};
+  const views: Record<string, { enter(r: unknown): Promise<void>; load(first: boolean): Promise<void>; actions: Record<string, (el: unknown) => unknown>; changes: Record<string, (el: unknown) => unknown>; inputs: Record<string, (el: unknown) => unknown> }> = {};
   const known: Record<string, unknown> = {
     S,
     views,
@@ -51,7 +53,7 @@ async function taskScreen(screen: Record<string, unknown>, { ui = {}, elements =
     EFFORT_LABEL,
     icon: (name: string) => `<i data-icon="${name}"></i>`,
     patch: (region: string, html: string) => ((regions[region] = html), true),
-    call: async (method: string) => (method === 'task' ? d : []),
+    call: async (method: string) => (method === 'task' ? d : method === 'repoStarts' ? starts : []),
     attempt: async (method: string, params: unknown) => (calls.attempts.push([method, params]), null),
     persist: () => void calls.persisted++,
     $: (sel: string) => (sel === '#view' || sel === '#transcript' ? node() : null),

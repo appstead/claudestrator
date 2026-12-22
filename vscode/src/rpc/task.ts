@@ -201,6 +201,15 @@ function taskRpc(ctx: RpcContext) {
       await (ctx.orch.engineOf(taskId) ?? ctx.engine).stop(taskId);
     },
 
+    async $useWorktree({ taskId, bases }: Rpc['useWorktree']['params']) {
+      await ctx.orch.health.ensureReady();
+      await ctx.engine.useWorktree(taskId, bases);
+    },
+
+    async $repoStarts({ taskId }: Rpc['repoStarts']['params']) {
+      return ctx.engine.repoStarts(taskId);
+    },
+
     async $answer({ taskId, checkpointId, option, feedback, at, omit }: Rpc['answer']['params']) {
       await ctx.orch.health.ensureReady();
       // The page is the person's own: its button is the yes. The phone's page reaches this only after the server asked

@@ -693,6 +693,8 @@ export interface TaskState {
    * over the group's and over one the plan names; without it each repo starts from its base, `main` unless configured.
    */
   baseBranch?: string;
+  /** The branch you chose for a repo alone to start from, by repo name: it wins over all of the above in that repo. */
+  baseBranches?: Record<string, string>;
   /** The tasks its ticket's sub-tasks became, when it split. */
   children?: string[];
   /** The instructions as they were when the task started: editing one later does not change a running task. */
@@ -808,6 +810,7 @@ export type OrchEvent = EventBase &
         scenarioLabel?: string | undefined;
         group?: TaskGroup;
         baseBranch?: string;
+        baseBranches?: Record<string, string>;
         instructions?: TaskInstruction[];
         auto: boolean;
         pipeline: StoredPipeline;
@@ -859,8 +862,8 @@ export type OrchEvent = EventBase &
     /** `omit`: posting a pull request's review, the findings you left out (their ids, `<verdict>.<finding>`). */
     /** `split`: at the `split` question, the tasks the ticket's sub-tasks became, in `group`. */
     | { type: 'checkpoint_answered'; id: string; option: string; feedback?: string; omit?: string[]; split?: { group: TaskGroup; children: string[] } }
-    /** The task's repos are on the branch its group's tasks share: the commit each was at then (`TaskState.starts`). */
     | ({ type: 'sandbox_widened'; agent: string; repo?: string } & Widening)
+    /** The task's repos are on the branch its group's tasks share: the commit each was at then (`TaskState.starts`). */
     | { type: 'branch_joined'; branch: string; starts: Record<string, string> }
     | { type: 'committed'; repos: string[] }
     | { type: 'commit_failed'; repo: string; output: string }
@@ -874,6 +877,11 @@ export type OrchEvent = EventBase &
     /** The task came from another machine (`from`) in the handoff `handoffId`; `moves` says where its folders were. */
     | { type: 'received'; handoffId: string; from: string; moves: PathMove[] }
     | { type: 'pipeline_changed'; pipeline: StoredPipeline }
+    /**
+     * The task, waiting for the checkouts, works in worktrees of its own instead (`gitMode`), as you chose; `baseBranches`
+     * has the repos you picked another start for, with the planned `repos` as that leaves them.
+     */
+    | { type: 'worktree_chosen'; baseBranches?: Record<string, string>; repos?: PlanRepo[] }
     | { type: 'agent_stopped'; agent: string; payload?: AgentStoppedPayload }
     /** A session's running totals as it goes (its id once it starts, its cost after each turn): what a session that never ends spent still counts. */
     | { type: 'agent_progress'; agent: string; payload: AgentStoppedPayload }
@@ -908,5 +916,5 @@ export type EventBody = DistributiveOmit<OrchEvent, 'at' | 'seq'>;
 export type NewEvent = DistributiveOmit<OrchEvent, 'seq'>;
 
 /** Why the state machine refuses an event. */
-export type TransitionErrorCode = 'already_created' | 'already_running' | 'already_stopped' | 'audit_required' | 'awaiting_checkpoint' | 'handed_off' | 'intake_done' | 'invalid_option' | 'no_checkpoint' | 'no_task' | 'not_committing' | 'not_in_stages' | 'not_running' | 'not_stopped' | 'nothing_next' | 'pipeline_duplicate' | 'pipeline_locked' | 'plan_meta_required' | 'post_not_confirmed' | 'push_not_confirmed' | 'readiness_required' | 'repos_required' | 'task_done' | 'task_stopped' | 'unknown_event' | 'unknown_output' | 'unknown_repo' | 'verdict_required' | 'wrong_checkpoint' | 'wrong_stage';
+export type TransitionErrorCode = 'already_created' | 'already_running' | 'already_stopped' | 'audit_required' | 'awaiting_checkpoint' | 'handed_off' | 'intake_done' | 'invalid_option' | 'no_checkpoint' | 'no_task' | 'not_committing' | 'not_in_stages' | 'not_running' | 'not_stopped' | 'nothing_next' | 'pipeline_duplicate' | 'pipeline_locked' | 'plan_meta_required' | 'post_not_confirmed' | 'push_not_confirmed' | 'readiness_required' | 'repos_required' | 'task_done' | 'task_stopped' | 'unknown_event' | 'unknown_output' | 'unknown_repo' | 'verdict_required' | 'worktree_already' | 'wrong_checkpoint' | 'wrong_stage';
 export type Transition = { ok: true; state: TaskState } | { ok: false; error: { code: TransitionErrorCode; message: string } };

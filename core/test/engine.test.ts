@@ -409,11 +409,13 @@ test('engine: a story can split and still be worked on as one task, and joins a 
   h.engine.mcpIntake = async () => ({ server: 'Atlassian', site: 'acme.atlassian.net' });
   try {
     const { taskId } = await h.engine.start({ text: 'PROJ-805' });
+    await h.engine.dispatch(taskId, { type: 'worktree_chosen', baseBranches: { api: 'release/2.x' } });
     let s = await runTask(h.engine, taskId);
     assert.equal(s.checkpoint && s.checkpoint.id, 'split');
 
     await h.engine.answer({ taskId, checkpointId: 'split', option: 'both' });
     assert.equal((await h.engine.svc.state(taskId)).group!.id, 'rng', "the config's group for PROJ-805");
+    assert.deepEqual((await h.engine.svc.state('PROJ-806')).baseBranches, { api: 'release/2.x' }, 'its sub-tasks start where you picked for it');
     assert.equal((await h.engine.svc.state('PROJ-806')).group!.baseBranch, 'feat/rng');
     s = await waitFor(async () => {
       const st = await h.engine.svc.state(taskId);

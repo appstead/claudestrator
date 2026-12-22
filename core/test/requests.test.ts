@@ -13,6 +13,9 @@ test('requests: only a known request with parameters of its shape reaches a hand
   assert.equal(ok.request.method, 'answer');
 
   assert.ok(parsePageRequest({ type: 'req', id: 2, method: 'boot' })?.ok, 'a request without parameters');
+  assert.ok(parsePageRequest({ type: 'req', id: 5, method: 'useWorktree', params: { taskId: 'T-1' } })?.ok, 'no branch picked');
+  assert.ok(parsePageRequest({ type: 'req', id: 7, method: 'useWorktree', params: { taskId: 'T-1', bases: { api: 'release/2.x' } } })?.ok);
+  assert.ok(!parsePageRequest({ type: 'req', id: 6, method: 'useWorktree', params: { taskId: 'T-1', bases: { api: 7 } } })?.ok);
   assert.ok(parsePageRequest({ type: 'req', id: 3, method: 'pickRepos' })?.ok, 'optional parameters may be left out');
   assert.ok(parsePageRequest({ type: 'req', id: 4, method: 'start', params: { text: 'fix it', key: undefined, extra: 1 } })?.ok, 'fields a handler does not read are ignored');
 

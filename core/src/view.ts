@@ -25,6 +25,8 @@ interface ViewEngine {
   lastError(taskId: string): TaskError | null | undefined;
   /** What the task's run waits for in the queue, or null when it is not queued. */
   queued(taskId: string): string | null;
+  /** Whether a queued task could start now in worktrees of its own. */
+  canUseWorktree(taskId: string): Promise<boolean>;
   pendingPermissions(taskId: string): PermissionRequest[];
   live(taskId: string): Live | null;
   /** What the running agents cost so far, report of their context, and whether one works on a turn now. */
@@ -410,6 +412,7 @@ async function detail(engine: ViewEngine, taskId: string): Promise<TaskDetail> {
     input: state.input,
     auto: state.auto,
     gitMode: state.gitMode,
+    canUseWorktree: card.status.key === 'queued' && (await engine.canUseWorktree(taskId).catch(() => false)),
     effort: state.effort || {},
     model: state.model || {},
     instructions: state.instructions,

@@ -4,7 +4,7 @@ import * as path from 'path';
 import { BRANCH_PATTERN } from './protocol';
 import { onRepos } from './pipeline';
 import { changeRequests, parseRemote, sameHost, type Remote, type Run } from './forge';
-import { GitRepo, sharedStart, taskRepos, type StartPoint } from './git';
+import { GitRepo, repoCheckout, sharedStart, taskRepos, type StartPoint } from './git';
 import { sharedBranch } from './machine';
 import { exists } from './files';
 import { filterAsync } from './tool-policy';
@@ -12,7 +12,7 @@ import { EngineError } from './errors';
 import type { BitbucketClient } from './bitbucket';
 import type { Classified } from './intake';
 import type { TaskService } from './store';
-import type { RepoStatus } from './wire';
+import type { RepoStart, RepoStatus } from './wire';
 import type { Config, PlanRepo, Source, TaskState } from './types';
 import type { StateLayout } from './state';
 
@@ -30,6 +30,18 @@ interface RemoteOfArgs {
   name: string;
   dir: string;
   config: Config;
+}
+
+/** The branches a checkout's origin has, as last fetched. */
+async function originBranches(dir: string): Promise<string[]> {
+  const out = await new GitRepo(dir).git('for-each-ref', '--format=%(refname:lstrip=3)', 'refs/remotes/origin');
+  return out.stdout.split('\n').map((x) => x.trim()).filter((n) => n && n !== 'HEAD');
+}
+
+/** Branches to pick a start from: `bases` and the usual ones first, then the rest by name. */
+function usualFirst(names: ReadonlySet<string>, bases: string[]): string[] {
+  const first = [...new Set([...bases, 'main', 'master', 'develop'])].filter((n) => names.has(n));
+  return [...first, ...[...names].filter((n) => !first.includes(n)).sort()].slice(0, 500);
 }
 
 export class Repos {
@@ -102,17 +114,20 @@ export class Repos {
   }
 
   /**
-   * The plan's repos with the branch each starts from: the one you chose for the task wherever origin has it, whatever
+   * The plan's repos with the branch each starts from: the one you chose for that repo; else the one for the task wherever origin has it, whatever
    * the plan names; else the plan's; else the group's where origin has it (the tasks of an epic start from its branch,
    * and their PRs go into it); else none, and the repo's base holds.
    */
   async withStartBase(state: TaskState, config: Config, repos: PlanRepo[]): Promise<PlanRepo[]> {
     const chosen = state.baseBranch;
     const group = state.group && state.group.baseBranch;
-    if (!chosen && !group) return repos;
+    const own = state.baseBranches ?? {};
+    if (!chosen && !group && !Object.keys(own).length) return repos;
     const has = (name: string, branch: string): Promise<boolean> => new GitRepo(taskRepos({ workspace: this.ctx.workspace, layout: this.ctx.layout, state, config, names: [name] })[0]!.checkout).originHas(branch).then((x) => x === true);
     return Promise.all(
       repos.map(async (r) => {
+        const picked = own[r.name];
+        if (picked && (await has(r.name, picked))) return { ...r, baseBranch: picked };
         if (chosen && (await has(r.name, chosen))) return { ...r, baseBranch: chosen };
         if (r.baseBranch || !group || !(await has(r.name, group))) return r;
         return { ...r, baseBranch: group };
@@ -147,12 +162,41 @@ export class Repos {
   async startBranches(): Promise<string[]> {
     const config = await this.ctx.config();
     const names = new Set<string>();
-    for (const r of Object.values(config.repos)) {
-      const out = await new GitRepo(path.resolve(this.ctx.workspace, r.path)).git('for-each-ref', '--format=%(refname:lstrip=3)', 'refs/remotes/origin');
-      for (const n of out.stdout.split('\n').map((x) => x.trim())) if (n && n !== 'HEAD') names.add(n);
-    }
-    const first = [...new Set([config.baseBranch, ...Object.values(config.repos).map((r) => r.baseBranch), 'main', 'master', 'develop'])].filter((n) => names.has(n));
-    return [...first, ...[...names].filter((n) => !first.includes(n)).sort()].slice(0, 500);
+    for (const r of Object.values(config.repos)) for (const n of await originBranches(path.resolve(this.ctx.workspace, r.path))) names.add(n);
+    return usualFirst(names, [config.baseBranch, ...Object.values(config.repos).map((r) => r.baseBranch)]);
+  }
+
+  /**
+   * Where each repo of the task would start, and the branches its origin has to start from instead: the planned repos,
+   * every configured one before there is a plan. None for a pull request's review, which starts at the pull request.
+   */
+  async repoStarts(state: TaskState): Promise<RepoStart[]> {
+    if (state.source.kind === 'pr') return [];
+    const config = await this.ctx.config();
+    const named = state.repos.length ? state.repos : Object.keys(config.repos).map((name) => ({ name, mode: 'full' as const }));
+    const repos = await this.withStartBase(state, config, named);
+    return Promise.all(
+      taskRepos({ workspace: this.ctx.workspace, layout: this.ctx.layout, state: { ...state, repos }, config, names: repos.map((r) => r.name) }).map(async (r) => ({
+        repo: r.name,
+        base: r.target,
+        branches: usualFirst(new Set(await originBranches(r.checkout)), [r.target]),
+      }))
+    );
+  }
+
+  /** The start branches picked per repo, checked: a repo of the task, and a branch its origin has (or could not be asked about). */
+  async checkedBases(state: TaskState, config: Config, bases: Record<string, string>): Promise<Record<string, string> | undefined> {
+    const picked = Object.entries(bases);
+    if (!picked.length) return undefined;
+    const repos = state.source.kind === 'pr' ? [] : state.repos.length ? state.repos.map((r) => r.name) : Object.keys(config.repos);
+    await Promise.all(
+      picked.map(async ([name, branch]) => {
+        if (!repos.includes(name)) throw new EngineError('bad_base', `${state.taskId} starts no branch in a repo "${name}"`);
+        if (!BRANCH_PATTERN.test(branch)) throw new EngineError('bad_base', `"${branch}" is not a branch name (e.g. main or release/2.x)`);
+        if ((await new GitRepo(repoCheckout({ workspace: this.ctx.workspace, config, name })).originHas(branch)) === false) throw new EngineError('bad_base', `origin has no branch ${branch} in ${name}`);
+      })
+    );
+    return bases;
   }
 
   /**

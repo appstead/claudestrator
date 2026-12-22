@@ -198,16 +198,47 @@ test('task page: a task never run is started with Start, one stopped is resumed'
 
 test('task page: a queued task says what it waits for, starts by itself, and can be stopped instead of retried', async () => {
   const queued = { status: { key: 'queued', tone: 'muted', label: 'Queued', group: 'running', resumable: false }, queued: 'CP-1504 is running and branch mode shares your checkouts', phase: 'intake', checkpointFull: null };
-  const branch = await taskScreen(queued);
+  const branch = await taskScreen({ ...queued, canUseWorktree: true });
   const header = branch.regions['task-header'] ?? '';
   assert.match(header, /data-action="stop"><i data-icon="stop"><\/i>Stop<\/button>/);
   assert.doesNotMatch(header, /data-action="run"/, 'no Retry or Start: it starts by itself');
   const alerts = branch.regions['task-alerts'] ?? '';
-  assert.match(alerts, /<b>Queued: it starts by itself once nothing holds it back\.<\/b><div class="small">CP-1504 is running and branch mode shares your checkouts\. To run tasks side by side, switch Git mode to worktrees in Settings/);
+  assert.match(alerts, /<b>Queued: it starts by itself once nothing holds it back\.<\/b><div class="small">CP-1504 is running and branch mode shares your checkouts\. Or start it now in a separate worktree/);
+  assert.match(alerts, /data-action="use-worktree">[\s\S]*?Run in a worktree<\/button>/);
   assert.doesNotMatch(alerts, /banner error/, 'nothing failed');
   const worktree = await taskScreen({ ...queued, gitMode: 'worktree', queued: 'CP-1504 is running, as many tasks as limits.parallelTasks (1) allows' });
   assert.match(worktree.regions['task-alerts'] ?? '', /limits\.parallelTasks \(1\) allows\.<\/div>/);
-  assert.doesNotMatch(worktree.regions['task-alerts'] ?? '', /switch Git mode/, 'worktrees already: nothing to switch');
+  assert.doesNotMatch(worktree.regions['task-alerts'] ?? '', /switch Git mode|use-worktree/, 'worktrees already: nothing to switch');
+});
+
+test('task page: each repo of a queued task has its own list of branches, on where it would start; only another pick is sent', async () => {
+  const queued = { status: { key: 'queued', tone: 'muted', label: 'Queued', group: 'running', resumable: false }, queued: 'CP-1 is running', canUseWorktree: true, phase: 'intake', checkpointFull: null };
+  const starts = [
+    { repo: 'api', base: 'main', branches: ['main', 'release/<2>'] },
+    { repo: 'web', base: 'develop', branches: ['main'] },
+  ];
+  const t = await taskScreen(queued, { starts });
+  await new Promise((r) => setTimeout(r, 0));
+  const lists = (t.regions['task-alerts'] ?? '').match(/<select[\s\S]*?<\/select>/g) ?? [];
+  assert.equal(lists.length, 2);
+  assert.match(lists[0]!, /data-repo="api"[^>]*><option value="main" selected>main<\/option><option value="release\/&lt;2&gt;" >/);
+  assert.match(lists[1]!, /data-repo="web"[^>]*><option value="develop" selected>develop<\/option><option value="main" >/, 'its base is offered though origin was not seen to have it');
+
+  const pick = (repo: string, value: string) => t.view.changes['worktree-base']!({ value, dataset: { repo } });
+  const start = () => t.view.actions['use-worktree']!({});
+  await start();
+  pick('api', 'release/<2>');
+  pick('web', 'main');
+  await start();
+  pick('api', 'main');
+  await start();
+  assert.deepEqual(sent(t.calls), [
+    ['useWorktree', { taskId: 'T-1' }],
+    ['useWorktree', { taskId: 'T-1', bases: { api: 'release/<2>', web: 'main' } }],
+    ['useWorktree', { taskId: 'T-1', bases: { web: 'main' } }],
+  ]);
+  await t.view.load(false);
+  assert.match(t.regions['task-alerts'] ?? '', /data-repo="web"[^>]*><option value="develop" >develop<\/option><option value="main" selected>/, 'the pick stays as the screen refreshes');
 });
 
 test("task page: a split ticket's sub-tasks are listed with their titles and states, as the side rail has them", async () => {

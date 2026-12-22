@@ -17,6 +17,7 @@ type Live = import('../src/wire').Live;
 type TaskSource = import('../src/wire').TaskSource;
 type PermissionRequest = import('../src/wire').PermissionRequest;
 type Card = import('../src/wire').Card;
+type RepoStart = import('../src/wire').RepoStart;
 type AwakeTool = import('../src/wire').AwakeTool;
 type AwakeChoice = import('../src/wire').AwakeChoice;
 type TaskSection = import('../src/wire').TaskSection;
