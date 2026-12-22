@@ -1,3 +1,10 @@
+## [0.21.0](https://github.com/appstead/claudestrator/compare/desktop-claudestrator-v0.20.0...desktop-claudestrator-v0.21.0) (2026-12-22)
+
+### Features
+
+* **core:** settle a blocked step without asking where an agent can ([#58](https://github.com/appstead/claudestrator/issues/58)) ([a6bae0a](https://github.com/appstead/claudestrator/commit/a6bae0ae5a549d8e56f120accc3d95febb0b1786))
+* **core:** start a queued task in worktrees, from a branch picked per repo ([#59](https://github.com/appstead/claudestrator/issues/59)) ([2c7ddd9](https://github.com/appstead/claudestrator/commit/2c7ddd9c4412d0f5878866db4bff9efa8d79ac78))
+
 ## [0.20.0](https://github.com/appstead/claudestrator/compare/desktop-claudestrator-v0.19.0...desktop-claudestrator-v0.20.0) (2026-12-18)
 
 ### Features
