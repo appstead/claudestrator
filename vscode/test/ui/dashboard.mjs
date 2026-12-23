@@ -697,25 +697,47 @@ test("settings: the page's colours are picked under Appearance and change at onc
   await b.eval(`(async () => { await window.CS.go({ name: 'home' }); return true; })()`);
 });
 
+test('settings: the page takes a colour of your own: picked, it is drawn in its shades; another palette leaves it', async () => {
+  const ground = () => b.eval(`getComputedStyle(document.querySelector('#rail')).backgroundColor`);
+  await b.eval(`(async () => { await window.CS.go({ name: 'settings' }); return true; })()`);
+  await until(`!!document.querySelector('select[data-key="colors"]')`, 'the setting');
+  const own = await ground();
+  const set = (sel, value, type) => b.eval(`(() => { const el = document.querySelector('${sel}'); el.value = '${value}'; el.dispatchEvent(new Event('${type}', { bubbles: true })); return true; })()`);
+  assert.equal(await b.eval(`!!document.querySelector('[data-key="themeColor"]')`), false, 'the palette is offered with your own colour only');
+  await set('select[data-key="colors"]', 'custom', 'change');
+  await until(`!!document.querySelector('.input[data-key="themeColor"]') && document.documentElement.dataset.colors === 'custom'`, 'your own');
+  await set('[type=color][data-key="themeColor"]', '#ff0000', 'input');
+  const red = await ground();
+  assert.match(red, /^rgb\((\d+), (\d+), \2\)$/, 'shown while the picker is open');
+  await set('.input[data-key="themeColor"]', '0, 160, 60', 'change');
+  await until(`document.querySelector('.input[data-key="themeColor"]')?.value === '0, 160, 60' && getComputedStyle(document.querySelector('#rail')).backgroundColor !== '${red}'`, 'saved');
+  const [r, g, bl] = (await ground()).match(/\d+/g).map(Number);
+  assert.ok(g > r && g > bl, 'shades of green');
+  await set('select[data-key="colors"]', 'graphite', 'change');
+  await until(`document.documentElement.dataset.colors === 'graphite'`, 'graphite');
+  assert.equal(await ground(), own);
+  await b.eval(`(async () => { await window.CS.go({ name: 'home' }); return true; })()`);
+});
+
 test('settings: the buttons take a colour of your own, picked or typed as RGB, with text that reads on it, until reset', async () => {
   await b.eval(`(async () => { await window.CS.go({ name: 'settings' }); return true; })()`);
-  await until(`!!document.querySelector('.button-colour')`, 'the setting');
+  await until(`!!document.querySelector('.colour-row')`, 'the setting');
   const look = (sel) => b.eval(`(() => { const c = getComputedStyle(document.querySelector('.button-sample ${sel}')); return [c.backgroundColor, c.color]; })()`);
   const own = [await look('.primary'), await look('.you')];
-  const set = (sel, value, type) => b.eval(`(() => { const el = document.querySelector('.button-colour ${sel}'); el.value = '${value}'; el.dispatchEvent(new Event('${type}', { bubbles: true })); return true; })()`);
+  const set = (sel, value, type) => b.eval(`(() => { const el = document.querySelector('.colour-row:has([data-key="buttonColor"]) ${sel}'); el.value = '${value}'; el.dispatchEvent(new Event('${type}', { bubbles: true })); return true; })()`);
 
   await set('[type=color]', '#ffe000', 'input');
   await b.sleep(300); // the button's own transition
   assert.deepEqual(await look('.primary'), ['rgb(255, 224, 0)', 'rgb(0, 0, 0)'], 'shown while the picker is open');
   await set('.input', '20, 60, 160', 'change');
-  await until(`document.querySelector('.button-colour .input')?.value === '20, 60, 160' && !!document.querySelector('[data-action="reset-button-color"]')`, 'saved');
+  await until(`document.querySelector('.colour-row:has([data-key="buttonColor"]) .input')?.value === '20, 60, 160' && !!document.querySelector('[data-action="reset-color"]')`, 'saved');
   await b.sleep(300);
   for (const sel of ['.primary', '.you']) assert.deepEqual(await look(sel), ['rgb(20, 60, 160)', 'rgb(255, 255, 255)'], sel);
   await set('.input', 'blue-ish', 'change');
   assert.equal(await b.eval(`document.documentElement.dataset.buttons`), '#143ca0', 'what is no colour changes nothing');
 
-  await b.eval(`document.querySelector('[data-action="reset-button-color"]').click(); true`);
-  await until(`!document.documentElement.dataset.buttons && !document.querySelector('[data-action="reset-button-color"]')`, 'reset');
+  await b.eval(`document.querySelector('[data-action="reset-color"]').click(); true`);
+  await until(`!document.documentElement.dataset.buttons && !document.querySelector('[data-action="reset-color"]')`, 'reset');
   await b.sleep(300);
   assert.deepEqual([await look('.primary'), await look('.you')], own);
   await b.eval(`(async () => { await window.CS.go({ name: 'home' }); return true; })()`);
