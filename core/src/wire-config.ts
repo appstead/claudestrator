@@ -357,6 +357,8 @@ export interface Overview {
   sections: TaskSection[];
   /** The page's colours (`claudestrator.colors`). */
   colors: PageColors;
+  /** The colour `custom` is made of (`claudestrator.themeColor`). */
+  themeColor: string;
   /** Your own colour of the buttons (`claudestrator.buttonColor`), or empty. */
   buttonColor: string;
   limits: StoredLimits | null;

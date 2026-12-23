@@ -17,6 +17,8 @@ export interface SettingsData {
   sound: SoundLevel;
   /** `claudestrator.colors`: the page's palette, or the editor's theme. */
   colors: PageColors;
+  /** `claudestrator.themeColor`: #rrggbb, what `custom` is made of. */
+  themeColor: string;
   /** `claudestrator.buttonColor`: #rrggbb, or empty for the palette's. */
   buttonColor: string;
   workspaceFolder: string | undefined;

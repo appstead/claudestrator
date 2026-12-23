@@ -180,8 +180,7 @@ interface UiState {
   /** A scenario diagram's right column is hidden: the canvas takes the width. */
   dgSideCollapsed?: boolean;
   /** The page's colours as the overview last said. */
-  colors?: Overview['colors'];
-  buttonColor?: string;
+  look?: PageLook;
   /** The rail's width in pixels, drawn by its edge; unset, its own. */
   railWidth?: number | undefined;
   /** The rail's tree by hand, by key: Active and Finished are folded unless opened here, a section inside is open while it holds unfinished tasks. */
@@ -216,6 +215,9 @@ interface UiState {
   reviewFixEffort?: string;
   [flag: string]: unknown;
 }
+
+/** The page's colours: which palette, what `custom` is made of, and your own colour of the buttons. */
+type PageLook = Pick<Overview, 'colors' | 'themeColor' | 'buttonColor'>;
 
 interface AppState {
   route: Route;
@@ -378,6 +380,7 @@ interface CSApi {
   servicesWaitHtml(list: PendingService[], action: string, repo?: string): string;
   loadOverview(): Promise<Overview>;
   hexOf(text: string): string | null;
+  setColors(look: PageLook): void;
   setButtons(hex: string): void;
   autosize(ta: HTMLElement | null): void;
   shake(el: HTMLElement | null): void;

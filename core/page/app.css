@@ -278,6 +278,31 @@ html[data-colors="warm"] body.vscode-light:not(.cs-phone) {
   --cs-border-default: #e6e1d8;
   --cs-border-strong: #c2bab0;
 }
+/* Shades of a colour you pick: setColors in app.ts gives its hue and strength; how bright each is stays as in the others. */
+html[data-colors="custom"] body:not(.vscode-high-contrast, .cs-phone) {
+  --cs-bg-frame: hsl(var(--cs-own-hue) var(--cs-own-strength) 7%);
+  --cs-bg-app: hsl(var(--cs-own-hue) var(--cs-own-strength) 10.5%);
+  --cs-bg-surface: hsl(var(--cs-own-hue) var(--cs-own-strength) 13.5%);
+  --cs-bg-raised: hsl(var(--cs-own-hue) var(--cs-own-strength) 17.5%);
+  --cs-button-secondary-hover: hsl(var(--cs-own-hue) var(--cs-own-strength) 21.5%);
+  --cs-text-primary: hsl(var(--cs-own-hue) calc(var(--cs-own-strength) * 0.35) 95%);
+  --cs-text-secondary: hsl(var(--cs-own-hue) calc(var(--cs-own-strength) * 0.35) 72%);
+  --cs-text-tertiary: hsl(var(--cs-own-hue) calc(var(--cs-own-strength) * 0.35) 64%);
+  --cs-border-default: hsl(var(--cs-own-hue) var(--cs-own-strength) 20%);
+  --cs-border-strong: hsl(var(--cs-own-hue) var(--cs-own-strength) 32%);
+}
+html[data-colors="custom"] body.vscode-light:not(.cs-phone) {
+  --cs-bg-frame: hsl(var(--cs-own-hue) var(--cs-own-strength) 91%);
+  --cs-bg-app: hsl(var(--cs-own-hue) var(--cs-own-strength) 100%);
+  --cs-bg-surface: hsl(var(--cs-own-hue) var(--cs-own-strength) 97%);
+  --cs-bg-raised: hsl(var(--cs-own-hue) var(--cs-own-strength) 93%);
+  --cs-button-secondary-hover: hsl(var(--cs-own-hue) var(--cs-own-strength) 87%);
+  --cs-text-primary: hsl(var(--cs-own-hue) calc(var(--cs-own-strength) * 0.35) 12%);
+  --cs-text-secondary: hsl(var(--cs-own-hue) calc(var(--cs-own-strength) * 0.35) 32%);
+  --cs-text-tertiary: hsl(var(--cs-own-hue) calc(var(--cs-own-strength) * 0.35) 37%);
+  --cs-border-default: hsl(var(--cs-own-hue) var(--cs-own-strength) 89%);
+  --cs-border-strong: hsl(var(--cs-own-hue) var(--cs-own-strength) 74%);
+}
 /* The editor's colours: the tokens as the first block fills them, with the theme's own button. */
 html[data-colors="editor"] body:not(.cs-phone) {
   --cs-accent-default: var(--vscode-button-background);
@@ -669,9 +694,9 @@ body.vscode-high-contrast .task-tab.active, body.vscode-high-contrast .tab-home.
 .input.lg { font-size: var(--cs-font-lg); }
 textarea.input { resize: vertical; line-height: 1.5; }
 .input-row { display: flex; gap: 6px; }
-.button-colour { align-items: center; }
-.button-colour input[type="color"] { flex: none; width: 44px; height: 34px; padding: 3px; border: 1px solid var(--cs-input-border); border-radius: var(--cs-radius-md); background: var(--cs-input-bg); cursor: pointer; }
-.button-colour .input { max-width: 220px; }
+.colour-row { align-items: center; }
+.colour-row input[type="color"] { flex: none; width: 44px; height: 34px; padding: 3px; border: 1px solid var(--cs-input-border); border-radius: var(--cs-radius-md); background: var(--cs-input-bg); cursor: pointer; }
+.colour-row .input { max-width: 220px; }
 .button-sample { margin: var(--cs-space-2) 0; pointer-events: none; }
 .field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 12px; flex: 1; min-width: 0; }
 .field > span:first-child { font-size: var(--cs-font-sm); font-weight: var(--cs-weight-strong); display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; }

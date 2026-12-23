@@ -3,7 +3,7 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
 import * as os from 'os';
-import { buttonColor, pageColors } from '../../../core/src/colors';
+import { buttonColor, pageColors, themeColor } from '../../../core/src/colors';
 import { soundLevel } from '../../../core/src/sounds';
 import { expand } from '../../../core/src/env';
 import { validateSetting } from '../../../core/src/protocol';
@@ -159,6 +159,7 @@ function settingsRpc(ctx: RpcContext) {
         notifications: s.get<string>('notifications'),
         sound: soundLevel(s.get('sound')),
         colors: pageColors(s.get('colors')),
+        themeColor: themeColor(s.get('themeColor')),
         buttonColor: buttonColor(s.get('buttonColor')),
         workspaceFolder: s.get<string>('workspaceFolder'),
         workspaceFolderFrom: settingOrigin('workspaceFolder'),

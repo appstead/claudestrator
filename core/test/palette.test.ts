@@ -5,7 +5,7 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vm from 'vm';
-import { PAGE_COLORS, buttonColor, pageColors } from '../src/colors';
+import { PAGE_COLORS, buttonColor, pageColors, themeColor } from '../src/colors';
 import { validateSetting } from '../src/protocol';
 
 const css = fs.readFileSync(path.join(__dirname, '..', 'page', 'app.css'), 'utf8');
@@ -21,9 +21,9 @@ const LIGHT = 'body.vscode-light:not(.cs-phone)';
 const OWN = 'html:not([data-colors="editor"])';
 const dark = tokens(`${OWN} ${DARK}`);
 const light = { ...dark, ...tokens(`${OWN} ${LIGHT}`) };
-/** The palettes by name: graphite is the page's own, the others change its greys; `editor` has none. */
+/** The palettes by name: graphite is the page's own, the others change its greys; `editor` has none, `custom` is tried below. */
 const palettes = Object.fromEntries(
-  PAGE_COLORS.filter((c) => c !== 'editor').flatMap((c) => {
+  PAGE_COLORS.filter((c) => c !== 'editor' && c !== 'custom').flatMap((c) => {
     const greys = (theme: string) => (c === 'graphite' ? {} : tokens(`html[data-colors="${c}"] ${theme}`));
     return [
       [`${c}, dark`, { ...dark, ...greys(DARK) }],
@@ -33,6 +33,13 @@ const palettes = Object.fromEntries(
 );
 
 type Rgba = [number, number, number, number];
+function ofHsl(h: number, s: number, l: number): Rgba {
+  const at = (n: number) => {
+    const k = (n + h / 30) % 12;
+    return Math.round(255 * (l - s * Math.min(l, 1 - l) * Math.max(-1, Math.min(k - 3, 9 - k, 1))));
+  };
+  return [at(0), at(8), at(4), 1];
+}
 /** The parser of a palette's colours: a token may be another one, or a mix of one with transparent or a colour. */
 const parser = (t: Record<string, string>) => function parse(color: string): Rgba {
   const token = /^var\(--cs-([\w-]+)\)$/.exec(color);
@@ -43,6 +50,8 @@ const parser = (t: Record<string, string>) => function parse(color: string): Rgb
     const front = parse(mix[1]!);
     return mix[3] === 'transparent' ? [front[0], front[1], front[2], share] : over([front[0], front[1], front[2], share], parse(mix[3]!));
   }
+  const shade = /^hsl\((\S+) (\S+)% (\S+)%\)$/.exec(color);
+  if (shade) return ofHsl(Number(shade[1]), Number(shade[2]) / 100, Number(shade[3]) / 100);
   if (color.startsWith('#')) return [1, 3, 5].map((i) => parseInt(color.slice(i, i + 2), 16)).concat(1) as Rgba;
   return (color.match(/[\d.]+/g) ?? []).map(Number) as Rgba;
 };
@@ -58,24 +67,27 @@ function contrast(a: Rgba, b: Rgba): number {
   return (hi + 0.05) / (lo + 0.05);
 }
 
+/** What reads on what it stands on at less than 4.5:1 in a palette. */
+function unreadable(t: Record<string, string>): string[] {
+  const parse = parser(t);
+  const low: string[] = [];
+  const check = (what: string, text: string, ground: Rgba) => {
+    const ratio = contrast(over(parse(text), ground), ground);
+    if (ratio < 4.5) low.push(`${what}: ${ratio.toFixed(2)}`);
+  };
+  const grounds = ['bg-frame', 'bg-app', 'bg-surface', 'bg-raised'];
+  const hues = Object.keys(t).filter((k) => k.startsWith('hue-')).concat('you');
+  assert.ok(hues.length > 10, 'the hues are read');
+  for (const g of grounds) for (const text of ['text-primary', 'text-secondary', 'text-tertiary', 'text-link', ...hues]) check(`${text} on ${g}`, t[text]!, parse(t[g]!));
+  // The page's own grounds carry a status as a tint of its hue.
+  for (const g of ['bg-app', 'bg-surface']) for (const h of hues) check(`${h} on its tint over ${g}`, t[h]!, tint(parse(t[h]!), h === 'you' ? 0.13 : 0.14, parse(t[g]!)));
+  for (const g of ['bg-hover', 'bg-selected', 'code-bg']) for (const text of ['text-primary', 'text-secondary']) check(`${text} on ${g}`, t[text]!, over(parse(t[g]!), parse(t['bg-app']!)));
+  for (const [text, ground] of [['text-on-accent', 'accent-default'], ['text-on-accent', 'accent-hover'], ['you-on', 'you'], ['button-secondary-fg', 'button-secondary-hover'], ['menu-fg', 'menu-selected-bg'], ['toast-fg', 'toast-bg'], ['input-fg', 'input-bg'], ['text-secondary', 'bg-rail-selected']] as const) check(`${text} on ${ground}`, t[text]!, parse(t[ground]!));
+  return low;
+}
+
 for (const [name, t] of Object.entries(palettes)) {
-  test(`palette, ${name}: text reads on what it stands on, 4.5:1 or more`, () => {
-    const parse = parser(t);
-    const low: string[] = [];
-    const check = (what: string, text: string, ground: Rgba) => {
-      const ratio = contrast(over(parse(text), ground), ground);
-      if (ratio < 4.5) low.push(`${what}: ${ratio.toFixed(2)}`);
-    };
-    const grounds = ['bg-frame', 'bg-app', 'bg-surface', 'bg-raised'];
-    const hues = Object.keys(t).filter((k) => k.startsWith('hue-')).concat('you');
-    assert.ok(hues.length > 10, 'the hues are read');
-    for (const g of grounds) for (const text of ['text-primary', 'text-secondary', 'text-tertiary', 'text-link', ...hues]) check(`${text} on ${g}`, t[text]!, parse(t[g]!));
-    // The page's own grounds carry a status as a tint of its hue.
-    for (const g of ['bg-app', 'bg-surface']) for (const h of hues) check(`${h} on its tint over ${g}`, t[h]!, tint(parse(t[h]!), h === 'you' ? 0.13 : 0.14, parse(t[g]!)));
-    for (const g of ['bg-hover', 'bg-selected', 'code-bg']) for (const text of ['text-primary', 'text-secondary']) check(`${text} on ${g}`, t[text]!, over(parse(t[g]!), parse(t['bg-app']!)));
-    for (const [text, ground] of [['text-on-accent', 'accent-default'], ['text-on-accent', 'accent-hover'], ['you-on', 'you'], ['button-secondary-fg', 'button-secondary-hover'], ['menu-fg', 'menu-selected-bg'], ['toast-fg', 'toast-bg'], ['input-fg', 'input-bg'], ['text-secondary', 'bg-rail-selected']] as const) check(`${text} on ${ground}`, t[text]!, parse(t[ground]!));
-    assert.deepEqual(low, []);
-  });
+  test(`palette, ${name}: text reads on what it stands on, 4.5:1 or more`, () => assert.deepEqual(unreadable(t), []));
 }
 
 test('palette: every one sets the same greys, dark and light', () => {
@@ -101,8 +113,30 @@ test('buttons: a colour of your own is a hex or nothing', () => {
 });
 
 const app = fs.readFileSync(path.join(__dirname, '..', 'page', 'app.js'), 'utf8');
-const looks = app.slice(app.indexOf('function hexOf'), app.indexOf('/** Draws every button in your colour'));
-const { hexOf, buttonLook } = vm.runInNewContext(`(() => { ${looks}\n return { hexOf, buttonLook }; })()`) as { hexOf: (t: string) => string | null; buttonLook: (hex: string) => { on: string; hover: string } };
+const looks = app.slice(app.indexOf('function shadeOf'), app.indexOf('/** Draws every button in your colour'));
+const { shadeOf, hexOf, buttonLook } = vm.runInNewContext(`(() => { ${looks}\n return { shadeOf, hexOf, buttonLook }; })()`) as { shadeOf: (hex: string) => { hue: number; strength: number }; hexOf: (t: string) => string | null; buttonLook: (hex: string) => { on: string; hover: string } };
+
+test('colors: your own colour is a hex; without one, or with anything else, it is the one to start from', () => {
+  assert.deepEqual(['#3D7EFF', '', undefined, 'red'].map(themeColor), ['#3d7eff', '#2f66e0', '#2f66e0', '#2f66e0']);
+  assert.deepEqual(validateSetting('themeColor', '#3d7eff'), []);
+  for (const bad of ['', 'red', '#12345']) assert.equal(validateSetting('themeColor', bad).length, 1, bad);
+  assert.deepEqual(['#808080', '#ff0000', '#2a3f2a', '#1a2340'].map((c) => ({ ...shadeOf(c) })), [{ hue: 0, strength: 0 }, { hue: 0, strength: 40 }, { hue: 120, strength: 20 }, { hue: 226, strength: 40 }]);
+});
+
+test('colors: whatever colour you pick, text reads on its shades, dark and light', () => {
+  const of = (theme: string, hue: number, strength: number) =>
+    Object.fromEntries(Object.entries(tokens(`html[data-colors="custom"] ${theme}`)).map(([k, v]) => [k, v
+      .replace('var(--cs-own-hue)', String(hue))
+      .replace(/calc\(var\(--cs-own-strength\) \* ([\d.]+)\)/, (_, by: string) => `${strength * Number(by)}%`)
+      .replace('var(--cs-own-strength)', `${strength}%`)]));
+  assert.deepEqual(Object.keys(of(DARK, 0, 0)), Object.keys(tokens(`html[data-colors="slate"] ${DARK}`)));
+  const low = new Set<string>();
+  for (let hue = 0; hue < 360; hue += 10) for (const strength of [0, 20, 40]) {
+    for (const l of unreadable({ ...dark, ...of(DARK, hue, strength) })) low.add(`dark ${hue}/${strength}: ${l}`);
+    for (const l of unreadable({ ...light, ...of(LIGHT, hue, strength) })) low.add(`light ${hue}/${strength}: ${l}`);
+  }
+  assert.deepEqual([...low], []);
+});
 
 test('buttons: a colour is typed as RGB or hex', () => {
   assert.deepEqual(['61, 126, 255', 'rgb(61,126,255)', '61 126 255', '#3D7EFF', '3d7eff'].map(hexOf), Array(5).fill('#3d7eff'));

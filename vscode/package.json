@@ -527,16 +527,25 @@
             "graphite",
             "slate",
             "warm",
-            "editor"
+            "editor",
+            "custom"
           ],
           "enumDescriptions": [
             "Neutral greys",
             "Cool greys with a touch of blue",
             "Warm greys",
-            "The colours of your editor's theme"
+            "The colours of your editor's theme",
+            "Shades of a colour you pick (claudestrator.themeColor)"
           ],
           "default": "graphite",
           "description": "The colours of the dashboard. Dark or light follows the editor's theme."
+        },
+        "claudestrator.themeColor": {
+          "type": "string",
+          "default": "#2f66e0",
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "patternErrorMessage": "A colour as #rrggbb",
+          "description": "The colour the dashboard's custom colours are shades of, as #rrggbb. How bright they are follows the editor's dark or light theme, so that text stays readable."
         },
         "claudestrator.buttonColor": {
           "type": "string",
