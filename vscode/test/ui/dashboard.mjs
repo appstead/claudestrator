@@ -7,6 +7,7 @@ import test, { after, before } from 'node:test';
 import * as assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -747,6 +748,232 @@ test('settings: the buttons take a colour of your own, picked or typed as RGB, w
   await b.eval(`document.querySelector('[data-action="reset-color"]').click(); true`);
   await until(`document.documentElement.dataset.buttons === '#57ff97'`, 'the default again');
   await b.eval(`(async () => { await window.CS.go({ name: 'home' }); return true; })()`);
+});
+
+/** Draws the page in a look, with the overview saying the same, and nothing on its way to another colour. */
+const wear = (look, theme = 'vscode-dark') => b.eval(`(async () => {
+  if (!window.__still) { window.__still = new CSSStyleSheet(); window.__still.replaceSync('*, *::before, *::after { transition: none !important; animation: none !important; }'); }
+  document.adoptedStyleSheets = [window.__still];
+  Object.assign(window.__overview, ${JSON.stringify(look)});
+  document.body.classList.remove('vscode-dark', 'vscode-light', 'vscode-high-contrast', 'cs-phone');
+  document.body.classList.add(...${JSON.stringify(theme.split(' '))});
+  await window.CS.loadOverview();
+  return true;
+})()`);
+/** The page as it was before `wear`. */
+const undress = () => b.eval(`(async () => {
+  for (const k of ['colors', 'themeColor', 'buttonColor']) delete window.__overview[k];
+  document.adoptedStyleSheets = [];
+  document.body.classList.remove('vscode-light', 'vscode-high-contrast', 'cs-phone');
+  document.body.classList.add('vscode-dark');
+  await window.CS.loadOverview();
+  return true;
+})()`);
+
+/** The controls on screen whose text reads worse than 4.5:1 on what is drawn under it, as the browser mixes it. */
+const FAINT = `(() => {
+  const at = Object.assign(document.createElement('canvas'), { width: 1, height: 1 }).getContext('2d', { willReadFrequently: true });
+  const paint = (colours) => { at.clearRect(0, 0, 1, 1); for (const c of colours) { at.fillStyle = c; at.fillRect(0, 0, 1, 1); } return [...at.getImageData(0, 0, 1, 1).data].slice(0, 3); };
+  const light = (rgb) => { const [r, g, b] = rgb.map((v) => (v / 255 <= 0.03928 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4)); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  const seen = [], faint = [];
+  for (const el of document.querySelectorAll('.btn, .nav-item, .tree-sec, .tree-task, .tab, .chip, .nb, .badge')) {
+    if (el.disabled || !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) || !el.textContent.trim()) continue;
+    const under = [];
+    for (let e = el; e; e = e.parentElement) under.unshift(getComputedStyle(e).backgroundColor);
+    const ground = paint(under), text = paint([...under, getComputedStyle(el).color]);
+    const [hi, lo] = [light(ground), light(text)].sort((x, y) => y - x);
+    seen.push(el);
+    if ((hi + 0.05) / (lo + 0.05) < 4.5) faint.push(el.className + ' "' + el.textContent.trim().slice(0, 24) + '" ' + ((hi + 0.05) / (lo + 0.05)).toFixed(2));
+  }
+  return { seen: seen.length, faint: [...new Set(faint)] };
+})()`;
+
+test('colours: every button, tab, chip and item of the rail reads on what is under it, in each palette, dark and light', async () => {
+  const taskId = await b.eval(`(async () => (await window.CS.call('start', { text: 'Read me in every colour' })).taskId)()`);
+  const looks = [
+    { colors: 'custom', themeColor: '#49629c', buttonColor: '#57ff97' },
+    { colors: 'custom', themeColor: '#ffe000', buttonColor: '#808080' },
+    { colors: 'graphite', buttonColor: '' },
+    { colors: 'slate', buttonColor: '#143ca0' },
+    { colors: 'warm', buttonColor: '#ff0000' },
+  ];
+  const faint = [];
+  try {
+    await b.eval(`(async () => { window.CS.S.ui.treeOpen = { active: true, finished: true }; await window.CS.loadOverview(); return true; })()`);
+    await until(`(window.CS.loadOverview(), window.CS.S.overview.tasks.some((t) => t.taskId === ${JSON.stringify(taskId)} && t.status.group === 'attention'))`, 'the task to ask');
+    for (const route of [{ name: 'home' }, { name: 'task', taskId }, { name: 'settings' }]) {
+      await b.eval(`(async () => { await window.CS.go(${JSON.stringify(route)}); return true; })()`);
+      if (route.name === 'task') await until(`!!document.querySelector('.cp-foot .btn.you')`, 'the question');
+      if (route.name === 'settings') await until(`!!document.querySelector('.button-sample .btn')`, 'Settings');
+      for (const look of looks) for (const theme of ['vscode-dark', 'vscode-light']) {
+        await wear(look, theme);
+        const r = await b.eval(FAINT);
+        assert.ok(r.seen >= 5, `${route.name}: something to read`);
+        for (const f of r.faint) faint.push(`${route.name}, ${look.colors} ${look.themeColor ?? ''} ${look.buttonColor}, ${theme}: ${f}`);
+      }
+    }
+    assert.deepEqual(faint, []);
+  } finally {
+    await undress();
+    await b.eval(`(async () => { await window.CS.call('stop', { taskId: ${JSON.stringify(taskId)} }).catch(() => undefined); window.CS.S.ui.treeOpen = {}; window.CS.S.ui.taskTabs = []; await window.CS.go({ name: 'home' }); return true; })()`);
+  }
+});
+
+test("colours: high contrast and the phone keep their own, whatever is picked; the editor's palette is the editor's", async () => {
+  const drawn = () => b.eval(`[document.querySelector('#rail'), document.querySelector('.rail-new')].map((e) => getComputedStyle(e).backgroundColor)`);
+  const plain = { colors: 'graphite', buttonColor: '' }, mine = { colors: 'custom', themeColor: '#ff0000', buttonColor: '#00ff00' };
+  try {
+    for (const theme of ['vscode-dark vscode-high-contrast', 'vscode-dark cs-phone']) {
+      await wear(plain, theme);
+      const own = await drawn();
+      await wear(mine, theme);
+      assert.deepEqual(await drawn(), own, theme);
+    }
+    await wear({ colors: 'editor', buttonColor: '' });
+    const theirs = await b.eval(`(() => { const css = getComputedStyle(document.body); return ['--vscode-sideBar-background', '--vscode-button-background'].map((v) => { const i = document.createElement('i'); i.style.color = css.getPropertyValue(v); document.body.append(i); const c = getComputedStyle(i).color; i.remove(); return c; }); })()`);
+    assert.deepEqual(await drawn(), theirs);
+  } finally {
+    await undress();
+  }
+});
+
+test('colours: a page loaded again is drawn as it was before the host has said anything', async () => {
+  await b.eval(`(async () => { await window.CS.call('updateSetting', { key: 'colors', value: 'warm' }); await window.CS.call('updateSetting', { key: 'buttonColor', value: '#143ca0' }); return true; })()`);
+  // Changed by the host, not on the Settings page: Home hears of it.
+  await until(`document.documentElement.dataset.colors === 'warm' && document.documentElement.dataset.buttons === '#143ca0'`, 'the change to come by itself');
+  // What the shell looks like as it is first drawn, kept by the first element of it.
+  const { identifier } = await b.send('Page.addScriptToEvaluateOnNewDocument', { source: `new MutationObserver((_, o) => { if (!document.querySelector('.shell')) return; o.disconnect(); window.__first = [document.documentElement.dataset.colors, document.documentElement.dataset.buttons, !!window.CS?.S.overview]; }).observe(document, { childList: true, subtree: true });` });
+  await b.goto(URL_);
+  await b.eval(HEALTH);
+  await until('!!(window.CS && window.CS.S.overview)', 'the page again');
+  await b.send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+  assert.deepEqual(await b.eval('window.__first'), ['warm', '#143ca0', false]);
+  await setHealth({});
+  await b.eval(`(async () => { await window.CS.call('updateSetting', { key: 'colors', value: 'custom' }); await window.CS.call('updateSetting', { key: 'buttonColor', value: '#57ff97' }); return true; })()`);
+  await until(`document.documentElement.dataset.colors === 'custom' && document.documentElement.dataset.buttons === '#57ff97'`, 'the defaults again');
+});
+
+test("plugins in the rail: folded to one item each, their pages under it; a page's frame gets the colours, plain, and again as they change", async () => {
+  // A plugin's page, as far as the dashboard sees one: it says it is ready and gives back what it is told.
+  const plugin = http.createServer((_req, res) => res.writeHead(200, { 'content-type': 'text/html' }).end(`<script>addEventListener('message', (e) => parent.postMessage({ echo: e.data }, '*')); parent.postMessage({ type: 'claudestrator:ready' }, '*');</script>`));
+  await new Promise((r) => plugin.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${plugin.address().port}/`;
+  const menus = [{ plugin: 'cchand', file: '/p/cchand/library.yaml', title: 'Cloud', icon: 'cloud', pages: [{ page: 'sessions', title: 'Sessions' }, { page: 'servers', title: 'Servers' }] }];
+  const item = `document.querySelector('.nav-menu[data-plugin="cchand"]')`;
+  const pages = () => b.eval(`[...document.querySelectorAll('.nav-sub')].filter((e) => e.checkVisibility()).map((e) => [e.innerText.trim(), e.classList.contains('active')])`);
+  const last = () => b.eval('window.__told.at(-1)');
+  await b.eval(`(async () => {
+    window.__told = [];
+    window.__echo = (e) => { if (e.data && e.data.echo) window.__told.push(e.data.echo); };
+    window.addEventListener('message', window.__echo);
+    window.__fetch = window.fetch;
+    window.fetch = (url, o) => {
+      const m = o && o.body ? JSON.parse(o.body) : {};
+      if (m.method !== 'pluginPage') return window.__fetch.call(window, url, o);
+      setTimeout(() => window.dispatchEvent(new MessageEvent('message', { data: { type: 'res', id: m.id, ok: true, data: { url: ${JSON.stringify(url)} } } })));
+      return Promise.resolve();
+    };
+    window.__overview.pluginMenus = ${JSON.stringify(menus)};
+    await window.CS.loadOverview();
+    return true;
+  })()`);
+  try {
+    assert.deepEqual(await pages(), [], 'folded until opened');
+    await b.eval(`${item}.click(); true`);
+    assert.deepEqual(await pages(), [['Sessions', false], ['Servers', false]]);
+    await b.eval(`[...document.querySelectorAll('.nav-sub')].at(-1).click(); true`);
+    await until(`window.__told.length > 0`, 'the frame to be told');
+    assert.deepEqual(await pages(), [['Sessions', false], ['Servers', true]]);
+    await b.eval(`${item}.click(); true`);
+    assert.equal(await b.eval(`${item}.classList.contains('active')`), true, 'folded, the item itself is marked');
+
+    const first = await last();
+    assert.deepEqual([first.type, first.kind], ['claudestrator:theme', 'dark']);
+    // The form every plugin takes a colour in: a hex or rgb(a). Anything else it leaves out.
+    const COLOUR = /^(#[0-9a-f]{3,8}|rgba?\([\d\s.,%/+-]+\))$/i;
+    for (const [name, value] of Object.entries(first.tokens)) assert.match(value, COLOUR, name);
+    assert.deepEqual([first.tokens['accent-default'], first.tokens['text-on-accent']], ['#57ff97', '#000000'], "the button's colour, with what reads on it");
+
+    const told = await b.eval('window.__told.length');
+    await wear({ colors: 'slate', buttonColor: '#143ca0' });
+    await until(`window.__told.length > ${told} && window.__told.at(-1).tokens['accent-default'] === '#143ca0'`, 'the frame to hear of the new colours');
+    const next = await last();
+    assert.equal(next.tokens['text-on-accent'], '#ffffff');
+    assert.notEqual(next.tokens['bg-app'], first.tokens['bg-app']);
+    await wear({ colors: 'slate', buttonColor: '#143ca0' }, 'vscode-light');
+    await until(`window.__told.at(-1).kind === 'light'`, 'the light theme');
+  } finally {
+    await undress();
+    await b.eval(`(async () => { window.fetch = window.__fetch; window.removeEventListener('message', window.__echo); delete window.__overview.pluginMenus; window.CS.S.ui.menuOpen = {}; await window.CS.go({ name: 'home' }); await window.CS.loadOverview(); return true; })()`);
+    plugin.closeAllConnections();
+    plugin.close();
+  }
+});
+
+test('rail: its edge moves with the arrow keys too, leaves the page its room, and is not there on a folded or a narrow one', async () => {
+  const width = () => b.eval(`Math.round(document.querySelector('#rail').getBoundingClientRect().width)`);
+  const shown = () => b.eval(`document.querySelector('.rail-grip').checkVisibility()`);
+  const press = async (key, times = 1) => {
+    for (let i = 0; i < times; i++) for (const type of ['keyDown', 'keyUp']) await b.send('Input.dispatchKeyEvent', { type, key, code: key });
+  };
+  const size = (w) => b.send('Emulation.setDeviceMetricsOverride', { width: w, height: 800, deviceScaleFactor: 1, mobile: false });
+  try {
+    await b.eval(`document.querySelector('.rail-grip').focus(); true`);
+    const own = await width();
+    await press('ArrowRight', 2);
+    assert.equal(await width(), own + 32);
+    await press('ArrowLeft');
+    assert.equal(await width(), own + 16);
+    await press('ArrowUp');
+    assert.equal(await width(), own + 16, 'only left and right');
+    await press('ArrowRight', 20);
+    assert.equal(await width(), 520, 'no wider than this');
+    assert.equal(await b.eval('window.CS.S.ui.railWidth'), 520);
+
+    await size(900);
+    assert.equal(await width(), 420, 'the page beside it keeps 480 px');
+    await size(700);
+    assert.equal(await shown(), false, 'a narrow panel opens the rail as a sheet');
+    await b.send('Emulation.clearDeviceMetricsOverride');
+    assert.equal(await width(), 520, 'and it is as wide as before in a wide one');
+    await b.eval(`document.querySelector('.rail-fold').click(); true`);
+    assert.equal(await width(), 60);
+    assert.equal(await shown(), false);
+    await b.eval(`document.querySelector('.rail-fold').click(); true`);
+    assert.equal(await width(), 520);
+  } finally {
+    await b.send('Emulation.clearDeviceMetricsOverride');
+    await b.eval(`document.querySelector('.rail-grip').dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); document.activeElement.blur(); true`);
+  }
+});
+
+test('rail: MCP servers in Setup: how many have a problem, else a dot for all connected or not checked yet', async () => {
+  const badge = async (mcp) => {
+    await b.eval(`(async () => { window.__overview.mcp = ${JSON.stringify({ installed: 0, checking: false, ...mcp })}; await window.CS.loadOverview(); await window.CS.go({ name: 'mcp' }); return true; })()`);
+    return b.eval(`(() => { const e = document.querySelector('.nav-item[data-name="mcp"] :is(.nb, .mcp-dot)'); return e && [e.className, e.innerText, e.title]; })()`);
+  };
+  try {
+    assert.deepEqual(await badge({ total: 3, connected: 1, problems: 2 }), ['nb warn', '2', '2 servers with a problem']);
+    assert.deepEqual(await badge({ total: 3, connected: 3, problems: 0 }), ['mcp-dot s-connected', '', 'All connected']);
+    assert.deepEqual(await badge({ total: 3, connected: 1, problems: 0 }), ['mcp-dot s-installed', '', 'Not checked yet']);
+    assert.equal(await badge({ total: 0, connected: 0, problems: 0 }), null);
+  } finally {
+    await b.eval(`(async () => { delete window.__overview.mcp; await window.CS.go({ name: 'home' }); await window.CS.loadOverview(); return true; })()`);
+  }
+});
+
+test('rail: Active and Finished stay as you left them after a reload', async () => {
+  const open = () => b.eval(`[...document.querySelectorAll('.tree-half')].map((e) => [e.dataset.key, e.getAttribute('aria-expanded')])`);
+  await b.eval(`(async () => { window.CS.S.ui.treeOpen = {}; await window.CS.loadOverview(); document.querySelector('.tree-half[data-key="active"]').click(); return true; })()`);
+  const before = await open();
+  assert.deepEqual(before[0], ['active', 'true']);
+  await b.goto(URL_);
+  await b.eval(HEALTH);
+  await until('!!(window.CS && window.CS.S.overview)', 'the page again');
+  await setHealth({});
+  assert.deepEqual(await open(), before);
+  await b.eval(`document.querySelector('.tree-half[data-key="active"]').click(); true`);
+  assert.equal((await open())[0][1], 'false');
 });
 
 test('rail: Setup takes the rail with its sections, and its back button returns to the screen it was opened from', async () => {
