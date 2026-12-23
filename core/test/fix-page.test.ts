@@ -152,6 +152,39 @@ test('fix page: a review that is over offers Fix in terminal, on Opus at high ef
   assert.doesNotMatch(delivery.regions['task-result'] ?? '', /fix-review-terminal/, "a delivery's own task has none");
 });
 
+test('fix page: a review that asks whether to post it offers Fix in terminal too, which finishes it first with what you unticked left out', async () => {
+  const items = [{ id: '0.0', agent: 'reviewer', severity: 'major', problem: 'no cap', inline: false }, { id: '1.0', agent: 'reviewer', severity: 'minor', problem: 'a name', inline: false }];
+  const asks = {
+    ...reviewed,
+    status: { key: 'waiting', tone: 'warn', label: 'Post the review', group: 'attention', resumable: false },
+    outcome: undefined,
+    checkpointFull: { id: 'post-review', options: ['post', 'skip'], at: 'then' },
+    checkpointContext: { format: 'markdown', text: 'x', review: { url: 'u', repo: 'api', head: 'feat/cap', items } },
+  };
+  const box = (id: string, checked: boolean) => ({ checked, dataset: { id } });
+  const button = { closest: () => null };
+
+  const one = await taskScreen(asks, { elements: { '.rv-pick': [box('0.0', true), box('1.0', false)] } });
+  assert.match(one.regions['task-checkpoint']!, /data-action="fix-review-terminal" title="Finish the review without posting it[^"]*">[\s\S]*?Fix in terminal<span class="review-fix-pick muted">opus · high<\/span>/);
+  await one.view.actions['fix-review-terminal']!(button);
+  assert.deepEqual(sent(one.calls), [
+    ['answer', { taskId: 'api-pr-12', checkpointId: 'post-review', option: 'skip', at: 'then', omit: ['1.0'] }],
+    ['fixReview', { taskId: 'api-pr-12', model: 'opus', effort: 'high' }],
+  ]);
+
+  const none = await taskScreen(asks, { elements: { '.rv-pick': [box('0.0', false)] } });
+  await none.view.actions['fix-review-terminal']!(button);
+  assert.deepEqual(sent(none.calls), [], 'nothing ticked: nothing to fix, and the review still waits');
+
+  const asked: string[] = [];
+  const refused = await taskScreen(asks, { elements: { '.rv-pick': [box('0.0', true)] }, shell: { attempt: async (method: string) => void asked.push(method) } });
+  await refused.view.actions['fix-review-terminal']!(button);
+  assert.deepEqual(asked, ['answer'], 'an answer that did not go through opens no terminal');
+
+  const clean = await taskScreen({ ...asks, checkpointContext: { ...asks.checkpointContext, review: { url: 'u', repo: 'api', head: 'feat/cap', items: [] } } });
+  assert.doesNotMatch(clean.regions['task-checkpoint']!, /fix-review-terminal/, 'nothing found: nothing to fix');
+});
+
 test("fix page: a review's worktree, made again to fix it, can be removed from the task's menu", async () => {
   const done = await taskScreen({ ...reviewed, repos: ['api'] });
   assert.match(done.regions['task-header']!, /data-action="cleanup">[\s\S]*?Remove worktrees<\/button>/);

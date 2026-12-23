@@ -745,7 +745,7 @@ export interface TaskState {
   starts?: Record<string, string>;
   /** A pull request's review, once posted to it. */
   reviewPosted?: { url: string; inline: number };
-  /** The findings of a pull request's review you left out of what is posted. */
+  /** The findings of a pull request's review you left out of what is posted, or of what is fixed in a terminal. */
   reviewOmit?: string[];
   createdAt: string;
   updatedAt: string;
@@ -859,7 +859,7 @@ export type OrchEvent = EventBase &
         /** What the step changed of the repos' settings before it failed, kept for you as when it completes. */
         protectedChanges?: ProtectedChange[];
       }
-    /** `omit`: posting a pull request's review, the findings you left out (their ids, `<verdict>.<finding>`). */
+    /** `omit`: posting a pull request's review or finishing it to fix it, the findings you left out (their ids, `<verdict>.<finding>`). */
     /** `split`: at the `split` question, the tasks the ticket's sub-tasks became, in `group`. */
     | { type: 'checkpoint_answered'; id: string; option: string; feedback?: string; omit?: string[]; split?: { group: TaskGroup; children: string[] } }
     | ({ type: 'sandbox_widened'; agent: string; repo?: string } & Widening)

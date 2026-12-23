@@ -235,6 +235,10 @@ test('machine: a pull request reviewed waits for you to post it; posting is reco
 
   const skipped = replay([...reviewed(), { type: 'checkpoint_answered', id: 'post-review', option: 'skip', at: at(4) } as OrchEvent]);
   assert.equal(skipped.outcome, 'completed');
+  assert.equal(skipped.reviewOmit, undefined);
+  const toFix = replay([...reviewed(), { type: 'checkpoint_answered', id: 'post-review', option: 'skip', omit: ['0.1'], at: at(4) } as OrchEvent]);
+  assert.equal(toFix.status, 'done');
+  assert.deepEqual(toFix.reviewOmit, ['0.1'], 'finished to be fixed: what you left out is not asked to be fixed');
 
   // A review-only task of another source (a log of before, or words) finishes as it always did.
   const words = replay(reviewed({ kind: 'text', text: 'review it' }));
