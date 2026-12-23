@@ -104,7 +104,7 @@ class TelegramHost {
       local: () => {
         const root = this.#args.root();
         if (!root) return null;
-        if (local?.root !== root) local = { root, provider: { workspace: workspaceOf(root), engine, page: phone ? phone.page : null } };
+        if (local?.root !== root) local = { root, provider: { workspace: workspaceOf(root), engine, page: phone ? phone.page : null, files: phone ? phone.files : null } };
         return local.provider;
       },
       files: phone ? phone.files : null,

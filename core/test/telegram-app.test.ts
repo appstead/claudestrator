@@ -130,13 +130,13 @@ test('mini app: the shell loads Telegram’s script, the shim, then the page’s
     assert.match(csp, /script-src 'self' https:\/\/telegram\.org/);
     assert.match(csp, /connect-src 'self'/);
     assert.match(csp, /font-src data:/, 'the font is in the stylesheet');
-    const order = ['telegram-web-app.js', '/page/telegram.js', '/page/app.js', '/page/task.js'].map((s) => html.indexOf(s));
+    const order = ['telegram-web-app.js', '/page/aaaaaaaaaaaa/telegram.js', '/page/aaaaaaaaaaaa/app.js', '/page/aaaaaaaaaaaa/task.js'].map((s) => html.indexOf(s));
     assert.deepEqual([...order].sort((a, b) => a - b), order, 'Telegram’s, the shim, then the page’s');
     assert.ok(order.every((i) => i > 0));
 
     assert.equal(await (await fetch(`${t.base}/page/app.js`)).text(), '/* app.js */');
     assert.equal((await fetch(`${t.base}/page/secret.txt`)).status, 404, 'a file of the folder that is no page file');
-    assert.equal((await fetch(`${t.base}/page/..%2Fsecret.txt`)).status, 404);
+    for (const p of ['..%2Fsecret.txt', 'aaaaaaaaaaaa/secret.txt', 'aaaaaaaaaaaa/..%2Fsecret.txt', 'x/aaaaaaaaaaaa/app.js']) assert.equal((await fetch(`${t.base}/page/${p}`)).status, 404, p);
     assert.equal((await fetch(`${t.base}/nothing`)).status, 404);
   } finally {
     t.server.close();

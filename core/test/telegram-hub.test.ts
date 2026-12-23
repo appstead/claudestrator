@@ -319,6 +319,54 @@ test('mini app: the page signs in to the folder it asks for, and hears which are
   assert.equal(blog.sessions[0]!.disposed, true);
 });
 
+test('mini app: a folder shows the page of its own process, whichever version serves the phone', async (t) => {
+  const { paths: p } = await paths();
+  /** A built page of some version, with these scripts. */
+  const built = async (version: string, scripts: string[]) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cs-page-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    for (const f of [...scripts, 'telegram.js', 'app.css']) await fs.writeFile(path.join(dir, f), `/* ${version} ${f} */`);
+    return { dir, scripts };
+  };
+  const old = await built('old', ['app.js']);
+  const fresh = await built('fresh', ['app.js', 'score.js']);
+  const shop = folder(SHOP);
+  const peers: WorkspaceProvider[] = [];
+  const hub = new HubServer({ paths: p, log: () => undefined, onPeer: (x, j) => (j ? peers.push(x) : peers.splice(peers.indexOf(x), 1)), onEvent: () => undefined });
+  t.after(() => hub.close());
+  await hub.listen();
+  const server = new PageServer({ files: old, workspaces: () => [{ ...shop.provider, files: old }, ...peers], botToken: TOKEN, owner: async () => 42, log: () => undefined });
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${await server.listen()}`;
+  const get = async (at: string) => (await fetch(`${base}${at}`)).text();
+  /** The scripts of the page a folder opens with, each as it is served. */
+  const page = async (ws: string) => Promise.all([...(await get(`/?ws=${ws}`)).matchAll(/src="(\/page\/[^"]+)"/g)].map((m) => get(m[1]!)));
+  const join = async (files: WorkspaceProvider['files']) => {
+    const peer = await joinHub({ paths: p, provider: { ...folder(BLOG).provider, ...(files && { files }) }, log: () => undefined });
+    await until(() => peers.length === 1);
+    assert.ok(peer);
+    return async () => (peer.close(), until(() => peers.length === 0));
+  };
+
+  let leave = await join(fresh);
+  assert.deepEqual(await page(BLOG.id), ['/* fresh telegram.js */', '/* fresh app.js */', '/* fresh score.js */'], 'the newer window’s own page');
+  assert.deepEqual(await page(SHOP.id), ['/* old telegram.js */', '/* old app.js */'], 'and the hub’s for its folder');
+  assert.equal(await get(`/page/${BLOG.id}/app.css`), '/* fresh app.css */');
+
+  // An update removed that version's files: the hub's page, not a broken one.
+  await fs.rm(fresh.dir, { recursive: true });
+  assert.deepEqual(await page(BLOG.id), ['/* old telegram.js */', '/* old app.js */']);
+  await leave();
+
+  // A version that does not say which page it has, and one that names what is no page script.
+  for (const files of [undefined, { dir: old.dir, scripts: ['../app.js'] }]) {
+    leave = await join(files);
+    assert.equal(peers[0]!.files, null);
+    assert.deepEqual(await page(BLOG.id), ['/* old telegram.js */', '/* old app.js */']);
+    await leave();
+  }
+});
+
 // ---------- windows ----------
 
 /** Telegram for remotes: who the bot is; polls wait until stopped, and messages are recorded. */

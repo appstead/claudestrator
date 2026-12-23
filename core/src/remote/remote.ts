@@ -10,9 +10,9 @@ import * as path from 'node:path';
 import { takeLock } from '../daemon/discovery';
 import type { EngineEvent, RemoteState } from '../wire';
 import { TelegramBot } from './bot';
-import { HubServer, hubPaths, joinHub, type HubPaths, type WorkspaceProvider } from './hub';
+import { HubServer, hubPaths, joinHub, type HubPaths, type PageFiles, type WorkspaceProvider } from './hub';
 import { PairingFile, pairedWith } from './pairing';
-import { PageServer, type PageFiles } from './server';
+import { PageServer } from './server';
 import { TelegramError, httpTelegram, parseMe, type TelegramApi } from './telegram';
 import { Tunnel, type Spawn, type TunnelKind } from './tunnel';
 
