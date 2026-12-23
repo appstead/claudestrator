@@ -90,6 +90,10 @@ for (const [name, t] of Object.entries(palettes)) {
   test(`palette, ${name}: text reads on what it stands on, 4.5:1 or more`, () => assert.deepEqual(unreadable(t), []));
 }
 
+test("palette: the rail's counts carry their status on the page's ground, where it reads, not on the rail's", () => {
+  for (const s of ['warn', 'run']) assert.ok(css.includes(`\n.nb.${s} { background: color-mix(in srgb, var(--cs-status-${s}-text) 14%, var(--cs-bg-app)); color: var(--cs-status-${s}-text); }`), s);
+});
+
 test('palette: every one sets the same greys, dark and light', () => {
   const greys = Object.keys(tokens(`html[data-colors="slate"] ${DARK}`));
   assert.ok(greys.length >= 10);

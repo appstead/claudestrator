@@ -526,9 +526,11 @@ main { flex: 1 0 auto; min-width: 0; padding: 28px var(--cs-gutter) 60px; border
 /* A count: coral when they wait for you, quiet otherwise. */
 .nb { display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 20px; padding: 0 6px; border-radius: var(--cs-radius-full); font-size: var(--cs-font-xs); font-weight: var(--cs-weight-strong); }
 .nb.you { background: var(--cs-you); color: var(--cs-you-on); }
-.nb.warn { background: var(--cs-status-warn-tint); color: var(--cs-status-warn-text); }
-.nb.run { background: var(--cs-status-run-tint); color: var(--cs-status-run-text); }
+/* On the page's ground, not the rail's: a light rail is too dark for a status to read on its own tint. */
+.nb.warn { background: color-mix(in srgb, var(--cs-status-warn-text) 14%, var(--cs-bg-app)); color: var(--cs-status-warn-text); }
+.nb.run { background: color-mix(in srgb, var(--cs-status-run-text) 14%, var(--cs-bg-app)); color: var(--cs-status-run-text); }
 body.vscode-high-contrast .nb { border: 1px solid currentColor; }
+body.vscode-high-contrast :is(.nb.warn, .nb.run) { background: transparent; }
 /* The tasks: the active ones, then the finished by epic, story and group. */
 .tree-sections { display: flex; flex-direction: column; gap: 1px; }
 .tree-filter { margin: 14px 0 0; }
