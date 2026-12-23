@@ -1,3 +1,13 @@
+## [0.35.0](https://github.com/appstead/claudestrator/compare/jetbrains-claudestrator-v0.34.0...jetbrains-claudestrator-v0.35.0) (2026-12-23)
+
+### Features
+
+* **core:** a task takes the whole width when the side rail is folded ([#63](https://github.com/appstead/claudestrator/issues/63)) ([d52b4ed](https://github.com/appstead/claudestrator/commit/d52b4ed71cbcb116c0e7d87f28086d78f97db88e))
+
+### Bug Fixes
+
+* **core:** the phone shows a folder with the page of its own version ([#65](https://github.com/appstead/claudestrator/issues/65)) ([3f645f8](https://github.com/appstead/claudestrator/commit/3f645f83a30a307f06cd02ab1a3093ff201fe463))
+
 ## [0.34.0](https://github.com/appstead/claudestrator/compare/jetbrains-claudestrator-v0.33.0...jetbrains-claudestrator-v0.34.0) (2026-12-23)
 
 ### Features
