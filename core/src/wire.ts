@@ -22,6 +22,8 @@ export interface Route {
   name: string;
   taskId?: string | undefined;
   compose?: string;
+  /** The finished task `compose` came from, whose tab closes once the new one starts. */
+  closes?: string;
   scenario?: string | undefined;
   /** A scenario's diagram to look at, not to edit (`scenario-diagram`). */
   view?: boolean;

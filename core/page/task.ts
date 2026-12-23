@@ -46,7 +46,7 @@ interface FixReviewTextArgs {
 }
 
 (function () {
-  const { allowed, call, attempt, toast, icon, esc, md, $, $$, ago, clock, dur, money, size, plural, stepName, agentColor, S, views, go, patch, persist, statusBadge, sourceChip, permissionCard, servicesWaitHtml, autosize, shake, fmtTokens, meter, level, effortTag, scenarioChip, groupChip, sevCounts, loopLimits, SCENARIO_INFO, pipeRowHtml, pipeEditors, pipeDragging, modelChoices, EFFORT_LABEL, awakeMenu, awakePick, awakeHours, closeMenus } = window.CS;
+  const { allowed, call, attempt, toast, icon, esc, md, $, $$, ago, clock, dur, money, size, plural, stepName, agentColor, S, views, go, patch, persist, statusBadge, sourceChip, permissionCard, servicesWaitHtml, autosize, shake, fmtTokens, meter, level, effortTag, scenarioChip, groupChip, sevCounts, loopLimits, SCENARIO_INFO, pipeRowHtml, pipeEditors, pipeDragging, modelChoices, EFFORT_LABEL, awakeMenu, awakePick, awakeHours, closeMenus, PHONE } = window.CS;
 
   type ReadinessResult = Extract<TaskResult, { kind: 'readiness' }>;
   type AuditResult = Extract<TaskResult, { kind: 'audit' }>;
@@ -369,7 +369,7 @@ interface FixReviewTextArgs {
         const width = Math.round(e!.contentRect.width);
         if (!width || width === T.width) return;
         T.width = width;
-        if (T.d) patch('task-way', wayHtml(T.d));
+        if (T.d) drawWay(T.d);
       });
       T.resized.observe($('.task-page')!);
       if (!S.overview) await window.CS.loadOverview();
@@ -454,7 +454,7 @@ interface FixReviewTextArgs {
     render() {
       const d = T.d!;
       patch('task-header', headerHtml(d));
-      patch('task-way', wayHtml(d));
+      drawWay(d);
       patch('task-alerts', alertsHtml(d));
       patch('task-perms', d.permissions.length ? `<div class="perm-strip">${d.permissions.map(permissionCard).join('')}</div>` : '');
       const cpKey = d.checkpointFull ? `${d.checkpointFull.id}@${d.checkpointFull.at}:${d.status.key}` : null;
@@ -645,6 +645,15 @@ interface FixReviewTextArgs {
         views.task.render();
       },
       'to-checkpoint': () => $('.checkpoint')?.scrollIntoView({ behavior: 'smooth', block: 'start' }),
+      'turn-way': async () => {
+        const o = S.overview!;
+        const was = o.taskWay;
+        o.taskWay = was === 'down' ? 'across' : 'down';
+        views.task.render();
+        if ((await attempt('updateSetting', { key: 'taskWay', value: o.taskWay })) !== undefined) return;
+        o.taskWay = was;
+        views.task.render();
+      },
       'toggle-steps': () => {
         S.ui.stepsOpen = !S.ui.stepsOpen;
         persist();
@@ -678,7 +687,8 @@ interface FixReviewTextArgs {
       },
       'fix-gaps': () => {
         const r = T.d!.result;
-        if (r && r.kind === 'readiness') go({ name: 'home', scenario: 'deliver', compose: fixGapsText(T.d!, r) });
+        // A check that is over has done its work once its gaps have a task; one that still waits for you stays open.
+        if (r && r.kind === 'readiness') go({ name: 'home', scenario: 'deliver', compose: fixGapsText(T.d!, r), ...(T.d!.status.group === 'done' && { closes: T.taskId }) });
       },
       // The findings you ticked, as a delivery task on the pull request's branch; this review still waits for its answer.
       'fix-review': () => {
@@ -1340,14 +1350,15 @@ interface FixReviewTextArgs {
   }
 
   /**
-   * The task's way, left to right: what is done, what runs (a lane per repo), what waits for you, what is to come. A
-   * fix round shows in a frame around the steps it repeats. A narrow panel shows it as segments, with the way top to
-   * bottom behind a toggle.
+   * The task's way: what is done, what runs (a lane per repo), what waits for you, what is to come. Left to right over
+   * the page, or top to bottom in a column beside the work, as its button says. A fix round shows in a frame around
+   * the steps it repeats. A narrow panel shows it as segments, with the way top to bottom behind a toggle.
    */
   function wayHtml(d: TaskScreen): string {
     if (!d.steps.length) return '';
     const narrow = T.width < NARROW;
-    const score = scoreFor(d, narrow ? Infinity : Math.floor(T.width / CARD));
+    const down = goesDown();
+    const score = scoreFor(d, narrow || down ? Infinity : Math.floor(T.width / CARD));
     const wire = (from: ScoreCol | null) => `<span class="score-wire ${!from || from.nodes.every((n) => isOver(n.step)) ? 'lit' : ''}"></span>`;
     const parts: string[] = [];
     if (score.before.length) {
@@ -1364,14 +1375,25 @@ interface FixReviewTextArgs {
       if (c.loop && i === loopEnd) parts.push('</div>');
       if (i < last) parts.push(wire(c));
     });
-    const html = `<div class="score ${narrow ? 'tall' : ''} ${score.round > 1 && loopEnd !== -1 ? 'looped' : ''}">${parts.join('')}</div>`;
-    if (!narrow) return html;
+    const html = `<div class="score ${narrow || down ? 'tall' : ''} ${score.round > 1 && loopEnd !== -1 ? 'looped' : ''}">${parts.join('')}</div>`;
+    if (!narrow) {
+      const turn = down ? 'Show the steps left to right' : 'Show the steps top to bottom';
+      return `${html}${PHONE ? '' : `<button class="icon-btn way-turn" data-action="turn-way" aria-label="${turn}" title="${turn}">${icon(down ? 'way-across' : 'way-down')}</button>`}`;
+    }
     const now = d.steps.find((s) => !isOver(s) && s.status !== 'pending');
     const open = Boolean(S.ui.stepsOpen);
     return `<div class="way-narrow">
         <div class="segments" aria-hidden="true">${scoreFor(d, Infinity).cols.map((c) => `<span class="seg s-${(c.nodes.find((n) => !isOver(n.step)) ?? c.nodes[0]!).step.status}"></span>`).join('')}</div>
         <button class="btn ghost sm" data-action="toggle-steps" aria-expanded="${open}">${now ? `${esc(stepName(now))} · ` : ''}${open ? 'Hide steps' : 'Show steps'}</button>
       </div>${open ? html : ''}`;
+  }
+
+  /** Whether the way stands in a column beside the work: as you chose, where there is room for one. */
+  const goesDown = () => S.overview?.taskWay === 'down' && T.width >= NARROW;
+
+  function drawWay(d: TaskScreen) {
+    $('.task-page')?.classList.toggle('way-down', goesDown() && d.steps.length > 0);
+    patch('task-way', wayHtml(d));
   }
 
   /** The runs of the step on screen, one per round or try, to switch between: none when it ran once. */
@@ -1791,7 +1813,7 @@ interface FixReviewTextArgs {
     if (r.kind === 'readiness') {
       const v = VERDICT_UI[r.verdict]!;
       const open = r.gaps.length || r.criteria.some((c) => c.status !== 'met');
-      if (open && !running) actions.push(`<button class="btn sm primary" data-action="fix-gaps" title="A delivery task prefilled with what is missing">${icon('play')}Start a task to close the gaps</button>`);
+      if (open && !running) actions.push(`<button class="btn sm primary" data-action="fix-gaps" title="A delivery task prefilled with what is missing. This check's tab closes once it starts.">${icon('play')}Start a task to close the gaps</button>`);
       return `<section class="card result-card r-readiness v-${r.verdict}">
         <div class="rc-head">
           <div class="rc-verdict tone-${v.tone}"><span class="rc-icon">${icon(v.icon)}</span><div><h2>${esc(v.label)}</h2><div class="muted small">${r.met} of ${plural(r.criteria.length, 'criterion', 'criteria')} met · ${esc(v.lead)}</div></div></div>

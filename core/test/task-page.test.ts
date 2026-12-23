@@ -546,3 +546,18 @@ test('task page: uncommitted changes ask to commit or stash them', async () => {
   assert.match(html, /Commit or stash/);
   assert.doesNotMatch(html, /data-action="open-config"/);
 });
+
+test("task screen: a task that closes a readiness check's gaps closes the check's tab, unless the check still waits for you", async () => {
+  const result = { kind: 'readiness', verdict: 'not_ready', met: 0, summaries: [], work: [], criteria: [{ criterion: 'Caps apply', status: 'not_met', evidence: '', files: [], agent: 'verifier' }], gaps: [] };
+  const goes = async (group: string, key: string) => {
+    const routes: { closes?: string; scenario?: string; compose?: string }[] = [];
+    const { view, regions } = await taskScreen({ taskId: 'CP-7-check', title: 'Caps', result, status: { key, tone: 'warn', label: 'Not ready', group, resumable: false } }, { shell: { go: (r: object) => void routes.push(r), plural: (n: number, w: string) => `${n} ${w}` } });
+    assert.match(regions['task-result']!, /data-action="fix-gaps"/);
+    view.actions['fix-gaps']!({});
+    return routes[0]!;
+  };
+  const over = await goes('done', 'done');
+  assert.deepEqual([over.scenario, over.closes], ['deliver', 'CP-7-check']);
+  assert.match(over.compose!, /Close what the readiness check found:\n- Caps apply/);
+  assert.equal((await goes('attention', 'waiting')).closes, undefined);
+});

@@ -202,3 +202,29 @@ test('task screen: two tries of a step in one round are told apart by number, an
 test('task screen: a task without steps has no way', async () => {
   assert.equal(await wayOf([]), '');
 });
+
+test('task screen: the way goes across or down, as you chose: down, every step has its own card; its button turns it and keeps the choice', async () => {
+  const agents = ['planner', 'architect', 'developer', 'tester', 'reviewer', 'auditor', 'writer', 'verifier', 'packager', 'closer', 'checker', 'sender'];
+  const long = { pipeline: { mode: 'full', stages: agents.map((a) => stage(a, 'report')), reviewLoop: null }, steps: [ticket, ...agents.map((a) => run(a, 'done', { key: a })), ...finish()] };
+  const across = await taskScreen(long, { shell: WORDS });
+  assert.match(across.regions['task-way']!, /^<div class="score {2}">.*So far.*data-action="turn-way" aria-label="Show the steps top to bottom"/s);
+
+  const overview: { taskWay: string } = { taskWay: 'down' };
+  const attempts: unknown[] = [];
+  let saves: null | undefined = null;
+  const down = await taskScreen(long, { shell: { ...WORDS, attempt: async (...a: unknown[]) => (attempts.push(JSON.parse(JSON.stringify(a))), saves) }, overview });
+  const way = down.regions['task-way']!;
+  assert.match(way, /^<div class="score tall ">.*aria-label="Show the steps left to right"/s);
+  assert.doesNotMatch(way, /So far|Then</, 'a column has room for them all');
+  for (const a of agents) assert.match(way, new RegExp(`score-card[^>]*data-key="${a}"`));
+
+  await down.view.actions['turn-way']!({});
+  assert.deepEqual(attempts, [['updateSetting', { key: 'taskWay', value: 'across' }]]);
+  assert.match(down.regions['task-way']!, /^<div class="score {2}">/);
+  saves = undefined;
+  await down.view.actions['turn-way']!({});
+  assert.match(down.regions['task-way']!, /^<div class="score {2}">/, 'a choice that was not saved is taken back');
+
+  const phone = await taskScreen(long, { shell: { ...WORDS, PHONE: true } });
+  assert.doesNotMatch(phone.regions['task-way']!, /turn-way/, 'the phone may not change a setting');
+});

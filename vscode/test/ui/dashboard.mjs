@@ -1034,6 +1034,78 @@ test("task screen: its way is a row over the page, and segments with a list behi
   }
 });
 
+test('task screen: the button turns its way into a column beside the work, kept over a reload; a narrow panel has its list', async () => {
+  const taskId = await b.eval(`(async () => (await window.CS.call('start', { text: 'Turn the way of a task' })).taskId)()`);
+  const open = () => b.eval(`(async () => { await window.CS.loadOverview(); await window.CS.go({ name: 'task', taskId: ${JSON.stringify(taskId)} }); return true; })()`);
+  const turn = () => b.eval(`document.querySelector('[data-action="turn-way"]').click(); true`);
+  /** The way's cards by their left and top edge, and where the way and the work beside or under it are. */
+  const laid = () => b.eval(`(() => { const box = (s) => { const r = document.querySelector(s).getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom }; }; const cards = [...document.querySelectorAll('.score .score-head')].map((e) => e.getBoundingClientRect()); return { lefts: new Set(cards.map((r) => Math.round(r.left))).size, tops: new Set(cards.map((r) => Math.round(r.top))).size, n: cards.length, way: box('.task-way'), work: box('.task-work'), over: document.documentElement.scrollWidth > window.innerWidth }; })()`);
+  try {
+    await open();
+    await until(`document.querySelectorAll('.score .score-card').length > 3`, 'the way');
+    const across = await laid();
+    assert.equal(across.tops, 1);
+    assert.ok(across.work.top >= across.way.bottom, 'the work is under it');
+
+    await turn();
+    await until(`!!document.querySelector('.way-down .score.tall')`, 'the column');
+    const down = await laid();
+    assert.deepEqual([down.tops, down.over], [down.n, false], 'each step under the one before');
+    assert.ok(down.work.left > down.way.right && down.work.top < down.way.bottom, 'the work is beside it');
+
+    await until(`(window.CS.loadOverview(), window.CS.S.overview.taskWay === 'down')`, 'the choice kept by the host');
+    await b.goto(URL_);
+    await b.eval(HEALTH);
+    await until('!!(window.CS && window.CS.S.overview)', 'the page again');
+    await setHealth({});
+    await open();
+    await until(`!!document.querySelector('.way-down .score.tall')`, 'the column after a reload');
+
+    await b.send('Emulation.setDeviceMetricsOverride', { width: 400, height: 800, deviceScaleFactor: 1, mobile: false });
+    await until(`!!document.querySelector('.way-narrow') && !document.querySelector('.way-down')`, 'the segments, with no room for a column');
+    await b.send('Emulation.clearDeviceMetricsOverride');
+    await until(`!!document.querySelector('.way-down .score.tall')`, 'the column once there is room');
+    await turn();
+    await until(`!document.querySelector('.way-down') && !!document.querySelector('.score:not(.tall)')`, 'the row again');
+  } finally {
+    await b.send('Emulation.clearDeviceMetricsOverride');
+    await b.eval(`(async () => { await window.CS.call('updateSetting', { key: 'taskWay', value: 'across' }); await window.CS.call('stop', { taskId: ${JSON.stringify(taskId)} }).catch(() => undefined); window.CS.S.ui.taskTabs = []; await window.CS.go({ name: 'home' }); return true; })()`);
+  }
+});
+
+test("composer: the tab of the check a task closes the gaps of closes once that task has started, not before; another task's text leaves it", async () => {
+  const startOne = (text) => b.eval(`(async () => { const r = await window.CS.call('start', { text: ${JSON.stringify(text)} }); await window.CS.loadOverview(); return r.taskId; })()`);
+  const compose = (closes) => b.eval(`(async () => { await window.CS.go({ name: 'home', scenario: 'deliver', compose: 'Close what the check found', closes: ${JSON.stringify(closes)} }); return true; })()`);
+  const type = (text) => b.eval(`(() => { const t = document.querySelector('#composer-text'); t.value = ${JSON.stringify(text)}; t.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+  const start = async () => {
+    await b.eval(`document.querySelector('[data-action="start"]').click(); true`);
+    await until(`window.CS.S.route.name === 'task'`, 'the new task on screen');
+    return b.eval('window.CS.S.route.taskId');
+  };
+  const made = [];
+  try {
+    await b.eval(`window.CS.S.ui.taskTabs = []; true`);
+    const check = await startOne('A check of the gaps');
+    made.push(check);
+    await until(`document.querySelectorAll('.task-tab').length === 1`, 'its tab');
+    await compose(check);
+    assert.deepEqual(await tabs(), [check], 'only written so far');
+    const fix = await start();
+    made.push(fix);
+    await until(`document.querySelectorAll('.task-tab').length === 1 && document.querySelector('.task-tab').dataset.id === ${JSON.stringify(fix)}`, 'its tab in place of the one of the check');
+
+    await compose(fix);
+    await type('');
+    await type('Something else altogether');
+    const other = await start();
+    made.push(other);
+    await until(`document.querySelectorAll('.task-tab').length === 2`, 'a tab of its own');
+    assert.deepEqual(await tabs(), [fix, other]);
+  } finally {
+    await b.eval(`(async () => { for (const taskId of ${JSON.stringify(made)}) await window.CS.call('stop', { taskId }).catch(() => undefined); window.CS.S.ui.taskTabs = []; await window.CS.go({ name: 'home' }); return true; })()`);
+  }
+});
+
 test('integrations: a hidden MCP server leaves the list for a folded one, and Show brings it back', async () => {
   const server = (name, state) => ({ name, scope: 'user', state, transport: 'http', target: `https://${name}.example/mcp`, canLogin: true, login: null });
   const servers = [server('asana', 'needs_auth'), server('jenkins', 'failed'), server('atlassian', 'connected')];

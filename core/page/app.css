@@ -995,8 +995,9 @@ pre.log.error, .code-pre.error { border-left: 3px solid var(--cs-status-err-text
 .code-pre.muted { color: var(--cs-text-secondary); }
 
 /* The task's way (page/score.ts), left to right: a card per step, a lane per repo, wires between. */
-.task-way { margin: 0 calc(-1 * var(--cs-gutter)) var(--cs-space-6); padding: 0 var(--cs-gutter) var(--cs-space-6); border-bottom: 1px solid var(--cs-border-default); }
+.task-way { position: relative; margin: 0 calc(-1 * var(--cs-gutter)) var(--cs-space-6); padding: 0 var(--cs-gutter) var(--cs-space-6); border-bottom: 1px solid var(--cs-border-default); }
 .task-way:empty { display: none; }
+.way-turn { position: absolute; top: -4px; right: var(--cs-gutter); }
 .score { display: flex; align-items: stretch; }
 .score.looped { margin: 24px 0 14px; }
 .score-col { display: flex; flex: 1 1 0; flex-direction: column; min-width: 0; }
@@ -1095,6 +1096,15 @@ body.vscode-high-contrast .score-card.s-running { border-color: var(--cs-status-
 /* The task screen under the way: the decision and the agents' work, the details beside them. */
 .task-layout { display: grid; grid-template-columns: minmax(0, 1fr) 272px; gap: var(--cs-space-6) 36px; align-items: start; }
 .task-work, .task-aside { min-width: 0; }
+/* The way top to bottom: a column beside everything under the header. */
+.task-page.way-down { display: grid; grid-template-columns: 232px minmax(0, 1fr); grid-template-rows: auto auto auto auto 1fr; column-gap: 36px; }
+.way-down > :is(.back, [data-region="task-header"]) { grid-column: 1 / -1; }
+.way-down > .task-way { grid-area: 3 / 1 / -1 / 2; margin: 0; padding: 0; border: 0; }
+.way-down > [data-region="task-alerts"] { grid-area: 3 / 2; min-width: 0; }
+.way-down > [data-region="task-perms"] { grid-area: 4 / 2; min-width: 0; }
+.way-down > .task-layout { grid-area: 5 / 2; }
+.way-down .score.tall { margin-top: 0; }
+.way-down .way-turn { right: 0; }
 .task-aside .aside-card { padding: 0; border: 0; background: none; }
 .task-aside .aside-card + .aside-card { margin-top: var(--cs-space-6); }
 .who { display: flex; align-items: center; gap: 10px; min-height: 42px; }
@@ -1108,6 +1118,9 @@ body.vscode-high-contrast .score-card.s-running { border-color: var(--cs-status-
 .seg.s-failed { background: var(--cs-status-err-text); }
 @media (max-width: 1180px) {
   .task-layout { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 1480px) {
+  .way-down > .task-layout { grid-template-columns: minmax(0, 1fr); }
 }
 /* Home and the tabs are over a wide page; a narrow one, and the phone, have the way back here. */
 @media (min-width: 761px) {
