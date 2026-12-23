@@ -170,9 +170,58 @@ test('buttons: whatever the colour, the text reads on it, on its shade under the
   assert.deepEqual(low, []);
 });
 
+/** The page's own drawing of its colours, on a document that keeps what was set. */
+function drawer(host?: string) {
+  const props = new Map<string, string>();
+  const dataset: Record<string, string> = {};
+  const style = { setProperty: (k: string, v: string) => void props.set(k, v), removeProperty: (k: string) => void props.delete(k) };
+  const source = app.slice(app.indexOf('function setColors'), app.indexOf('const RAIL ='));
+  const page = vm.runInNewContext(`(() => { ${source}\n return { setColors, setButtons }; })()`, { document: { documentElement: { style, dataset } }, window: { __csHost: host } }) as { setColors(look: object): void; setButtons(hex: string): void };
+  return { ...page, props, dataset };
+}
+
+test('colors: the page is told which palette, and what your own is made of; the desktop app has no editor to follow', () => {
+  const p = drawer();
+  p.setColors({ colors: 'warm', themeColor: '#49629c' });
+  assert.deepEqual([p.dataset.colors, p.props.size], ['warm', 0]);
+  p.setColors({ colors: 'custom', themeColor: '#49629c' });
+  assert.deepEqual([p.dataset.colors, Object.fromEntries(p.props)], ['custom', { '--cs-own-hue': '222', '--cs-own-strength': '36%' }]);
+  p.setColors({ colors: 'editor', themeColor: '#49629c' });
+  assert.equal(p.dataset.colors, 'editor');
+  const desktop = drawer('desktop');
+  desktop.setColors({ colors: 'editor', themeColor: '#49629c' });
+  assert.equal(desktop.dataset.colors, 'graphite');
+});
+
+test('buttons: a colour is drawn with the text on it and its shade, and taken away whole', () => {
+  const p = drawer();
+  p.setButtons('#57ff97');
+  assert.equal(p.dataset.buttons, '#57ff97');
+  assert.deepEqual([...p.props.keys()], ['--cs-button', '--cs-button-on', '--cs-button-hover']);
+  assert.equal(p.props.get('--cs-button-on'), '#000000');
+  p.setButtons('#143ca0');
+  assert.equal(p.props.get('--cs-button-on'), '#ffffff');
+  p.setButtons('');
+  assert.deepEqual([p.props.size, p.dataset.buttons], [0, undefined]);
+});
+
+test("colors: the desktop app's window is the default look's ground before the page loads, dark and light", () => {
+  const theme = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'desktop', 'src', 'view', 'theme.css'), 'utf8');
+  const { hue, strength } = shadeOf(DEFAULT_LOOK.themeColor);
+  const ground = (l: number) => `#${ofHsl(hue, strength / 100, l).slice(0, 3).map((v) => v.toString(16).padStart(2, '0')).join('')}`;
+  const frame = (mode: string) => Number(/ ([\d.]+)%\)$/.exec(tokens(`html[data-colors="custom"] ${mode}`)['bg-frame']!)![1]) / 100;
+  assert.match(theme, new RegExp(`html \\{\\s*background: var\\(--vscode-editor-background, ${ground(frame(LIGHT))}\\)`));
+  assert.equal(theme.match(new RegExp(`background: ${ground(frame(DARK))};`, 'g'))?.length, 2, 'by its attribute and by the system');
+});
+
 test("page: its font is in the stylesheet, Latin and Cyrillic, and its licence beside it", () => {
   const faces = css.match(/@font-face \{[^}]+\}/g) ?? [];
   assert.equal(faces.length, 4);
+  // Every host lets the page load a font from its stylesheet (the phone's page is asked in telegram-app.test.ts).
+  const root = path.join(__dirname, '..', '..', '..');
+  for (const host of ['vscode/src/webview-panel.ts', 'jetbrains/src/main/kotlin/io/github/yuriibondar/claudestrator/ui/PageHtml.kt', 'desktop/src/view/index.html']) {
+    assert.match(fs.readFileSync(path.join(root, host), 'utf8'), /Content-Security-Policy" content="[^\n]*font-src data:;/, host);
+  }
   for (const f of faces) assert.match(f, /font-family: 'Onest Variable';[\s\S]*src: url\(data:font\/woff2;base64,[A-Za-z0-9+/=]+\)/);
   // і, ї, є are in the Cyrillic block; ґ is U+0491.
   assert.ok(faces.some((f) => /unicode-range:[^;]*U\+0400-045F,U\+0490-0491/.test(f)));

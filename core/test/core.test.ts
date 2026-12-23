@@ -18,7 +18,7 @@ import { plain } from '../src/gates';
 import { parseInvocation, classifyInput, extractAcceptanceCriteria, detectScenario } from '../src/intake';
 import { adfToText, storageToText } from '../src/adf';
 import { TaskService } from '../src/store';
-import { stepsOf, summary, queueOutput, sectionIndex, sectionsOf } from '../src/view';
+import { stepsOf, statusOf, summary, queueOutput, sectionIndex, sectionsOf } from '../src/view';
 import type { OutputPush } from '../src/view';
 import type { Card, ViewEngine } from '../src/view';
 import { buildArgs, limitsOf, sameWindows } from '../src/runner';
@@ -1883,6 +1883,20 @@ test('view: a task whose log does not replay gets a whole card, so the list and 
   assert.match(card.error!.message!, /log cannot be read: event #1 \(stage_started\) does not replay/);
   assert.deepEqual([card.mini, card.repos, card.progress], [[], [], { done: 0, total: 0 }], 'what the list and the tree read is there');
   assert.ok(!Number.isNaN(Date.parse(card.updatedAt)));
+});
+
+test('view: only what waits for you has the tone "you": a question, or a permission an agent asks for', () => {
+  const active = { status: 'active', running: ['k'], phase: 'agents' } as unknown as TaskState;
+  const waiting = { ...active, status: 'waiting', checkpoint: { id: 'approve-plan', options: [] } } as unknown as TaskState;
+  const told = (state: TaskState, flags: object) => {
+    const { key, tone, group } = statusOf(state, flags);
+    return [key, tone, group];
+  };
+  assert.deepEqual(told(waiting, {}), ['waiting', 'you', 'attention']);
+  assert.deepEqual(told(active, { running: true, asking: true }), ['running', 'you', 'attention']);
+  assert.deepEqual(told(active, { running: true }), ['running', 'accent', 'running']);
+  assert.deepEqual(told(active, {}), ['interrupted', 'warn', 'attention'], 'cut off is a warning, not a question');
+  assert.deepEqual(told(active, { error: 'x' }), ['failed', 'error', 'attention']);
 });
 
 interface CardArgs {

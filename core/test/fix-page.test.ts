@@ -172,8 +172,10 @@ test('fix page: a review that asks whether to post it offers Fix in terminal too
     ['fixReview', { taskId: 'api-pr-12', model: 'opus', effort: 'high' }],
   ]);
 
-  const none = await taskScreen(asks, { elements: { '.rv-pick': [box('0.0', false)] } });
+  const toasts: unknown[] = [];
+  const none = await taskScreen(asks, { elements: { '.rv-pick': [box('0.0', false)] }, shell: { toast: (...t: unknown[]) => toasts.push(t) } });
   await none.view.actions['fix-review-terminal']!(button);
+  assert.deepEqual(toasts, [['Tick the findings to fix', 'warn']]);
   assert.deepEqual(sent(none.calls), [], 'nothing ticked: nothing to fix, and the review still waits');
 
   const asked: string[] = [];

@@ -109,3 +109,96 @@ test('task screen: a fix round says which one it is, and the runs of a step are 
   view.actions['select-step']!({ dataset: { key: 'a1' } });
   assert.match(regions['transcript-head']!, /class="tab active" data-action="select-step" data-key="a1">Round 1<.*data-key="a2">Round 2 <span class="run-now">now/s);
 });
+
+/** The shell's helpers a card reads, as the page has them. */
+const WORDS = {
+  plural: (n: number, w: string) => `${n} ${n === 1 ? w : `${w}s`}`,
+  dur: (ms: number) => `${ms / 60000}m`,
+  money: (n: number) => `$${n}`,
+  stepName: (s: Step) => [s.agent, s.repo].filter(Boolean).join(' @ '),
+};
+/** The cards of a way: each one's classes, title, line, and what it does. */
+const cardsOf = (way: string) =>
+  [...way.matchAll(/<button class="score-card ([^"]*)" (.*?) title="[^"]*">.*?<span class="score-name">(.*?)<\/span>(?:<span class="score-line">(.*?)<\/span><\/span>|<\/span>)<\/button>/gs)].map((m) => ({ cls: m[1]!, does: m[2]!, title: m[3]!, line: m[4] ?? '' }));
+const wayOf = async (steps: object[], more: object = {}) => (await taskScreen({ pipeline: PIPELINE, steps, ...more }, { shell: WORDS })).regions['task-way']!;
+
+test('task screen: a card says how its step ended: the time it took, the verdict, the checks, what was found, the failure', async () => {
+  const at = { startedAt: '2026-01-01T10:00:00Z', endedAt: '2026-01-01T10:05:00Z', key: 'k' };
+  const line = async (more: object, status = 'done') => {
+    const { cls, line: said } = cardsOf(await wayOf([ticket, { ...run('tester', status), ...at, ...more }])).at(-1)!;
+    return [said.replace(/<i data-icon="(\w+)"><\/i>/g, '[$1] '), / s-(\w+)/.exec(` ${cls}`)![1]];
+  };
+  assert.deepEqual(await line({}), ['[check] 5m', 'done']);
+  assert.deepEqual(await line({ startedAt: undefined }), ['[check] done', 'done']);
+  assert.deepEqual(await line({ gateRuns: [{ status: 'fail' }, { status: 'pass' }] }), ['[check] 5m', 'done'], 'the last run of the checks counts');
+  assert.deepEqual(await line({ gateRuns: [{ status: 'pass' }, { status: 'fail' }] }), ['[check] checks are red', 'done']);
+  assert.deepEqual(await line({ verdict: { status: 'approved', blocking: 0 } }), ['[check] approved', 'done']);
+  assert.deepEqual(await line({ verdict: { status: 'changes_requested', blocking: 2 } }), ['2 blockers', 'done'], 'no tick on a review that asks for changes');
+  assert.deepEqual(await line({ audit: { findings: 1 } }), ['[check] 1 finding', 'done']);
+  assert.deepEqual(await line({}, 'failed'), ['[alert] failed', 'failed']);
+  assert.deepEqual(await line({}, 'interrupted'), ['[alert] interrupted', 'interrupted']);
+  assert.deepEqual(await line({ startedAt: '1970-01-01T00:00:01Z' }, 'running'), ['<span data-since="1000"></span>', 'running'], 'a running one counts its time');
+});
+
+test('task screen: a card to come says where it runs, or that it runs again', async () => {
+  const line = async (step: Step) => cardsOf(await wayOf([ticket, step], { maxRounds: 3 })).at(-1)!;
+  assert.equal((await line(run('developer', 'pending', { repo: 'api' }))).line, 'developer');
+  assert.equal((await line(run('developer', 'pending', { perRepo: true }))).line, 'per repo');
+  assert.equal((await line({ ...run('tester', 'pending'), allRepos: true } as Step)).line, 'all repos');
+  assert.equal((await line(run('reviewer', 'pending'))).line, '3 rounds');
+  assert.equal((await line(run('reviewer', 'pending', { round: 2 }))).line, 'again');
+  assert.match((await line(run('tester', 'pending'))).does, /^disabled/, 'there is nothing of it to open yet');
+});
+
+test('task screen: your decisions say what was asked, and when you said yes', async () => {
+  const human = async (id: string, status: string, more: object = {}) => {
+    const c = cardsOf(await wayOf([ticket, run('planner', 'done', { key: 'p' }), { kind: 'human', id, status, ...more }])).find((x) => x.cls.includes('k-human') && x.cls.includes(`s-${status}`))!;
+    return [c.title, c.line];
+  };
+  assert.deepEqual(await human('approve-plan', 'waiting'), ['Approve', 'the plan']);
+  assert.deepEqual(await human('confirm-push', 'waiting'), ['Confirm', 'the push']);
+  assert.deepEqual(await human('approve-step', 'waiting'), ['Approve', 'the result']);
+  assert.deepEqual(await human('gate-failed', 'waiting', { label: 'Red checks' }), ['Red checks', 'waits for you']);
+  const [title, time] = await human('approve-plan', 'done', { endedAt: '2026-01-01T10:05:00Z' });
+  assert.equal(title, 'Approved');
+  assert.match(time!, /^\d{1,2}:05/);
+});
+
+test('task screen: the way starts with what the task came from, by its name when it has one', async () => {
+  const first = async (source: object | null) => cardsOf(await wayOf([ticket, run('planner', 'pending')], { source }))[0]!;
+  assert.deepEqual([(await first(null)).title, (await first({ kind: 'text', label: 'x' })).title, (await first({ kind: 'jira', label: 'CP-7' })).title], ['Description', 'Description', 'CP-7']);
+  assert.equal((await first(null)).line, 'read');
+});
+
+test('task screen: a long scenario puts what is over in one card with what it cost, and what is far ahead in another', async () => {
+  const agents = ['planner', 'architect', 'developer', 'tester', 'reviewer', 'auditor', 'writer', 'verifier', 'packager', 'closer', 'checker', 'sender'];
+  const stages = agents.map((a) => stage(a, 'report'));
+  const way = (upTo: number) => wayOf([ticket, ...agents.map((a, i) => run(a, i < upTo ? 'done' : i === upTo ? 'running' : 'pending', { ...(i <= upTo && { key: `k-${a}` }), ...(i < upTo && { costUsd: 0.5 }) })), ...finish()], { pipeline: { mode: 'full', stages, reviewLoop: null } });
+  const late = await way(8);
+  const before = /So far<\/div>.*?<span class="score-name">(\d+) done<\/span><span class="score-line">\$([\d.]+)</s.exec(late)!;
+  assert.ok(Number(before[1]) > 1, 'more than one folded');
+  assert.ok(Number(before[2]) > 0);
+  assert.match(late, /class="score-row [^>]*data-action="select-step" data-key="k-planner"/, 'each is still a click away');
+  assert.match(late, /score-card s-running[^>]*data-key="k-packager"/, 'what runs has its own card');
+  const early = await way(0);
+  assert.doesNotMatch(early, /So far/);
+  assert.match(early, /Then<\/div>.*?<span class="score-name">\d+ more<\/span><span class="score-line">to come</s);
+});
+
+test('task screen: agents of one step past three are one card that says agents, red when one of them failed', async () => {
+  const stages = ['a', 'b', 'c', 'e'].map((x) => stage(x, 'verdict', { group: 1 }));
+  const way = await wayOf([ticket, ...['a', 'b', 'c', 'e'].map((x, i) => run(x, i ? 'done' : 'failed', { key: x }))], { pipeline: { mode: 'full', stages, reviewLoop: null } });
+  assert.match(way, /<button class="score-card k-agent s-failed"[^>]*>.*?4 agents<\/span><span class="score-line">3 of 4 done/s);
+});
+
+test('task screen: two tries of a step in one round are told apart by number, and one run has nothing to switch', async () => {
+  const { regions, view } = await taskScreen({ pipeline: PIPELINE, steps: [ticket, run('planner', 'done', { key: 'p' }), run('tester', 'failed', { key: 't1' }), run('tester', 'done', { key: 't2' })] }, { shell: WORDS });
+  view.actions['select-step']!({ dataset: { key: 't2' } });
+  assert.match(regions['transcript-head']!, /data-key="t1">Run 1<.*data-key="t2">Run 2</s);
+  view.actions['select-step']!({ dataset: { key: 'p' } });
+  assert.doesNotMatch(regions['transcript-head']!, /tabs runs/);
+});
+
+test('task screen: a task without steps has no way', async () => {
+  assert.equal(await wayOf([]), '');
+});
