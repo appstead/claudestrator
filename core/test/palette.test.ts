@@ -1,9 +1,11 @@
-// The page's two palettes (page/app.css): every text colour reads on every ground it stands on, and the font the page
+// The page's palettes (page/app.css), each dark and light: every text colour reads on every ground it stands on, and the font the page
 // is set in comes with the stylesheet.
 import test from 'node:test';
 import * as assert from 'node:assert/strict';
 import * as fs from 'fs';
 import * as path from 'path';
+import { PAGE_COLORS, pageColors } from '../src/colors';
+import { validateSetting } from '../src/protocol';
 
 const css = fs.readFileSync(path.join(__dirname, '..', 'page', 'app.css'), 'utf8');
 
@@ -13,17 +15,39 @@ function tokens(selector: string): Record<string, string> {
   assert.ok(at > 0, `${selector} is where the test looks for it`);
   return Object.fromEntries([...css.slice(at, css.indexOf('\n}', at)).matchAll(/--cs-([\w-]+):\s*([^;]+);/g)].map((m) => [m[1]!, m[2]!]));
 }
-const dark = tokens('body:not(.vscode-high-contrast, .cs-phone)');
-const light = { ...dark, ...tokens('body.vscode-light:not(.cs-phone)') };
+const DARK = 'body:not(.vscode-high-contrast, .cs-phone)';
+const LIGHT = 'body.vscode-light:not(.cs-phone)';
+const OWN = 'html:not([data-colors="editor"])';
+const dark = tokens(`${OWN} ${DARK}`);
+const light = { ...dark, ...tokens(`${OWN} ${LIGHT}`) };
+/** The palettes by name: graphite is the page's own, the others change its greys; `editor` has none. */
+const palettes = Object.fromEntries(
+  PAGE_COLORS.filter((c) => c !== 'editor').flatMap((c) => {
+    const greys = (theme: string) => (c === 'graphite' ? {} : tokens(`html[data-colors="${c}"] ${theme}`));
+    return [
+      [`${c}, dark`, { ...dark, ...greys(DARK) }],
+      [`${c}, light`, { ...light, ...greys(LIGHT) }],
+    ];
+  }),
+);
 
 type Rgba = [number, number, number, number];
-function parse(color: string): Rgba {
+/** The parser of a palette's colours: a token may be another one, or a mix of one with transparent or a colour. */
+const parser = (t: Record<string, string>) => function parse(color: string): Rgba {
+  const token = /^var\(--cs-([\w-]+)\)$/.exec(color);
+  if (token) return parse(t[token[1]!]!);
+  const mix = /^color-mix\(in srgb, (.+) (\d+)%, (\S+)\)$/.exec(color);
+  if (mix) {
+    const share = Number(mix[2]) / 100;
+    const front = parse(mix[1]!);
+    return mix[3] === 'transparent' ? [front[0], front[1], front[2], share] : over([front[0], front[1], front[2], share], parse(mix[3]!));
+  }
   if (color.startsWith('#')) return [1, 3, 5].map((i) => parseInt(color.slice(i, i + 2), 16)).concat(1) as Rgba;
   return (color.match(/[\d.]+/g) ?? []).map(Number) as Rgba;
-}
+};
 const over = (front: Rgba, back: Rgba): Rgba => [0, 1, 2].map((i) => front[i]! * front[3] + back[i]! * (1 - front[3])).concat(1) as Rgba;
 /** A status as a surface: the hue at `share` over what it lies on (app.css, `--cs-status-*-tint`). */
-const tint = (hue: string, share: number, ground: string): Rgba => over([...parse(hue).slice(0, 3), share] as unknown as Rgba, parse(ground));
+const tint = (hue: Rgba, share: number, ground: Rgba): Rgba => over([hue[0], hue[1], hue[2], share], ground);
 function luminance(c: Rgba): number {
   const [r, g, b] = c.slice(0, 3).map((v) => (v / 255 <= 0.03928 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4)) as [number, number, number];
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
@@ -33,8 +57,9 @@ function contrast(a: Rgba, b: Rgba): number {
   return (hi + 0.05) / (lo + 0.05);
 }
 
-for (const [name, t] of Object.entries({ dark, light })) {
+for (const [name, t] of Object.entries(palettes)) {
   test(`palette, ${name}: text reads on what it stands on, 4.5:1 or more`, () => {
+    const parse = parser(t);
     const low: string[] = [];
     const check = (what: string, text: string, ground: Rgba) => {
       const ratio = contrast(over(parse(text), ground), ground);
@@ -45,16 +70,28 @@ for (const [name, t] of Object.entries({ dark, light })) {
     assert.ok(hues.length > 10, 'the hues are read');
     for (const g of grounds) for (const text of ['text-primary', 'text-secondary', 'text-tertiary', 'text-link', ...hues]) check(`${text} on ${g}`, t[text]!, parse(t[g]!));
     // The page's own grounds carry a status as a tint of its hue.
-    for (const g of ['bg-app', 'bg-surface']) for (const h of hues) check(`${h} on its tint over ${g}`, t[h]!, tint(t[h]!, h === 'you' ? 0.13 : 0.14, t[g]!));
+    for (const g of ['bg-app', 'bg-surface']) for (const h of hues) check(`${h} on its tint over ${g}`, t[h]!, tint(parse(t[h]!), h === 'you' ? 0.13 : 0.14, parse(t[g]!)));
     for (const g of ['bg-hover', 'bg-selected', 'code-bg']) for (const text of ['text-primary', 'text-secondary']) check(`${text} on ${g}`, t[text]!, over(parse(t[g]!), parse(t['bg-app']!)));
     for (const [text, ground] of [['text-on-accent', 'accent-default'], ['text-on-accent', 'accent-hover'], ['you-on', 'you'], ['button-secondary-fg', 'button-secondary-hover'], ['menu-fg', 'menu-selected-bg'], ['toast-fg', 'toast-bg'], ['input-fg', 'input-bg'], ['text-secondary', 'bg-rail-selected']] as const) check(`${text} on ${ground}`, t[text]!, parse(t[ground]!));
     assert.deepEqual(low, []);
   });
 }
 
-test('palette: the light one sets what the dark one does, but for what has no colour', () => {
-  assert.deepEqual(Object.keys(dark).filter((k) => !(k in tokens('body.vscode-light:not(.cs-phone)'))), ['accent-border']);
+test('palette: every one sets the same greys, dark and light', () => {
+  const greys = Object.keys(tokens(`html[data-colors="slate"] ${DARK}`));
+  assert.ok(greys.length >= 10);
+  for (const [name, t] of Object.entries(palettes)) for (const g of greys) assert.match(t[g]!, /^#[0-9a-f]{6}$/, `${name}: ${g}`);
+  for (const c of ['slate', 'warm']) for (const theme of [DARK, LIGHT]) assert.deepEqual(Object.keys(tokens(`html[data-colors="${c}"] ${theme}`)), greys, c);
+  const hues = (t: Record<string, string>) => Object.keys(t).filter((k) => k.startsWith('hue-'));
+  assert.deepEqual(hues(tokens(`${OWN} ${LIGHT}`)), hues(dark), 'light has a hue of its own for each of the dark ones');
 });
+
+test('colors: the setting is one of its values; anything else, or nothing, is graphite', () => {
+  assert.deepEqual(['slate', 'editor', undefined, 'violet', 1].map(pageColors), ['slate', 'editor', 'graphite', 'graphite', 'graphite']);
+  assert.deepEqual(validateSetting('colors', 'warm'), []);
+  assert.equal(validateSetting('colors', 'violet').length, 1, 'the page cannot write another value');
+});
+
 
 test("page: its font is in the stylesheet, Latin and Cyrillic, and its licence beside it", () => {
   const faces = css.match(/@font-face \{[^}]+\}/g) ?? [];

@@ -521,6 +521,23 @@
           "default": "all",
           "description": "When Claudestrator shows a notification."
         },
+        "claudestrator.colors": {
+          "type": "string",
+          "enum": [
+            "graphite",
+            "slate",
+            "warm",
+            "editor"
+          ],
+          "enumDescriptions": [
+            "Neutral greys",
+            "Cool greys with a touch of blue",
+            "Warm greys",
+            "The colours of your editor's theme"
+          ],
+          "default": "graphite",
+          "description": "The colours of the dashboard. Dark or light follows the editor's theme."
+        },
         "claudestrator.sound": {
           "type": "string",
           "enum": [

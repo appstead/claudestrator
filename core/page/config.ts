@@ -902,6 +902,7 @@ interface IntegrationHeadArgs {
     ['safety', 'Safety'],
     ['claude', 'Claude Code'],
     ['skills', 'Skills'],
+    ['appearance', 'Appearance'],
     ['notifications', 'Notifications'],
     ['config', 'Config files'],
   ];
@@ -997,6 +998,7 @@ interface IntegrationHeadArgs {
     },
     onConfig() {
       this.load();
+      window.CS.loadOverview(); // the page's colours come with it
     },
     refresh() {
       return window.CS.loadOverview();
@@ -1074,6 +1076,15 @@ interface IntegrationHeadArgs {
         <section class="card settings-card" id="sec-skills"><h3>${icon('sparkles')}Skills</h3>
           <p class="muted small">Skills Claudestrator brings for Claude Code. Once added, your own Claude Code sessions (in a terminal, or the Claude Code extension) use one when its job comes up. The agents of tasks do not need them.</p>
           ${(this.k || []).map(skillHtml).join('')}
+        </section>
+
+        <section class="card settings-card" id="sec-appearance"><h3>${icon('eye')}Appearance</h3>
+          <label class="field"><span>Colours</span>
+            <select class="input" data-change="set-setting" data-key="colors">
+              ${[['graphite', 'Graphite'], ['slate', 'Slate'], ['warm', 'Warm'], ...(DESKTOP ? [] : [['editor', "Same as the editor's theme"]])].map(([v, l]) => `<option value="${v}" ${s.colors === v ? 'selected' : ''}>${l}</option>`).join('')}
+            </select>
+          </label>
+          <p class="muted small">Dark or light follows ${DESKTOP ? "your system's" : "the editor's"} theme.</p>
         </section>
 
         <section class="card settings-card" id="sec-notifications"><h3>${icon('bell')}Notifications</h3>

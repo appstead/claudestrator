@@ -10,6 +10,7 @@ import { summarizeMcp } from '../../core/src/mcp';
 import * as cfg from '../../core/src/config';
 import { buildPipeline, fixedFlow, taskPipeline, fitsScenario } from '../../core/src/pipeline';
 import { editableFrom } from '../../core/src/machine';
+import { pageColors } from '../../core/src/colors';
 import { soundFor, soundLevel, type SoundLevel } from '../../core/src/sounds';
 import { effectiveFor } from '../../core/src/defaults';
 import { parsePageRequest } from '../../core/src/requests';
@@ -295,6 +296,7 @@ class PageSession implements RpcContext {
       health: await this.healthSummary(),
       tasks,
       sections: view.sectionIndex(tasks),
+      colors: pageColors(settings().get('colors')),
       limits: await this.orch.accounts.limits(),
       account: await this.orch.accounts.current(),
       accounts: await this.orch.accounts.list(),

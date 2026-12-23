@@ -2,9 +2,10 @@
 
 /* ---------- design tokens ----------
    The design system (the Penpot file "Claudestrator — Design System & Redesign", Redesign · Foundations; its mockups are
-   in vscode/scripts/mockups). Components read only these --cs-* tokens. Claudestrator has a dark and a light palette of
-   its own (below), and the class VS Code puts on <body> picks one. This block fills the tokens from VS Code's theme
-   variables, for what keeps the host's colours: high contrast; the phone sets its own from Telegram's theme. */
+   in vscode/scripts/mockups). Components read only these --cs-* tokens. Claudestrator has palettes of its own (below), each
+   dark and light: <html data-colors> (the `claudestrator.colors` setting) picks one, and the class VS Code puts on
+   <body> its dark or light. This block fills the tokens from VS Code's theme variables, for what keeps the host's
+   colours: `editor`, and high contrast; the phone sets its own from Telegram's theme. */
 :root {
   /* surfaces: the window's ground (rail, tabs), the page on it, a card on the page, a control on a card */
   --cs-bg-frame: var(--vscode-sideBar-background, var(--vscode-editorWidget-background));
@@ -136,40 +137,44 @@ body {
   --cs-status-err-border: color-mix(in srgb, var(--cs-status-err-text) 40%, transparent);
   --cs-status-severe-border: color-mix(in srgb, var(--cs-status-severe-text) 40%, transparent);
 }
-/* The palettes. Every text colour reads on every ground it stands on, 4.5:1 or more (core/test/palette.test.ts). */
-body:not(.vscode-high-contrast, .cs-phone) {
+/* The palettes; the first two rules are graphite, the page's own. Every text colour reads on every ground it stands on,
+   4.5:1 or more (core/test/palette.test.ts). */
+html:not([data-colors="editor"]) body:not(.vscode-high-contrast, .cs-phone) {
   color-scheme: dark;
-  --cs-bg-frame: #131117;
-  --cs-bg-app: #1b1920;
-  --cs-bg-surface: #23202a;
-  --cs-bg-raised: #2d2935;
-  --cs-bg-hover: rgba(242, 239, 246, 0.05);
-  --cs-bg-selected: rgba(242, 239, 246, 0.09);
-  --cs-bg-rail-selected: #2d2935;
-  --cs-code-bg: rgba(242, 239, 246, 0.06);
-  --cs-text-primary: #f2eff6;
-  --cs-text-secondary: #b3acbf;
-  --cs-text-tertiary: #9890a7;
-  --cs-text-link: #8fa8ff;
-  --cs-text-on-accent: #1b1920;
-  --cs-border-default: #312d3a;
-  --cs-border-strong: #4a4456;
-  --cs-border-focus: #8fa8ff;
-  --cs-accent-default: #f2eff6;
+  /* the greys */
+  --cs-bg-frame: #121213;
+  --cs-bg-app: #1a1a1c;
+  --cs-bg-surface: #222225;
+  --cs-bg-raised: #2c2c30;
+  --cs-button-secondary-hover: #36363b;
+  --cs-text-primary: #f1f1f3;
+  --cs-text-secondary: #afafb6;
+  --cs-text-tertiary: #94949c;
+  --cs-border-default: #2f2f33;
+  --cs-border-strong: #4a4a51;
+  /* made of them */
+  --cs-bg-hover: color-mix(in srgb, var(--cs-text-primary) 5%, transparent);
+  --cs-bg-selected: color-mix(in srgb, var(--cs-text-primary) 9%, transparent);
+  --cs-code-bg: color-mix(in srgb, var(--cs-text-primary) 6%, transparent);
+  --cs-bg-rail-selected: var(--cs-bg-raised);
+  --cs-text-on-accent: var(--cs-bg-app);
+  --cs-accent-default: var(--cs-text-primary);
   --cs-accent-hover: #ffffff;
+  --cs-button-secondary-bg: var(--cs-bg-raised);
+  --cs-button-secondary-fg: var(--cs-text-primary);
+  --cs-input-bg: var(--cs-bg-app);
+  --cs-input-fg: var(--cs-text-primary);
+  --cs-input-border: var(--cs-border-strong);
+  --cs-menu-bg: var(--cs-bg-surface);
+  --cs-menu-fg: var(--cs-text-primary);
+  --cs-menu-selected-bg: var(--cs-bg-raised);
+  --cs-menu-selected-fg: var(--cs-text-primary);
+  --cs-toast-bg: var(--cs-bg-raised);
+  --cs-toast-fg: var(--cs-text-primary);
+  /* the colours */
+  --cs-text-link: #8fa8ff;
+  --cs-border-focus: #8fa8ff;
   --cs-accent-border: transparent;
-  --cs-button-secondary-bg: #2d2935;
-  --cs-button-secondary-fg: #f2eff6;
-  --cs-button-secondary-hover: #393443;
-  --cs-input-bg: #1b1920;
-  --cs-input-fg: #f2eff6;
-  --cs-input-border: #4a4456;
-  --cs-menu-bg: #23202a;
-  --cs-menu-fg: #f2eff6;
-  --cs-menu-selected-bg: #2d2935;
-  --cs-menu-selected-fg: #f2eff6;
-  --cs-toast-bg: #2d2935;
-  --cs-toast-fg: #f2eff6;
   --cs-hue-run: #8fa8ff;
   --cs-hue-ok: #7bd3a0;
   --cs-hue-warn: #f0c063;
@@ -188,38 +193,24 @@ body:not(.vscode-high-contrast, .cs-phone) {
   --cs-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
   --cs-scrim: rgba(10, 8, 13, 0.6);
 }
-body.vscode-light:not(.cs-phone) {
+html:not([data-colors="editor"]) body.vscode-light:not(.cs-phone) {
   color-scheme: light;
-  --cs-bg-frame: #e7e3ee;
+  --cs-bg-frame: #e8e8eb;
   --cs-bg-app: #ffffff;
-  --cs-bg-surface: #f6f4fa;
-  --cs-bg-raised: #eae6f2;
-  --cs-bg-hover: rgba(31, 27, 39, 0.05);
-  --cs-bg-selected: rgba(31, 27, 39, 0.08);
+  --cs-bg-surface: #f6f6f7;
+  --cs-bg-raised: #eaeaed;
+  --cs-button-secondary-hover: #dddde1;
+  --cs-text-primary: #1c1c1f;
+  --cs-text-secondary: #515158;
+  --cs-text-tertiary: #5f5f67;
+  --cs-border-default: #e3e3e7;
+  --cs-border-strong: #bbbbc2;
   --cs-bg-rail-selected: #ffffff;
-  --cs-code-bg: rgba(31, 27, 39, 0.06);
-  --cs-text-primary: #1f1b27;
-  --cs-text-secondary: #564f64;
-  --cs-text-tertiary: #645c73;
-  --cs-text-link: #3d54c9;
-  --cs-text-on-accent: #ffffff;
-  --cs-border-default: #e4e0ec;
-  --cs-border-strong: #bfb7cd;
-  --cs-border-focus: #3d54c9;
-  --cs-accent-default: #1f1b27;
-  --cs-accent-hover: #3a3447;
-  --cs-button-secondary-bg: #eae6f2;
-  --cs-button-secondary-fg: #1f1b27;
-  --cs-button-secondary-hover: #ddd7e8;
-  --cs-input-bg: #ffffff;
-  --cs-input-fg: #1f1b27;
-  --cs-input-border: #bfb7cd;
+  --cs-accent-hover: color-mix(in srgb, var(--cs-text-primary) 85%, #ffffff);
   --cs-menu-bg: #ffffff;
-  --cs-menu-fg: #1f1b27;
-  --cs-menu-selected-bg: #f1eef6;
-  --cs-menu-selected-fg: #1f1b27;
   --cs-toast-bg: #ffffff;
-  --cs-toast-fg: #1f1b27;
+  --cs-text-link: #3d54c9;
+  --cs-border-focus: #3d54c9;
   --cs-hue-run: #3d54c9;
   --cs-hue-ok: #156e3f;
   --cs-hue-warn: #7d5000;
@@ -238,9 +229,64 @@ body.vscode-light:not(.cs-phone) {
   --cs-shadow: 0 12px 40px rgba(50, 40, 70, 0.18);
   --cs-scrim: rgba(31, 27, 39, 0.35);
 }
+/* The other greys: the same colours on them. */
+html[data-colors="slate"] body:not(.vscode-high-contrast, .cs-phone) {
+  --cs-bg-frame: #0e1217;
+  --cs-bg-app: #151a21;
+  --cs-bg-surface: #1c232c;
+  --cs-bg-raised: #26303b;
+  --cs-button-secondary-hover: #303b48;
+  --cs-text-primary: #edf1f6;
+  --cs-text-secondary: #a6b1bf;
+  --cs-text-tertiary: #8b98a8;
+  --cs-border-default: #28313c;
+  --cs-border-strong: #435060;
+}
+html[data-colors="slate"] body.vscode-light:not(.cs-phone) {
+  --cs-bg-frame: #e1e7ee;
+  --cs-bg-app: #ffffff;
+  --cs-bg-surface: #f4f7fa;
+  --cs-bg-raised: #e6ecf2;
+  --cs-button-secondary-hover: #d8e0e9;
+  --cs-text-primary: #17202a;
+  --cs-text-secondary: #495563;
+  --cs-text-tertiary: #566271;
+  --cs-border-default: #dfe5ec;
+  --cs-border-strong: #b3becb;
+}
+html[data-colors="warm"] body:not(.vscode-high-contrast, .cs-phone) {
+  --cs-bg-frame: #141210;
+  --cs-bg-app: #1c1a17;
+  --cs-bg-surface: #25221e;
+  --cs-bg-raised: #302c27;
+  --cs-button-secondary-hover: #3b3630;
+  --cs-text-primary: #f4f1ec;
+  --cs-text-secondary: #b6afa5;
+  --cs-text-tertiary: #9b9388;
+  --cs-border-default: #322e29;
+  --cs-border-strong: #4f4941;
+}
+html[data-colors="warm"] body.vscode-light:not(.cs-phone) {
+  --cs-bg-frame: #ebe6de;
+  --cs-bg-app: #ffffff;
+  --cs-bg-surface: #f8f6f2;
+  --cs-bg-raised: #eee9e1;
+  --cs-button-secondary-hover: #e2dcd2;
+  --cs-text-primary: #231f1a;
+  --cs-text-secondary: #575048;
+  --cs-text-tertiary: #645c53;
+  --cs-border-default: #e6e1d8;
+  --cs-border-strong: #c2bab0;
+}
+/* The editor's colours: the tokens as the first block fills them, with the theme's own button. */
+html[data-colors="editor"] body:not(.cs-phone) {
+  --cs-accent-default: var(--vscode-button-background);
+  --cs-accent-hover: var(--vscode-button-hoverBackground);
+  --cs-text-on-accent: var(--vscode-button-foreground);
+}
 /* A light theme that is not ours: a hue on white (or on its own tint) is too pale to read, so its text is the hue
    darkened. */
-body.vscode-light.cs-phone, body.vscode-high-contrast-light {
+html[data-colors="editor"] body.vscode-light, body.vscode-light.cs-phone, body.vscode-high-contrast-light {
   --cs-status-run-text: color-mix(in srgb, var(--cs-hue-run) 55%, #000);
   --cs-status-ok-text: color-mix(in srgb, var(--cs-hue-ok) 55%, #000);
   --cs-status-warn-text: color-mix(in srgb, var(--cs-hue-warn) 55%, #000);
@@ -386,7 +432,7 @@ p { margin: 0 0 8px; }
 .ic.ok { color: var(--cs-status-ok-text); opacity: 1; }
 
 /* ---------- layout ---------- */
-.shell { display: grid; grid-template-columns: 264px minmax(0, 1fr); min-height: 100vh; }
+.shell { display: grid; grid-template-columns: min(var(--cs-rail, 264px), max(200px, 100vw - 480px)) minmax(0, 1fr); min-height: 100vh; }
 /* The side rail, on the window's ground: the workspace, New task, Home, the plugins' pages, the tasks, Setup, the account. */
 .rail { position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; padding: var(--cs-space-2) var(--cs-space-3) var(--cs-space-3); background: var(--cs-bg-frame); --cs-bg-selected: var(--cs-bg-rail-selected); }
 /* A plain button and a round mark stand on the rail as a chosen item does. */
@@ -452,18 +498,20 @@ body.vscode-high-contrast .nb { border: 1px solid currentColor; }
 .tree-sec, .tree-task { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 32px; padding: 0 10px; border: 0; border-radius: var(--cs-radius-md); background: transparent; color: var(--cs-text-secondary); font: inherit; font-size: var(--cs-font-sm); text-align: left; cursor: pointer; }
 .tree-sec:hover, .tree-task:hover { background: var(--cs-bg-hover); color: var(--cs-text-primary); }
 .tree-sec .chev { width: 13px; height: 13px; margin-left: auto; color: var(--cs-text-tertiary); opacity: 0; transition: transform var(--cs-duration), opacity var(--cs-duration-fast); }
-.tree-sec:hover .chev, .tree-sec:focus-visible .chev, .tree-sec[aria-expanded="false"].kind-active .chev { opacity: 1; }
+.tree-sec:hover .chev, .tree-sec:focus-visible .chev, .tree-half .chev { opacity: 1; }
+.tree-half .chev { margin-left: 0; }
+.tree-half .ts-count { margin-left: auto; }
 .tree-sec[aria-expanded="true"] .chev { transform: rotate(90deg); }
 .tree-sec .kind { width: 15px; height: 15px; color: var(--cs-text-tertiary); }
-/* Active reads as a heading of the rail. */
-.tree-sec.kind-active { min-height: 28px; margin-top: 14px; font-size: var(--cs-font-xs); font-weight: var(--cs-weight-medium); color: var(--cs-text-tertiary); }
+/* Active and Finished are headings of the rail, each folding its half. */
+.tree-sec.tree-half { gap: 6px; min-height: 28px; margin-top: 14px; font-size: var(--cs-font-xs); font-weight: var(--cs-weight-medium); color: var(--cs-text-tertiary); }
 .ts-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ts-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cs-text-tertiary); }
 .ts-dot { width: 7px; height: 7px; flex: none; border-radius: var(--cs-radius-full); background: var(--cs-you); }
 .ts-count { flex: none; margin-left: -4px; font-size: var(--cs-font-xs); color: var(--cs-text-tertiary); font-variant-numeric: tabular-nums; }
 .tree-items { display: flex; flex-direction: column; gap: 1px; }
 .tree-task { color: var(--cs-text-primary); }
-.tree-group:not(:has(> .kind-active)) .tree-task { padding-left: 35px; color: var(--cs-text-secondary); }
+.tree-group:not(.half) > .tree-items .tree-task { padding-left: 35px; color: var(--cs-text-secondary); }
 .tree-task > .ic { width: 16px; height: 16px; color: var(--tone, var(--cs-text-secondary)); }
 .new-dot { display: inline-block; flex: none; width: 7px; height: 7px; margin: 0 6px; border-radius: 50%; background: var(--cs-status-ok-text); vertical-align: middle; }
 .tree-task.tone-muted > .ic { color: var(--cs-text-tertiary); }
@@ -507,6 +555,12 @@ body.vscode-high-contrast .task-tab.active, body.vscode-high-contrast .tab-home.
    hover, their counts as a dot, New task as its +, and the tasks and the account out of the way. A narrow panel opens
    the rail as a sheet whole, folded or not. */
 .rail-head .rail-fold { margin-left: auto; flex: none; }
+/* The rail's edge, to draw it wider or narrower. */
+.rail-grip { position: absolute; top: 0; bottom: 0; right: 0; width: 8px; cursor: col-resize; touch-action: none; }
+.rail-grip::after { content: ''; position: absolute; top: 0; bottom: 0; right: 0; width: 2px; background: transparent; transition: background var(--cs-duration-fast); }
+.rail-grip:hover::after, .rail-grip:focus-visible::after, .rail-grip.dragging::after { background: var(--cs-border-focus); }
+.rail-grip:focus-visible { outline: none; }
+.shell.rail-collapsed .rail-grip { display: none; }
 /* A tooltip of its own (data-tip), at once and over everything: the folded rail's names, the side panel's buttons. */
 .cs-tip { position: fixed; z-index: var(--cs-z-toast); max-width: 280px; padding: 4px var(--cs-space-2); border: 1px solid var(--cs-border-default); border-radius: var(--cs-radius-sm); background: var(--cs-menu-bg); color: var(--cs-menu-fg); box-shadow: var(--cs-shadow); font-size: var(--cs-font-sm); white-space: nowrap; pointer-events: none; }
 .cs-tip[hidden] { display: none; }
@@ -537,7 +591,7 @@ body.vscode-high-contrast .task-tab.active, body.vscode-high-contrast .tab-home.
   .shell.nav-open .rail { transform: none; visibility: visible; }
   .shell.nav-open .rail-scrim { display: block; position: fixed; inset: 0; z-index: var(--cs-z-menu); background: var(--cs-scrim); }
   .rail-head .rail-close { display: inline-flex; align-items: center; justify-content: center; }
-  .rail-head .rail-fold { display: none; }
+  .rail-head .rail-fold, .rail-grip { display: none; }
   .topbar { display: flex; align-items: center; gap: var(--cs-space-2); position: sticky; top: 0; z-index: var(--cs-z-menu); height: var(--cs-bar); padding: 0 var(--cs-space-3); background: var(--cs-bg-frame); }
   .topbar-title { flex: 1; min-width: 0; font-weight: var(--cs-weight-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   /* The top bar has the terminal, its menu Home: the tabs take a row of their own only when there are some. */

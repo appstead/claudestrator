@@ -3,6 +3,16 @@
 // config.js and register themselves on window.CS.views.
 // Rendering: each view renders named regions; live updates re-render only regions whose HTML changed,
 // and keep focus and caret, so typing is never interrupted.
+interface TreeHalfArgs {
+  key: string;
+  label: string;
+  count: number;
+  /** How many of its tasks wait for you. */
+  waiting?: number;
+  filter: string;
+  body: string;
+}
+
 interface TreeSectionArgs {
   s: TaskSection;
   byId: Map<string, Card>;
@@ -532,6 +542,7 @@ interface HealthItemArgs {
             </div>
             <nav class="nav" data-region="nav" aria-label="Sections"></nav>
             <div class="rail-foot" data-region="rail-foot"></div>
+            <div class="rail-grip" role="separator" aria-orientation="vertical" aria-controls="rail" aria-label="Width of the sidebar" tabindex="0" title="Drag to resize, double-click to reset"></div>
           </aside>
           <div class="rail-scrim" data-action="toggle-nav"></div>
           <div class="workarea">
@@ -551,8 +562,29 @@ interface HealthItemArgs {
     // Start (choosing the account) is the whole window: no rail, no top bar.
     $('.shell', app)!.classList.toggle('bare', S.route.name === 'start');
     setRailCollapsed(S.ui.railCollapsed === true);
+    setRailWidth(S.ui.railWidth);
+    // As they were last, until the overview says: no flash of another palette on a reload.
+    if (S.ui.colors) setColors(S.ui.colors);
     $('.shell', app)!.classList.toggle('in-setup', Boolean(setupSection(S.route)));
     renderNav();
+  }
+
+  /** The page's palette (app.css). The desktop app has no editor theme to follow; its own grey stands in. */
+  function setColors(colors: Overview['colors']) {
+    document.documentElement.dataset.colors = colors === 'editor' && window.__csHost === 'desktop' ? 'graphite' : colors;
+    if (S.ui.colors === colors) return;
+    S.ui.colors = colors;
+    persist();
+  }
+
+  /** How wide the rail may be drawn by its edge; the page beside it keeps its room whatever this says (app.css). */
+  const RAIL = { min: 200, max: 520 };
+  /** Sets the rail's width in pixels; without one it has its own. */
+  function setRailWidth(width?: number) {
+    S.ui.railWidth = width === undefined ? undefined : Math.round(Math.min(RAIL.max, Math.max(RAIL.min, width)));
+    const shell = $('.shell');
+    if (S.ui.railWidth === undefined) shell?.style.removeProperty('--cs-rail');
+    else shell?.style.setProperty('--cs-rail', `${S.ui.railWidth}px`);
   }
 
   /**
@@ -712,8 +744,7 @@ interface HealthItemArgs {
   }
 
   /** What a section's header shows per kind, as the sidebar tree in VS Code does. */
-  const SECTION_LOOK: Record<TaskSection['kind'], { prefix: string; icon: string }> = {
-    active: { prefix: '', icon: 'activity' },
+  const SECTION_LOOK: Record<Exclude<TaskSection['kind'], 'active'>, { prefix: string; icon: string }> = {
     epic: { prefix: 'Epic', icon: 'zap' },
     story: { prefix: 'Story', icon: 'file' },
     group: { prefix: 'Group', icon: 'folder' },
@@ -788,6 +819,17 @@ interface HealthItemArgs {
   const groupName = (g: NonNullable<Card['group']>) => [`${SECTION_LOOK[g.type].prefix} ${g.jira || g.label}`, g.jira && g.label].filter(Boolean).join(' · ');
 
   /**
+   * A half of the rail's tree, Active or Finished, under a heading that folds it: folded until you open it. Folded, it
+   * still says how many tasks it holds and how many of them wait for you. A filter opens it.
+   */
+  function treeHalf({ key, label, count, waiting = 0, filter, body }: TreeHalfArgs) {
+    const open = Boolean(filter) || S.ui.treeOpen?.[key] === true;
+    const you = waiting && !open ? `<span class="nb you" title="${plural(waiting, 'task')} need you">${waiting}</span>` : '';
+    const head = `<button class="tree-sec tree-half" data-action="tree-section" data-key="${esc(key)}" aria-expanded="${open}">${icon('chevron', 'chev')}<span class="ts-name">${esc(label)}</span>${you}<span class="ts-count">${count}</span></button>`;
+    return `<div class="tree-group half">${head}${open ? body : ''}</div>`;
+  }
+
+  /**
    * One section of the tree: open while it holds unfinished tasks (or the one on screen) unless folded by hand. A filter
    * opens every section that has a match.
    */
@@ -798,12 +840,12 @@ interface HealthItemArgs {
     const cards = filter && !named ? all.filter((c) => `${c.title} ${c.taskId} ${c.group ? `${c.group.jira ?? ''} ${c.group.label}` : ''}`.toLowerCase().includes(filter)) : all;
     if (!cards.length) return '';
     const here = S.route.name === 'task' ? S.route.taskId : undefined;
+    if (s.kind === 'active') return treeHalf({ key: s.key, label: s.label, count: all.length, waiting: all.filter((c) => c.status.group === 'attention').length, filter, body: `<div class="tree-items">${cards.map(treeTask).join('')}</div>` });
     const open = filter ? true : (S.ui.treeOpen?.[s.key] ?? cards.some((c) => c.status.group !== 'done' || c.taskId === here));
     const look = SECTION_LOOK[s.kind];
     const name = !look.prefix ? s.label : `${look.prefix} ${s.jira || s.label}`;
     const needs = all.some((c) => c.status.group === 'attention');
-    const mark = s.kind === 'active' ? '' : icon(look.icon, 'kind');
-    const head = `<button class="tree-sec kind-${s.kind}" data-action="tree-section" data-key="${esc(s.key)}" aria-expanded="${open}" title="${esc(`${name}${s.jira ? ` · ${s.label}` : ''} · ${plural(all.length, 'task')}`)}">${mark}<span class="ts-name">${esc(name)}</span>${s.jira ? `<span class="ts-label">${esc(s.label)}</span>` : ''}${needs && !open ? `<span class="ts-dot" title="A task here needs you"></span>` : ''}${icon('chevron', 'chev')}<span class="ts-count">${all.length}</span></button>`;
+    const head = `<button class="tree-sec" data-action="tree-section" data-key="${esc(s.key)}" aria-expanded="${open}" title="${esc(`${name}${s.jira ? ` · ${s.label}` : ''} · ${plural(all.length, 'task')}`)}">${icon(look.icon, 'kind')}<span class="ts-name">${esc(name)}</span>${s.jira ? `<span class="ts-label">${esc(s.label)}</span>` : ''}${needs && !open ? `<span class="ts-dot" title="A task here needs you"></span>` : ''}${icon('chevron', 'chev')}<span class="ts-count">${all.length}</span></button>`;
     if (!open) return `<div class="tree-group">${head}</div>`;
     return `<div class="tree-group open">${head}<div class="tree-items">${cards.map(treeTask).join('')}</div></div>`;
   }
@@ -815,10 +857,12 @@ interface HealthItemArgs {
     const filter = (S.ui.treeSearch ? S.ui.treeFilter ?? '' : '').trim().toLowerCase();
     const drawn = (sections: TaskSection[]) => sections.map((s) => treeSection({ s, byId, filter })).join('');
     const active = drawn(o.sections.filter((s) => s.kind === 'active'));
-    const finished = drawn(o.sections.filter((s) => s.kind !== 'active'));
+    const groups = o.sections.filter((s) => s.kind !== 'active');
+    const listed = drawn(groups);
+    const finished = listed && treeHalf({ key: 'finished', label: 'Finished', count: groups.reduce((n, s) => n + s.taskIds.length, 0), filter, body: listed });
     const search = S.ui.treeSearch ? `<input id="tree-filter" class="input sm tree-filter" type="search" placeholder="Find a task" aria-label="Find a task" data-input="tree-filter" value="${esc(S.ui.treeFilter ?? '')}">` : '';
     const none = filter ? 'No task matches' : 'Tasks you start show here until they finish.';
-    return `<div class="tree-sections">${search}${active || (filter && finished ? '' : `<div class="rail-label">Active</div><p class="rail-note">${none}</p>`)}${finished ? `<div class="rail-label">Finished</div>${finished}` : ''}</div>`;
+    return `<div class="tree-sections">${search}${active || (filter && finished ? '' : treeHalf({ key: 'active', label: 'Active', count: 0, filter, body: `<p class="rail-note">${none}</p>` }))}${finished}</div>`;
   }
 
   // ---------- task tabs ----------
@@ -1050,6 +1094,7 @@ interface HealthItemArgs {
     const o = await call('overview');
     const started = startedSince(S.overview, o);
     S.overview = o;
+    setColors(o.colors);
     if (started.length) {
       S.ui.taskTabs = [...new Set([...tabIds(o), ...started])];
       persist();
@@ -1180,6 +1225,39 @@ interface HealthItemArgs {
     const r = chip.getBoundingClientRect();
     return { chip, after: chip.classList.contains('locked') || e.clientX > r.left + r.width / 2 };
   };
+
+  // The rail's edge: dragged to a width, set by the arrow keys when focused, reset by a double-click.
+  const gripOf = (e: Event) => (e.target instanceof Element ? e.target.closest<HTMLElement>('.rail-grip') : null);
+  const railNow = () => $('#rail')!.getBoundingClientRect().width;
+  document.addEventListener('pointerdown', (e) => {
+    const grip = gripOf(e);
+    if (!grip || e.button !== 0) return;
+    e.preventDefault();
+    // What is under the pointer stays the edge, wherever on it the press was; over a plugin's frame too.
+    const from = railNow() - e.clientX;
+    grip.setPointerCapture(e.pointerId);
+    grip.classList.add('dragging');
+    const move = (m: PointerEvent) => setRailWidth(from + m.clientX);
+    grip.addEventListener('pointermove', move);
+    grip.addEventListener('lostpointercapture', () => {
+      grip.removeEventListener('pointermove', move);
+      grip.classList.remove('dragging');
+      persist();
+    }, { once: true });
+  });
+  document.addEventListener('dblclick', (e) => {
+    if (!gripOf(e)) return;
+    setRailWidth();
+    persist();
+  });
+  document.addEventListener('keydown', (e) => {
+    const step = e.key === 'ArrowLeft' ? -16 : e.key === 'ArrowRight' ? 16 : 0;
+    if (!step || !gripOf(e)) return;
+    e.preventDefault();
+    setRailWidth(railNow() + step);
+    persist();
+  });
+
   const pipeClearDrop = () => $$('.pipe-chip').forEach((c) => c.classList.remove('drop-before', 'drop-after'));
   document.addEventListener('dragstart', (e) => {
     const chip = e.target instanceof Element ? e.target.closest<HTMLElement>('.pipe-chip[draggable="true"]') : null;

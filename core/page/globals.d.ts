@@ -179,7 +179,11 @@ interface UiState {
   railCollapsed?: boolean;
   /** A scenario diagram's right column is hidden: the canvas takes the width. */
   dgSideCollapsed?: boolean;
-  /** Sections of the rail's tree opened or folded by hand, by key; the rest are open while they hold unfinished tasks. */
+  /** The page's colours as the overview last said. */
+  colors?: Overview['colors'];
+  /** The rail's width in pixels, drawn by its edge; unset, its own. */
+  railWidth?: number | undefined;
+  /** The rail's tree by hand, by key: Active and Finished are folded unless opened here, a section inside is open while it holds unfinished tasks. */
   treeOpen?: Record<string, boolean>;
   /** The cards of the Integrations page opened by hand, by key (atlassian, bitbucket); the rest are folded. */
   integrationsOpen?: Record<string, boolean>;
