@@ -122,7 +122,7 @@ async function capture({ screen, theme }) {
       await until(b, `!!document.querySelector('.task-card')`);
       const id = await b.eval(`(window.CS.S.overview.tasks.find((t) => t.title.startsWith(${JSON.stringify(TASK_TITLE.slice(0, 20))})) || {}).taskId`);
       await b.eval(`window.CS.go({ name: 'task', taskId: ${JSON.stringify(id)} })`);
-      await until(b, `!!document.querySelector('[data-region="task-steps"] *')`);
+      await until(b, `!!document.querySelector('[data-region="task-way"] *')`);
       await b.sleep(1500);
       if (MENU_SCREENS.has(screen)) {
         await b.eval(`document.querySelector('.topbar [data-action="toggle-nav"]').click()`);

@@ -665,6 +665,42 @@ test('rail: Setup takes the rail with its sections, and its back button returns 
   assert.deepEqual(await items(), work);
 });
 
+test('composer: the rest of the options is behind a button, which counts what is set while they are out of sight', async () => {
+  await b.eval(`(async () => { delete window.CS.S.ui.composerMore; await window.CS.go({ name: 'home' }); return true; })()`);
+  const visible = (sel) => b.eval(`(() => { const e = document.querySelector('${sel}'); return !!e && e.getClientRects().length > 0; })()`);
+  const more = `document.querySelector('[data-action="composer-more"]')`;
+  await until(`!!${more}`, 'the button');
+  assert.equal(await visible('#composer-auto + .track'), false);
+  await b.eval(`${more}.click(); true`);
+  await until(`document.querySelector('#composer-auto + .track').getClientRects().length > 0`, 'the options');
+  await b.eval(`document.querySelector('#composer-auto').click(); true`);
+  await b.eval(`${more}.click(); true`);
+  await until(`${more}.getAttribute('aria-expanded') === 'false' && /1/.test(${more}.innerText)`, 'folded, one option set');
+  await b.eval(`${more}.click(); document.querySelector('#composer-auto').click(); ${more}.click(); true`);
+  assert.equal(await textOf(more), '');
+});
+
+test("task screen: its way is a row over the page, and segments with a list behind a button in a narrow panel", async () => {
+  const taskId = await b.eval(`(async () => (await window.CS.call('start', { text: 'Show the way of a task' })).taskId)()`);
+  await b.eval(`(async () => { await window.CS.loadOverview(); await window.CS.go({ name: 'task', taskId: ${JSON.stringify(taskId)} }); return true; })()`);
+  try {
+    await until(`document.querySelectorAll('.score .score-card').length > 3`, 'the way');
+    /** What runs over the window's right edge, by class. */
+    const over = () => b.eval(`document.documentElement.scrollWidth <= window.innerWidth ? [] : [...document.querySelectorAll('body *')].filter((e) => e.getClientRects().length && e.getBoundingClientRect().right > window.innerWidth + 0.5).map((e) => e.tagName + '.' + e.getAttribute('class') + ' ' + Math.round(e.getBoundingClientRect().right))`);
+    const tops = await b.eval(`[...document.querySelectorAll('.score .score-head')].map((e) => Math.round(e.getBoundingClientRect().top))`);
+    assert.equal(new Set(tops).size, 1, 'one row');
+    assert.deepEqual(await over(), [], 'nothing runs over the page');
+    await b.send('Emulation.setDeviceMetricsOverride', { width: 400, height: 800, deviceScaleFactor: 1, mobile: false });
+    await until(`!!document.querySelector('.way-narrow') && !document.querySelector('.score')`, 'the segments');
+    await b.eval(`document.querySelector('[data-action="toggle-steps"]').click(); true`);
+    await until(`!!document.querySelector('.score.tall')`, 'the list');
+    assert.deepEqual(await over(), [], 'nothing runs over a narrow panel');
+  } finally {
+    await b.send('Emulation.clearDeviceMetricsOverride');
+    await b.eval(`(async () => { delete window.CS.S.ui.stepsOpen; await window.CS.call('stop', { taskId: ${JSON.stringify(taskId)} }).catch(() => undefined); window.CS.S.ui.taskTabs = []; await window.CS.go({ name: 'home' }); return true; })()`);
+  }
+});
+
 test('integrations: a hidden MCP server leaves the list for a folded one, and Show brings it back', async () => {
   const server = (name, state) => ({ name, scope: 'user', state, transport: 'http', target: `https://${name}.example/mcp`, canLogin: true, login: null });
   const servers = [server('asana', 'needs_auth'), server('jenkins', 'failed'), server('atlassian', 'connected')];
