@@ -1,3 +1,9 @@
+## [0.41.0](https://github.com/appstead/claudestrator/compare/claudestrator-v0.40.0...claudestrator-v0.41.0) (2026-12-23)
+
+### Features
+
+* **core:** a task's steps across or down, and a readiness check's tab that closes once its gaps have a task ([#62](https://github.com/appstead/claudestrator/issues/62)) ([771d2f2](https://github.com/appstead/claudestrator/commit/771d2f2663210f4dcd7ecc4d1f4f9b3d00214c6f))
+
 ## [0.40.0](https://github.com/appstead/claudestrator/compare/claudestrator-v0.39.0...claudestrator-v0.40.0) (2026-12-23)
 
 ### Features
