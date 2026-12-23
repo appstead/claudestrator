@@ -205,7 +205,7 @@ void (async () => {
 
   const theme = fs.readFileSync(path.join(ROOT, 'test', 'harness', 'theme-dark.css'), 'utf8');
   const page = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Claudestrator preview</title>
-<style>${theme}</style><link rel="stylesheet" href="/media/app.css"></head><body>
+<style>${theme}</style><link rel="stylesheet" href="/media/app.css"></head><body class="vscode-dark">
 <div id="app"><div class="boot"><div class="spinner"></div></div></div><div id="toasts"></div><div id="modal-root"></div>
 <script>
   // ?host=telegram: the page as the phone shows it (the Telegram Mini App), without Telegram.

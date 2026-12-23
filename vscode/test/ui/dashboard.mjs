@@ -267,11 +267,11 @@ test("agents: an agent's MCP servers are named in its card, a name with a space 
   }
 });
 
-test('rail: the terminal button opens Claude Code with Claudestrator, and says so', async () => {
+test('tabs bar: the terminal button opens Claude Code with Claudestrator, and says so', async () => {
   await b.eval(`(async () => { await window.CS.go({ name: 'home' }); return true; })()`);
-  await until(`!!document.querySelector('.rail-terminal')`, 'the terminal button');
-  assert.match(await b.eval(`document.querySelector('.rail-terminal').title`), /Claude Code in a terminal, with Claudestrator in context/);
-  await b.eval(`document.querySelector('.rail-terminal').click(); true`);
+  await until(`!!document.querySelector('.bar-terminal')`, 'the terminal button');
+  assert.match(await b.eval(`document.querySelector('.bar-terminal').title`), /Claude Code in a terminal, with Claudestrator in context/);
+  await b.eval(`document.querySelector('.bar-terminal').click(); true`);
   await until(`[...document.querySelectorAll('.toast')].some((t) => /Claude Code opened in a terminal, with Claudestrator in context/.test(t.textContent))`, 'the toast');
 });
 
@@ -525,7 +525,7 @@ test('PR review: Fix in terminal on its question finishes it and opens the termi
 test('task tabs: none for tasks from before; "Open in Tab" adds one, a drag reorders them, × closes one', async () => {
   const tasks = [card('t-a', 'Alpha', true), card('t-b', 'Beta', false), card('t-c', 'Gamma', true)];
   await b.eval(`(async () => { window.__overview = { tasks: ${JSON.stringify(tasks)}, sections: [] }; window.CS.S.ui.taskTabs = []; await window.CS.loadOverview(); await window.CS.go({ name: 'settings' }); return true; })()`);
-  assert.equal(await b.eval(`!!document.querySelector('.task-tabs')`), false, 'tasks from before the page loaded open no tab by themselves');
+  assert.equal(await b.eval(`!!document.querySelector('.task-tab')`), false, 'tasks from before the page loaded open no tab by themselves');
 
   // As the host sends it for the menu's Open in Tab.
   for (const id of ['t-a', 't-b', 't-c']) {
@@ -572,7 +572,7 @@ test('task tabs: a task that starts gets one, over its screen and beside its own
   assert.match(await b.eval(`document.querySelector('.task-tab .tab-open').title`), /^A long title that the tab cuts short, told whole on hover\nt-new · Running\nScenario: PR review\nRepos: api\nBranch: feat\/x$/);
 
   await b.eval(`document.querySelector('.task-tab .tab-x').click(); true`);
-  await show([{ ...fresh, status: { key: 'waiting', label: 'Approve the plan', tone: 'warn', group: 'attention', resumable: false } }, old]);
+  await show([{ ...fresh, status: { key: 'waiting', label: 'Approve the plan', tone: 'you', group: 'attention', resumable: false } }, old]);
   await show([fresh, old]);
   assert.deepEqual(await tabs(), []);
 
@@ -593,7 +593,7 @@ test('task tabs: a task that starts gets one, over its screen and beside its own
 test('task tabs: ⌘-click on a task of the rail opens it in a tab; a plain click opens it alone', async () => {
   const tasks = [card('t-a', 'Alpha', true), card('t-b', 'Beta', false)];
   const sections = [{ key: 'ungrouped', kind: 'ungrouped', label: 'Ungrouped', taskIds: ['t-a', 't-b'] }];
-  await b.eval(`(async () => { window.__overview = { tasks: ${JSON.stringify(tasks)}, sections: ${JSON.stringify(sections)} }; window.CS.S.ui.taskTabs = []; window.CS.S.ui.tasksOpen = true; window.CS.S.ui.treeOpen = { ungrouped: true }; await window.CS.loadOverview(); await window.CS.go({ name: 'settings' }); return true; })()`);
+  await b.eval(`(async () => { window.__overview = { tasks: ${JSON.stringify(tasks)}, sections: ${JSON.stringify(sections)} }; window.CS.S.ui.taskTabs = []; window.CS.S.ui.treeOpen = { ungrouped: true }; await window.CS.loadOverview(); await window.CS.go({ name: 'home' }); return true; })()`);
   /** Clicks a task of the rail with the mouse; `modifiers` 4 is ⌘ (Meta). */
   const click = async (id, modifiers = 0) => {
     const at = await b.eval(`(() => { const r = document.querySelector('.tree-task[data-id="${id}"]').getBoundingClientRect(); return { x: r.left + 20, y: r.top + r.height / 2 }; })()`);
@@ -622,42 +622,47 @@ test('rail: the tasks not finished are listed first, under Active; the finished 
   ];
   const listed = () => b.eval(`[...document.querySelectorAll('.tree-sections .tree-sec .ts-name, .tree-sections .tree-task')].map((e) => e.dataset.id ?? e.textContent)`);
   const filter = (text) => b.eval(`(() => { const el = document.querySelector('.tree-filter'); el.value = ${JSON.stringify(text)}; el.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
-  await b.eval(`(async () => { window.__overview = { tasks: ${JSON.stringify(tasks)}, sections: ${JSON.stringify(sections)} }; window.CS.S.ui.taskTabs = []; window.CS.S.ui.tasksOpen = true; window.CS.S.ui.treeOpen = {}; await window.CS.loadOverview(); await window.CS.go({ name: 'settings' }); return true; })()`);
+  await b.eval(`(async () => { window.__overview = { tasks: ${JSON.stringify(tasks)}, sections: ${JSON.stringify(sections)} }; window.CS.S.ui.taskTabs = []; window.CS.S.ui.treeOpen = {}; await window.CS.loadOverview(); await window.CS.go({ name: 'home' }); return true; })()`);
   assert.deepEqual(await listed(), ['Active', 't-a', 't-b', 'Story CP-1559']);
 
   assert.match(await b.eval(`document.querySelector('.tree-task[data-id="t-a"]').title`), /\nStory CP-1559 · Tower\n/, 'which group an active task belongs to, on hover');
 
+  assert.equal(await b.eval(`!!document.querySelector('.tree-filter')`), false, 'the field is behind its button');
+  await b.eval(`document.querySelector('.rail-search').click(); true`);
+  await until(`document.activeElement?.id === 'tree-filter'`, 'the field, ready to type in');
   await filter('cp-1559');
   await until(`!!document.querySelector('.tree-task[data-id="t-c"]')`, 'the story opened by the filter');
   assert.deepEqual(await listed(), ['Active', 't-a', 'Story CP-1559', 't-c'], "the story's task still going is found too");
-  await filter('');
-  await until(`!document.querySelector('.tree-task[data-id="t-c"]')`, 'the story folded again');
+  await b.eval(`document.querySelector('.rail-search').click(); true`);
+  await until(`!document.querySelector('.tree-filter') && !document.querySelector('.tree-task[data-id="t-c"]')`, 'the field closed, the story folded again');
 
   if (process.env.RAIL_SHOT) {
     const { data } = await b.send('Page.captureScreenshot', { format: 'png' });
     writeFileSync(process.env.RAIL_SHOT, Buffer.from(data, 'base64'));
   }
-  await b.eval(`(async () => { window.__overview = {}; delete window.CS.S.ui.tasksOpen; await window.CS.loadOverview(); return true; })()`);
+  await b.eval(`(async () => { window.__overview = {}; await window.CS.loadOverview(); return true; })()`);
 });
 
-test('rail: the tasks are folded under Tasks until you open them, and stay as you leave them', async () => {
-  const tasks = [card('t-a', 'Alpha', true)];
-  const sections = [{ key: 'ungrouped', kind: 'ungrouped', label: 'Ungrouped', taskIds: ['t-a'] }];
-  await b.eval(`(async () => { window.__overview = { tasks: ${JSON.stringify(tasks)}, sections: ${JSON.stringify(sections)} }; window.CS.S.ui.taskTabs = []; delete window.CS.S.ui.tasksOpen; window.CS.S.ui.treeOpen = { ungrouped: true }; await window.CS.loadOverview(); await window.CS.go({ name: 'settings' }); return true; })()`);
-  const root = `document.querySelector('.nav-item[data-action="tasks-toggle"]')`;
-  assert.equal(await b.eval(`${root}.getAttribute('aria-expanded')`), 'false', 'folded on a first load');
-  assert.equal(await b.eval(`!!document.querySelector('.tree-filter')`), false);
+test('rail: Setup takes the rail with its sections, and its back button returns to the screen it was opened from', async () => {
+  const items = () => b.eval(`[...document.querySelectorAll('.rail .nav-item .nav-label')].map((e) => e.textContent)`);
+  const visible = (sel) => b.eval(`(() => { const e = document.querySelector('${sel}'); return !!e && e.getClientRects().length > 0; })()`);
+  await b.eval(`(async () => { await window.CS.go({ name: 'home' }); return true; })()`);
+  const work = await items();
+  assert.equal(work[0], 'Home');
+  assert.equal(work.at(-1), 'Setup');
+  assert.equal(await visible('.rail-back'), false);
 
-  await b.eval(`${root}.click(); true`);
-  await until(`!!document.querySelector('.tree-filter')`, 'the tasks under Tasks');
-  assert.equal(await b.eval(`${root}.getAttribute('aria-expanded')`), 'true');
-  assert.equal(await b.eval('window.CS.S.ui.tasksOpen'), true, 'kept for the next time the page loads');
+  await b.eval(`document.querySelector('[data-action="open-setup"]').click(); true`);
+  await until(`document.querySelector('.nav-item.active')?.textContent.trim() === 'Agents'`, 'Setup, on its first section');
+  assert.deepEqual(await items(), ['Agents', 'Scenarios', 'Repos & checks', 'Plugins', 'Integrations', 'Settings']);
+  assert.equal(await visible('.rail-new'), false, 'New task is for the work');
+  assert.equal(await visible('.rail-back'), true);
 
-  await b.eval(`${root}.click(); true`);
-  await until(`!document.querySelector('.tree-filter')`, 'the tasks folded again');
-  assert.equal(await b.eval('window.CS.S.ui.tasksOpen'), false);
-
-  await b.eval(`(async () => { window.__overview = {}; window.CS.S.ui.tasksOpen = true; await window.CS.loadOverview(); return true; })()`);
+  await b.eval(`document.querySelector('.nav-item[data-name="settings"]').click(); true`);
+  await until(`document.querySelector('.nav-item.active')?.textContent.trim() === 'Settings'`, 'another section');
+  await b.eval(`document.querySelector('.rail-back').click(); true`);
+  await until(`document.querySelector('.nav-item.active')?.textContent.trim().startsWith('Home')`, 'Home again');
+  assert.deepEqual(await items(), work);
 });
 
 test('integrations: a hidden MCP server leaves the list for a folded one, and Show brings it back', async () => {

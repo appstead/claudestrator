@@ -32,9 +32,8 @@ const SCREENS = [
   { screen: 'task', theme: 'HC Dark', name: 'Desktop · Task · Plan approval · HC Dark', x: 2 * D, y: 2500 },
   { screen: 'panel-task', theme: 'Dark', name: 'IDE panel · Task · Plan approval', x: 0, y: 4000 },
   { screen: 'panel-menu', theme: 'Dark', name: 'IDE panel · Menu open', x: P, y: 4000 },
-  { screen: 'panel-folded', theme: 'Dark', name: 'IDE panel · Menu · Tasks folded', x: 2 * P, y: 4000 },
-  { screen: 'panel-task', theme: 'Light', name: 'IDE panel · Task · Plan approval · Light', x: 3 * P, y: 4000 },
-  { screen: 'panel-task', theme: 'HC Light', name: 'IDE panel · Task · Plan approval · HC Light', x: 4 * P, y: 4000 },
+  { screen: 'panel-task', theme: 'Light', name: 'IDE panel · Task · Plan approval · Light', x: 2 * P, y: 4000 },
+  { screen: 'panel-task', theme: 'HC Light', name: 'IDE panel · Task · Plan approval · HC Light', x: 3 * P, y: 4000 },
 ];
 
 /** The task the task screens show: started once from the composer; the preview's fake agent stops it at the plan. */
@@ -43,7 +42,7 @@ const TASK_TITLE = 'Add input validation to the signup form: email format, passw
 // Sample tasks beside the real one: a tree with stories, an epic, a group, and finished tasks.
 const FIX = `(() => {
   const now = Date.now(); const iso = (m) => new Date(now - m * 60000).toISOString();
-  const st = { waiting: { key: 'waiting', label: 'Plan approval', tone: 'warn', group: 'attention' }, push: { key: 'waiting', label: 'Confirm push', tone: 'warn', group: 'attention' }, running: { key: 'running', label: 'Running', tone: 'accent', group: 'running' }, done: { key: 'done', label: 'PRs opened', tone: 'ok', group: 'done' }, ready: { key: 'done', label: 'Not ready', tone: 'warn', group: 'done' }, stopped: { key: 'stopped', label: 'Stopped', tone: 'muted', group: 'stopped' } };
+  const st = { waiting: { key: 'waiting', label: 'Plan approval', tone: 'you', group: 'attention' }, push: { key: 'waiting', label: 'Confirm push', tone: 'you', group: 'attention' }, running: { key: 'running', label: 'Running', tone: 'accent', group: 'running' }, done: { key: 'done', label: 'PRs opened', tone: 'ok', group: 'done' }, ready: { key: 'done', label: 'Not ready', tone: 'warn', group: 'done' }, stopped: { key: 'stopped', label: 'Stopped', tone: 'muted', group: 'stopped' } };
   const g = { loc: { id: 'g1', type: 'story', label: 'Guest checkout', jira: 'SHOP-131' }, pl: { id: 'g2', type: 'story', label: 'Promo codes', jira: 'SHOP-125' }, ep: { id: 'g3', type: 'epic', label: 'Checkout revamp', jira: 'SHOP-120' }, docs: { id: 'g4', type: 'group', label: 'Docs' } };
   const card = (taskId, title, s, group, m) => ({ taskId, title, source: null, scenario: 'deliver', status: st[s], checkpoint: s === 'waiting' ? { id: 'approve-plan', title: 'Plan approval', hint: 'Read the plan. Approve it, or say what to change and the planner revises it.' } : s === 'push' ? { id: 'confirm-push', title: 'Confirm push', hint: 'The review passed. Look at the diff, then push and open the PRs.' } : null, live: s === 'running' ? { text: 'developer is working', since: now - 192000 } : null, error: null, stopReason: undefined, round: 1, maxRounds: 2, phase: '', outcome: undefined, prs: {}, branch: s === 'running' ? 'feat/SHOP-131-guest-checkout' : null, repos: [], cost: 0.31, createdAt: iso(m + 30), updatedAt: iso(m), progress: { done: 3, total: 8 }, mini: [], ...(group ? { group } : {}) });
   const fx = [
@@ -83,8 +82,8 @@ const DIAGRAM = `(() => {
   window.CS.S.ui.diagram = { id: null, label: 'Ship with a short review', description: 'Plan, code repo by repo, tests, one review round.', dirty: true, intake: {}, steps: [{ name: 'planner' }, { name: 'developer', loop: {}, instructions: 'Keep the change minimal; no drive-by refactors. Match the error messages of the existing forms.' }, { name: 'reviewer', effort: 'medium', parallel: 1, loop: {} }, { name: 'security-reviewer', parallel: 1, loop: {} }, { name: 'tester', when: { on: 'reviewer', if: { severity: 'major' } } }] };
   return true;
 })()`;
-const TASK_SCREENS = new Set(['task', 'panel-task', 'panel-menu', 'panel-folded']);
-const MENU_SCREENS = new Set(['panel-menu', 'panel-folded']);
+const TASK_SCREENS = new Set(['task', 'panel-task', 'panel-menu']);
+const MENU_SCREENS = new Set(['panel-menu']);
 const profile = path.join(os.tmpdir(), 'claudestrator-design-sync-chrome');
 
 /** Starts the task the task screens show, unless the preview has it, and waits for its plan to be up for approval. */
@@ -118,7 +117,6 @@ async function capture({ screen, theme }) {
     await b.goto(PREVIEW);
     await b.eval(FIX);
     await b.eval(applyTheme(theme));
-    await b.eval(`window.CS.S.ui.tasksOpen = ${screen !== 'panel-folded'}; true`);
     if (TASK_SCREENS.has(screen)) {
       await b.eval(`window.CS.go({ name: 'home' })`);
       await until(b, `!!document.querySelector('.task-card')`);
