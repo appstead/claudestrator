@@ -38,7 +38,7 @@ test('phone menu: a task offered to a machine says it waits for that machine, an
   assert.deepEqual(actions(waits), ['eff-menu', 'open-task', 'tree-delete']);
 });
 
-const machinesHtml = vm.runInNewContext(`(() => { ${slice(page('home.js'), 'const MACHINE_TONE', '/** "2 need you')}\n return machinesHtml; })()`, { esc, icon, clock: (s: string) => s, ago: () => 'now' }) as (m: object[] | null) => string;
+const machinesHtml = vm.runInNewContext(`(() => { ${slice(page('home.js'), 'const MACHINE_TONE', 'const COUNT_WORDS')}\n return machinesHtml; })()`, { esc, icon, clock: (s: string) => s, ago: () => 'now' }) as (m: object[] | null) => string;
 const line = (taskId: string, state: string, over: object = {}) => ({ taskId, title: taskId, status: state, state, updatedAt: '', checkpoint: null, offeredTo: null, ...over });
 
 test('other machines: each task not finished can be brought here; one offered to a machine says to which, and is not resumed there', () => {

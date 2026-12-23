@@ -1,6 +1,6 @@
-// What the dashboard scripts share. They are plain scripts loaded one after the other (markdown.js, stream.js, app.js,
-// home.js, scenarios.js, setup.js, task.js, diagram-model.js, diagram-canvas.js, diagram-side.js, diagram.js, start.js, config.js), not modules: markdown.js and
-// stream.js set functions on `window`, app.js publishes the shell API on `window.CS`, the diagram-*.js scripts each a
+// What the dashboard scripts share. They are plain scripts loaded one after the other (markdown.js, stream.js, score.js, app.js,
+// home.js, scenarios.js, setup.js, task.js, diagram-model.js, diagram-canvas.js, diagram-side.js, diagram.js, start.js, config.js), not modules: markdown.js,
+// stream.js and score.js set functions on `window`, app.js publishes the shell API on `window.CS`, the diagram-*.js scripts each a
 // `const` the next ones read (dgModel, dgCanvas, dgSide), and the views register themselves there. The page is built from HTML strings and DOM events.
 // What the host sends comes through the types of src/wire.ts.
 
@@ -31,6 +31,7 @@ type AccountEntry = import('../src/wire').AccountEntry;
 type Preview = import('../src/wire').Preview;
 type HostMessage = import('../src/wire').HostMessage;
 type SoundKind = import('../src/sounds').SoundKind;
+type Stage = import('../src/types').Stage;
 type ScenarioStep = import('../src/types').ScenarioStep;
 type LoopRule = import('../src/types').LoopRule;
 type Severity = import('../src/types').Severity;
@@ -170,6 +171,8 @@ interface UiState {
   showAllDone?: boolean;
   /** The Tasks page lists the finished tasks too (they are always in the rail's tree). */
   showFinished?: boolean;
+  /** The rest of the composer's options is on screen. */
+  composerMore?: boolean;
   /** A plugin's item in the rail opened by hand, by plugin name; the rest are folded, as they are until you open them. */
   menuOpen?: Record<string, boolean>;
   /** The rail is folded to its icons (a wide panel; a narrow one opens it as a sheet anyway). */
@@ -407,6 +410,44 @@ interface LiveTexts {
   writing(key: string): string | null | undefined;
 }
 
+/** What a task's way is drawn from (score.ts). */
+interface ScoreArgs {
+  steps: StepItem[];
+  stages: readonly Stage[];
+  reviewLoop: { restartAt: number; end: number } | null;
+  /** The plan goes on without your approval. */
+  auto: boolean;
+  /** What you answered, the oldest first. */
+  answers: readonly { id: string; at: string }[];
+  /** How many columns fit in a row. */
+  fits: number;
+}
+
+/** One card of the way: an agent's run (in one repo), the ticket, your decision. */
+interface ScoreNode {
+  step: StepItem;
+  /** Its runs of earlier rounds and tries, the oldest first. */
+  past: StepItem[];
+}
+
+interface ScoreCol {
+  head: string;
+  nodes: ScoreNode[];
+  /** The pipeline's stages it shows, by index: none for the ticket, your decisions and the push. */
+  stages: number[];
+  /** It is in the review loop, and a fix round has begun. */
+  loop: boolean;
+}
+
+interface Score {
+  /** The finished columns that did not fit, shown as one card. */
+  before: ScoreCol[];
+  cols: ScoreCol[];
+  /** Those far ahead that did not fit, one card before the last column. */
+  ahead: ScoreCol[];
+  round: number;
+}
+
 /** What a transcript just loaded holds of the items pushed while it was read (stream.ts). */
 interface LoadedEdge {
   /** Whether the item is in the transcript already; each item it holds is found once. */
@@ -447,5 +488,6 @@ interface Window {
   stripJsonBlock: (text: string) => string;
   liveTexts: () => LiveTexts;
   loadedEdge: (items: TranscriptItem[]) => LoadedEdge;
+  scoreOf: (args: ScoreArgs) => Score;
   CS: CSApi;
 }
