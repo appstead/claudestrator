@@ -62,6 +62,7 @@ async function taskScreen(screen: Record<string, unknown>, { ui = {}, elements =
     modelChoices: () => [['inherit', 'Default (checking…)'], ['opus', 'Opus'], ['sonnet', 'Sonnet'], ['haiku', 'Haiku']],
     statusBadge: () => '',
     SCENARIO_INFO: { deliver: { label: 'Deliver', icon: 'pr', hint: '' } },
+    PHONE: false,
     pipeEditors: {},
     pipeDragging: () => false,
     ...shell,

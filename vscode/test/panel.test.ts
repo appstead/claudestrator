@@ -792,6 +792,24 @@ test("panel: the page's colours come with the overview and Settings as set, the 
   }
 });
 
+test("panel: which way a task's steps go comes with the overview as set, across for what is none", async () => {
+  const { p } = confirmingPanel({ gates: {}, answer: undefined });
+  const shown = integrationsPanel({ root: '', engine: null, cards: async () => [], mcp: { state: { servers: [], checking: false, checkedAt: null, error: null } }, health: { awakeTool: null }, hasProjectConfig: async () => false, pendingPermissions: () => [] });
+  Object.assign(shown, { context: { globalState: { get: () => undefined, update: async () => undefined } } });
+  const way = async () => (await shown.rpc.$overview()).taskWay;
+  try {
+    settingValues.delete('taskWay');
+    assert.equal(await way(), 'across');
+    await p.rpc.$updateSetting({ key: 'taskWay', value: 'down' });
+    assert.equal(await way(), 'down');
+    await assert.rejects(p.rpc.$updateSetting({ key: 'taskWay', value: 'up' }), /invalid setting/);
+    settingValues.set('taskWay', 'up');
+    assert.equal(await way(), 'across');
+  } finally {
+    settingValues.delete('taskWay');
+  }
+});
+
 test('panel: Check again and Install… reach the orchestrator', async () => {
   const done: string[] = [];
   const tool = { name: 'systemd-inhibit', path: '/usr/bin/systemd-inhibit', install: null, about: 'systemd-inhibit, part of systemd' };

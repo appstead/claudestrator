@@ -554,6 +554,19 @@
           "patternErrorMessage": "A colour as #rrggbb, or empty",
           "description": "The colour of the dashboard's buttons, as #rrggbb. Empty: the colours above decide. The text on them turns dark or light to stay readable."
         },
+        "claudestrator.taskWay": {
+          "type": "string",
+          "enum": [
+            "across",
+            "down"
+          ],
+          "enumDescriptions": [
+            "Left to right, over the page",
+            "Top to bottom, in a column beside the work"
+          ],
+          "default": "across",
+          "description": "Which way a task's steps go on its screen. A narrow panel always lists them top to bottom."
+        },
         "claudestrator.sound": {
           "type": "string",
           "enum": [

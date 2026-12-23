@@ -153,6 +153,8 @@ interface HealthItemArgs {
     zap: 'M13 2 3 14h9l-1 8 10-12h-9z',
     list: 'M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01',
     menu: 'M4 6h16M4 12h16M4 18h16',
+    'way-across': 'M3 5h5v14H3zM16 5h5v14h-5zM8 12h8',
+    'way-down': 'M5 3h14v5H5zM5 16h14v5H5zM12 8v8',
     'sidebar-left': 'M4 4h16v16H4zM9 4v16',
     'sidebar-right': 'M4 4h16v16H4zM15 4v16',
     activity: 'M22 12h-4l-3 9L9 3l-3 9H2',

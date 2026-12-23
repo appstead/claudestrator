@@ -6,6 +6,7 @@ import type { Audit, AuditFinding, CheckpointId, Effort, Finding, GroupType, Int
 
 import { PROTECTED_MODES } from './protected';
 import { BUTTON_COLOR, PAGE_COLORS, THEME_COLOR } from './colors';
+import { TASK_WAYS } from './task-way';
 import { SOUND_LEVELS } from './sounds';
 import { SERVER_URL, SSH_HOST } from './remote/tunnel';
 import type { TunnelChoice } from './wire';
@@ -350,6 +351,7 @@ const SETTINGS: Record<string, Check> = {
   colors: T.oneOf(PAGE_COLORS),
   themeColor: T.re(THEME_COLOR, 'a colour as #rrggbb'),
   buttonColor: T.re(BUTTON_COLOR, 'a colour as #rrggbb, or empty'),
+  taskWay: T.oneOf(TASK_WAYS),
   telegramTunnel: T.oneOf(TUNNEL_CHOICES),
   // Empty: not filled in yet.
   telegramTunnelHost: (v, p) => (v === '' ? [] : T.re(SSH_HOST, 'an SSH destination: user@host, or a Host of ~/.ssh/config')(v, p)),

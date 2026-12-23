@@ -11,6 +11,7 @@ import * as cfg from '../../core/src/config';
 import { buildPipeline, fixedFlow, taskPipeline, fitsScenario } from '../../core/src/pipeline';
 import { editableFrom } from '../../core/src/machine';
 import { buttonColor, pageColors, themeColor } from '../../core/src/colors';
+import { taskWay } from '../../core/src/task-way';
 import { soundFor, soundLevel, type SoundLevel } from '../../core/src/sounds';
 import { effectiveFor } from '../../core/src/defaults';
 import { parsePageRequest } from '../../core/src/requests';
@@ -299,6 +300,7 @@ class PageSession implements RpcContext {
       colors: pageColors(settings().get('colors')),
       themeColor: themeColor(settings().get('themeColor')),
       buttonColor: buttonColor(settings().get('buttonColor')),
+      taskWay: taskWay(settings().get('taskWay')),
       limits: await this.orch.accounts.limits(),
       account: await this.orch.accounts.current(),
       accounts: await this.orch.accounts.list(),
