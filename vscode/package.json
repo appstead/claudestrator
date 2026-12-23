@@ -101,6 +101,16 @@
     },
     "colors": [
       {
+        "id": "claudestrator.activeForeground",
+        "description": "The Active header (the tasks not finished) in the Claudestrator tasks view.",
+        "defaults": {
+          "dark": "#E8A33D",
+          "light": "#9A5B00",
+          "highContrast": "#FFC266",
+          "highContrastLight": "#7A4700"
+        }
+      },
+      {
         "id": "claudestrator.epicForeground",
         "description": "Epic headers in the Claudestrator tasks view.",
         "defaults": {

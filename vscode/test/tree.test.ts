@@ -86,6 +86,24 @@ test('a live update fires for its row only, and the row is the same object after
   assert.equal((a as { card: view.Card }).card, (tree.cards[0] as view.Card), 'and holds the new card');
 });
 
+test('the tasks not finished are under Active, open; a finished one under its group, folded', async () => {
+  const story = { id: 's1', type: 'story', label: 'Tower', jira: 'CP-1559' } as NonNullable<view.Card['group']>;
+  const done = { key: 'done', label: 'PRs opened', group: 'done', resumable: false } as unknown as view.Card['status'];
+  const { tree } = treeOf([card('A', { group: story }), card('B', { group: story, status: done })]);
+  await tree.refresh();
+  const sections = tree.getChildren();
+  const items = sections.map((s) => tree.getTreeItem(s));
+  assert.deepEqual(items.map((i) => i.id), ['section:active', 'section:story:s1']);
+  assert.deepEqual(items.map((i) => i.label), ['Active', 'Story CP-1559']);
+  assert.notEqual(items[0]!.collapsibleState, items[1]!.collapsibleState);
+  const listed = (): string[][] => tree.getChildren().map((s) => tree.getChildren(s).map((n) => (n as { card: view.Card }).card.taskId));
+  assert.deepEqual(listed(), [['A'], ['B']]);
+
+  tree.orch = { engine: {}, cards: async () => [card('A', { group: story, status: done }), card('B', { group: story, status: done })] } as never;
+  await tree.refresh();
+  assert.deepEqual(listed(), [['A', 'B']], 'finished, it moves to its story, and Active goes with its last task');
+});
+
 test('a live update for a task the tree does not list fires nothing', async () => {
   const { tree, fired } = treeOf([card('A')]);
   await tree.refresh();

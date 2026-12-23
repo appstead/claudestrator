@@ -179,6 +179,7 @@ const context = {
   extensionUri: { fsPath: ROOT },
   extension: { packageJSON: require(path.join(ROOT, 'package.json')) as unknown },
   globalState: { get: (k: string) => secrets.get(`gs:${k}`), update: async (k: string, v: unknown) => secrets.set(`gs:${k}`, v) },
+  workspaceState: { get: (k: string) => secrets.get(`ws:${k}`), update: async (k: string, v: unknown) => secrets.set(`ws:${k}`, v) },
   secrets: { get: async (k: string) => secrets.get(k), store: async (k: string, v: string) => secrets.set(k, v), delete: async (k: string) => secrets.delete(k) },
   subscriptions: [],
 } as unknown as vscodeApi.ExtensionContext;

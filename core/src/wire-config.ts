@@ -312,7 +312,8 @@ export type ConfigSummary =
 export interface TaskSection {
   /** Stable across refreshes, so a section stays folded the way the user left it. */
   key: string;
-  kind: GroupType | 'ungrouped';
+  /** `active`: the tasks not finished, of any group; the others hold finished ones. */
+  kind: GroupType | 'active' | 'ungrouped';
   label: string;
   jira?: string;
   taskIds: string[];
@@ -351,7 +352,7 @@ export interface Overview {
   config: ConfigSummary | null;
   health: HealthSummary;
   tasks: Card[];
-  /** The tasks by their epic, story or group, as the sidebar tree lists them: the rail of the dashboard shows the same. */
+  /** The tasks not finished, then the finished ones by their epic, story or group, as the sidebar tree lists them: the rail of the dashboard shows the same. */
   sections: TaskSection[];
   limits: StoredLimits | null;
   account: Account;

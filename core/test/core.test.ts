@@ -1891,30 +1891,33 @@ interface CardArgs {
   g?: TaskGroup | undefined;
 }
 
-test('view: the sidebar sections tasks by epic, story, group, then the ungrouped ones, with the tasks that need you first', () => {
+test('view: the sidebar lists the tasks not finished first, whatever their group, then the finished ones by epic, story, group and none', () => {
   const epic: TaskGroup = { id: 'e1', type: 'epic', label: 'Ante Bet', jira: 'CP-1122' };
   const story: TaskGroup = { id: 's1', type: 'story', label: 'Round state' };
   const group: TaskGroup = { id: 'g1', type: 'group', label: 'Docs' };
   const card = ({ taskId, status, g }: CardArgs): Card => ({ taskId, status: { group: status }, ...(g && { group: g }) }) as unknown as Card;
   // newest first, as the store lists them
-  const cards = [card({ taskId: 'T1', status: 'done' }), card({ taskId: 'T2', status: 'done', g: group }), card({ taskId: 'T3', status: 'done', g: story }), card({ taskId: 'T4', status: 'attention', g: epic }), card({ taskId: 'T5', status: 'done', g: epic }), card({ taskId: 'T6', status: 'running', g: epic }), card({ taskId: 'T7', status: 'running' })];
+  const cards = [card({ taskId: 'T1', status: 'done' }), card({ taskId: 'T2', status: 'done', g: group }), card({ taskId: 'T3', status: 'done', g: story }), card({ taskId: 'T4', status: 'attention', g: epic }), card({ taskId: 'T5', status: 'done', g: epic }), card({ taskId: 'T6', status: 'running', g: epic }), card({ taskId: 'T7', status: 'running' }), card({ taskId: 'T8', status: 'stopped', g: story })];
   const sections = sectionsOf(cards);
   assert.deepEqual(
     sections.map((s) => [s.kind, s.label, s.jira, s.cards.map((c) => c.taskId)]),
     [
-      ['epic', 'Ante Bet', 'CP-1122', ['T4', 'T6', 'T5']],
+      ['active', 'Active', undefined, ['T4', 'T6', 'T7', 'T8']],
+      ['epic', 'Ante Bet', 'CP-1122', ['T5']],
       ['story', 'Round state', undefined, ['T3']],
       ['group', 'Docs', undefined, ['T2']],
-      ['ungrouped', 'Ungrouped', undefined, ['T7', 'T1']],
+      ['ungrouped', 'Ungrouped', undefined, ['T1']],
     ]
   );
-  assert.deepEqual(sectionsOf(cards).map((s) => s.key), ['epic:e1', 'story:s1', 'group:g1', 'ungrouped'], 'keys stay the same across refreshes');
+  assert.deepEqual(sectionsOf(cards).map((s) => s.key), ['active', 'epic:e1', 'story:s1', 'group:g1', 'ungrouped'], 'keys stay the same across refreshes');
   assert.deepEqual(sectionsOf([]), []);
   assert.deepEqual(
     sectionIndex(cards).map((s) => [s.key, s.taskIds]),
-    [['epic:e1', ['T4', 'T6', 'T5']], ['story:s1', ['T3']], ['group:g1', ['T2']], ['ungrouped', ['T7', 'T1']]],
+    [['active', ['T4', 'T6', 'T7', 'T8']], ['epic:e1', ['T5']], ['story:s1', ['T3']], ['group:g1', ['T2']], ['ungrouped', ['T1']]],
     'the dashboard rail gets the same sections, by task id'
   );
+  const finished = cards.map((c) => (c.taskId === 'T4' ? card({ taskId: 'T4', status: 'done', g: epic }) : c));
+  assert.deepEqual(sectionsOf(finished).slice(0, 2).map((s) => [s.key, s.cards.map((c) => c.taskId)]), [['active', ['T6', 'T7', 'T8']], ['epic:e1', ['T4', 'T5']]], 'a task that finishes moves to its group');
 });
 
 test('config: what the project config relaxes of your safety policy is said, not applied silently', async () => {

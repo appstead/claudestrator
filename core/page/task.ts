@@ -132,7 +132,7 @@ interface FixReviewTextArgs {
     },
     split: {
       title: 'The ticket has sub-tasks',
-      lead: 'Work on the ticket you gave, or have its sub-tasks become tasks of their own too: they go into its group in the side rail, not started, and you start each when you want it. Nothing runs until you choose.',
+      lead: 'Work on the ticket you gave, or have its sub-tasks become tasks of their own too: they are listed under Active in the side rail, not started, and you start each when you want it. Nothing runs until you choose.',
       options: {
         continue: { label: 'Only this ticket', kind: 'primary', icon: 'play', hint: 'This task works on the whole ticket; no task is made for its sub-tasks.' },
         both: { label: 'This ticket and its sub-tasks', kind: 'secondary', icon: 'plus', hint: 'The sub-tasks become tasks, and this task works on the whole ticket too.' },
@@ -247,6 +247,13 @@ interface FixReviewTextArgs {
     },
   } as const;
   type FixKind = keyof typeof FIX_KINDS;
+  interface FixButtonArgs {
+    size: 'sm' | '';
+    kind?: FixKind;
+    title?: string;
+  }
+  /** The review's button while the review still asks whether to post it: one click finishes it too. */
+  const REVIEW_FIX_NOW = "Finish the review without posting it, and open Claude Code in a terminal, in the pull request's worktree, to fix the ticked findings and push them to the pull request's branch.";
   const fixModel = (kind: FixKind = 'failure') => (S.ui[FIX_KINDS[kind].ui[0]] as string | undefined) || FIX_KINDS[kind].model;
   const fixEffort = (kind: FixKind = 'failure') => {
     const v = S.ui[FIX_KINDS[kind].ui[1]] as string | undefined;
@@ -258,9 +265,9 @@ interface FixReviewTextArgs {
   /**
    * Opens Claude Code in a terminal: with the failure shown next to it ("Fix in chat"), or with what a pull request's
    * review found. The caret picks the model and effort it runs with; the pick is remembered for the next time. `size`
-   * matches the buttons next to it (`sm` in a banner).
+   * matches the buttons next to it (`sm` in a banner); `title` says what a click does where it does more than open it.
    */
-  function fixButton(size: 'sm' | '', kind: FixKind = 'failure') {
+  function fixButton({ size, kind = 'failure', title = FIX_KINDS[kind].title }: FixButtonArgs) {
     const k = FIX_KINDS[kind];
     const model = fixModel(kind);
     const effort = fixEffort(kind) || '';
@@ -268,7 +275,7 @@ interface FixReviewTextArgs {
     const models = modelChoices(S.overview && S.overview.defaults);
     if (!models.some(([v]) => v === model)) models.push([model, model]);
     return `<span class="menu-wrap fix-wrap">
-      <span class="split-btn"><button class="${btn}" data-action="${k.action}" title="${esc(k.title)}">${icon('sparkles')}${k.label}<span class="${k.cls}-pick muted">${esc(fixPick(kind))}</span></button><button class="${btn} split-caret" data-action="eff-menu" title="Model and effort for the fix" aria-label="Model and effort">▾</button></span>
+      <span class="split-btn"><button class="${btn}" data-action="${k.action}" title="${esc(title)}">${icon('sparkles')}${k.label}<span class="${k.cls}-pick muted">${esc(fixPick(kind))}</span></button><button class="${btn} split-caret" data-action="eff-menu" title="Model and effort for the fix" aria-label="Model and effort">▾</button></span>
       <div class="menu fix-menu">
         <div class="menu-title">Claude Code fixes it with</div>
         <label class="field"><span>Model</span><select class="input" data-change="${k.cls}-model">${models.map(([v, l]) => `<option value="${esc(v)}" ${v === model ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
@@ -291,6 +298,24 @@ interface FixReviewTextArgs {
   };
 
   const colors = () => Object.fromEntries(((S.overview && S.overview.config && S.overview.config.ok && S.overview.config.agents) || []).map((a) => [a.name, a.color]));
+
+  /** The findings of the review on screen you unticked, by id. */
+  const untickedFindings = () => $$<HTMLInputElement>('.rv-pick').filter((c) => !c.checked).map((c) => c.dataset.id ?? '').filter(Boolean);
+
+  /** Finishes a review without posting it, for its findings to be fixed: whether it did. */
+  const finishToFix = async (at: string): Promise<boolean> => {
+    const omit = untickedFindings();
+    if (!$$<HTMLInputElement>('.rv-pick').some((c) => c.checked)) {
+      toast('Tick the findings to fix', 'warn');
+      return false;
+    }
+    const buttons = $$<HTMLButtonElement>('.checkpoint button');
+    buttons.forEach((b) => (b.disabled = true));
+    const ok = (await attempt('answer', { taskId: T.taskId, checkpointId: 'post-review', option: 'skip', at, ...(omit.length && { omit }) })) !== undefined;
+    buttons.forEach((b) => (b.disabled = false));
+    if (ok) views.task.refresh();
+    return ok;
+  };
 
   const sendMessage = async () => {
     const ta = $<HTMLTextAreaElement>('#msg-text')!;
@@ -527,7 +552,7 @@ interface FixReviewTextArgs {
         $$<HTMLButtonElement>('.checkpoint button').forEach((b) => (b.disabled = true));
         el.classList.add('busy');
         // Posting a review: the findings you unticked stay out of it.
-        const omit = checkpointId === 'post-review' && option === 'post' ? $$<HTMLInputElement>('.rv-pick').filter((c) => !c.checked).map((c) => c.dataset.id ?? '').filter(Boolean) : [];
+        const omit = checkpointId === 'post-review' && option === 'post' ? untickedFindings() : [];
         const ok = await attempt('answer', { taskId: T.taskId, checkpointId, option, feedback: spec?.feedback ? feedback || undefined : undefined, at: T.d!.checkpointFull!.at, ...(omit.length && { omit }) });
         $$<HTMLButtonElement>('.checkpoint button').forEach((b) => (b.disabled = false));
         el.classList.remove('busy');
@@ -691,8 +716,11 @@ interface FixReviewTextArgs {
         toast(r.created ? `Started ${r.taskId}` : `Continuing ${r.taskId}`, 'ok');
         go({ name: 'task', taskId: r.taskId });
       },
+      // While the review still asks whether to post it, this finishes it first, with the findings you unticked left out.
       'fix-review-terminal': async (el) => {
         el.closest('.menu-wrap')?.classList.remove('open');
+        const cp = T.d && T.d.checkpointFull;
+        if (cp && cp.id === 'post-review' && !(await finishToFix(cp.at))) return;
         const effort = fixEffort('review');
         const r = await attempt('fixReview', { taskId: T.taskId, model: fixModel('review'), ...(effort && { effort }) });
         if (r !== undefined) toast('Claude Code opened in a terminal with what the review found. Once it has pushed, review the pull request again.', 'ok');
@@ -932,7 +960,7 @@ interface FixReviewTextArgs {
       } else if (e.code === 'busy') {
         action = '';
       } else if (message.includes('\n')) body += `<pre class="log small">${esc(message.split('\n').slice(1).join('\n'))}</pre>`;
-      if (d.fix === 'error') action = `${fixButton('sm')}${action}`;
+      if (d.fix === 'error') action = `${fixButton({ size: 'sm' })}${action}`;
       parts.push(`<div class="banner error">${icon('alert')}<div class="grow">${body}</div><div class="banner-actions">${action}</div></div>`);
     }
     if (d.status.key === 'queued') {
@@ -1121,7 +1149,7 @@ interface FixReviewTextArgs {
       ${cp.step ? `<div class="muted small cp-step">At ${esc(stepName(cp.step))}</div>` : ''}
       <div class="cp-body">${body}</div>
       ${needsFeedback ? `<textarea id="cp-feedback" class="input autosize" rows="2" data-input="cp-feedback" placeholder="${esc(ui.placeholder || 'Feedback (optional)')}">${esc(T.feedback)}</textarea>` : ''}
-      <div class="cp-actions">${buttons}${cp.id === 'post-review' && ctx.review && ctx.review.items.length ? `<button class="btn" data-action="fix-review" title="A delivery task prefilled with the ticked findings, starting from the pull request's branch ${esc(ctx.review.head)}: its PR goes into that branch. This review still waits here: post it or finish it after.">${icon('play')}Fix in new task</button>` : ''}${d.fix === 'checkpoint' ? fixButton('') : ''}<span class="muted small kbd-hint"><kbd>⌘↵</kbd> <span id="cp-kbd">${esc((keyed !== undefined && ui.options[keyed]?.label) || '')}</span></span></div>
+      <div class="cp-actions">${buttons}${cp.id === 'post-review' && ctx.review && ctx.review.items.length ? `${fixButton({ size: '', kind: 'review', title: REVIEW_FIX_NOW })}<button class="btn" data-action="fix-review" title="A delivery task prefilled with the ticked findings, starting from the pull request's branch ${esc(ctx.review.head)}: its PR goes into that branch. This review still waits here: post it or finish it after.">${icon('play')}Fix in new task</button>` : ''}${d.fix === 'checkpoint' ? fixButton({ size: '' }) : ''}<span class="muted small kbd-hint"><kbd>⌘↵</kbd> <span id="cp-kbd">${esc((keyed !== undefined && ui.options[keyed]?.label) || '')}</span></span></div>
     </section>`;
   }
 
@@ -1738,7 +1766,7 @@ interface FixReviewTextArgs {
     return `<section class="card result-card prr-card">
       <div class="rc-head">
         <div class="rc-verdict"><span class="rc-icon">${icon('pr')}</span><div><h2>${d.outcome === 'posted' ? 'The review is posted' : 'The review is done'}</h2><div class="muted small">Fix what it found in a terminal: Claude Code pushes the fix to the pull request's branch. Then review it again.</div></div></div>
-        <div class="rc-actions">${fixButton('sm', 'review')}${again}</div>
+        <div class="rc-actions">${fixButton({ size: 'sm', kind: 'review' })}${again}</div>
       </div>
     </section>`;
   }

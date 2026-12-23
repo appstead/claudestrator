@@ -404,12 +404,11 @@ function checkpointAnswered(s: TaskState, e: Ev<'checkpoint_answered'>): Transit
       else s.finishStep = 'publish';
       break;
     case 'post-review':
+      // What you left out stays out of the post, and of what "Fix in terminal" asks to fix.
+      if (e.omit && e.omit.length) s.reviewOmit = e.omit;
       // Fixes pushed to the pull request stay its outcome when nothing is posted about them.
       if (e.option === 'skip') finish(s, fixesPushed(s) ? 'pushed' : 'completed');
-      else {
-        s.finishStep = 'post';
-        if (e.omit && e.omit.length) s.reviewOmit = e.omit;
-      }
+      else s.finishStep = 'post';
       break;
     default: {
       const unhandled: never = cp.id;

@@ -474,19 +474,62 @@ test('clicks: a button whose region is drawn anew between the press and the rele
 const card = (taskId, title, running) => ({
   taskId, title, source: null, scenario: 'deliver', checkpoint: null, live: null, error: null, stopReason: undefined, round: 1, maxRounds: 2,
   status: running ? { key: 'running', label: 'Running', tone: 'accent', group: 'running', resumable: false } : { key: 'done', label: 'Done', tone: 'ok', group: 'done', resumable: false },
-  phase: running ? 'agents' : 'done', outcome: undefined, prs: {}, branch: null, repos: [], cost: 0, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), progress: { done: 0, total: 1 }, mini: [],
+  phase: running ? 'agents' : 'done', outcome: undefined, prs: {}, branch: null, repos: [], cost: 0, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: new Date().toISOString(), progress: { done: 0, total: 1 }, mini: [],
 });
 /** The tasks with a tab, in the order the strip shows them. */
 const tabs = () => b.eval(`[...document.querySelectorAll('.task-tabs .task-tab')].map((t) => t.dataset.id)`);
 
-test('task tabs: none by default; "Open in Tab" adds one, a drag reorders them, × closes one', async () => {
+test('PR review: Fix in terminal on its question finishes it and opens the terminal in one click, without what you unticked', async () => {
+  const taskId = await b.eval(`(async () => (await window.CS.call('start', { text: 'Stand in for a review' })).taskId)()`);
+  const review = { url: 'https://github.com/acme/api/pull/12', repo: 'api', head: 'feat/cap', items: [
+    { id: '0.0', agent: 'reviewer', severity: 'major', problem: 'no cap', inline: false },
+    { id: '0.1', agent: 'reviewer', severity: 'minor', problem: 'a name', inline: false },
+  ] };
+  const asks = { source: { kind: 'pr', label: 'acme/api#12', url: review.url }, status: { key: 'waiting', label: 'Post the review', tone: 'warn', group: 'attention', resumable: false }, checkpointFull: { id: 'post-review', options: ['post', 'skip'], at: 'then' }, checkpointContext: { format: 'markdown', text: 'x', review } };
+  const over = { ...asks, status: { key: 'done', label: 'Reviewed', tone: 'ok', group: 'done', resumable: false }, checkpointFull: null, checkpointContext: null, outcome: 'completed' };
+  // The screen of a review in place of the task's own; what the button asks is answered here, and kept.
+  await b.eval(`(() => {
+    window.__asked = [];
+    window.__screen = ${JSON.stringify(asks)};
+    window.__review = (e) => { const d = e.data && e.data.data; if (e.data && e.data.type === 'res' && d && d.taskId === ${JSON.stringify(taskId)} && 'checkpointFull' in d) Object.assign(d, window.__screen); };
+    window.addEventListener('message', window.__review, true);
+    window.__fetch = window.fetch;
+    window.fetch = (url, o) => {
+      const m = o && o.body ? JSON.parse(o.body) : {};
+      if (m.method !== 'answer' && m.method !== 'fixReview') return window.__fetch.call(window, url, o);
+      window.__asked.push([m.method, m.params]);
+      if (m.method === 'answer') window.__screen = ${JSON.stringify(over)};
+      setTimeout(() => window.dispatchEvent(new MessageEvent('message', { data: { type: 'res', id: m.id, ok: true } })));
+      return Promise.resolve();
+    };
+    return true;
+  })()`);
+  try {
+    await b.eval(`(async () => { await window.CS.go({ name: 'task', taskId: ${JSON.stringify(taskId)} }); return true; })()`);
+    const button = `document.querySelector('.checkpoint [data-action="fix-review-terminal"]')`;
+    await until(`!!${button}`, 'the button on the question');
+    await b.eval(`document.querySelector('.rv-pick[data-id="0.1"]').click(); true`);
+    const at = await b.eval(`(() => { const el = ${button}; el.scrollIntoView({ block: 'center' }); const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+    for (const type of ['mousePressed', 'mouseReleased']) await b.send('Input.dispatchMouseEvent', { type, x: at.x, y: at.y, button: 'left', clickCount: 1 });
+    await until(`window.__asked.length === 2`, 'the answer and the fix');
+    assert.deepEqual(await b.eval('window.__asked'), [
+      ['answer', { taskId, checkpointId: 'post-review', option: 'skip', at: 'then', omit: ['0.1'] }],
+      ['fixReview', { taskId, model: 'opus', effort: 'high' }],
+    ]);
+    await until(`!document.querySelector('.checkpoint') && /The review is done/.test(document.querySelector('#view').innerText)`, 'the review finished on its screen');
+  } finally {
+    await b.eval(`(async () => { window.fetch = window.__fetch; window.removeEventListener('message', window.__review, true); await window.CS.call('stop', { taskId: ${JSON.stringify(taskId)} }).catch(() => undefined); window.CS.S.ui.taskTabs = []; await window.CS.go({ name: 'home' }); return true; })()`);
+  }
+});
+
+test('task tabs: none for tasks from before; "Open in Tab" adds one, a drag reorders them, × closes one', async () => {
   const tasks = [card('t-a', 'Alpha', true), card('t-b', 'Beta', false), card('t-c', 'Gamma', true)];
   await b.eval(`(async () => { window.__overview = { tasks: ${JSON.stringify(tasks)}, sections: [] }; window.CS.S.ui.taskTabs = []; await window.CS.loadOverview(); await window.CS.go({ name: 'settings' }); return true; })()`);
-  assert.equal(await b.eval(`!!document.querySelector('.task-tabs')`), false, 'running tasks open no tab by themselves');
+  assert.equal(await b.eval(`!!document.querySelector('.task-tabs')`), false, 'tasks from before the page loaded open no tab by themselves');
 
   // As the host sends it for the menu's Open in Tab.
   for (const id of ['t-a', 't-b', 't-c']) {
-    await b.eval(`window.postMessage({ type: 'navigate', route: { name: 'task', taskId: '${id}', tab: true } }, '*'); true`);
+    await b.eval(`window.dispatchEvent(new MessageEvent('message', { data: { type: 'navigate', route: { name: 'task', taskId: '${id}', tab: true } } })); true`);
     await until(`document.querySelectorAll('.task-tabs .task-tab').length && [...document.querySelectorAll('.task-tab')].some((t) => t.dataset.id === '${id}')`, `the tab of ${id}`);
   }
   assert.deepEqual(await tabs(), ['t-a', 't-b', 't-c']);
@@ -518,10 +561,39 @@ test('task tabs: none by default; "Open in Tab" adds one, a drag reorders them, 
   await b.eval(`(async () => { window.__overview = {}; window.CS.S.ui.taskTabs = []; await window.CS.loadOverview(); return true; })()`);
 });
 
+test('task tabs: a task that starts gets one, over its screen and beside its own tabs; closed, it stays closed while the task goes on', async () => {
+  const old = card('t-a', 'Alpha', true);
+  const fresh = { ...card('t-new', 'A long title that the tab cuts short, told whole on hover', true), scenarioLabel: 'PR review', createdAt: new Date().toISOString(), repos: ['api'], branch: 'feat/x' };
+  const show = (tasks) => b.eval(`(async () => { window.__overview = { tasks: ${JSON.stringify(tasks)}, sections: [] }; await window.CS.loadOverview(); return true; })()`);
+  await b.eval(`(async () => { window.CS.S.ui.taskTabs = []; await window.CS.go({ name: 'settings' }); return true; })()`);
+  await show([old]);
+  await show([fresh, old]);
+  assert.deepEqual(await tabs(), ['t-new']);
+  assert.match(await b.eval(`document.querySelector('.task-tab .tab-open').title`), /^A long title that the tab cuts short, told whole on hover\nt-new · Running\nScenario: PR review\nRepos: api\nBranch: feat\/x$/);
+
+  await b.eval(`document.querySelector('.task-tab .tab-x').click(); true`);
+  await show([{ ...fresh, status: { key: 'waiting', label: 'Approve the plan', tone: 'warn', group: 'attention', resumable: false } }, old]);
+  await show([fresh, old]);
+  assert.deepEqual(await tabs(), []);
+
+  await b.eval(`(async () => { window.__overview = {}; window.CS.S.ui.taskTabs = []; await window.CS.loadOverview(); return true; })()`);
+  // A real one, on its own screen: its tab is over the screen, and the screen keeps its own tabs.
+  const taskId = await b.eval(`(async () => (await window.CS.call('start', { text: 'Give the round a cap' })).taskId)()`);
+  await b.eval(`(async () => { await window.CS.loadOverview(); await window.CS.go({ name: 'task', taskId: ${JSON.stringify(taskId)} }); return true; })()`);
+  await until(`document.querySelectorAll('.task-main .tabs button').length > 3`, "the screen's own tabs");
+  await until(`!!document.querySelector('.task-tabs .task-tab[data-id=${JSON.stringify(taskId)}]')`, 'the tab of the task that started');
+  assert.equal(await b.eval(`document.querySelector('.task-tabs').getBoundingClientRect().bottom <= document.querySelector('.task-page').getBoundingClientRect().top + 1`), true);
+  if (process.env.TABS_SHOT) {
+    const { data } = await b.send('Page.captureScreenshot', { format: 'png' });
+    writeFileSync(process.env.TABS_SHOT, Buffer.from(data, 'base64'));
+  }
+  await b.eval(`(async () => { window.CS.S.ui.taskTabs = []; await window.CS.go({ name: 'home' }); return true; })()`);
+});
+
 test('task tabs: ⌘-click on a task of the rail opens it in a tab; a plain click opens it alone', async () => {
   const tasks = [card('t-a', 'Alpha', true), card('t-b', 'Beta', false)];
   const sections = [{ key: 'ungrouped', kind: 'ungrouped', label: 'Ungrouped', taskIds: ['t-a', 't-b'] }];
-  await b.eval(`(async () => { window.__overview = { tasks: ${JSON.stringify(tasks)}, sections: ${JSON.stringify(sections)} }; window.CS.S.ui.taskTabs = []; window.CS.S.ui.tasksOpen = true; window.CS.S.ui.treeOpen = { ungrouped: true }; window.CS.S.ui.treeDone = { ungrouped: true }; await window.CS.loadOverview(); await window.CS.go({ name: 'settings' }); return true; })()`);
+  await b.eval(`(async () => { window.__overview = { tasks: ${JSON.stringify(tasks)}, sections: ${JSON.stringify(sections)} }; window.CS.S.ui.taskTabs = []; window.CS.S.ui.tasksOpen = true; window.CS.S.ui.treeOpen = { ungrouped: true }; await window.CS.loadOverview(); await window.CS.go({ name: 'settings' }); return true; })()`);
   /** Clicks a task of the rail with the mouse; `modifiers` 4 is ⌘ (Meta). */
   const click = async (id, modifiers = 0) => {
     const at = await b.eval(`(() => { const r = document.querySelector('.tree-task[data-id="${id}"]').getBoundingClientRect(); return { x: r.left + 20, y: r.top + r.height / 2 }; })()`);
@@ -539,6 +611,33 @@ test('task tabs: ⌘-click on a task of the rail opens it in a tab; a plain clic
   assert.deepEqual(await tabs(), ['t-b']);
 
   await b.eval(`(async () => { window.__overview = {}; window.CS.S.ui.taskTabs = []; await window.CS.loadOverview(); return true; })()`);
+});
+
+test('rail: the tasks not finished are listed first, under Active; the finished ones stay folded in their group, and the filter finds a task by its group', async () => {
+  const story = { id: 's1', type: 'story', label: 'Tower', jira: 'CP-1559' };
+  const tasks = [{ ...card('t-a', 'Alpha', true), group: story }, card('t-b', 'Beta', true), { ...card('t-c', 'Gamma', false), group: story }];
+  const sections = [
+    { key: 'active', kind: 'active', label: 'Active', taskIds: ['t-a', 't-b'] },
+    { key: 'story:s1', kind: 'story', label: 'Tower', jira: 'CP-1559', taskIds: ['t-c'] },
+  ];
+  const listed = () => b.eval(`[...document.querySelectorAll('.tree-sections .tree-sec .ts-name, .tree-sections .tree-task')].map((e) => e.dataset.id ?? e.textContent)`);
+  const filter = (text) => b.eval(`(() => { const el = document.querySelector('.tree-filter'); el.value = ${JSON.stringify(text)}; el.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+  await b.eval(`(async () => { window.__overview = { tasks: ${JSON.stringify(tasks)}, sections: ${JSON.stringify(sections)} }; window.CS.S.ui.taskTabs = []; window.CS.S.ui.tasksOpen = true; window.CS.S.ui.treeOpen = {}; await window.CS.loadOverview(); await window.CS.go({ name: 'settings' }); return true; })()`);
+  assert.deepEqual(await listed(), ['Active', 't-a', 't-b', 'Story CP-1559']);
+
+  assert.match(await b.eval(`document.querySelector('.tree-task[data-id="t-a"]').title`), /\nStory CP-1559 · Tower\n/, 'which group an active task belongs to, on hover');
+
+  await filter('cp-1559');
+  await until(`!!document.querySelector('.tree-task[data-id="t-c"]')`, 'the story opened by the filter');
+  assert.deepEqual(await listed(), ['Active', 't-a', 'Story CP-1559', 't-c'], "the story's task still going is found too");
+  await filter('');
+  await until(`!document.querySelector('.tree-task[data-id="t-c"]')`, 'the story folded again');
+
+  if (process.env.RAIL_SHOT) {
+    const { data } = await b.send('Page.captureScreenshot', { format: 'png' });
+    writeFileSync(process.env.RAIL_SHOT, Buffer.from(data, 'base64'));
+  }
+  await b.eval(`(async () => { window.__overview = {}; delete window.CS.S.ui.tasksOpen; await window.CS.loadOverview(); return true; })()`);
 });
 
 test('rail: the tasks are folded under Tasks until you open them, and stay as you leave them', async () => {

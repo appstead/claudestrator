@@ -11,7 +11,7 @@ import { explain, type Holds } from './explain';
 import { readIntent } from './handoff-intent';
 import type { SeenTasks } from './seen';
 import type { LiveTracker } from './live';
-import type { GroupType, OrchEvent, Source, StepRef, StepWhen, TaskState } from './types';
+import type { OrchEvent, Source, StepRef, StepWhen, TaskState } from './types';
 
 /** A step of a branch whose condition is known already and keeps it out. */
 const skipped = (s: TaskState, when: StepWhen | undefined): boolean => Boolean(when) && evaluate({ s, on: when!.on, c: when!.if }) !== null && !stepRuns(s, when);
@@ -437,10 +437,10 @@ async function detail(engine: ViewEngine, taskId: string): Promise<TaskDetail> {
   };
 }
 
-/** Which kind of section of the sidebar a task falls in: its group's type, or none. */
-type SectionKind = GroupType | 'ungrouped';
+/** Which kind of section of the sidebar a task falls in: active until it is finished, then its group's type, or none. */
+type SectionKind = TaskSection['kind'];
 
-/** One top-level row of the sidebar: the tasks of one epic, story or group, or every task without one. */
+/** One top-level row of the sidebar: every task not finished, or the finished ones of one epic, story or group, or of none. */
 interface Section {
   /** Stable across refreshes, so the tree keeps a section folded the way the user left it. */
   key: string;
@@ -450,22 +450,24 @@ interface Section {
   cards: Card[];
 }
 
-const SECTION_ORDER: readonly SectionKind[] = ['epic', 'story', 'group', 'ungrouped'];
+const SECTION_ORDER: readonly SectionKind[] = ['active', 'epic', 'story', 'group', 'ungrouped'];
 const STATUS_ORDER: readonly string[] = ['attention', 'running', 'stopped', 'done'];
 
 /**
- * The cards by the group each task belongs to: epics, then stories, then groups, then the ungrouped tasks. Sections of
- * one kind and the cards in a section keep the order the cards come in (newest first), with the tasks that need you
- * ahead of the running, the paused and the finished ones. A section is labelled as its newest task saw the group.
+ * The tasks not finished first, in one section whatever group they belong to: the ones that need you ahead of the
+ * running and the paused ones. Then the finished ones by their group: epics, stories, groups, the ungrouped tasks.
+ * Sections of one kind and the cards in a section otherwise keep the order the cards come in (newest first). A group's
+ * section is labelled as its newest finished task saw the group.
  */
 function sectionsOf(cards: readonly Card[]): Section[] {
   const byKey = new Map<string, Section>();
   for (const card of cards) {
-    const g = card.group;
-    const key = g ? `${g.type}:${g.id}` : 'ungrouped';
+    const active = card.status.group !== 'done';
+    const g = active ? null : card.group;
+    const key = active ? 'active' : g ? `${g.type}:${g.id}` : 'ungrouped';
     let section = byKey.get(key);
     if (!section) {
-      section = g ? { key, kind: g.type, label: g.label, ...(g.jira && { jira: g.jira }), cards: [] } : { key, kind: 'ungrouped', label: 'Ungrouped', cards: [] };
+      section = g ? { key, kind: g.type, label: g.label, ...(g.jira && { jira: g.jira }), cards: [] } : active ? { key, kind: 'active', label: 'Active', cards: [] } : { key, kind: 'ungrouped', label: 'Ungrouped', cards: [] };
       byKey.set(key, section);
     }
     section.cards.push(card);

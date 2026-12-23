@@ -7,6 +7,7 @@ import * as path from 'path';
 import * as vm from 'vm';
 
 import { REMOTE_METHODS } from '../src/requests';
+import { taskScreen } from './helpers/task-page';
 
 const compiled = fs.readFileSync(path.join(__dirname, '..', 'page', 'app.js'), 'utf8');
 const start = compiled.indexOf('function phoneMay');
@@ -58,6 +59,16 @@ test('phone page: the controls of requests it may not ask are not drawn; the oth
 test('phone page: the terminals a task opens on the computer (Fix in terminal, Refine in terminal) are not drawn on the phone', () => {
   const html = '<div><button data-action="fix-review-terminal">Fix</button><button data-action="refine-plan">Refine</button><button data-action="answer" data-option="approve">Approve</button></div>';
   assert.equal(gate('telegram', [...REMOTE_METHODS]).allowed(html), '<div><button data-action="answer" data-option="approve">Approve</button></div>');
+});
+
+test('phone page: a review that asks whether to post it keeps its answers on the phone, without Fix in terminal', async () => {
+  const items = [{ id: '0.0', agent: 'reviewer', severity: 'major', problem: 'no cap', inline: false }];
+  const { regions } = await taskScreen({ checkpointFull: { id: 'post-review', options: ['post', 'skip'], at: 'now' }, checkpointContext: { format: 'markdown', text: 'x', review: { url: 'u', repo: 'api', head: 'feat/cap', items } } });
+  const card = regions['task-checkpoint']!;
+  assert.match(card, /fix-review-terminal/);
+  const phone = gate('telegram', [...REMOTE_METHODS]).allowed(card);
+  assert.doesNotMatch(phone, /fix-review-terminal/);
+  assert.match(phone, /data-option="post"[\s\S]*data-option="skip"/);
 });
 
 test("phone page: Settings' Open and Move of the tasks' folder are the computer's, not drawn on the phone", () => {

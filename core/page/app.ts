@@ -519,7 +519,7 @@ interface HealthItemArgs {
               <button class="icon-btn" data-action="claude-terminal" aria-label="Claude Code in a terminal" title="${esc(TERMINAL_HINT)}">${icon('terminal')}</button>
               <button class="icon-btn" data-action="new-task" aria-label="New task" title="New task (⌘⌥N)">${icon('plus')}</button>
             </header>
-            <div data-region="task-tabs"></div>
+            <div data-region="open-tabs"></div>
             <div data-region="global-alerts"></div>
             <div data-region="global-permissions"></div>
             <main id="view"></main>
@@ -658,7 +658,7 @@ interface HealthItemArgs {
     const brand = $('.rail .brand');
     if (brand) brand.dataset.tip = o && o.root ? `${o.rootName || o.root} · the Tasks page` : 'No folder open';
     if (PHONE) patch('phone-ws', phoneWorkspaces());
-    patch('task-tabs', taskTabs(o));
+    patch('open-tabs', taskTabs(o));
     patch('rail-foot', `${railHealth(o && o.health)}${limitsPanel(o && o.limits)}${accountSwitcher(o, Boolean(o && o.health && !o.health.checking && !healthProblem(o.health)))}`);
     renderGlobalPermissions();
     const a = o && o.account;
@@ -667,6 +667,7 @@ interface HealthItemArgs {
 
   /** What a section's header shows per kind, as the sidebar tree in VS Code does. */
   const SECTION_LOOK: Record<TaskSection['kind'], { prefix: string; icon: string }> = {
+    active: { prefix: '', icon: 'activity' },
     epic: { prefix: 'Epic', icon: 'zap' },
     story: { prefix: 'Story', icon: 'file' },
     group: { prefix: 'Group', icon: 'folder' },
@@ -710,7 +711,7 @@ interface HealthItemArgs {
     const on = S.route.name === 'task' && S.route.taskId === t.taskId;
     const since = t.status.key === 'running' && t.live && t.live.since;
     const hint = since ? `<span data-since="${since}"></span>` : t.status.group === 'done' ? esc(ago(t.updatedAt)) : t.status.group === 'attention' ? esc((t.checkpoint && CHECKPOINT_WORD[t.checkpoint.id]) || t.status.label) : '';
-    return `<button class="tree-task tone-${t.status.tone} ${on ? 'active' : ''}" data-action="open-task" data-id="${esc(t.taskId)}" data-vscode-context="${taskMenu(t)}" title="${esc(`${t.title} · ${t.taskId} · ${t.status.label}\n${MOD}-click: open in a tab`)}"${on ? ' aria-current="page"' : ''}>${icon(statusIcon(t))}<span class="tt-title">${esc(t.title)}</span>${newDot(t)}${hint ? `<span class="tt-hint">${hint}</span>` : ''}</button>`;
+    return `<button class="tree-task tone-${t.status.tone} ${on ? 'active' : ''}" data-action="open-task" data-id="${esc(t.taskId)}" data-vscode-context="${taskMenu(t)}" title="${esc(`${t.title} · ${t.taskId} · ${t.status.label}\n${t.group ? `${groupName(t.group)}\n` : ''}${MOD}-click: open in a tab`)}"${on ? ' aria-current="page"' : ''}>${icon(statusIcon(t))}<span class="tt-title">${esc(t.title)}</span>${newDot(t)}${hint ? `<span class="tt-hint">${hint}</span>` : ''}</button>`;
   }
 
   /**
@@ -736,31 +737,30 @@ interface HealthItemArgs {
       </div></span>`;
   }
 
+  /** A task's group in words: `Story CP-12 · Round state`. */
+  const groupName = (g: NonNullable<Card['group']>) => [`${SECTION_LOOK[g.type].prefix} ${g.jira || g.label}`, g.jira && g.label].filter(Boolean).join(' · ');
+
   /**
-   * One section of the tree: open while it holds unfinished tasks (or the one on screen) unless folded by hand; its
-   * finished tasks folded into one row beside the others. A filter opens every section that has a match.
+   * One section of the tree: open while it holds unfinished tasks (or the one on screen) unless folded by hand. A filter
+   * opens every section that has a match.
    */
   function treeSection({ s, byId, filter }: TreeSectionArgs) {
     const all = s.taskIds.flatMap((id) => byId.get(id) ?? []);
-    // A filter that names the section (its Jira key or label) keeps all of it; else the tasks it names.
+    // A filter that names the section (its Jira key or label) keeps all of it; else the tasks it names, by their group too.
     const named = filter && `${s.jira ?? ''} ${s.label}`.toLowerCase().includes(filter);
-    const cards = filter && !named ? all.filter((c) => `${c.title} ${c.taskId}`.toLowerCase().includes(filter)) : all;
+    const cards = filter && !named ? all.filter((c) => `${c.title} ${c.taskId} ${c.group ? `${c.group.jira ?? ''} ${c.group.label}` : ''}`.toLowerCase().includes(filter)) : all;
     if (!cards.length) return '';
-    const active = cards.filter((c) => c.status.group !== 'done');
-    const done = cards.filter((c) => c.status.group === 'done');
     const here = S.route.name === 'task' ? S.route.taskId : undefined;
-    const open = filter ? true : (S.ui.treeOpen?.[s.key] ?? (active.length > 0 || cards.some((c) => c.taskId === here)));
-    const doneOpen = Boolean(filter) || !active.length || Boolean(S.ui.treeDone?.[s.key]) || done.some((c) => c.taskId === here);
+    const open = filter ? true : (S.ui.treeOpen?.[s.key] ?? cards.some((c) => c.status.group !== 'done' || c.taskId === here));
     const look = SECTION_LOOK[s.kind];
-    const name = s.kind === 'ungrouped' ? s.label : `${look.prefix} ${s.jira || s.label}`;
+    const name = !look.prefix ? s.label : `${look.prefix} ${s.jira || s.label}`;
     const needs = all.some((c) => c.status.group === 'attention');
     const head = `<button class="tree-sec kind-${s.kind}" data-action="tree-section" data-key="${esc(s.key)}" aria-expanded="${open}" title="${esc(`${name}${s.jira ? ` · ${s.label}` : ''} · ${plural(all.length, 'task')}`)}">${icon('chevron', 'chev')}${icon(look.icon, 'kind')}<span class="ts-name">${esc(name)}</span>${s.jira ? `<span class="ts-label">${esc(s.label)}</span>` : ''}${needs ? `<span class="ts-dot" title="A task here needs you"></span>` : ''}<span class="ts-count">${all.length}</span></button>`;
     if (!open) return `<div class="tree-group">${head}</div>`;
-    const fold = active.length && done.length ? `<button class="tree-more" data-action="tree-done" data-key="${esc(s.key)}" aria-expanded="${doneOpen}">${icon('chevron', 'chev')}<span>${done.length} finished</span></button>` : '';
-    return `<div class="tree-group open">${head}<div class="tree-items">${active.map(treeTask).join('')}${fold}${doneOpen ? done.map(treeTask).join('') : ''}</div></div>`;
+    return `<div class="tree-group open">${head}<div class="tree-items">${cards.map(treeTask).join('')}</div></div>`;
   }
 
-  /** The tasks under the Tasks item, by epic, story and group, as the sidebar tree in VS Code lists them. */
+  /** The tasks under the Tasks item, the active ones, then by epic, story and group, as the sidebar tree in VS Code lists them. */
   function taskTree(o: Overview | null) {
     if (!o || !o.tasks.length) return '';
     const byId = new Map(o.tasks.map((t) => [t.taskId, t]));
@@ -772,9 +772,31 @@ interface HealthItemArgs {
 
   // ---------- task tabs ----------
 
+  /** When the page loaded: a task made before it was not started under your eyes. */
+  const LOADED_AT = Date.now();
+  /** A task made without a run (a ticket's sub-task) that you have not started. */
+  const notStarted = (t: Card) => t.status.key === 'ready' && t.phase === 'intake';
+
   /**
-   * Tasks opened in a tab ("Open in Tab" on a task's menu) stay one click away over every screen, in the order you
-   * drag them to, until you close them. A task deleted since loses its tab.
+   * The tasks that started between two reads of the overview, from the composer, a command or the CLI alike: each gets a
+   * tab. One that only goes on (an answer, a resume) does not, so a tab you closed stays closed. The phone has no tabs.
+   */
+  function startedSince(before: Overview | null, now: Overview): string[] {
+    if (PHONE || !before || before.root !== now.root) return [];
+    const was = new Map(before.tasks.map((t) => [t.taskId, t]));
+    return now.tasks
+      .filter((t) => {
+        if (t.status.group === 'done' || notStarted(t)) return false;
+        const old = was.get(t.taskId);
+        return old ? notStarted(old) : Date.parse(t.createdAt) >= LOADED_AT;
+      })
+      .map((t) => t.taskId);
+  }
+
+  /**
+   * The tasks with a tab: each one started, and those you opened in one ("Open in Tab" on a task's menu, a ⌘-click). They
+   * stay one click away over every screen, in the order you drag them to, until you close them. A task deleted since
+   * loses its tab.
    */
   function tabIds(o: Overview | null): string[] {
     const ids = S.ui.taskTabs ?? [];
@@ -804,11 +826,24 @@ interface HealthItemArgs {
     go(next ? { name: 'task', taskId: next } : { name: 'home' });
   }
 
+  /** What a tab says when hovered: the title whole, then what the task is and where it is at, a line each. */
+  function tabTip(t: Card): string {
+    const scenario = t.scenarioLabel || (t.scenario && scInfo(t.scenario).label);
+    return [
+      t.title,
+      `${t.taskId} · ${t.status.label}`,
+      scenario && `Scenario: ${scenario}`,
+      t.group && groupName(t.group),
+      t.repos?.length && `Repos: ${t.repos.join(', ')}`,
+      t.branch && `Branch: ${t.branch}`,
+    ].filter(Boolean).join('\n');
+  }
+
   function taskTab(t: Card) {
     const on = S.route.name === 'task' && S.route.taskId === t.taskId;
     const lead = t.status.group === 'running' && t.status.key !== 'queued' ? '<span class="pulse"></span>' : icon(statusIcon(t));
     return `<div class="task-tab tone-${t.status.tone} ${on ? 'active' : ''}" draggable="true" data-id="${esc(t.taskId)}">
-      <button class="tab-open" data-action="open-task" data-id="${esc(t.taskId)}" data-vscode-context="${taskMenu(t)}" title="${esc(`${t.title} · ${t.taskId} · ${t.status.label}`)}"${on ? ' aria-current="page"' : ''}>${lead}<span class="tab-title">${esc(t.title)}</span></button>
+      <button class="tab-open" data-action="open-task" data-id="${esc(t.taskId)}" data-vscode-context="${taskMenu(t)}" title="${esc(tabTip(t))}"${on ? ' aria-current="page"' : ''}>${lead}<span class="tab-title">${esc(t.title)}</span></button>
       <button class="tab-x" data-action="close-tab" data-id="${esc(t.taskId)}" aria-label="${esc(`Close the tab of ${t.title}`)}" title="Close">${icon('x')}</button>
     </div>`;
   }
@@ -947,7 +982,12 @@ interface HealthItemArgs {
 
   async function loadOverview() {
     const o = await call('overview');
+    const started = startedSince(S.overview, o);
     S.overview = o;
+    if (started.length) {
+      S.ui.taskTabs = [...new Set([...tabIds(o), ...started])];
+      persist();
+    }
     renderNav();
     return o;
   }
@@ -1737,12 +1777,6 @@ interface HealthItemArgs {
     'tree-section': (el) => {
       const key = el.dataset.key ?? '';
       S.ui.treeOpen = { ...S.ui.treeOpen, [key]: el.getAttribute('aria-expanded') !== 'true' };
-      persist();
-      renderNav();
-    },
-    'tree-done': (el) => {
-      const key = el.dataset.key ?? '';
-      S.ui.treeDone = { ...S.ui.treeDone, [key]: el.getAttribute('aria-expanded') !== 'true' };
       persist();
       renderNav();
     },
