@@ -194,8 +194,6 @@ interface UiState {
   treeFilter?: string;
   /** The tasks with a tab over the screen, in the order they got one. */
   taskTabs?: string[];
-  /** Running tasks whose tab was closed: it comes back with their next run, not while this one goes on. */
-  tabsClosed?: string[];
   taskTab?: string;
   pipeEdit?: boolean;
   /** The task screen says why the task is where it is (the header's Why?). */
