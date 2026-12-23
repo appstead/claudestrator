@@ -275,6 +275,28 @@ function writeChangelog(target, notes) {
   fs.writeFileSync(file, `${notes.trim()}\n${before ? `\n${before}\n` : ''}`);
 }
 
+/** The most characters a plugin's change notes may have; Plugin Verifier refuses more. */
+const MAX_CHANGE_NOTES = 65535;
+
+/**
+ * The change notes JetBrains Marketplace shows: this version's and those of the versions before it, as not every
+ * release is published. Without the links to commits and the folder names, and without the oldest versions when they
+ * do not fit.
+ */
+function changeNotesHtml(changelog) {
+  const plain = changelog
+    .replace(/,? \(\[[^\]]+\]\([^)]*\)\)/g, '')
+    .replace(/^(#+) \[([^\]]+)\]\([^)]*\)/gm, '$1 $2')
+    .replace(/^(\s*[*-]) \*\*[\w-]+:\*\* /gm, '$1 ');
+  let html = '';
+  for (const version of plain.split(/^(?=#+ \d+\.\d+\.\d+)/m)) {
+    const next = html + (html && '\n') + notesHtml(version);
+    if (next.length > MAX_CHANGE_NOTES) break;
+    html = next;
+  }
+  return html;
+}
+
 /** Release notes as the HTML JetBrains Marketplace shows for a version: headings, list items, links, bold. */
 function notesHtml(markdown) {
   const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -376,12 +398,12 @@ function verifyExtension(target, vsix, version) {
   console.log(`✔ Verified ${path.relative(ROOT, vsix)}: version ${version}, ${entries.length} files, ${(size / 1024 / 1024).toFixed(2)} MB (background engine and command line ${(daemon / 1024).toFixed(0)} KB)`);
 }
 
-function buildPlugin(version, notes) {
+function buildPlugin(target, version) {
   // The notes go in a file: on Windows the step runs through cmd.exe, which takes the HTML's <, > and & (and a
   // commit's subject) as its own syntax.
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-release-notes-'));
   const notesFile = path.join(tmp, 'change-notes.html');
-  fs.writeFileSync(notesFile, notes ? notesHtml(notes) : '');
+  fs.writeFileSync(notesFile, changeNotesHtml(fs.readFileSync(path.join(ROOT, target.changelog), 'utf8')));
   try {
     // Plugin Verifier checks the plugin against the IDEs build.gradle.kts names (it downloads them the first time).
     step('Build and verify the JetBrains plugin', gradlew, ['buildPlugin', 'verifyPluginStructure', 'verifyPlugin', `-PchangeNotesFile=${notesFile}`, '--console=plain'], { cwd: PLUGIN });
@@ -560,7 +582,7 @@ async function main() {
         verifyDesktop(dir, version);
         artifacts.push(dir);
       } else {
-        const zip = buildPlugin(version, p.due ? p.notes : null);
+        const zip = buildPlugin(p.target, version);
         verifyPlugin(zip, version);
         artifacts.push(zip);
       }
