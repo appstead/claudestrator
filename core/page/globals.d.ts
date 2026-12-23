@@ -379,6 +379,7 @@ interface CSApi {
   /** Services that wait for your yes to run outside the sandbox, with the button (`action`) that lets them. */
   servicesWaitHtml(list: PendingService[], action: string, repo?: string): string;
   loadOverview(): Promise<Overview>;
+  LOOK: PageLook;
   hexOf(text: string): string | null;
   setColors(look: PageLook): void;
   setButtons(hex: string): void;

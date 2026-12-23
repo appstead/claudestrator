@@ -9,21 +9,22 @@
 type PageColors = 'graphite' | 'slate' | 'warm' | 'editor' | 'custom';
 const PAGE_COLORS: readonly PageColors[] = ['graphite', 'slate', 'warm', 'editor', 'custom'];
 
-/** The setting as stored, as one of its values; anything else is graphite. */
-const pageColors = (v: unknown): PageColors => PAGE_COLORS.find((c) => c === v) ?? 'graphite';
+/** How the page looks until you choose: the defaults of the three settings (vscode/package.json; LOOK in page/app.ts). */
+const DEFAULT_LOOK = { colors: 'custom', themeColor: '#49629c', buttonColor: '#57ff97' } as const;
+
+/** The setting as stored, as one of its values; anything else is the default. */
+const pageColors = (v: unknown): PageColors => PAGE_COLORS.find((c) => c === v) ?? DEFAULT_LOOK.colors;
 
 const THEME_COLOR = /^#[0-9a-f]{6}$/i;
-/** The colour `custom` starts from (the default of `claudestrator.themeColor`). */
-const THEME_START = '#2f66e0';
 
-/** The setting as stored: a hex; anything else is the one it starts from. */
-const themeColor = (v: unknown): string => (typeof v === 'string' && THEME_COLOR.test(v) ? v.toLowerCase() : THEME_START);
+/** The setting as stored: a hex; anything else is the default. */
+const themeColor = (v: unknown): string => (typeof v === 'string' && THEME_COLOR.test(v) ? v.toLowerCase() : DEFAULT_LOOK.themeColor);
 
-/** What `claudestrator.buttonColor` holds: a colour of your own for the buttons, or nothing for the palette's. */
+/** What `claudestrator.buttonColor` holds: a colour of your own for the buttons, or empty for the palette's. */
 const BUTTON_COLOR = /^(#[0-9a-f]{6})?$/i;
 
-/** The setting as stored: a hex, or empty; anything else is empty. */
-const buttonColor = (v: unknown): string => (typeof v === 'string' && BUTTON_COLOR.test(v) ? v.toLowerCase() : '');
+/** The setting as stored: a hex, or empty; anything else is the default. */
+const buttonColor = (v: unknown): string => (typeof v === 'string' && BUTTON_COLOR.test(v) ? v.toLowerCase() : DEFAULT_LOOK.buttonColor);
 
 export type { PageColors };
-export { BUTTON_COLOR, PAGE_COLORS, THEME_COLOR, buttonColor, pageColors, themeColor };
+export { BUTTON_COLOR, DEFAULT_LOOK, PAGE_COLORS, THEME_COLOR, buttonColor, pageColors, themeColor };

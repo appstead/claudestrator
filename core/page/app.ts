@@ -564,14 +564,15 @@ interface HealthItemArgs {
     setRailCollapsed(S.ui.railCollapsed === true);
     setRailWidth(S.ui.railWidth);
     // As they were last, until the overview says: no flash of another palette on a reload.
-    if (S.ui.look) {
-      setColors(S.ui.look);
-      setButtons(S.ui.look.buttonColor);
-    }
+    const look = S.ui.look ?? LOOK;
+    setColors(look);
+    setButtons(look.buttonColor);
     $('.shell', app)!.classList.toggle('in-setup', Boolean(setupSection(S.route)));
     renderNav();
   }
 
+  /** How the page looks until you choose (DEFAULT_LOOK in src/colors.ts): drawn before the overview says, and what Reset brings back. */
+  const LOOK: PageLook = { colors: 'custom', themeColor: '#49629c', buttonColor: '#57ff97' };
   /** The page's palette (app.css). The desktop app has no editor theme to follow; its own grey stands in. */
   function setColors({ colors, themeColor }: PageLook) {
     const { style, dataset } = document.documentElement;
@@ -2420,7 +2421,7 @@ interface HealthItemArgs {
   // Live durations ("2m 13s") tick without re-rendering anything else.
   setInterval(() => tick(), 1000);
 
-  window.CS = { hexOf, setColors, setButtons, vscode, LOGO, PHONE, phoneMay, allowed, accountKey, call, attempt, save, errorsHtml, toast, icon, esc, md, $, $$, ago, clock, dur, money, fmtTokens, resetIn, meter, level, EFFORT_LABEL, EFFORT_HINT, ALL_EFFORTS, effortTag, size, plural, warnTip, stepName, OUTPUT_INFO, SCENARIO_INFO, scInfo, modelChoices, scenarioChip, groupChip, sevCounts, loopLimits, agentColor, S, views, pipeRowHtml, libraryMove, pipeEditors, pipeDragging: (id?: string) => pipeDrag !== null && (id === undefined || pipeDrag.id === id), go, patch, debounce, persist, statusBadge, miniSteps, sourceChip, outlineHtml, permissionCard, servicesWaitHtml, loadOverview, autosize, shake, refreshSoon, awakeMenu, awakePick, awakeHours, closeMenus, actions, changes, inputs,
+  window.CS = { LOOK, hexOf, setColors, setButtons, vscode, LOGO, PHONE, phoneMay, allowed, accountKey, call, attempt, save, errorsHtml, toast, icon, esc, md, $, $$, ago, clock, dur, money, fmtTokens, resetIn, meter, level, EFFORT_LABEL, EFFORT_HINT, ALL_EFFORTS, effortTag, size, plural, warnTip, stepName, OUTPUT_INFO, SCENARIO_INFO, scInfo, modelChoices, scenarioChip, groupChip, sevCounts, loopLimits, agentColor, S, views, pipeRowHtml, libraryMove, pipeEditors, pipeDragging: (id?: string) => pipeDrag !== null && (id === undefined || pipeDrag.id === id), go, patch, debounce, persist, statusBadge, miniSteps, sourceChip, outlineHtml, permissionCard, servicesWaitHtml, loadOverview, autosize, shake, refreshSoon, awakeMenu, awakePick, awakeHours, closeMenus, actions, changes, inputs,
     EFFORT_LEVELS, GROUP_TYPES, okConfig, statusMark, newDot, homeHealth, scRefresh,
     onScreen: (v: View) => current === v,
     // Called by the last script to load (config.js) once every view is registered.

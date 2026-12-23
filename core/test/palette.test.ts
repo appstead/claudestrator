@@ -5,7 +5,7 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vm from 'vm';
-import { PAGE_COLORS, buttonColor, pageColors, themeColor } from '../src/colors';
+import { DEFAULT_LOOK, PAGE_COLORS, buttonColor, pageColors, themeColor } from '../src/colors';
 import { validateSetting } from '../src/protocol';
 
 const css = fs.readFileSync(path.join(__dirname, '..', 'page', 'app.css'), 'utf8');
@@ -99,15 +99,15 @@ test('palette: every one sets the same greys, dark and light', () => {
   assert.deepEqual(hues(tokens(`${OWN} ${LIGHT}`)), hues(dark), 'light has a hue of its own for each of the dark ones');
 });
 
-test('colors: the setting is one of its values; anything else, or nothing, is graphite', () => {
-  assert.deepEqual(['slate', 'editor', undefined, 'violet', 1].map(pageColors), ['slate', 'editor', 'graphite', 'graphite', 'graphite']);
+test('colors: the setting is one of its values; anything else, or nothing, is the default', () => {
+  assert.deepEqual(['slate', 'editor', undefined, 'violet', 1].map(pageColors), ['slate', 'editor', 'custom', 'custom', 'custom']);
   assert.deepEqual(validateSetting('colors', 'warm'), []);
   assert.equal(validateSetting('colors', 'violet').length, 1, 'the page cannot write another value');
 });
 
 
-test('buttons: a colour of your own is a hex or nothing', () => {
-  assert.deepEqual(['#3D7EFF', '', undefined, 'red', '#fff', 'url(x)'].map(buttonColor), ['#3d7eff', '', '', '', '', '']);
+test('buttons: a colour of your own is a hex, or empty for the palette\'s; anything else is the default', () => {
+  assert.deepEqual(['#3D7EFF', '', undefined, 'red', '#fff', 'url(x)'].map(buttonColor), ['#3d7eff', '', '#57ff97', '#57ff97', '#57ff97', '#57ff97']);
   for (const ok of ['#3d7eff', '']) assert.deepEqual(validateSetting('buttonColor', ok), []);
   for (const bad of ['red', '#12345', '#3d7eff; x', 5]) assert.equal(validateSetting('buttonColor', bad).length, 1, String(bad));
 });
@@ -116,11 +116,18 @@ const app = fs.readFileSync(path.join(__dirname, '..', 'page', 'app.js'), 'utf8'
 const looks = app.slice(app.indexOf('function shadeOf'), app.indexOf('/** Draws every button in your colour'));
 const { shadeOf, hexOf, buttonLook } = vm.runInNewContext(`(() => { ${looks}\n return { shadeOf, hexOf, buttonLook }; })()`) as { shadeOf: (hex: string) => { hue: number; strength: number }; hexOf: (t: string) => string | null; buttonLook: (hex: string) => { on: string; hover: string } };
 
-test('colors: your own colour is a hex; without one, or with anything else, it is the one to start from', () => {
-  assert.deepEqual(['#3D7EFF', '', undefined, 'red'].map(themeColor), ['#3d7eff', '#2f66e0', '#2f66e0', '#2f66e0']);
+test('colors: your own colour is a hex; without one, or with anything else, it is the default', () => {
+  assert.deepEqual(['#3D7EFF', '', undefined, 'red'].map(themeColor), ['#3d7eff', '#49629c', '#49629c', '#49629c']);
   assert.deepEqual(validateSetting('themeColor', '#3d7eff'), []);
   for (const bad of ['', 'red', '#12345']) assert.equal(validateSetting('themeColor', bad).length, 1, bad);
   assert.deepEqual(['#808080', '#ff0000', '#2a3f2a', '#1a2340'].map((c) => ({ ...shadeOf(c) })), [{ hue: 0, strength: 0 }, { hue: 0, strength: 40 }, { hue: 120, strength: 20 }, { hue: 226, strength: 40 }]);
+});
+
+test("colors: the page's own copy of the default look and the editor's settings say the same", () => {
+  const settings = (JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', '..', 'vscode', 'package.json'), 'utf8')) as { contributes: { configuration: { properties: Record<string, { default: string }> } } }).contributes.configuration.properties;
+  for (const [key, value] of Object.entries(DEFAULT_LOOK)) assert.equal(settings[`claudestrator.${key}`]!.default, value, key);
+  const { colors, themeColor: theme, buttonColor: button } = DEFAULT_LOOK;
+  assert.ok(app.includes(`const LOOK = { colors: '${colors}', themeColor: '${theme}', buttonColor: '${button}' };`));
 });
 
 test('colors: whatever colour you pick, text reads on its shades, dark and light', () => {
