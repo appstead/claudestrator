@@ -4,7 +4,8 @@ import test from 'node:test';
 import * as assert from 'node:assert/strict';
 import * as fs from 'fs';
 import * as path from 'path';
-import { PAGE_COLORS, pageColors } from '../src/colors';
+import * as vm from 'vm';
+import { PAGE_COLORS, buttonColor, pageColors } from '../src/colors';
 import { validateSetting } from '../src/protocol';
 
 const css = fs.readFileSync(path.join(__dirname, '..', 'page', 'app.css'), 'utf8');
@@ -92,6 +93,37 @@ test('colors: the setting is one of its values; anything else, or nothing, is gr
   assert.equal(validateSetting('colors', 'violet').length, 1, 'the page cannot write another value');
 });
 
+
+test('buttons: a colour of your own is a hex or nothing', () => {
+  assert.deepEqual(['#3D7EFF', '', undefined, 'red', '#fff', 'url(x)'].map(buttonColor), ['#3d7eff', '', '', '', '', '']);
+  for (const ok of ['#3d7eff', '']) assert.deepEqual(validateSetting('buttonColor', ok), []);
+  for (const bad of ['red', '#12345', '#3d7eff; x', 5]) assert.equal(validateSetting('buttonColor', bad).length, 1, String(bad));
+});
+
+const app = fs.readFileSync(path.join(__dirname, '..', 'page', 'app.js'), 'utf8');
+const looks = app.slice(app.indexOf('function hexOf'), app.indexOf('/** Draws every button in your colour'));
+const { hexOf, buttonLook } = vm.runInNewContext(`(() => { ${looks}\n return { hexOf, buttonLook }; })()`) as { hexOf: (t: string) => string | null; buttonLook: (hex: string) => { on: string; hover: string } };
+
+test('buttons: a colour is typed as RGB or hex', () => {
+  assert.deepEqual(['61, 126, 255', 'rgb(61,126,255)', '61 126 255', '#3D7EFF', '3d7eff'].map(hexOf), Array(5).fill('#3d7eff'));
+  assert.deepEqual(['256, 0, 0', '1, 2', 'blue', '#3d7'].map(hexOf), [null, null, null, null]);
+});
+
+test('buttons: whatever the colour, the text reads on it, on its shade under the pointer, and on the tint of the other buttons', () => {
+  const low: string[] = [];
+  const steps = [0, 51, 102, 119, 153, 204, 255];
+  for (const r of steps) for (const g of steps) for (const b of steps) {
+    const hex = `#${[r, g, b].map((v) => v.toString(16).padStart(2, '0')).join('')}`;
+    const { on, hover } = buttonLook(hex);
+    const plain = parser({});
+    for (const ground of [hex, hover]) if (contrast(plain(on), plain(ground)) < 4.5) low.push(`${on} on ${ground}`);
+    for (const [name, t] of Object.entries(palettes)) for (const share of [0.18, 0.3]) {
+      const ratio = contrast(plain(t['text-primary']!), tint(plain(hex), share, plain(t['bg-raised']!)));
+      if (ratio < 4.5) low.push(`${name}: text on ${share} of ${hex}: ${ratio.toFixed(2)}`);
+    }
+  }
+  assert.deepEqual(low, []);
+});
 
 test("page: its font is in the stylesheet, Latin and Cyrillic, and its licence beside it", () => {
   const faces = css.match(/@font-face \{[^}]+\}/g) ?? [];

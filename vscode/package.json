@@ -538,6 +538,13 @@
           "default": "graphite",
           "description": "The colours of the dashboard. Dark or light follows the editor's theme."
         },
+        "claudestrator.buttonColor": {
+          "type": "string",
+          "default": "",
+          "pattern": "^(#[0-9a-fA-F]{6})?$",
+          "patternErrorMessage": "A colour as #rrggbb, or empty",
+          "description": "The colour of the dashboard's buttons, as #rrggbb. Empty: the colours above decide. The text on them turns dark or light to stay readable."
+        },
         "claudestrator.sound": {
           "type": "string",
           "enum": [

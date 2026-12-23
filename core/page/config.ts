@@ -895,6 +895,10 @@ interface IntegrationHeadArgs {
 
   // ---------- settings ----------
 
+  /** Where the picker starts when the buttons have no colour of their own. */
+  const BUTTON_START = '#2f66e0';
+  const rgbText = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(', ');
+
   /** The sections of Settings, in their order on the page: the list on its left jumps to them. */
   const SETTINGS_SECTIONS: readonly (readonly [string, string])[] = [
     ['general', 'How agents work'],
@@ -1085,6 +1089,15 @@ interface IntegrationHeadArgs {
             </select>
           </label>
           <p class="muted small">Dark or light follows ${DESKTOP ? "your system's" : "the editor's"} theme.</p>
+          <div class="field"><span>Buttons</span>
+            <div class="input-row button-colour">
+              <input type="color" aria-label="Pick the buttons' colour" title="Pick a colour" data-input="button-color" data-change="set-button-color" value="${esc(s.buttonColor || BUTTON_START)}">
+              <input class="input mono" aria-label="The buttons' colour, as RGB or hex" data-change="set-button-color" value="${esc(s.buttonColor ? rgbText(s.buttonColor) : '')}" placeholder="As in the colours above">
+              ${s.buttonColor ? '<button class="btn ghost" data-action="reset-button-color">Reset</button>' : ''}
+            </div>
+            <div class="row button-sample" aria-hidden="true"><span class="btn sm primary">Start</span><span class="btn sm primary you">Approve plan</span><span class="btn sm">Edit</span></div>
+            <small class="muted">RGB (61, 126, 255) or hex (#3d7eff). The text on a button turns dark or light to stay readable. What deletes or warns keeps its own colour.</small>
+          </div>
         </section>
 
         <section class="card settings-card" id="sec-notifications"><h3>${icon('bell')}Notifications</h3>
@@ -1108,6 +1121,9 @@ interface IntegrationHeadArgs {
       );
     },
     actions: {
+      'reset-button-color': async () => {
+        if (await save({ method: 'updateSetting', params: { key: 'buttonColor', value: '' } })) views.settings.load();
+      },
       'pick-workspace': async () => {
         const dir = await attempt('pickWorkspace');
         if (!dir) return;
@@ -1147,6 +1163,10 @@ interface IntegrationHeadArgs {
         for (const b of $$('.settings-nav .nav-item')) b.classList.toggle('active', b === el);
         $(`#sec-${el.dataset.sec}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       },
+    },
+    inputs: {
+      // While the picker is open the page shows the colour; it is saved as the picker closes.
+      'button-color': (el) => window.CS.setButtons(el.value),
     },
     changes: {
       'set-language': async (el) => {
@@ -1188,6 +1208,11 @@ interface IntegrationHeadArgs {
       'set-setting': async (el) => {
         const value = el.type === 'checkbox' ? el.checked : el.value.trim();
         if (await save({ method: 'updateSetting', params: { key: el.dataset.key, value } })) views.settings.load();
+      },
+      'set-button-color': async (el) => {
+        const value = el.value.trim() ? window.CS.hexOf(el.value) : '';
+        if (value === null) return toast('Not a colour: type RGB (61, 126, 255) or hex (#3d7eff)', 'warn');
+        if (await save({ method: 'updateSetting', params: { key: 'buttonColor', value } })) views.settings.load();
       },
       'set-account': async (el) => {
         if (await save({ method: 'setAccount', params: { dir: el.value || null } })) views.settings.load();

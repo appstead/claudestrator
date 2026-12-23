@@ -565,6 +565,7 @@ interface HealthItemArgs {
     setRailWidth(S.ui.railWidth);
     // As they were last, until the overview says: no flash of another palette on a reload.
     if (S.ui.colors) setColors(S.ui.colors);
+    setButtons(S.ui.buttonColor ?? '');
     $('.shell', app)!.classList.toggle('in-setup', Boolean(setupSection(S.route)));
     renderNav();
   }
@@ -575,6 +576,38 @@ interface HealthItemArgs {
     if (S.ui.colors === colors) return;
     S.ui.colors = colors;
     persist();
+  }
+
+  /** A colour as typed: `#3d7eff`, `61, 126, 255` or `rgb(61, 126, 255)`. As #rrggbb, or null when it is none. */
+  function hexOf(text: string): string | null {
+    const hex = /^#?([0-9a-f]{6})$/i.exec(text.trim());
+    if (hex) return `#${hex[1]!.toLowerCase()}`;
+    const rgb = /^(?:rgb\()?\s*(\d{1,3})[\s,]+(\d{1,3})[\s,]+(\d{1,3})\s*\)?$/i.exec(text.trim())?.slice(1).map(Number);
+    return rgb && rgb.every((v) => v <= 255) ? `#${rgb.map((v) => v.toString(16).padStart(2, '0')).join('')}` : null;
+  }
+  /** What goes with a button's colour: the text on it, white or black, whichever reads better, and its shade under the pointer. */
+  function buttonLook(hex: string): { on: string; hover: string } {
+    const rgb = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+    const [r, g, b] = rgb.map((v) => (v / 255 <= 0.03928 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4)) as [number, number, number];
+    const light = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    const dark = 1.05 / (light + 0.05) >= (light + 0.05) / 0.05;
+    // Away from its text, so that it reads no worse.
+    const hover = rgb.map((v) => Math.round(dark ? v * 0.86 : v + (255 - v) * 0.2).toString(16).padStart(2, '0')).join('');
+    return { on: dark ? '#ffffff' : '#000000', hover: `#${hover}` };
+  }
+  /** Draws every button in your colour, or in the palette's when there is none (app.css, `data-buttons`). */
+  function setButtons(hex: string) {
+    const { style, dataset } = document.documentElement;
+    if (hex) {
+      const { on, hover } = buttonLook(hex);
+      style.setProperty('--cs-button', hex);
+      style.setProperty('--cs-button-on', on);
+      style.setProperty('--cs-button-hover', hover);
+      dataset.buttons = hex;
+    } else {
+      for (const p of ['', '-on', '-hover']) style.removeProperty(`--cs-button${p}`);
+      delete dataset.buttons;
+    }
   }
 
   /** How wide the rail may be drawn by its edge; the page beside it keeps its room whatever this says (app.css). */
@@ -1095,6 +1128,11 @@ interface HealthItemArgs {
     const started = startedSince(S.overview, o);
     S.overview = o;
     setColors(o.colors);
+    setButtons(o.buttonColor);
+    if ((S.ui.buttonColor ?? '') !== o.buttonColor) {
+      S.ui.buttonColor = o.buttonColor;
+      persist();
+    }
     if (started.length) {
       S.ui.taskTabs = [...new Set([...tabIds(o), ...started])];
       persist();
@@ -2365,7 +2403,7 @@ interface HealthItemArgs {
   // Live durations ("2m 13s") tick without re-rendering anything else.
   setInterval(() => tick(), 1000);
 
-  window.CS = { vscode, LOGO, PHONE, phoneMay, allowed, accountKey, call, attempt, save, errorsHtml, toast, icon, esc, md, $, $$, ago, clock, dur, money, fmtTokens, resetIn, meter, level, EFFORT_LABEL, EFFORT_HINT, ALL_EFFORTS, effortTag, size, plural, warnTip, stepName, OUTPUT_INFO, SCENARIO_INFO, scInfo, modelChoices, scenarioChip, groupChip, sevCounts, loopLimits, agentColor, S, views, pipeRowHtml, libraryMove, pipeEditors, pipeDragging: (id?: string) => pipeDrag !== null && (id === undefined || pipeDrag.id === id), go, patch, debounce, persist, statusBadge, miniSteps, sourceChip, outlineHtml, permissionCard, servicesWaitHtml, loadOverview, autosize, shake, refreshSoon, awakeMenu, awakePick, awakeHours, closeMenus, actions, changes, inputs,
+  window.CS = { hexOf, setButtons, vscode, LOGO, PHONE, phoneMay, allowed, accountKey, call, attempt, save, errorsHtml, toast, icon, esc, md, $, $$, ago, clock, dur, money, fmtTokens, resetIn, meter, level, EFFORT_LABEL, EFFORT_HINT, ALL_EFFORTS, effortTag, size, plural, warnTip, stepName, OUTPUT_INFO, SCENARIO_INFO, scInfo, modelChoices, scenarioChip, groupChip, sevCounts, loopLimits, agentColor, S, views, pipeRowHtml, libraryMove, pipeEditors, pipeDragging: (id?: string) => pipeDrag !== null && (id === undefined || pipeDrag.id === id), go, patch, debounce, persist, statusBadge, miniSteps, sourceChip, outlineHtml, permissionCard, servicesWaitHtml, loadOverview, autosize, shake, refreshSoon, awakeMenu, awakePick, awakeHours, closeMenus, actions, changes, inputs,
     EFFORT_LEVELS, GROUP_TYPES, okConfig, statusMark, newDot, homeHealth, scRefresh,
     onScreen: (v: View) => current === v,
     // Called by the last script to load (config.js) once every view is registered.

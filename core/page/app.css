@@ -284,6 +284,18 @@ html[data-colors="editor"] body:not(.cs-phone) {
   --cs-accent-hover: var(--vscode-button-hoverBackground);
   --cs-text-on-accent: var(--vscode-button-foreground);
 }
+/* Your own colour for the buttons (setButtons in app.ts sets it, with the text on it and its shade under the pointer): the
+   main ones filled with it, your turn's too, the others tinted. Not in high contrast, nor on the phone. */
+html[data-buttons] body:not(.vscode-high-contrast):not(.cs-phone) {
+  --cs-accent-default: var(--cs-button);
+  --cs-accent-hover: var(--cs-button-hover);
+  --cs-text-on-accent: var(--cs-button-on);
+  --cs-accent-border: color-mix(in srgb, var(--cs-text-primary) 16%, transparent);
+}
+html[data-buttons] body:not(.vscode-high-contrast):not(.cs-phone) .btn:not(.primary, .ghost, .warn, .danger, :disabled) { background: color-mix(in srgb, var(--cs-button) 18%, var(--cs-bg-raised)); }
+html[data-buttons] body:not(.vscode-high-contrast):not(.cs-phone) .btn:not(.primary, .ghost, .warn, .danger, :disabled):hover { background: color-mix(in srgb, var(--cs-button) 30%, var(--cs-bg-raised)); }
+html[data-buttons] body:not(.vscode-high-contrast):not(.cs-phone) .btn.you:not(:disabled) { background: var(--cs-button); color: var(--cs-button-on); }
+html[data-buttons] body:not(.vscode-high-contrast):not(.cs-phone) .btn.you:not(:disabled):hover { background: var(--cs-button-hover); }
 /* A light theme that is not ours: a hue on white (or on its own tint) is too pale to read, so its text is the hue
    darkened. */
 html[data-colors="editor"] body.vscode-light, body.vscode-light.cs-phone, body.vscode-high-contrast-light {
@@ -657,6 +669,10 @@ body.vscode-high-contrast .task-tab.active, body.vscode-high-contrast .tab-home.
 .input.lg { font-size: var(--cs-font-lg); }
 textarea.input { resize: vertical; line-height: 1.5; }
 .input-row { display: flex; gap: 6px; }
+.button-colour { align-items: center; }
+.button-colour input[type="color"] { flex: none; width: 44px; height: 34px; padding: 3px; border: 1px solid var(--cs-input-border); border-radius: var(--cs-radius-md); background: var(--cs-input-bg); cursor: pointer; }
+.button-colour .input { max-width: 220px; }
+.button-sample { margin: var(--cs-space-2) 0; pointer-events: none; }
 .field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 12px; flex: 1; min-width: 0; }
 .field > span:first-child { font-size: var(--cs-font-sm); font-weight: var(--cs-weight-strong); display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; }
 .field > span:first-child .muted { font-weight: var(--cs-weight-regular); }

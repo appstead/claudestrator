@@ -181,6 +181,7 @@ interface UiState {
   dgSideCollapsed?: boolean;
   /** The page's colours as the overview last said. */
   colors?: Overview['colors'];
+  buttonColor?: string;
   /** The rail's width in pixels, drawn by its edge; unset, its own. */
   railWidth?: number | undefined;
   /** The rail's tree by hand, by key: Active and Finished are folded unless opened here, a section inside is open while it holds unfinished tasks. */
@@ -376,6 +377,8 @@ interface CSApi {
   /** Services that wait for your yes to run outside the sandbox, with the button (`action`) that lets them. */
   servicesWaitHtml(list: PendingService[], action: string, repo?: string): string;
   loadOverview(): Promise<Overview>;
+  hexOf(text: string): string | null;
+  setButtons(hex: string): void;
   autosize(ta: HTMLElement | null): void;
   shake(el: HTMLElement | null): void;
   refreshSoon(): void;

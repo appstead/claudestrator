@@ -17,6 +17,8 @@ export interface SettingsData {
   sound: SoundLevel;
   /** `claudestrator.colors`: the page's palette, or the editor's theme. */
   colors: PageColors;
+  /** `claudestrator.buttonColor`: #rrggbb, or empty for the palette's. */
+  buttonColor: string;
   workspaceFolder: string | undefined;
   /** Where `workspaceFolder` is set: your user settings, or this workspace's own (`.vscode/settings.json`). */
   workspaceFolderFrom: 'user' | 'workspace' | null;

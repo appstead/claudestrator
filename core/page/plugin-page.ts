@@ -130,7 +130,7 @@
       el.addEventListener('load', theme);
       const watch = new MutationObserver(theme);
       watch.observe(document.body, { attributes: true, attributeFilter: ['class'] });
-      watch.observe(document.documentElement, { attributes: true, attributeFilter: ['data-colors'] });
+      watch.observe(document.documentElement, { attributes: true, attributeFilter: ['data-colors', 'data-buttons'] });
       pluginFrame = { el, origin, stop: () => (window.removeEventListener('message', onMessage), watch.disconnect()) };
     },
     leave() {

@@ -1,4 +1,5 @@
-// The colours of the dashboard page, in every host the same: the `claudestrator.colors` setting. Dark or light follows
+// The colours of the dashboard page, in every host the same: the `claudestrator.colors` and
+// `claudestrator.buttonColor` settings. Dark or light follows
 // the editor (or the system, in the desktop app) whichever is set; the palettes are in page/app.css.
 
 /** `graphite`: neutral greys. `slate`: cool ones. `warm`: warm ones. `editor`: the editor's own theme. */
@@ -8,5 +9,11 @@ const PAGE_COLORS: readonly PageColors[] = ['graphite', 'slate', 'warm', 'editor
 /** The setting as stored, as one of its values; anything else is graphite. */
 const pageColors = (v: unknown): PageColors => PAGE_COLORS.find((c) => c === v) ?? 'graphite';
 
+/** What `claudestrator.buttonColor` holds: a colour of your own for the buttons, or nothing for the palette's. */
+const BUTTON_COLOR = /^(#[0-9a-f]{6})?$/i;
+
+/** The setting as stored: a hex, or empty; anything else is empty. */
+const buttonColor = (v: unknown): string => (typeof v === 'string' && BUTTON_COLOR.test(v) ? v.toLowerCase() : '');
+
 export type { PageColors };
-export { PAGE_COLORS, pageColors };
+export { BUTTON_COLOR, PAGE_COLORS, buttonColor, pageColors };

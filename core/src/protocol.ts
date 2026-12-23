@@ -5,7 +5,7 @@
 import type { Audit, AuditFinding, CheckpointId, Effort, Finding, GroupType, IntakeSettings, JsonObject, OrchEvent, Output, ParseResult, PlanMeta, Readiness, ReadinessValue, ReadinessVerdict, ReportSeverity, Runs, Scenario, Severity, CriterionStatus, WorkReport, TestBug, Widening } from './types';
 
 import { PROTECTED_MODES } from './protected';
-import { PAGE_COLORS } from './colors';
+import { BUTTON_COLOR, PAGE_COLORS } from './colors';
 import { SOUND_LEVELS } from './sounds';
 import { SERVER_URL, SSH_HOST } from './remote/tunnel';
 import type { TunnelChoice } from './wire';
@@ -348,6 +348,7 @@ const SETTINGS: Record<string, Check> = {
   notifications: T.oneOf(['all', 'needsYou', 'off']),
   sound: T.oneOf(SOUND_LEVELS),
   colors: T.oneOf(PAGE_COLORS),
+  buttonColor: T.re(BUTTON_COLOR, 'a colour as #rrggbb, or empty'),
   telegramTunnel: T.oneOf(TUNNEL_CHOICES),
   // Empty: not filled in yet.
   telegramTunnelHost: (v, p) => (v === '' ? [] : T.re(SSH_HOST, 'an SSH destination: user@host, or a Host of ~/.ssh/config')(v, p)),
