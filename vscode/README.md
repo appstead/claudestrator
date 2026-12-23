@@ -318,8 +318,8 @@ VS Code settings (`claudestrator.*`):
 | `settingSources` | Which Claude Code settings agents load. Default `project, local`: each repo's `CLAUDE.md` and rules, without your personal plugins. |
 | `askPermissions` | Ask before every edit and command. |
 | `notifications` | `all`, `needsYou` or `off`. |
-| `colors` | The dashboard's colours: `graphite` (default), `slate`, `warm`, `editor` for your editor theme's own, or `custom` for shades of a colour you pick (`themeColor`, as `#rrggbb`). Dark or light follows the editor. Also in Setup → Settings → Appearance. |
-| `buttonColor` | A colour of your own for the dashboard's buttons, as `#rrggbb`; empty: the palette's. In Setup → Settings → Appearance it is picked from a palette or typed as RGB. |
+| `colors` | The dashboard's colours: `custom` (default) for shades of a colour you pick (`themeColor`, as `#rrggbb`; a blue until you do), `graphite`, `slate`, `warm`, or `editor` for your editor theme's own. Dark or light follows the editor. Also in Setup → Settings → Appearance. |
+| `buttonColor` | The colour of the dashboard's buttons, as `#rrggbb` (a green until you pick one); empty: the palette's. In Setup → Settings → Appearance it is picked from a palette or typed as RGB. |
 | `workspaceFolder` | Folder with the repos and `.claudestrator/`. Empty: the first workspace folder. |
 | `atlassian.site`, `atlassian.email` | Jira/Confluence connection. The API token goes in secret storage (Settings screen). `ATLASSIAN_SITE`, `ATLASSIAN_EMAIL` and `ATLASSIAN_API_TOKEN` work too. |
 
