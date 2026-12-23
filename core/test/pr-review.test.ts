@@ -6,6 +6,7 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'fs';
 import * as path from 'path';
 
+import { reviewFindings } from '../src/fix';
 import * as view from '../src/view';
 import { workspaceLayout } from '../src/state';
 import { git, harness, previewOf, runTask, waitFor } from './helpers/e2e';
@@ -136,6 +137,36 @@ test('PR review: with the appsec reviewer on, the two review at once; finishing 
     const s3 = await h.engine.svc.state(third.taskId);
     assert.equal(s3.scenarioName, 'pr-review');
     assert.equal(s3.group && s3.group.label, 'Crash', "in the delivery's group");
+  } finally {
+    h.hooks.dispose();
+  }
+});
+
+test('PR review: finished to be fixed, it posts nothing, keeps out what you unticked, and has its worktree ready at once; its task leaves Active then', async () => {
+  const { ws, sha } = prWorkspace();
+  const h = await harness(ws, { FAKE_REPOS: 'api', FAKE_PR_FINDINGS: FINDINGS });
+  const posted: Record<string, unknown>[] = [];
+  h.engine.cli = fakeGh(sha, posted);
+  const sections = async (taskId: string) => view.sectionsOf([await view.summary(h.engine, { taskId, state: await h.engine.svc.state(taskId) })]).map((s) => s.key);
+  try {
+    const { taskId } = await h.engine.start({ text: PR });
+    const asks = await runTask(h.engine, taskId);
+    assert.deepEqual(await sections(taskId), ['active'], 'it waits for you');
+    const ctx = await h.engine.checkpointContext(asks, asks.checkpoint);
+    const minor = ctx.review!.items.find((i) => i.severity === 'minor')!.id;
+
+    await assert.rejects(h.engine.answer({ taskId, checkpointId: 'post-review', option: 'skip', args: { at: 'another question', omit: [minor] } }), (e: { code?: string }) => e.code === 'stale_checkpoint');
+    assert.equal((await h.engine.svc.state(taskId)).status, 'waiting', 'a stale click finishes nothing');
+
+    await h.engine.answer({ taskId, checkpointId: 'post-review', option: 'skip', args: { at: asks.checkpoint!.at, omit: [minor] } });
+    // Asked for right away, as the button does: nothing may take the worktree away after.
+    const dir = await h.engine.prFixWorktree(taskId);
+    await h.engine.settled(taskId);
+    const s = await h.engine.svc.state(taskId);
+    assert.deepEqual([s.status, s.outcome, posted.length], ['done', 'completed', 0]);
+    assert.equal(git(dir, 'rev-parse', 'HEAD'), sha);
+    assert.deepEqual(reviewFindings(s.review.verdicts, s.reviewOmit).map((f) => f.severity), ['major']);
+    assert.deepEqual(await sections(taskId), ['ungrouped']);
   } finally {
     h.hooks.dispose();
   }
