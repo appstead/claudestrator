@@ -1073,6 +1073,42 @@ test('task screen: the button turns its way into a column beside the work, kept 
   }
 });
 
+test('task screen: with the rail folded it takes the whole width, the steps to one edge and the details to the other', async () => {
+  const taskId = await b.eval(`(async () => (await window.CS.call('start', { text: 'Fill the page with a task' })).taskId)()`);
+  const way = (taskWay) => b.eval(`(async () => { await window.CS.call('updateSetting', { key: 'taskWay', value: '${taskWay}' }); await window.CS.loadOverview(); await window.CS.go({ name: 'home' }); await window.CS.go({ name: 'task', taskId: ${JSON.stringify(taskId)} }); return true; })()`);
+  const fold = () => b.eval(`document.querySelector('.rail-fold').click(); true`);
+  const size = (width) => b.send('Emulation.setDeviceMetricsOverride', { width, height: 1000, deviceScaleFactor: 1, mobile: false });
+  /** The room left and right of the task in its area, how wide the work is, and whether the details are beside it. */
+  const laid = () => b.eval(`(() => { const r = (s) => document.querySelector(s).getBoundingClientRect(); const m = r('main'), p = r('.task-page'), w = r('.task-work'), a = r('.task-aside'); return { left: Math.round(p.left - m.left), right: Math.round(m.right - p.right), work: Math.round(w.width), beside: a.left >= w.right, over: document.documentElement.scrollWidth > window.innerWidth }; })()`);
+  try {
+    await size(1900);
+    for (const to of ['across', 'down']) {
+      await way(to);
+      await until(`!!document.querySelector('.task-aside .aside-card') && !!document.querySelector('.score${to === 'down' ? '.tall' : ':not(.tall)'}')`, 'the task');
+      const open = await laid();
+      assert.ok(open.left > 32 && open.left === open.right, `${to}: a page of its width in the middle, the rail open`);
+      await fold();
+      await b.sleep(300);
+      const full = await laid();
+      assert.deepEqual([full.left, full.right, full.beside, full.over], [32, 32, true, false], `${to}: from edge to edge`);
+      assert.ok(full.work > open.work + 300, `${to}: the work gets the room`);
+      await fold();
+      await b.sleep(300);
+      assert.deepEqual(await laid(), open, `${to}: as before with the rail open again`);
+    }
+    await size(1400);
+    await b.sleep(300);
+    assert.equal((await laid()).beside, false, 'no room for three columns by an open rail');
+    await fold();
+    await b.sleep(300);
+    assert.equal((await laid()).beside, true, 'and room by a folded one');
+    await fold();
+  } finally {
+    await b.send('Emulation.clearDeviceMetricsOverride');
+    await b.eval(`(async () => { if (document.querySelector('.shell.rail-collapsed')) document.querySelector('.rail-fold').click(); await window.CS.call('updateSetting', { key: 'taskWay', value: 'across' }); await window.CS.call('stop', { taskId: ${JSON.stringify(taskId)} }).catch(() => undefined); window.CS.S.ui.taskTabs = []; await window.CS.go({ name: 'home' }); return true; })()`);
+  }
+});
+
 test("composer: the tab of the check a task closes the gaps of closes once that task has started, not before; another task's text leaves it", async () => {
   const startOne = (text) => b.eval(`(async () => { const r = await window.CS.call('start', { text: ${JSON.stringify(text)} }); await window.CS.loadOverview(); return r.taskId; })()`);
   const compose = (closes) => b.eval(`(async () => { await window.CS.go({ name: 'home', scenario: 'deliver', compose: 'Close what the check found', closes: ${JSON.stringify(closes)} }); return true; })()`);
