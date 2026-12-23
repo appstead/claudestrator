@@ -12,7 +12,7 @@ import { REMOTE_METHODS } from '../requests';
 import { PUBLISHING_ANSWERS, publishes } from '../protocol';
 import type { Rpc } from '../wire';
 import { checkInitData, MAX_AGE_S } from './initdata';
-import type { Workspace, WorkspaceProvider } from './hub';
+import type { PageFiles, Workspace, WorkspaceProvider } from './hub';
 import { isRecord } from '../narrow';
 
 /** A page session the host made for one phone: its requests in, and its end. */
@@ -23,13 +23,8 @@ interface PageHandle {
   dispose(): void;
 }
 
-/** The built page this process serves: its folder, and its scripts in their order. */
-interface PageFiles {
-  dir: string;
-  scripts: readonly string[];
-}
-
 interface PageServerArgs {
+  /** This process's page: for a folder that has none of its own to show. */
   files: PageFiles;
   /** The folders open now, this process's first: a session is of one of those with a page. */
   workspaces: () => readonly WorkspaceProvider[];
@@ -95,22 +90,22 @@ const CSP = [
 ].join('; ');
 
 /** The page the Mini App opens: the dashboard's scripts after Telegram's and the shim, nothing about you in it. */
-function shell(scripts: readonly string[]): string {
+function shell({ scripts, base }: { scripts: readonly string[]; base: string }): string {
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
-  <link rel="stylesheet" href="/page/app.css">
+  <link rel="stylesheet" href="${base}/app.css">
   <title>Claudestrator</title>
   <script src="${TELEGRAM_SCRIPT}"></script>
 </head>
 <body>
-  <script src="/page/${SHIM}"></script>
+  <script src="${base}/${SHIM}"></script>
   <div id="app"><div class="boot"><div class="spinner"></div></div></div>
   <div id="toasts" aria-live="polite"></div>
   <div id="modal-root"></div>
-${scripts.map((name) => `  <script src="/page/${name}"></script>`).join('\n')}
+${scripts.map((name) => `  <script src="${base}/${name}"></script>`).join('\n')}
 </body>
 </html>`;
 }
@@ -148,7 +143,6 @@ class PageServer {
   readonly #sessions = new Map<string, Session>();
   /** The launches that signed in, by their signature, until they are too old to be good anyway. */
   readonly #launches = new Map<string, number>();
-  readonly #files: ReadonlySet<string>;
   #server: http.Server | null = null;
   #sweep: NodeJS.Timeout | undefined;
   #heartbeat: NodeJS.Timeout | undefined;
@@ -156,7 +150,6 @@ class PageServer {
   constructor(args: PageServerArgs) {
     this.#a = args;
     this.#now = args.now ?? Date.now;
-    this.#files = new Set([...args.files.scripts, SHIM, 'app.css', 'tab-icon-orchestra.svg']);
   }
 
   /** Listens on the loopback, on a port of the system's choosing: the one it got. */
@@ -204,7 +197,11 @@ class PageServer {
   async #handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://localhost');
     const route = `${req.method} ${url.pathname}`;
-    if (route === 'GET /') return void res.writeHead(200, { ...COMMON_HEADERS, 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'content-security-policy': CSP }).end(shell(this.#a.files.scripts));
+    if (route === 'GET /') {
+      const id = this.#folder(url.searchParams.get('ws'))?.workspace.id;
+      const { scripts } = await this.#filesOf(id);
+      return void res.writeHead(200, { ...COMMON_HEADERS, 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'content-security-policy': CSP }).end(shell({ scripts, base: id ? `/page/${id}` : '/page' }));
+    }
     if (req.method === 'GET' && url.pathname.startsWith('/page/')) return this.#file(res, url.pathname.slice('/page/'.length));
     if (route === 'POST /auth') return this.#auth(req, res);
     if (route === 'POST /rpc') return this.#rpc(req, res);
@@ -212,10 +209,34 @@ class PageServer {
     res.writeHead(404, COMMON_HEADERS).end();
   }
 
-  async #file(res: http.ServerResponse, name: string): Promise<void> {
-    if (!this.#files.has(name)) return void res.writeHead(404, COMMON_HEADERS).end();
+  /** The folders the phone can open: those with a page. */
+  #open(): (WorkspaceProvider & { page: NonNullable<WorkspaceProvider['page']> })[] {
+    return this.#a.workspaces().filter((p): p is WorkspaceProvider & { page: NonNullable<WorkspaceProvider['page']> } => p.page !== null);
+  }
+
+  /** The folder asked for, while it is open; else this process's. */
+  #folder(asked: unknown) {
+    const open = this.#open();
+    return open.find((p) => p.workspace.id === asked) ?? open[0];
+  }
+
+  /**
+   * The page of a folder: its own process's, as another version's page may not know what its engine says. This
+   * process's when the folder names none, or an update has removed it.
+   */
+  async #filesOf(id: string | undefined): Promise<PageFiles> {
+    const files = this.#open().find((p) => p.workspace.id === id)?.files;
+    const there = files && (await fs.access(path.join(files.dir, 'app.css')).then(() => true, () => false));
+    return there ? files : this.#a.files;
+  }
+
+  /** A file of the page: `<folder>/<name>`, or `<name>` with no folder open. */
+  async #file(res: http.ServerResponse, asked: string): Promise<void> {
+    const [name = '', id] = asked.split('/', 2).reverse();
+    const { dir, scripts } = await this.#filesOf(id);
+    if (asked.split('/').length > 2 || ![...scripts, SHIM, 'app.css', 'tab-icon-orchestra.svg'].includes(name)) return void res.writeHead(404, COMMON_HEADERS).end();
     const type = TYPES[path.extname(name)];
-    const body = type ? await fs.readFile(path.join(this.#a.files.dir, name)).catch(() => null) : null;
+    const body = type ? await fs.readFile(path.join(dir, name)).catch(() => null) : null;
     if (!type || !body) return void res.writeHead(404, COMMON_HEADERS).end();
     res.writeHead(200, { ...COMMON_HEADERS, 'content-type': type, 'cache-control': 'no-cache' }).end(body);
   }
@@ -242,10 +263,8 @@ class PageServer {
       return reply(403, 'This bot is not paired with you: pair it in Claudestrator’s settings');
     }
     const task = isRecord(body) && typeof body.task === 'string' && TASK_ID.test(body.task) ? body.task : null;
-    // The folder asked for, while it is open; else this process's.
-    const open = this.#a.workspaces().filter((p): p is WorkspaceProvider & { page: NonNullable<WorkspaceProvider['page']> } => p.page !== null);
     const asked = isRecord(body) && typeof body.workspace === 'string' && WS_ID.test(body.workspace) ? body.workspace : null;
-    const provider = open.find((p) => p.workspace.id === asked) ?? open[0];
+    const provider = this.#folder(asked);
     if (!provider) return reply(503, 'No folder is open in Claudestrator on the computer');
     if (previous) this.#end(before);
     // The most phones at once: the one that signed in longest ago makes room.
@@ -261,7 +280,7 @@ class PageServer {
     const route = task && (!asked || asked === provider.workspace.id) ? { name: 'task', taskId: task } : null;
     const handle = provider.page({ post: (msg) => this.#push({ streams, missed }, msg), visible: () => streams.size > 0, route });
     this.#sessions.set(token, { workspace: provider.workspace.id, userId, handle, lastSeen: this.#now(), streams, missed });
-    const workspaces: Workspace[] = open.map((p) => p.workspace);
+    const workspaces: Workspace[] = this.#open().map((p) => p.workspace);
     res.writeHead(200, { ...COMMON_HEADERS, 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify({ token, workspace: provider.workspace.id, workspaces, publishing: PUBLISHING_ANSWERS, methods: [...REMOTE_METHODS] }));
   }
 
@@ -369,5 +388,5 @@ class PageServer {
   }
 }
 
-export type { PageFiles, PageHandle, PageServerArgs };
+export type { PageHandle, PageServerArgs };
 export { PageServer, shell };

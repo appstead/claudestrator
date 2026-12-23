@@ -26,11 +26,19 @@ interface Workspace {
 /** A page session's maker: one per phone that opens the folder. */
 type PageOpener = (args: { post: (msg: unknown) => void; visible: () => boolean; route: Route | null }) => PageHandle;
 
+/** The built page a process has: its folder, and its scripts in their order. */
+interface PageFiles {
+  dir: string;
+  scripts: readonly string[];
+}
+
 /** What a folder offers the bot and the phone: its engine's operations, and page sessions (none without a page). */
 interface WorkspaceProvider {
   workspace: Workspace;
   engine: BotEngine;
   page: PageOpener | null;
+  /** The page of the same version as its engine: windows opened before and after an update run together. */
+  files?: PageFiles | null;
 }
 
 /** A folder's id: the same for every process that has it open. */
@@ -72,7 +80,7 @@ const proves = (proof: string, expected: string): boolean => proof.length === ex
 
 /** What a peer says. */
 type FromPeer =
-  | { t: 'hello'; proof: string; nonce: string; protocol: number; workspace: Workspace; page: boolean }
+  | { t: 'hello'; proof: string; nonce: string; protocol: number; workspace: Workspace; page: boolean; files: PageFiles | null }
   | { t: 'event'; e: EngineEvent }
   | { t: 'res'; id: number; ok: true; value: unknown }
   | { t: 'res'; id: number; ok: false; error: string }
@@ -90,6 +98,13 @@ type FromHub =
 
 const isWorkspace = (v: unknown): v is Workspace => isRecord(v) && typeof v.id === 'string' && /^[0-9a-f]{12}$/.test(v.id) && typeof v.name === 'string';
 
+/** The page a peer says it has; null for none, as from a version that did not say. */
+function pageFilesOf(v: unknown): PageFiles | null {
+  if (!isRecord(v) || typeof v.dir !== 'string' || !path.isAbsolute(v.dir) || !Array.isArray(v.scripts)) return null;
+  const scripts = v.scripts.filter((s): s is string => typeof s === 'string' && /^[\w-]+\.js$/.test(s));
+  return scripts.length === v.scripts.length ? { dir: v.dir, scripts } : null;
+}
+
 /** A line from a peer, narrowed; null for anything else. */
 function parseFromPeer(line: string): FromPeer | null {
   let v: unknown;
@@ -101,7 +116,7 @@ function parseFromPeer(line: string): FromPeer | null {
   if (!isRecord(v)) return null;
   switch (v.t) {
     case 'hello':
-      return typeof v.proof === 'string' && typeof v.nonce === 'string' && NONCE.test(v.nonce) && typeof v.protocol === 'number' && isWorkspace(v.workspace) && typeof v.page === 'boolean' ? { t: 'hello', proof: v.proof, nonce: v.nonce, protocol: v.protocol, workspace: { id: v.workspace.id, name: v.workspace.name }, page: v.page } : null;
+      return typeof v.proof === 'string' && typeof v.nonce === 'string' && NONCE.test(v.nonce) && typeof v.protocol === 'number' && isWorkspace(v.workspace) && typeof v.page === 'boolean' ? { t: 'hello', proof: v.proof, nonce: v.nonce, protocol: v.protocol, workspace: { id: v.workspace.id, name: v.workspace.name }, page: v.page, files: pageFilesOf(v.files) } : null;
     case 'event':
       return isRecord(v.e) && typeof v.e.name === 'string' && BOT_EVENTS.has(v.e.name as EngineEvent['name']) ? { t: 'event', e: v.e as EngineEvent } : null;
     case 'res':
@@ -162,7 +177,7 @@ class PeerLink {
   readonly #pending = new Map<number, { resolve(v: unknown): void; reject(e: Error): void; timer: NodeJS.Timeout }>();
   readonly #sessions = new Map<string, (msg: unknown) => void>();
 
-  constructor({ socket, workspace, page }: { socket: net.Socket; workspace: Workspace; page: boolean }) {
+  constructor({ socket, workspace, page, files }: { socket: net.Socket; workspace: Workspace; page: boolean; files: PageFiles | null }) {
     this.#socket = socket;
     const call = (method: BotMethod | 'permissionReply', params: unknown): Promise<unknown> => this.#call(method, params);
     const ops: BotOps = {
@@ -176,6 +191,7 @@ class PeerLink {
     };
     this.provider = {
       workspace,
+      files,
       // Whether the answer reached the peer's engine, and it was still waiting: what the bot tells the person.
       engine: { ops, permissionReply: async (requestId, allow) => (await call('permissionReply', { requestId, allow })) === true },
       page: page
@@ -283,7 +299,7 @@ class HubServer {
         if (!link) {
           if (msg.t !== 'hello' || msg.protocol !== HUB_PROTOCOL || !proves(msg.proof, proofOf({ token, who: 'peer', hub: mine, peer: msg.nonce }))) return void s.destroy();
           clearTimeout(hello);
-          link = new PeerLink({ socket: s, workspace: msg.workspace, page: msg.page });
+          link = new PeerLink({ socket: s, workspace: msg.workspace, page: msg.page, files: msg.files });
           send(s, { t: 'welcome', proof: proofOf({ token, who: 'hub', hub: mine, peer: msg.nonce }) });
           this.#a.onPeer(link.provider, true);
           return;
@@ -372,7 +388,7 @@ async function joinHub({ paths, provider, log }: PeerArgs): Promise<{ event(e: E
         if (theirs === null) {
           if (msg.t !== 'challenge') return void s.destroy();
           theirs = msg.nonce;
-          send(s, { t: 'hello', proof: proofOf({ token, who: 'peer', hub: theirs, peer: mine }), nonce: mine, protocol: HUB_PROTOCOL, workspace: provider.workspace, page: Boolean(provider.page) });
+          send(s, { t: 'hello', proof: proofOf({ token, who: 'peer', hub: theirs, peer: mine }), nonce: mine, protocol: HUB_PROTOCOL, workspace: provider.workspace, page: Boolean(provider.page), files: provider.files ?? null });
           return;
         }
         if (!welcomed) {
@@ -442,5 +458,5 @@ async function answer({ provider, method, params }: AnswerArgs): Promise<unknown
   }
 }
 
-export type { Workspace, WorkspaceProvider, PageOpener, HubPaths };
+export type { Workspace, WorkspaceProvider, PageOpener, PageFiles, HubPaths };
 export { HubServer, joinHub, hubPaths, workspaceOf, BOT_EVENTS };
