@@ -96,7 +96,12 @@ test('the tasks not finished are under Active, open; a finished one under its gr
   assert.deepEqual(items.map((i) => i.id), ['section:active', 'section:story:s1']);
   assert.deepEqual(items.map((i) => i.label), ['Active', 'Story CP-1559']);
   assert.notEqual(items[0]!.collapsibleState, items[1]!.collapsibleState);
-  assert.deepEqual(sections.map((s) => tree.getChildren(s).map((n) => (n as { card: view.Card }).card.taskId)), [['A'], ['B']]);
+  const listed = (): string[][] => tree.getChildren().map((s) => tree.getChildren(s).map((n) => (n as { card: view.Card }).card.taskId));
+  assert.deepEqual(listed(), [['A'], ['B']]);
+
+  tree.orch = { engine: {}, cards: async () => [card('A', { group: story, status: done }), card('B', { group: story, status: done })] } as never;
+  await tree.refresh();
+  assert.deepEqual(listed(), [['A', 'B']], 'finished, it moves to its story, and Active goes with its last task');
 });
 
 test('a live update for a task the tree does not list fires nothing', async () => {

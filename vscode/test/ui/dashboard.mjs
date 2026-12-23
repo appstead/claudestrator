@@ -479,6 +479,49 @@ const card = (taskId, title, running) => ({
 /** The tasks with a tab, in the order the strip shows them. */
 const tabs = () => b.eval(`[...document.querySelectorAll('.task-tabs .task-tab')].map((t) => t.dataset.id)`);
 
+test('PR review: Fix in terminal on its question finishes it and opens the terminal in one click, without what you unticked', async () => {
+  const taskId = await b.eval(`(async () => (await window.CS.call('start', { text: 'Stand in for a review' })).taskId)()`);
+  const review = { url: 'https://github.com/acme/api/pull/12', repo: 'api', head: 'feat/cap', items: [
+    { id: '0.0', agent: 'reviewer', severity: 'major', problem: 'no cap', inline: false },
+    { id: '0.1', agent: 'reviewer', severity: 'minor', problem: 'a name', inline: false },
+  ] };
+  const asks = { source: { kind: 'pr', label: 'acme/api#12', url: review.url }, status: { key: 'waiting', label: 'Post the review', tone: 'warn', group: 'attention', resumable: false }, checkpointFull: { id: 'post-review', options: ['post', 'skip'], at: 'then' }, checkpointContext: { format: 'markdown', text: 'x', review } };
+  const over = { ...asks, status: { key: 'done', label: 'Reviewed', tone: 'ok', group: 'done', resumable: false }, checkpointFull: null, checkpointContext: null, outcome: 'completed' };
+  // The screen of a review in place of the task's own; what the button asks is answered here, and kept.
+  await b.eval(`(() => {
+    window.__asked = [];
+    window.__screen = ${JSON.stringify(asks)};
+    window.__review = (e) => { const d = e.data && e.data.data; if (e.data && e.data.type === 'res' && d && d.taskId === ${JSON.stringify(taskId)} && 'checkpointFull' in d) Object.assign(d, window.__screen); };
+    window.addEventListener('message', window.__review, true);
+    window.__fetch = window.fetch;
+    window.fetch = (url, o) => {
+      const m = o && o.body ? JSON.parse(o.body) : {};
+      if (m.method !== 'answer' && m.method !== 'fixReview') return window.__fetch.call(window, url, o);
+      window.__asked.push([m.method, m.params]);
+      if (m.method === 'answer') window.__screen = ${JSON.stringify(over)};
+      setTimeout(() => window.dispatchEvent(new MessageEvent('message', { data: { type: 'res', id: m.id, ok: true } })));
+      return Promise.resolve();
+    };
+    return true;
+  })()`);
+  try {
+    await b.eval(`(async () => { await window.CS.go({ name: 'task', taskId: ${JSON.stringify(taskId)} }); return true; })()`);
+    const button = `document.querySelector('.checkpoint [data-action="fix-review-terminal"]')`;
+    await until(`!!${button}`, 'the button on the question');
+    await b.eval(`document.querySelector('.rv-pick[data-id="0.1"]').click(); true`);
+    const at = await b.eval(`(() => { const el = ${button}; el.scrollIntoView({ block: 'center' }); const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+    for (const type of ['mousePressed', 'mouseReleased']) await b.send('Input.dispatchMouseEvent', { type, x: at.x, y: at.y, button: 'left', clickCount: 1 });
+    await until(`window.__asked.length === 2`, 'the answer and the fix');
+    assert.deepEqual(await b.eval('window.__asked'), [
+      ['answer', { taskId, checkpointId: 'post-review', option: 'skip', at: 'then', omit: ['0.1'] }],
+      ['fixReview', { taskId, model: 'opus', effort: 'high' }],
+    ]);
+    await until(`!document.querySelector('.checkpoint') && /The review is done/.test(document.querySelector('#view').innerText)`, 'the review finished on its screen');
+  } finally {
+    await b.eval(`(async () => { window.fetch = window.__fetch; window.removeEventListener('message', window.__review, true); await window.CS.call('stop', { taskId: ${JSON.stringify(taskId)} }).catch(() => undefined); window.CS.S.ui.taskTabs = []; await window.CS.go({ name: 'home' }); return true; })()`);
+  }
+});
+
 test('task tabs: none for tasks from before; "Open in Tab" adds one, a drag reorders them, × closes one', async () => {
   const tasks = [card('t-a', 'Alpha', true), card('t-b', 'Beta', false), card('t-c', 'Gamma', true)];
   await b.eval(`(async () => { window.__overview = { tasks: ${JSON.stringify(tasks)}, sections: [] }; window.CS.S.ui.taskTabs = []; await window.CS.loadOverview(); await window.CS.go({ name: 'settings' }); return true; })()`);
@@ -581,6 +624,8 @@ test('rail: the tasks not finished are listed first, under Active; the finished 
   const filter = (text) => b.eval(`(() => { const el = document.querySelector('.tree-filter'); el.value = ${JSON.stringify(text)}; el.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
   await b.eval(`(async () => { window.__overview = { tasks: ${JSON.stringify(tasks)}, sections: ${JSON.stringify(sections)} }; window.CS.S.ui.taskTabs = []; window.CS.S.ui.tasksOpen = true; window.CS.S.ui.treeOpen = {}; await window.CS.loadOverview(); await window.CS.go({ name: 'settings' }); return true; })()`);
   assert.deepEqual(await listed(), ['Active', 't-a', 't-b', 'Story CP-1559']);
+
+  assert.match(await b.eval(`document.querySelector('.tree-task[data-id="t-a"]').title`), /\nStory CP-1559 · Tower\n/, 'which group an active task belongs to, on hover');
 
   await filter('cp-1559');
   await until(`!!document.querySelector('.tree-task[data-id="t-c"]')`, 'the story opened by the filter');
