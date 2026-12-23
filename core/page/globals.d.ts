@@ -141,6 +141,8 @@ interface Draft {
   awake: AwakeChoice | null;
   /** The branch the task starts from; empty: each repo's base (main unless configured). */
   base: string;
+  /** The readiness check this task closes the gaps of: its tab closes once the task starts; empty for none. */
+  closes: string;
 }
 
 /** The group or instruction being written in the composer; without `id` it is a new one. */
@@ -383,6 +385,7 @@ interface CSApi {
   hexOf(text: string): string | null;
   setColors(look: PageLook): void;
   setButtons(hex: string): void;
+  closeTab(taskId: string): void;
   autosize(ta: HTMLElement | null): void;
   shake(el: HTMLElement | null): void;
   refreshSoon(): void;

@@ -48,7 +48,7 @@ interface Views {
 }
 
 (function () {
-  const { $, EFFORT_LEVELS, GROUP_TYPES, S, SCENARIO_INFO, agentColor, ago, attempt, autosize, awakeMenu, call, clock, debounce, esc, go, homeHealth, icon, loadOverview, miniSteps, money, newDot, okConfig, onScreen, outlineHtml, patch, persist, plural, scInfo, sevCounts, shake, statusMark, toast, views, warnTip } = window.CS;
+  const { $, EFFORT_LEVELS, GROUP_TYPES, S, SCENARIO_INFO, agentColor, ago, attempt, autosize, awakeMenu, call, clock, closeTab, debounce, esc, go, homeHealth, icon, loadOverview, miniSteps, money, newDot, okConfig, onScreen, outlineHtml, patch, persist, plural, scInfo, sevCounts, shake, statusMark, toast, views, warnTip } = window.CS;
 
   const EXAMPLES = [
     'Add input validation to the signup form: email format, password ≥ 12 chars, show errors inline',
@@ -159,11 +159,11 @@ interface Views {
     starting: false,
     startBranches: null,
     async enter(route) {
-      if (route.compose !== undefined && route.compose !== '') S.draft.text = route.compose;
+      if (route.compose) Object.assign(S.draft, { text: route.compose, closes: route.closes ?? '' });
       if (route.scenario) S.draft.scenario = route.scenario;
       // Once: a reload must not put them back over what you typed or chose since.
       if (route.compose !== undefined || route.scenario) {
-        const { compose: _compose, scenario: _scenario, ...rest } = route;
+        const { compose: _compose, scenario: _scenario, closes: _closes, ...rest } = route;
         S.route = rest;
         persist();
       }
@@ -575,7 +575,8 @@ interface Views {
         btn.classList.remove('busy');
       }
       if (!r) return;
-      S.draft = { text: '', no: [], auto: false, key: '', effort: {}, scenario: 'auto', group: '', instructions: [], awake: null, base: '' };
+      if (S.draft.closes) closeTab(S.draft.closes);
+      S.draft = { text: '', no: [], auto: false, key: '', effort: {}, scenario: 'auto', group: '', instructions: [], awake: null, base: '', closes: '' };
       this.detected = null;
       persist();
       toast(r.created ? `Started ${r.taskId}` : `Continuing ${r.taskId}`, 'ok');

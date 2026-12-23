@@ -1073,6 +1073,39 @@ test('task screen: the button turns its way into a column beside the work, kept 
   }
 });
 
+test("composer: the tab of the check a task closes the gaps of closes once that task has started, not before; another task's text leaves it", async () => {
+  const startOne = (text) => b.eval(`(async () => { const r = await window.CS.call('start', { text: ${JSON.stringify(text)} }); await window.CS.loadOverview(); return r.taskId; })()`);
+  const compose = (closes) => b.eval(`(async () => { await window.CS.go({ name: 'home', scenario: 'deliver', compose: 'Close what the check found', closes: ${JSON.stringify(closes)} }); return true; })()`);
+  const type = (text) => b.eval(`(() => { const t = document.querySelector('#composer-text'); t.value = ${JSON.stringify(text)}; t.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+  const start = async () => {
+    await b.eval(`document.querySelector('[data-action="start"]').click(); true`);
+    await until(`window.CS.S.route.name === 'task'`, 'the new task on screen');
+    return b.eval('window.CS.S.route.taskId');
+  };
+  const made = [];
+  try {
+    await b.eval(`window.CS.S.ui.taskTabs = []; true`);
+    const check = await startOne('A check of the gaps');
+    made.push(check);
+    await until(`document.querySelectorAll('.task-tab').length === 1`, 'its tab');
+    await compose(check);
+    assert.deepEqual(await tabs(), [check], 'only written so far');
+    const fix = await start();
+    made.push(fix);
+    await until(`document.querySelectorAll('.task-tab').length === 1 && document.querySelector('.task-tab').dataset.id === ${JSON.stringify(fix)}`, 'its tab in place of the one of the check');
+
+    await compose(fix);
+    await type('');
+    await type('Something else altogether');
+    const other = await start();
+    made.push(other);
+    await until(`document.querySelectorAll('.task-tab').length === 2`, 'a tab of its own');
+    assert.deepEqual(await tabs(), [fix, other]);
+  } finally {
+    await b.eval(`(async () => { for (const taskId of ${JSON.stringify(made)}) await window.CS.call('stop', { taskId }).catch(() => undefined); window.CS.S.ui.taskTabs = []; await window.CS.go({ name: 'home' }); return true; })()`);
+  }
+});
+
 test('integrations: a hidden MCP server leaves the list for a folded one, and Show brings it back', async () => {
   const server = (name, state) => ({ name, scope: 'user', state, transport: 'http', target: `https://${name}.example/mcp`, canLogin: true, login: null });
   const servers = [server('asana', 'needs_auth'), server('jenkins', 'failed'), server('atlassian', 'connected')];

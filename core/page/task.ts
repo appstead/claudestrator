@@ -687,7 +687,8 @@ interface FixReviewTextArgs {
       },
       'fix-gaps': () => {
         const r = T.d!.result;
-        if (r && r.kind === 'readiness') go({ name: 'home', scenario: 'deliver', compose: fixGapsText(T.d!, r) });
+        // A check that is over has done its work once its gaps have a task; one that still waits for you stays open.
+        if (r && r.kind === 'readiness') go({ name: 'home', scenario: 'deliver', compose: fixGapsText(T.d!, r), ...(T.d!.status.group === 'done' && { closes: T.taskId }) });
       },
       // The findings you ticked, as a delivery task on the pull request's branch; this review still waits for its answer.
       'fix-review': () => {
@@ -1812,7 +1813,7 @@ interface FixReviewTextArgs {
     if (r.kind === 'readiness') {
       const v = VERDICT_UI[r.verdict]!;
       const open = r.gaps.length || r.criteria.some((c) => c.status !== 'met');
-      if (open && !running) actions.push(`<button class="btn sm primary" data-action="fix-gaps" title="A delivery task prefilled with what is missing">${icon('play')}Start a task to close the gaps</button>`);
+      if (open && !running) actions.push(`<button class="btn sm primary" data-action="fix-gaps" title="A delivery task prefilled with what is missing. This check's tab closes once it starts.">${icon('play')}Start a task to close the gaps</button>`);
       return `<section class="card result-card r-readiness v-${r.verdict}">
         <div class="rc-head">
           <div class="rc-verdict tone-${v.tone}"><span class="rc-icon">${icon(v.icon)}</span><div><h2>${esc(v.label)}</h2><div class="muted small">${r.met} of ${plural(r.criteria.length, 'criterion', 'criteria')} met · ${esc(v.lead)}</div></div></div>
