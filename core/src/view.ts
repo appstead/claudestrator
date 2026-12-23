@@ -245,10 +245,10 @@ function statusOf(state: TaskState | null, flags: StatusFlags): Status {
 
 function baseStatus(state: TaskState | null, { running, elsewhere, error, queued, corrupt, asking }: StatusFlags): Omit<Status, 'resumable'> {
   if (corrupt) return { key: 'corrupt', label: 'Unreadable', tone: 'error', group: 'attention' };
-  if (running && asking) return { key: 'running', label: 'Asks your permission', tone: 'warn', group: 'attention' };
+  if (running && asking) return { key: 'running', label: 'Asks your permission', tone: 'you', group: 'attention' };
   if (running) return { key: 'running', label: 'Running', tone: 'accent', group: 'running' };
   if (elsewhere && state!.status === 'active') return { key: 'elsewhere', label: elsewhere === 'background' ? 'Running in the background' : 'Running in another window', tone: 'accent', group: 'running' };
-  if (state!.status === 'waiting') return { key: 'waiting', label: checkpointTitle(state!.checkpoint!), tone: 'warn', group: 'attention' };
+  if (state!.status === 'waiting') return { key: 'waiting', label: checkpointTitle(state!.checkpoint!), tone: 'you', group: 'attention' };
   // It goes on at the machine it was handed to; this one only shows where.
   if (state!.handedOff) return { key: 'handed', label: `Handed to ${state!.handedOff.to}`, tone: 'muted', group: 'done' };
   if (state!.status === 'done') {

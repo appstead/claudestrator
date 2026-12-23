@@ -12,7 +12,7 @@ const planScreen = (taskId: string, source: Record<string, unknown> | null) => (
   taskId,
   source,
   branch: branchName({ taskId, source: source ?? { kind: 'text' }, plan: { type: 'feat', slug: 'validate-signup' } } as unknown as TaskState),
-  status: { key: 'waiting', tone: 'warn', label: 'Approve the plan', resumable: false },
+  status: { key: 'waiting', tone: 'you', label: 'Approve the plan', resumable: false },
   checkpointFull: { id: 'approve-plan' as const, options: ['approve', 'change', 'stop'], at: 'now' },
   checkpointContext: { format: 'markdown' as const, text: '## Summary\n\nDo it.' },
   plan: { type: 'feat', slug: 'validate-signup', title: 'validate signup', repos: [{ name: 'api', mode: 'full' }], openQuestions: [] },
@@ -44,7 +44,7 @@ test('task page: a task from an issue shows the branch with its id, as the engin
 const POST_REVIEW = {
   taskId: 'api-pr-12',
   source: { kind: 'pr', label: 'acme/api#12', url: 'https://github.com/acme/api/pull/12' },
-  status: { key: 'waiting', tone: 'warn', label: 'Post the review', resumable: false },
+  status: { key: 'waiting', tone: 'you', label: 'Post the review', resumable: false },
   checkpointFull: { id: 'post-review', options: ['post', 'skip'], at: 'now' },
   checkpointContext: {
     format: 'markdown',
@@ -124,7 +124,7 @@ test('task page: a ticket with sub-tasks lists them as Jira names them, and asks
   const { regions } = await taskScreen({
     taskId: 'CP-1124',
     source: { kind: 'jira', label: 'CP-1124', url: 'https://acme.atlassian.net/browse/CP-1124' },
-    status: { key: 'waiting', tone: 'warn', label: 'Sub-tasks', resumable: false },
+    status: { key: 'waiting', tone: 'you', label: 'Sub-tasks', resumable: false },
     checkpointFull: { id: 'split', options: ['continue', 'both', 'close'], at: 'now' },
     checkpointContext: { format: 'markdown', text: '', subtasks: [{ key: 'CP-1164', summary: '[BE] seeds <per round>', type: 'Sub-task' }] },
   });
@@ -139,7 +139,7 @@ test('task page: a ticket that split as it was read (an older task) lists its su
   const { regions } = await taskScreen({
     taskId: 'CP-1124',
     source: { kind: 'jira', label: 'CP-1124', url: 'https://acme.atlassian.net/browse/CP-1124' },
-    status: { key: 'waiting', tone: 'warn', label: 'Sub-tasks', resumable: false },
+    status: { key: 'waiting', tone: 'you', label: 'Sub-tasks', resumable: false },
     checkpointFull: { id: 'split', options: ['continue', 'both', 'close'], at: 'now' },
     checkpointContext: { format: 'markdown', text: '', children: ['CP-1164', 'CP-1165'] },
   });
@@ -246,7 +246,7 @@ test("task page: a split ticket's sub-tasks are listed with their titles and sta
   const { regions } = await taskScreen(
     {
       taskId: 'CP-1124',
-      status: { key: 'waiting', tone: 'warn', label: 'Sub-tasks', resumable: false },
+      status: { key: 'waiting', tone: 'you', label: 'Sub-tasks', resumable: false },
       checkpointFull: { id: 'split', options: ['continue', 'both', 'close'], at: 'now' },
       checkpointContext: { format: 'markdown', text: '', children: ['CP-1164', 'CP-1165'] },
     },

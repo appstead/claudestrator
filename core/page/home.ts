@@ -46,7 +46,7 @@ interface Views {
 }
 
 (function () {
-  const { $, EFFORT_LEVELS, GROUP_TYPES, S, SCENARIO_INFO, agentColor, ago, attempt, autosize, awakeMenu, call, clock, debounce, esc, go, groupChip, homeHealth, icon, loadOverview, miniSteps, money, newDot, okConfig, onScreen, outlineHtml, patch, persist, plural, scInfo, scenarioChip, sevCounts, shake, statusBadge, statusIcon, toast, views, warnTip } = window.CS;
+  const { $, EFFORT_LEVELS, GROUP_TYPES, S, SCENARIO_INFO, agentColor, ago, attempt, autosize, awakeMenu, call, clock, debounce, esc, go, groupChip, homeHealth, icon, loadOverview, miniSteps, money, newDot, okConfig, onScreen, outlineHtml, patch, persist, plural, scInfo, scenarioChip, sevCounts, shake, statusBadge, statusMark, toast, views, warnTip } = window.CS;
 
   const EXAMPLES = [
     'Add input validation to the signup form: email format, password ≥ 12 chars, show errors inline',
@@ -123,12 +123,12 @@ interface Views {
   function taskCard(t: Card) {
     const live = t.status.key === 'running' && t.live;
     let cta = '';
-    if (t.status.key === 'waiting') cta = `<button class="btn primary sm" data-action="open-task" data-id="${t.taskId}">${icon('bell')}${esc(t.checkpoint?.id === 'approve-plan' ? 'Review plan' : t.checkpoint?.id === 'confirm-push' ? 'Review & push' : 'Decide')}</button>`;
+    if (t.status.key === 'waiting') cta = `<button class="btn you sm" data-action="open-task" data-id="${t.taskId}">${icon('hand')}${esc(t.checkpoint?.id === 'approve-plan' ? 'Review plan' : t.checkpoint?.id === 'confirm-push' ? 'Review & push' : 'Decide')}</button>`;
     else if (t.status.resumable) cta = `<button class="btn sm" data-action="run" data-id="${t.taskId}">${icon('play')}${t.status.key === 'ready' && t.phase === 'intake' ? 'Start' : 'Resume'}</button>`;
     else if (t.status.key === 'running' || t.status.key === 'queued') cta = `<button class="btn ghost sm" data-action="stop" data-id="${t.taskId}">${icon('stop')}Stop</button>`;
     const prs = Object.entries(t.prs || {});
     return `<article class="task-card tone-${t.status.tone}" data-action="open-task" data-id="${t.taskId}" tabindex="0">
-      <span class="tc-marker" aria-hidden="true">${icon(statusIcon(t))}</span>
+      <span class="tc-marker" aria-hidden="true">${statusMark(t)}</span>
       <div class="tc-main">
         <div class="tc-title">${esc(t.title)}${newDot(t)}</div>
         <div class="tc-meta">

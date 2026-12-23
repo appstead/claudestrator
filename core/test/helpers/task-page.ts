@@ -37,7 +37,7 @@ async function taskScreen(screen: Record<string, unknown>, { ui = {}, elements =
   const calls: Calls = { attempts: [], persisted: 0 };
   const picks = [node(), node()];
   const d = {
-    taskId: 'T-1', title: 'Risk thresholds', status: { key: 'waiting', tone: 'warn', label: 'Needs you', resumable: false }, live: null, error: null, stopReason: undefined,
+    taskId: 'T-1', title: 'Risk thresholds', status: { key: 'waiting', tone: 'you', label: 'Needs you', resumable: false }, live: null, error: null, stopReason: undefined,
     round: 1, maxRounds: 2, phase: 'finish', prs: {}, branch: 'feat/T-1-risk', repos: ['api'], cost: 1, createdAt: '', updatedAt: '', steps: [], events: [], files: [], comments: [], answers: [],
     permissions: [], canMessage: false, liveUsage: null, model: {}, effort: {}, instructions: [], openFindings: [], gitMode: 'branch', auto: false, scenario: 'deliver', source: null, result: null,
     ticket: '', pipelineEdit: null, flow: [], fix: null, terminals: [], why: [], taskDir: '/ws/.orch/tasks/T-1', ...screen,

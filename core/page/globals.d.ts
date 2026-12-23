@@ -170,8 +170,6 @@ interface UiState {
   showAllDone?: boolean;
   /** The Tasks page lists the finished tasks too (they are always in the rail's tree). */
   showFinished?: boolean;
-  /** The rail lists the tasks under the Tasks item (else they are folded, as they are until you open them). */
-  tasksOpen?: boolean;
   /** A plugin's item in the rail opened by hand, by plugin name; the rest are folded, as they are until you open them. */
   menuOpen?: Record<string, boolean>;
   /** The rail is folded to its icons (a wide panel; a narrow one opens it as a sheet anyway). */
@@ -190,6 +188,8 @@ interface UiState {
   syncSkip?: string[];
   /** The Integrations page lists the MCP servers you hid. */
   mcpHiddenOpen?: boolean;
+  /** The rail shows the field that finds a task. */
+  treeSearch?: boolean;
   /** What the rail's tree is filtered by. */
   treeFilter?: string;
   /** The tasks with a tab over the screen, in the order they got one. */
@@ -387,7 +387,7 @@ interface CSApi {
   /** The config when it is valid; the dashboard offers nothing to change in a broken one. */
   okConfig(): Extract<ConfigSummary, { ok: true }> | null;
   /** The task's status as one icon: the cards and the rail's tree draw the same. */
-  statusIcon(t: Card): string;
+  statusMark(t: Card): string;
   /** A finished task whose result you have not opened since: a dot, as an unread message has. */
   newDot(t: Pick<Card, 'unseen'>): string;
   /** The health line for home: only when something needs you. */
