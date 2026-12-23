@@ -1,3 +1,10 @@
+## [0.33.0](https://github.com/appstead/claudestrator/compare/jetbrains-claudestrator-v0.32.0...jetbrains-claudestrator-v0.33.0) (2026-12-23)
+
+### Features
+
+* **core:** fix a review in one click, list active tasks first, tabs for started tasks ([#60](https://github.com/appstead/claudestrator/issues/60)) ([8b034b4](https://github.com/appstead/claudestrator/commit/8b034b440614f8663bb2c1b90e0769c9635a644e))
+* **core:** redesign the dashboard, with colours of your own and a task's way left to right ([#61](https://github.com/appstead/claudestrator/issues/61)) ([be85b15](https://github.com/appstead/claudestrator/commit/be85b150ede08a46f5b188ead7830cb994becfd2))
+
 ## [0.32.0](https://github.com/appstead/claudestrator/compare/jetbrains-claudestrator-v0.31.0...jetbrains-claudestrator-v0.32.0) (2026-12-22)
 
 ### Features
