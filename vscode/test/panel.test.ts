@@ -765,6 +765,33 @@ test("panel: the overview counts only the MCP servers you did not hide, and says
   assert.deepEqual((await p.rpc.$overview()).mcp, { total: 1, connected: 1, problems: 0, installed: 0, checking: false }, 'nothing to warn of');
 });
 
+test("panel: the page's colours come with the overview and Settings as set, the defaults for what is none; changed from the page without a question", async () => {
+  const { p, asked } = confirmingPanel({ gates: {}, answer: undefined });
+  const shown = integrationsPanel({ root: '', engine: null, cards: async () => [], mcp: { state: { servers: [], checking: false, checkedAt: null, error: null } }, health: { awakeTool: null }, hasProjectConfig: async () => false, pendingPermissions: () => [] });
+  Object.assign(shown, { context: { globalState: { get: () => undefined, update: async () => undefined } } });
+  const look = async () => {
+    const [o, s] = [await shown.rpc.$overview(), (await integrationsPanel({}).rpc.$settings()) as SettingsData];
+    const of = (x: { colors: string; themeColor: string; buttonColor: string }) => [x.colors, x.themeColor, x.buttonColor];
+    assert.deepEqual(of(o), of(s), 'both say the same');
+    return of(o);
+  };
+  const keys = ['colors', 'themeColor', 'buttonColor'];
+  try {
+    for (const k of keys) settingValues.delete(k);
+    assert.deepEqual(await look(), ['custom', '#49629c', '#57ff97']);
+    for (const [key, value] of [['colors', 'slate'], ['themeColor', '#143ca0'], ['buttonColor', '']]) await p.rpc.$updateSetting({ key: key!, value });
+    assert.deepEqual(await look(), ['slate', '#143ca0', '']);
+    for (const [key, value] of [['colors', 'violet'], ['themeColor', ''], ['buttonColor', 'red; x']]) await assert.rejects(p.rpc.$updateSetting({ key: key!, value }), /invalid setting/, key);
+    assert.deepEqual(await look(), ['slate', '#143ca0', ''], 'nothing of those was written');
+    assert.equal(asked.length, 0, 'a colour lets nobody do anything');
+    // Written by hand into settings.json.
+    for (const k of keys) settingValues.set(k, 'url(https://x)');
+    assert.deepEqual(await look(), ['custom', '#49629c', '#57ff97']);
+  } finally {
+    for (const k of keys) settingValues.delete(k);
+  }
+});
+
 test('panel: Check again and Install… reach the orchestrator', async () => {
   const done: string[] = [];
   const tool = { name: 'systemd-inhibit', path: '/usr/bin/systemd-inhibit', install: null, about: 'systemd-inhibit, part of systemd' };

@@ -6,7 +6,7 @@ import * as assert from 'node:assert/strict';
 import { sent, taskScreen } from './helpers/task-page';
 
 const hookFailure = {
-  status: { key: 'waiting', tone: 'warn', label: 'Commit failed', resumable: false },
+  status: { key: 'waiting', tone: 'you', label: 'Commit failed', resumable: false },
   checkpointFull: { id: 'hook-failure' as const, options: ['retry', 'stop'], at: 'now' },
   checkpointContext: { format: 'log' as const, text: 'api: lint said no' },
   fix: 'checkpoint' as const,
@@ -97,7 +97,7 @@ test('fix page: red checks that wait for services show what they would run, and 
   const services = [{ repo: 'api', name: 'db', run: 'docker compose up', inputs: ['compose.yml'], diff: '+evil', reason: 'the agents changed compose.yml, which it reads', hash: 'h1' }];
   const drawn: unknown[] = [];
   const { regions, view, calls } = await taskScreen(
-    { status: { key: 'waiting', tone: 'warn', label: 'Checks are red', resumable: false }, checkpointFull: { id: 'gate-failure' as const, options: ['retry', 'continue', 'stop'], at: 'then' }, checkpointContext: { format: 'log' as const, text: 'FAIL api services: …', services }, fix: 'checkpoint' as const },
+    { status: { key: 'waiting', tone: 'you', label: 'Checks are red', resumable: false }, checkpointFull: { id: 'gate-failure' as const, options: ['retry', 'continue', 'stop'], at: 'then' }, checkpointContext: { format: 'log' as const, text: 'FAIL api services: …', services }, fix: 'checkpoint' as const },
     { shell: { servicesWaitHtml: (list: unknown, action: string) => (drawn.push([list, action]), `<div data-action="${action}">waits</div>`) } }
   );
   assert.deepEqual(drawn, [[services, 'approve-services']], 'what the engine found, with the button the screen answers');
@@ -156,7 +156,7 @@ test('fix page: a review that asks whether to post it offers Fix in terminal too
   const items = [{ id: '0.0', agent: 'reviewer', severity: 'major', problem: 'no cap', inline: false }, { id: '1.0', agent: 'reviewer', severity: 'minor', problem: 'a name', inline: false }];
   const asks = {
     ...reviewed,
-    status: { key: 'waiting', tone: 'warn', label: 'Post the review', group: 'attention', resumable: false },
+    status: { key: 'waiting', tone: 'you', label: 'Post the review', group: 'attention', resumable: false },
     outcome: undefined,
     checkpointFull: { id: 'post-review', options: ['post', 'skip'], at: 'then' },
     checkpointContext: { format: 'markdown', text: 'x', review: { url: 'u', repo: 'api', head: 'feat/cap', items } },
@@ -172,8 +172,10 @@ test('fix page: a review that asks whether to post it offers Fix in terminal too
     ['fixReview', { taskId: 'api-pr-12', model: 'opus', effort: 'high' }],
   ]);
 
-  const none = await taskScreen(asks, { elements: { '.rv-pick': [box('0.0', false)] } });
+  const toasts: unknown[] = [];
+  const none = await taskScreen(asks, { elements: { '.rv-pick': [box('0.0', false)] }, shell: { toast: (...t: unknown[]) => toasts.push(t) } });
   await none.view.actions['fix-review-terminal']!(button);
+  assert.deepEqual(toasts, [['Tick the findings to fix', 'warn']]);
   assert.deepEqual(sent(none.calls), [], 'nothing ticked: nothing to fix, and the review still waits');
 
   const asked: string[] = [];

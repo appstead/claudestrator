@@ -129,6 +129,7 @@ test('mini app: the shell loads Telegram’s script, the shim, then the page’s
     const csp = res.headers.get('content-security-policy') ?? '';
     assert.match(csp, /script-src 'self' https:\/\/telegram\.org/);
     assert.match(csp, /connect-src 'self'/);
+    assert.match(csp, /font-src data:/, 'the font is in the stylesheet');
     const order = ['telegram-web-app.js', '/page/telegram.js', '/page/app.js', '/page/task.js'].map((s) => html.indexOf(s));
     assert.deepEqual([...order].sort((a, b) => a - b), order, 'Telegram’s, the shim, then the page’s');
     assert.ok(order.every((i) => i > 0));

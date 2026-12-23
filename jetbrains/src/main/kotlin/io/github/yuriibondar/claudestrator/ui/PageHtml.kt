@@ -11,7 +11,7 @@ import java.util.Base64
  */
 object PageHtml {
     /** The VS Code page's `PAGE_SCRIPTS` (panel.ts), in its order: the release script checks the two agree. */
-    private val SCRIPTS = listOf("markdown.js", "stream.js", "app.js", "home.js", "scenarios.js", "setup.js", "task.js", "diagram-model.js", "diagram-canvas.js", "diagram-side.js", "diagram.js", "start.js", "config.js", "plugins.js", "plugin-page.js")
+    private val SCRIPTS = listOf("markdown.js", "stream.js", "score.js", "app.js", "home.js", "scenarios.js", "setup.js", "task.js", "diagram-model.js", "diagram-canvas.js", "diagram-side.js", "diagram.js", "start.js", "config.js", "plugins.js", "plugin-page.js")
 
     /** A secret of one dashboard: the key its messages to the engine start with. */
     fun newKey(): String = ByteArray(24).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }

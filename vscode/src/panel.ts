@@ -10,6 +10,7 @@ import { summarizeMcp } from '../../core/src/mcp';
 import * as cfg from '../../core/src/config';
 import { buildPipeline, fixedFlow, taskPipeline, fitsScenario } from '../../core/src/pipeline';
 import { editableFrom } from '../../core/src/machine';
+import { buttonColor, pageColors, themeColor } from '../../core/src/colors';
 import { soundFor, soundLevel, type SoundLevel } from '../../core/src/sounds';
 import { effectiveFor } from '../../core/src/defaults';
 import { parsePageRequest } from '../../core/src/requests';
@@ -41,7 +42,7 @@ const OUTPUT_MS = 50;
  * transcript of stream.js, diagram.js the draft, canvas and right column of the three diagram-*.js before it). The JetBrains plugin builds its page from the same files (PageHtml.kt, `SCRIPTS`), and the
  * release script checks that it lists these, in this order.
  */
-const PAGE_SCRIPTS = ['markdown.js', 'stream.js', 'app.js', 'home.js', 'scenarios.js', 'setup.js', 'task.js', 'diagram-model.js', 'diagram-canvas.js', 'diagram-side.js', 'diagram.js', 'start.js', 'config.js', 'plugins.js', 'plugin-page.js'];
+const PAGE_SCRIPTS = ['markdown.js', 'stream.js', 'score.js', 'app.js', 'home.js', 'scenarios.js', 'setup.js', 'task.js', 'diagram-model.js', 'diagram-canvas.js', 'diagram-side.js', 'diagram.js', 'start.js', 'config.js', 'plugins.js', 'plugin-page.js'];
 
 /**
  * One page's session: its requests, answered over the orchestrator, and what it hears of the engine. The webview panel
@@ -295,6 +296,9 @@ class PageSession implements RpcContext {
       health: await this.healthSummary(),
       tasks,
       sections: view.sectionIndex(tasks),
+      colors: pageColors(settings().get('colors')),
+      themeColor: themeColor(settings().get('themeColor')),
+      buttonColor: buttonColor(settings().get('buttonColor')),
       limits: await this.orch.accounts.limits(),
       account: await this.orch.accounts.current(),
       accounts: await this.orch.accounts.list(),

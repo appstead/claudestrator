@@ -158,7 +158,6 @@ interface FixReviewTextArgs {
     },
   };
 
-  const STATUS_ICON: Record<string, string | null> = { done: 'check', running: null, failed: 'alert', waiting: 'bell', paused: 'pause', interrupted: 'alert', next: 'play', pending: null, skipped: 'x' };
 
   /** What the screen remembers between refreshes. */
   const T: {
@@ -190,6 +189,9 @@ interface FixReviewTextArgs {
     starts: RepoStart[] | null;
     /** The repos another start branch is picked for. */
     bases: Record<string, string>;
+    /** The room the screen has, in px, and what watches it. */
+    width: number;
+    resized: ResizeObserver | null;
   } = {
     taskId: '',
     d: null,
@@ -209,6 +211,8 @@ interface FixReviewTextArgs {
     reviewing: false,
     starts: null,
     bases: {},
+    width: 1104,
+    resized: null,
   };
 
   const VERDICT_UI: Record<string, { label: string; icon: string; tone: string; lead: string }> = {
@@ -335,13 +339,10 @@ interface FixReviewTextArgs {
         <div class="page task-page">
           <button class="back" data-action="go-home">${icon('back')}All tasks</button>
           <div data-region="task-header"></div>
+          <nav class="task-way" aria-label="The task's steps" data-region="task-way"></nav>
           <div data-region="task-alerts"></div>
           <div data-region="task-perms"></div>
           <div class="task-layout">
-            <nav class="task-rail" aria-label="Pipeline">
-              <div data-region="task-progress"></div>
-              <div data-region="task-steps"></div>
-            </nav>
             <div class="task-work">
               <div data-region="task-checkpoint"></div>
               <div data-region="task-result"></div>
@@ -362,6 +363,15 @@ interface FixReviewTextArgs {
             <aside class="task-aside" data-region="task-aside"></aside>
           </div>
         </div>`;
+      T.width = $('.task-page')?.clientWidth ?? T.width;
+      // The way is laid out by the room it has: a window resized, the rail folded.
+      T.resized = new ResizeObserver(([e]) => {
+        const width = Math.round(e!.contentRect.width);
+        if (!width || width === T.width) return;
+        T.width = width;
+        if (T.d) patch('task-way', wayHtml(T.d));
+      });
+      T.resized.observe($('.task-page')!);
       if (!S.overview) await window.CS.loadOverview();
       await this.load(true);
       if (route.focus === 'checkpoint') {
@@ -370,6 +380,7 @@ interface FixReviewTextArgs {
       }
     },
     leave() {
+      T.resized?.disconnect();
       T.taskId = '';
     },
     async refresh() {
@@ -443,6 +454,7 @@ interface FixReviewTextArgs {
     render() {
       const d = T.d!;
       patch('task-header', headerHtml(d));
+      patch('task-way', wayHtml(d));
       patch('task-alerts', alertsHtml(d));
       patch('task-perms', d.permissions.length ? `<div class="perm-strip">${d.permissions.map(permissionCard).join('')}</div>` : '');
       const cpKey = d.checkpointFull ? `${d.checkpointFull.id}@${d.checkpointFull.at}:${d.status.key}` : null;
@@ -452,9 +464,6 @@ interface FixReviewTextArgs {
         patch('task-checkpoint', d.checkpointFull ? checkpointHtml(d) : '');
       }
       patch('task-result', outcomeHtml(d));
-      patch('task-progress', progressHtml(d));
-      patch('task-steps', stepsHtml(d));
-      $('.task-rail')?.classList.toggle('steps-open', Boolean(S.ui.stepsOpen));
       // A re-render would drop the chip being dragged.
       if (!pipeDragging()) patch('task-pipeline', pipelineHtml(d));
       patch('task-tabs', tabsHtml(d));
@@ -635,6 +644,7 @@ interface FixReviewTextArgs {
         persist();
         views.task.render();
       },
+      'to-checkpoint': () => $('.checkpoint')?.scrollIntoView({ behavior: 'smooth', block: 'start' }),
       'toggle-steps': () => {
         S.ui.stepsOpen = !S.ui.stepsOpen;
         persist();
@@ -848,10 +858,10 @@ interface FixReviewTextArgs {
           ${sourceChip(d.source)}
           ${scenarioChip(d.scenario, d.scenarioLabel)}
           ${groupChip(d.group)}
-          ${statusBadge(d.status, d.live)}
+          ${k === 'waiting' || k === 'running' ? '' : statusBadge(d.status, d.live)}
           ${d.why.length ? `<button class="chip why-toggle" data-action="why" aria-expanded="${S.ui.whyOpen ? 'true' : 'false'}" title="What it waits for, what holds it back, and what a Resume would run into">${icon('info')}Why?</button>` : ''}
           ${since ? `<span class="muted small">${icon('clock')}<span data-since="${since}"></span></span>` : ''}
-          ${d.round > 1 ? `<span class="chip">${icon('refresh')}round ${d.round}/${d.maxRounds}</span>` : ''}
+          ${d.branch ? `<span class="chip">${icon('branch')}${esc(d.branch)}</span>` : ''}
           ${d.cost ? `<span class="chip" title="Spent by this task's agents so far">${icon('dollar')}${money(d.cost).slice(1)}</span>` : ''}
         </div>
       </div>
@@ -991,6 +1001,21 @@ interface FixReviewTextArgs {
     return parts.join('');
   }
 
+  /** The task's agents, each with the model and the effort it runs at, and the button that changes the steps to come. */
+  function whoHtml(d: TaskScreen): string {
+    const names = [...new Set(d.pipeline.stages.map((st) => st.agent))];
+    if (!names.length) return '';
+    const config = S.overview?.config?.ok ? S.overview.config.agents : [];
+    const agent = (name: string) => {
+      const ran = d.steps.filter((s) => s.agent === name && s.model).pop();
+      const own = config.find((a) => a.name === name);
+      const model = ran?.model ?? d.model[name] ?? own?.actual.modelName ?? '';
+      const effort = ran?.effort ?? d.effort[name] ?? own?.actual.effort ?? '';
+      return `<div class="who ${agentColor(own?.color)}"><span class="score-av">${icon(OUTPUT_ICON[outputOf(d, name)] ?? 'bot')}</span><div><b>${esc(name)}</b><div class="muted small">${esc([model && prettyModel(model), effort].filter(Boolean).join(' · '))}</div></div></div>`;
+    };
+    return `<div class="card aside-card"><h4>Who is on it</h4>${names.map(agent).join('')}${d.pipelineEdit && !S.ui.pipeEdit ? `<button class="btn ghost sm" data-action="pipe-toggle" title="Add, remove or reorder the agents still to come in this task">${icon('edit')}Edit this task’s steps</button>` : ''}</div>`;
+  }
+
   function asideHtml(d: TaskScreen) {
     const row = (label: string, value: string) => (value ? `<div class="kv"><span>${label}</span><div>${value}</div></div>` : '');
     const answers = d.answers.slice(-6).reverse();
@@ -1012,6 +1037,7 @@ interface FixReviewTextArgs {
       ${row('Started', `<span title="${esc(d.createdAt)}">${ago(d.createdAt)}</span>`)}
       ${row('Updated', `<span title="${esc(d.updatedAt)}">${ago(d.updatedAt)}</span>`)}
     </div>
+    ${whoHtml(d)}
     ${d.openFindings.length ? `<div class="card aside-card"><h4>Open findings <span class="muted">(go into the PR)</span></h4>${d.openFindings.map((f) => `<div class="finding sev-${f.severity}"><span class="sev">${f.severity}</span>${f.file ? `<code>${esc(f.file)}${f.line ? `:${f.line}` : ''}</code> ` : ''}${esc(f.problem)}</div>`).join('')}</div>` : ''}
     ${d.comments.length ? `<div class="card aside-card"><h4>Jira comments</h4>${d.comments.slice(-6).reverse().map((c) => `<div class="answer">${c.ok ? icon('check') : icon('x')}<b>${esc(COMMENT_WHAT[c.what] || 'comment')}</b> <span class="muted small">${esc(c.key)} · ${ago(c.at)}${c.via && c.via !== 'api' ? ` · ${esc(c.via.replace(/^mcp:/, 'via '))}` : ''}</span>${c.ok ? '' : `<div class="quote">${esc(c.error || 'failed')}</div>`}</div>`).join('')}</div>` : ''}
     ${answers.length ? `<div class="card aside-card"><h4>Your decisions</h4>${answers.map((a) => `<div class="answer"><b>${esc(CP_UI[a.id]?.options[a.option]?.label ?? a.option)}</b> <span class="muted small">${esc(CP_UI[a.id]?.title || a.id)} · ${ago(a.at)}</span>${a.feedback ? `<div class="quote">${esc(a.feedback)}</div>` : ''}</div>`).join('')}</div>` : ''}`;
@@ -1122,7 +1148,7 @@ interface FixReviewTextArgs {
     const specOf = (o: string): CpOption => options[o] || { label: o, kind: 'secondary', icon: 'chevron' };
     const button = (o: string): string => {
       const spec = specOf(o);
-      return `<button class="btn ${spec.kind === 'primary' ? 'primary' : spec.kind === 'warn' ? 'warn' : spec.kind === 'ghost' ? 'ghost' : ''}" data-action="answer" data-option="${o}" data-kind="${spec.kind}" title="${esc(spec.hint || '')}">${icon(spec.icon || 'chevron')}${esc(spec.label)}</button>`;
+      return `<button class="btn ${spec.kind === 'primary' ? 'primary you' : spec.kind === 'warn' ? 'warn' : spec.kind === 'ghost' ? 'ghost' : ''}" data-action="answer" data-option="${o}" data-kind="${spec.kind}" title="${esc(spec.hint || '')}">${icon(spec.icon || 'chevron')}${esc(spec.label)}</button>`;
     };
     // A plan's other ways on wait in a menu, with talking it over in a terminal: Approve plan and Stop task stay in sight.
     const plan = cp.id === 'approve-plan';
@@ -1148,8 +1174,8 @@ interface FixReviewTextArgs {
       </div>
       ${cp.step ? `<div class="muted small cp-step">At ${esc(stepName(cp.step))}</div>` : ''}
       <div class="cp-body">${body}</div>
-      ${needsFeedback ? `<textarea id="cp-feedback" class="input autosize" rows="2" data-input="cp-feedback" placeholder="${esc(ui.placeholder || 'Feedback (optional)')}">${esc(T.feedback)}</textarea>` : ''}
-      <div class="cp-actions">${buttons}${cp.id === 'post-review' && ctx.review && ctx.review.items.length ? `${fixButton({ size: '', kind: 'review', title: REVIEW_FIX_NOW })}<button class="btn" data-action="fix-review" title="A delivery task prefilled with the ticked findings, starting from the pull request's branch ${esc(ctx.review.head)}: its PR goes into that branch. This review still waits here: post it or finish it after.">${icon('play')}Fix in new task</button>` : ''}${d.fix === 'checkpoint' ? fixButton({ size: '' }) : ''}<span class="muted small kbd-hint"><kbd>⌘↵</kbd> <span id="cp-kbd">${esc((keyed !== undefined && ui.options[keyed]?.label) || '')}</span></span></div>
+      <div class="cp-foot">${needsFeedback ? `<textarea id="cp-feedback" class="input autosize" rows="1" data-input="cp-feedback" placeholder="${esc(ui.placeholder || 'Feedback (optional)')}">${esc(T.feedback)}</textarea>` : ''}
+      <div class="cp-actions">${buttons}${cp.id === 'post-review' && ctx.review && ctx.review.items.length ? `${fixButton({ size: '', kind: 'review', title: REVIEW_FIX_NOW })}<button class="btn" data-action="fix-review" title="A delivery task prefilled with the ticked findings, starting from the pull request's branch ${esc(ctx.review.head)}: its PR goes into that branch. This review still waits here: post it or finish it after.">${icon('play')}Fix in new task</button>` : ''}${d.fix === 'checkpoint' ? fixButton({ size: '' }) : ''}<span class="muted small kbd-hint"><kbd>⌘↵</kbd> <span id="cp-kbd">${esc((keyed !== undefined && ui.options[keyed]?.label) || '')}</span></span></div></div>
     </section>`;
   }
 
@@ -1237,56 +1263,124 @@ interface FixReviewTextArgs {
 
   const stripJsonBlock = (text: string) => window.stripJsonBlock(text);
 
-  // ---------- steps ----------
+  // ---------- the task's way ----------
 
-  /**
-   * The pipeline's heading: where the task is ("step 3 of 10") and Edit. A narrow panel shows the steps as segments,
-   * with the list behind a toggle.
-   */
-  function progressHtml(d: TaskScreen) {
-    const n = d.steps.length;
-    if (!n) return '';
-    const done = d.steps.filter((s) => s.status === 'done' || s.status === 'skipped').length;
-    const now = d.steps.find((s) => s.status !== 'done' && s.status !== 'skipped' && s.status !== 'pending');
-    const open = Boolean(S.ui.stepsOpen);
-    return `<div class="task-progress">
-      <div class="tp-head">
-        <h4>Pipeline <span class="tp-count">· step ${Math.min(done + 1, n)} of ${n}</span></h4>
-        ${d.pipelineEdit && !S.ui.pipeEdit ? `<button class="btn ghost sm" data-action="pipe-toggle" title="Add, remove or reorder the agents still to come in this task">${icon('edit')}Edit</button>` : ''}
-      </div>
-      <div class="tp-narrow">
-        <div class="segments" aria-hidden="true">${d.steps.map((s) => `<span class="seg s-${s.status}"></span>`).join('')}</div>
-        <button class="btn ghost sm" data-action="toggle-steps" aria-expanded="${open}">${now ? `${esc(stepName(now))} · ` : ''}${open ? 'Hide steps' : 'Show steps'}</button>
-      </div>
-    </div>`;
+  /** The room a card of the way takes, with the wire after it. */
+  const CARD = 138;
+  /** Narrower than this the way is a list, top to bottom, behind a toggle. */
+  const NARROW = 700;
+  /** More lanes than this go into one card, which lists them. */
+  const LANES = 3;
+  const OUTPUT_ICON: Record<string, string> = { plan: 'map', code: 'code', tests: 'flask', verdict: 'review', readiness: 'checklist', audit: 'search' };
+  const isOver = (s: StepItem) => s.status === 'done' || s.status === 'skipped';
+  const outputOf = (d: TaskScreen, agent: string | undefined) => d.pipeline.stages.find((st) => st.agent === agent)?.output ?? '';
+
+  const scoreFor = (d: TaskScreen, fits: number) => window.scoreOf({ steps: d.steps, stages: d.pipeline.stages, reviewLoop: d.pipeline.reviewLoop, auto: d.auto, answers: d.answers, fits });
+
+  /** How long a finished step took. */
+  const took = (s: StepItem) => (s.startedAt && s.endedAt ? dur(Date.parse(s.endedAt) - Date.parse(s.startedAt)) : '');
+
+  /** What a card says of its step, in its title and the line under it (HTML). */
+  function cardText(d: TaskScreen, s: StepItem): { title: string; line: string } {
+    if (s.kind === 'intake') return { title: esc(d.source && d.source.kind !== 'text' ? d.source.label : 'Description'), line: s.status === 'done' ? 'read' : s.status === 'running' ? 'being read' : '' };
+    if (s.kind === 'human') {
+      const [open, done, what] = s.id === 'approve-plan' ? ['Approve', 'Approved', 'the plan'] : s.id === 'confirm-push' ? ['Confirm', 'Confirmed', 'the push'] : s.id === 'approve-step' ? ['Approve', 'Approved', 'the result'] : [s.label ?? 'Decide', s.label ?? 'Decided', s.status === 'waiting' ? 'waits for you' : ''];
+      return { title: esc(s.status === 'done' ? done : open), line: esc(s.status === 'done' && s.endedAt ? new Date(s.endedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : what) };
+    }
+    if (s.kind === 'finish') return { title: esc(s.label), line: s.status === 'pending' ? '' : esc(s.status) };
+    const title = esc(s.repo || s.agent);
+    const says = (line: string) => ({ title, line });
+    if (s.status === 'running') return says(s.startedAt ? `<span data-since="${Date.parse(s.startedAt)}"></span>` : 'working');
+    if (s.status === 'pending' || s.status === 'next') return says(esc(s.round && s.round > 1 ? 'again' : s.repo ? s.agent : s.perRepo ? 'per repo' : s.allRepos ? 'all repos' : outputOf(d, s.agent) === 'verdict' && d.maxRounds ? plural(d.maxRounds, 'round') : ''));
+    if (s.status !== 'done') return says(esc(s.status));
+    const checks = s.gateRuns?.[s.gateRuns.length - 1];
+    if (checks && checks.status === 'fail') return says('checks are red');
+    if (s.verdict) return says(s.verdict.status === 'approved' ? 'approved' : esc(plural(s.verdict.blocking, 'blocker')));
+    if (s.readiness) return says(esc(`${VERDICT_UI[s.readiness.verdict]!.label.toLowerCase()} · ${s.readiness.met}/${s.readiness.total}`));
+    if (s.audit) return says(esc(plural(s.audit.findings, 'finding')));
+    return says(esc(took(s) || 'done'));
   }
 
-  function stepsHtml(d: TaskScreen) {
-    const c = colors();
-    let round = 1;
-    const nodes: string[] = [];
-    for (const s of d.steps) {
-      if (s.kind === 'agent' && s.round && s.round > round) {
-        round = s.round;
-        nodes.push(`<span class="round-sep">${icon('refresh')}round ${round} · fixes</span>`);
-      }
-      const ic = STATUS_ICON[s.status];
-      const meta: string[] = [];
-      if (s.verdict) meta.push(s.verdict.status === 'approved' ? 'approved' : `${plural(s.verdict.blocking, 'blocker')}`);
-      if (s.readiness) meta.push(`${VERDICT_UI[s.readiness.verdict]!.label.toLowerCase()} · ${s.readiness.met}/${s.readiness.total}`);
-      if (s.audit) meta.push(`${plural(s.audit.findings, 'finding')}${s.audit.serious ? ` · ${s.audit.serious} serious` : ''}`);
-      if (s.gateRuns && s.gateRuns.length) meta.push(`checks ${s.gateRuns[s.gateRuns.length - 1]!.status}${s.gateRuns.length > 1 ? ` ×${s.gateRuns.length}` : ''}`);
-      if (s.effort) meta.push(s.effort);
-      if (s.costUsd) meta.push(money(s.costUsd));
-      const selected = s.key && s.key === T.viewKey;
-      const label = s.kind === 'agent' ? esc(s.agent) : esc(s.label);
-      const sub = s.repo ? `<span class="st-repo">${esc(s.repo)}</span>` : s.perRepo ? '<span class="st-repo">per repo</span>' : s.allRepos ? `<span class="st-repo">${esc(d.repos.length ? d.repos.join(', ') : 'all repos')}</span>` : '';
-      nodes.push(`<button class="st s-${s.status} k-${s.kind} ${s.kind === 'agent' ? agentColor(c[s.agent ?? '']) : ''} ${selected ? 'selected' : ''}" ${s.key ? `data-action="select-step" data-key="${s.key}"` : 'disabled'} title="${esc(`${stepName(s)} · ${s.status}${s.model ? `\n${s.model}${s.effort ? ` · effort ${s.effort}` : ''}` : ''}${s.ctxPct != null ? ` · ctx ${s.ctxPct}%` : ''}${s.tokens ? ` · ${fmtTokens(s.tokens)} tokens` : ''}${s.error ? `\n${s.error}` : ''}`)}">
-        <span class="st-ic">${s.status === 'running' ? '<span class="spinner xs"></span>' : ic ? icon(ic) : s.kind === 'human' ? icon('user') : '<span class="st-dot"></span>'}</span>
-        <span class="st-text"><span class="st-name">${label}</span>${sub}${meta.length ? `<span class="st-meta">${esc(meta.join(' · '))}</span>` : ''}</span>
-      </button>`);
+  const stepTitle = (s: StepItem) => `${stepName(s)} · ${s.status}${s.round && s.round > 1 ? ` · round ${s.round}` : ''}${s.model ? `\n${s.model}${s.effort ? ` · effort ${s.effort}` : ''}` : ''}${s.costUsd ? ` · ${money(s.costUsd)}` : ''}${s.ctxPct != null ? ` · ctx ${s.ctxPct}%` : ''}${s.tokens ? ` · ${fmtTokens(s.tokens)} tokens` : ''}${s.error ? `\n${s.error}` : ''}`;
+
+  function markOf(d: TaskScreen, s: StepItem): string {
+    if (s.kind === 'agent') return `<span class="score-av">${icon(OUTPUT_ICON[outputOf(d, s.agent)] ?? 'bot')}</span>`;
+    return icon(s.status === 'done' ? 'circle-check' : s.status === 'failed' ? 'circle-x' : s.kind === 'human' ? 'hand' : s.kind === 'intake' ? 'doc' : s.id === 'publish' ? 'pr' : 'commit');
+  }
+
+  const colorClass = (s: StepItem) => (s.kind === 'agent' ? agentColor(colors()[s.agent ?? '']) : '');
+
+  function scoreCard(d: TaskScreen, { step: s, past }: ScoreNode): string {
+    const { title, line } = cardText(d, s);
+    // A run that is still to come opens the one before it, if there was one.
+    const key = s.key ?? past[past.length - 1]?.key;
+    const selected = T.viewKey && [s, ...past].some((x) => x.key === T.viewKey);
+    const told = s.kind !== 'agent' ? '' : s.status === 'done' && !(s.verdict && s.verdict.status !== 'approved') ? icon('check', 'score-ok') : ['failed', 'interrupted'].includes(s.status) ? icon('alert', 'score-bad') : '';
+    return `<button class="score-card s-${s.status} k-${s.kind} ${colorClass(s)} ${selected ? 'selected' : ''}" ${key ? `data-action="select-step" data-key="${esc(key)}"` : s.status === 'waiting' ? 'data-action="to-checkpoint"' : 'disabled'} title="${esc(stepTitle(s))}">${markOf(d, s)}<span class="score-text"><span class="score-name">${title}</span>${line ? `<span class="score-line">${told}${line}</span>` : ''}</span></button>`;
+  }
+
+  /** Several steps as one card, and the list of them it opens. */
+  function foldedCard({ d, nodes, title, line, extra = '', cls }: FoldedCardArgs): string {
+    const row = ({ step: s }: ScoreNode) => {
+      const text = cardText(d, s);
+      const agent = s.kind === 'agent' && s.repo ? `<span class="muted"> ${esc(s.agent)}</span>` : '';
+      return `<button class="score-row s-${s.status} ${colorClass(s)}" ${s.key ? `data-action="select-step" data-key="${esc(s.key)}"` : 'disabled'} title="${esc(stepTitle(s))}">${markOf(d, s)}<span class="grow">${text.title}${agent}</span><span class="muted small">${text.line}</span></button>`;
+    };
+    return `<span class="menu-wrap score-fold"><button class="score-card ${cls}" data-action="eff-menu" aria-haspopup="menu"><span class="score-text"><span class="score-name">${esc(title)}</span><span class="score-line">${esc(line)}</span></span>${extra}${icon('chevron', 'score-chev')}</button><div class="menu">${nodes.map(row).join('')}</div></span>`;
+  }
+
+  function scoreCol(d: TaskScreen, c: ScoreCol): string {
+    const many = c.nodes.length > LANES;
+    const over = c.nodes.filter((n) => isOver(n.step)).length;
+    const state = c.nodes.some((n) => ['failed', 'interrupted'].includes(n.step.status)) ? 's-failed' : c.nodes.some((n) => n.step.status === 'running') ? 's-running' : over === c.nodes.length ? 's-done' : over ? 's-next' : 's-pending';
+    const cards = many
+      ? foldedCard({ d, nodes: c.nodes, title: c.nodes.every((n) => n.step.repo) ? plural(c.nodes.length, 'repo') : plural(c.nodes.length, 'agent'), line: `${over} of ${c.nodes.length} done`, extra: `<span class="score-ticks" aria-hidden="true">${c.nodes.map((n) => `<i class="s-${n.step.status}"></i>`).join('')}</span>`, cls: `k-agent ${state}` })
+      : c.nodes.map((n) => scoreCard(d, n)).join('');
+    return `<div class="score-col ${c.nodes.length > 1 ? 'lanes' : ''}"><div class="score-head" title="${esc(c.head)}">${esc(c.head)}</div><div class="score-lanes ${c.nodes.length > 1 && !many ? 'fan' : ''}">${cards}</div></div>`;
+  }
+
+  /**
+   * The task's way, left to right: what is done, what runs (a lane per repo), what waits for you, what is to come. A
+   * fix round shows in a frame around the steps it repeats. A narrow panel shows it as segments, with the way top to
+   * bottom behind a toggle.
+   */
+  function wayHtml(d: TaskScreen): string {
+    if (!d.steps.length) return '';
+    const narrow = T.width < NARROW;
+    const score = scoreFor(d, narrow ? Infinity : Math.floor(T.width / CARD));
+    const wire = (from: ScoreCol | null) => `<span class="score-wire ${!from || from.nodes.every((n) => isOver(n.step)) ? 'lit' : ''}"></span>`;
+    const parts: string[] = [];
+    if (score.before.length) {
+      const nodes = score.before.flatMap((c) => c.nodes);
+      const spent = nodes.reduce((n, x) => n + (x.step.costUsd ?? 0), 0);
+      parts.push(`<div class="score-col"><div class="score-head">So far</div><div class="score-lanes">${foldedCard({ d, nodes, title: `${score.before.length} done`, line: spent ? money(spent) : '', cls: 's-done' })}</div></div>${wire(null)}`);
     }
-    return `<div class="steps" role="list">${nodes.join('<span class="st-line"></span>')}</div>`;
+    const last = score.cols.length - 1;
+    const loopEnd = score.cols.reduce((at, c, i) => (c.loop ? i : at), -1);
+    score.cols.forEach((c, i) => {
+      if (i === last && score.ahead.length) parts.push(`<div class="score-col"><div class="score-head">Then</div><div class="score-lanes">${foldedCard({ d, nodes: score.ahead.flatMap((x) => x.nodes), title: `${score.ahead.length} more`, line: 'to come', cls: 's-pending' })}</div></div>${wire(score.ahead[0]!)}`);
+      if (c.loop && !score.cols[i - 1]?.loop) parts.push(`<div class="score-loop" style="flex-grow:${score.cols.filter((x) => x.loop).length}"><span class="score-round">${icon('refresh')}Round ${score.round} of ${Math.max(d.maxRounds, score.round)}</span>`);
+      parts.push(scoreCol(d, c));
+      if (c.loop && i === loopEnd) parts.push('</div>');
+      if (i < last) parts.push(wire(c));
+    });
+    const html = `<div class="score ${narrow ? 'tall' : ''} ${score.round > 1 && loopEnd !== -1 ? 'looped' : ''}">${parts.join('')}</div>`;
+    if (!narrow) return html;
+    const now = d.steps.find((s) => !isOver(s) && s.status !== 'pending');
+    const open = Boolean(S.ui.stepsOpen);
+    return `<div class="way-narrow">
+        <div class="segments" aria-hidden="true">${scoreFor(d, Infinity).cols.map((c) => `<span class="seg s-${(c.nodes.find((n) => !isOver(n.step)) ?? c.nodes[0]!).step.status}"></span>`).join('')}</div>
+        <button class="btn ghost sm" data-action="toggle-steps" aria-expanded="${open}">${now ? `${esc(stepName(now))} · ` : ''}${open ? 'Hide steps' : 'Show steps'}</button>
+      </div>${open ? html : ''}`;
+  }
+
+  /** The runs of the step on screen, one per round or try, to switch between: none when it ran once. */
+  function runsHtml(d: TaskScreen): string {
+    const node = scoreFor(d, Infinity).cols.flatMap((c) => c.nodes).find((n) => [n.step, ...n.past].some((s) => s.key === T.viewKey));
+    const runs = node ? [...node.past, node.step].filter((s) => s.key) : [];
+    if (runs.length < 2) return '';
+    const byRound = new Set(runs.map((s) => s.round ?? 1)).size === runs.length;
+    return `<div class="tabs runs" role="group" aria-label="Runs of this step">${runs.map((s, i) => `<button class="tab ${s.key === T.viewKey ? 'active' : ''}" data-action="select-step" data-key="${esc(s.key)}">${byRound ? `Round ${s.round ?? 1}` : `Run ${i + 1}`}${s.status === 'running' ? ' <span class="run-now">now</span>' : ''}</button>`).join('')}</div>`;
   }
 
   // ---------- pipeline editor ----------
@@ -1306,7 +1400,7 @@ interface FixReviewTextArgs {
   function pipelineHtml(d: TaskScreen) {
     const pe = d.pipelineEdit;
     if (!pe) return '';
-    // Closed, the editor is the Edit button in the pipeline's heading (progressHtml).
+    // Closed, the editor is the button under the task's agents (asideHtml).
     if (!S.ui.pipeEdit) return '';
     return `<section class="card pipe-editor">
       <div class="pipe-head">
@@ -1321,7 +1415,7 @@ interface FixReviewTextArgs {
 
   function tabsHtml(d: TaskScreen) {
     const tab = ({ id, label, ic, count }: TabArgs) => `<button class="tab ${T.tab === id ? 'active' : ''}" data-action="tab" data-tab="${id}">${icon(ic)}${label}${count ? `<span class="count">${count}</span>` : ''}</button>`;
-    return `${tab({ id: 'output', label: 'Agent output', ic: 'bot' })}${tab({ id: 'activity', label: 'Activity', ic: 'activity', count: d.events.length })}${tab({ id: 'files', label: 'Files', ic: 'file', count: d.files.length })}${tab({ id: 'ticket', label: 'Ticket & plan', ic: 'doc' })}${d.flow.length ? tab({ id: 'flow', label: 'Flow', ic: 'branch' }) : ''}`;
+    return `${tab({ id: 'output', label: 'Agents', ic: 'bot' })}${tab({ id: 'activity', label: 'Activity', ic: 'activity', count: d.events.length })}${tab({ id: 'files', label: 'Files', ic: 'file', count: d.files.length })}${tab({ id: 'ticket', label: 'Ticket & plan', ic: 'doc' })}${d.flow.length ? tab({ id: 'flow', label: 'Flow', ic: 'branch' }) : ''}`;
   }
 
   // ---------- the pipeline as a diagram ----------
@@ -1409,7 +1503,7 @@ interface FixReviewTextArgs {
       ${step.turns ? `<span class="sl muted">${plural(step.turns, 'turn')}</span>` : ''}
     </div>`;
     return `<div class="th-step ${agentColor(colors()[step.agent ?? ''])}"><span class="adot"></span><b>${esc(stepName(step))}</b>
-      <span class="muted small">${step.mode && step.mode !== 'initial' ? `${esc(step.mode)} · ` : ''}round ${step.round || 1}</span>
+      <span class="muted small">${step.mode && step.mode !== 'initial' ? `${esc(step.mode)} · ` : ''}round ${step.round || 1}</span>${runsHtml(d)}
       ${live ? `<span class="badge tone-accent"><span class="pulse"></span>${esc(live.text)}</span>` : statusBadge({ key: step.status, tone: step.status === 'done' ? 'ok' : step.status === 'failed' ? 'error' : 'muted', label: step.status }, null)}
       <span class="grow"></span>${actions.join('')}${bar}</div>`;
   }
@@ -1515,6 +1609,17 @@ interface FixReviewTextArgs {
   const resultHtml = (r: ToolResult) => `<pre class="code-pre ${r.isError ? 'error' : 'muted'}">${esc(r.text.slice(0, 4000))}</pre>`;
 
   /** The tool results of a transcript, to show each under its call, and the calls that have one. */
+  interface FoldedCardArgs {
+    d: TaskScreen;
+    nodes: ScoreNode[];
+    title: string;
+    line: string;
+    /** More on the card, after its text (HTML). */
+    extra?: string;
+    /** Its state, as a class. */
+    cls: string;
+  }
+
   interface ItemContext {
     results: Map<string, ToolResult>;
     called: Set<string>;

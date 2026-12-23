@@ -1,5 +1,6 @@
 // Builds the dashboard page into the folder given (relative to the working directory): page/*.ts compiled to .js, next
-// to its stylesheet and tab icon. Every host serves the page from there: the VS Code extension (vscode/dist/page),
+// to its stylesheet and tab icon. The stylesheet starts with the page's font, Onest, as data: every host serves or inlines
+// that one file, and none needs the network for it. Every host serves the page from there: the VS Code extension (vscode/dist/page),
 // the JetBrains engine (sidecar/dist/engine/dist/page) and the core's own tests (core/dist/page).
 //
 // The page's scripts are plain browser scripts, one file each with no imports, so each is transpiled on its own;
@@ -12,7 +13,9 @@ import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 
 const PAGE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'page');
-const ASSETS = ['app.css', 'tab-icon-orchestra.svg'];
+const ONEST = path.resolve(PAGE, '..', 'node_modules', '@fontsource-variable', 'onest');
+/** The scripts the interface and the tasks are written in; other text falls back to the host's font. */
+const SUBSETS = ['latin', 'latin-ext', 'cyrillic', 'cyrillic-ext'];
 
 const out = process.argv[2];
 if (!out) {
@@ -30,4 +33,19 @@ for (const name of fs.readdirSync(PAGE)) {
   const { outputText } = ts.transpileModule(source, { compilerOptions, fileName: name, reportDiagnostics: false });
   fs.writeFileSync(path.join(dir, name.replace(/\.ts$/, '.js')), outputText);
 }
-for (const name of ASSETS) fs.copyFileSync(path.join(PAGE, name), path.join(dir, name));
+fs.copyFileSync(path.join(PAGE, 'tab-icon-orchestra.svg'), path.join(dir, 'tab-icon-orchestra.svg'));
+fs.writeFileSync(path.join(dir, 'app.css'), `${fontCss()}${fs.readFileSync(path.join(PAGE, 'app.css'), 'utf8')}`);
+// The font's licence (OFL) goes with it.
+fs.copyFileSync(path.join(ONEST, 'LICENSE'), path.join(dir, 'onest-LICENSE.txt'));
+
+/** Onest's `@font-face` rules for SUBSETS, as its package has them, with each file in the rule. */
+function fontCss() {
+  const rules = fs.readFileSync(path.join(ONEST, 'index.css'), 'utf8').match(/@font-face \{[^}]+\}/g) ?? [];
+  return SUBSETS.map((subset) => {
+    const file = `onest-${subset}-wght-normal.woff2`;
+    const rule = rules.find((r) => r.includes(`/${file})`));
+    if (!rule) throw new Error(`@fontsource-variable/onest has no ${file}`);
+    const data = fs.readFileSync(path.join(ONEST, 'files', file)).toString('base64');
+    return `${rule.replace(`url(./files/${file})`, `url(data:font/woff2;base64,${data})`)}\n`;
+  }).join('');
+}

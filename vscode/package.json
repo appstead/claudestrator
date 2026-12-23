@@ -521,6 +521,39 @@
           "default": "all",
           "description": "When Claudestrator shows a notification."
         },
+        "claudestrator.colors": {
+          "type": "string",
+          "enum": [
+            "graphite",
+            "slate",
+            "warm",
+            "editor",
+            "custom"
+          ],
+          "enumDescriptions": [
+            "Neutral greys",
+            "Cool greys with a touch of blue",
+            "Warm greys",
+            "The colours of your editor's theme",
+            "Shades of a colour you pick (claudestrator.themeColor)"
+          ],
+          "default": "custom",
+          "description": "The colours of the dashboard. Dark or light follows the editor's theme."
+        },
+        "claudestrator.themeColor": {
+          "type": "string",
+          "default": "#49629c",
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "patternErrorMessage": "A colour as #rrggbb",
+          "description": "The colour the dashboard's custom colours are shades of, as #rrggbb. How bright they are follows the editor's dark or light theme, so that text stays readable."
+        },
+        "claudestrator.buttonColor": {
+          "type": "string",
+          "default": "#57ff97",
+          "pattern": "^(#[0-9a-fA-F]{6})?$",
+          "patternErrorMessage": "A colour as #rrggbb, or empty",
+          "description": "The colour of the dashboard's buttons, as #rrggbb. Empty: the colours above decide. The text on them turns dark or light to stay readable."
+        },
         "claudestrator.sound": {
           "type": "string",
           "enum": [

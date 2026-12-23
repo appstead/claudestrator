@@ -1,5 +1,6 @@
 // What the host and the page say about the workspace (wire.ts): its config, agents, repos and gates, the account and
 // its limits, MCP servers, skills. Types only, like wire.ts: the page reads them too.
+import type { PageColors } from './colors';
 import type {
   Agent,
   Config,
@@ -354,6 +355,12 @@ export interface Overview {
   tasks: Card[];
   /** The tasks not finished, then the finished ones by their epic, story or group, as the sidebar tree lists them: the rail of the dashboard shows the same. */
   sections: TaskSection[];
+  /** The page's colours (`claudestrator.colors`). */
+  colors: PageColors;
+  /** The colour `custom` is made of (`claudestrator.themeColor`). */
+  themeColor: string;
+  /** Your own colour of the buttons (`claudestrator.buttonColor`), or empty. */
+  buttonColor: string;
   limits: StoredLimits | null;
   account: Account;
   accounts: AccountEntry[];

@@ -19,6 +19,8 @@ interface HomeView extends View {
   renderAgentsChips(): void;
   /** The group and instructions menus, and the editor of the one being written. */
   renderAwake(): void;
+  moreOpen(): boolean;
+  renderMore(): void;
   renderExtras(): void;
   extraEditorHtml(): string;
   /** The instructions a group can tick, as toggles; `ticked` are on. */
@@ -46,7 +48,7 @@ interface Views {
 }
 
 (function () {
-  const { $, EFFORT_LEVELS, GROUP_TYPES, S, SCENARIO_INFO, agentColor, ago, attempt, autosize, awakeMenu, call, clock, debounce, esc, go, groupChip, homeHealth, icon, loadOverview, miniSteps, money, newDot, okConfig, onScreen, outlineHtml, patch, persist, plural, scInfo, scenarioChip, sevCounts, shake, statusBadge, statusIcon, toast, views, warnTip } = window.CS;
+  const { $, EFFORT_LEVELS, GROUP_TYPES, S, SCENARIO_INFO, agentColor, ago, attempt, autosize, awakeMenu, call, clock, debounce, esc, go, homeHealth, icon, loadOverview, miniSteps, money, newDot, okConfig, onScreen, outlineHtml, patch, persist, plural, scInfo, sevCounts, shake, statusMark, toast, views, warnTip } = window.CS;
 
   const EXAMPLES = [
     'Add input validation to the signup form: email format, password ≥ 12 chars, show errors inline',
@@ -97,13 +99,15 @@ interface Views {
     return `<h2 class="machines-title">Other machines</h2>${machines.map(machine).join('')}`;
   }
 
-  /** "2 need you · 1 running · 3 finished today", or what to do when there is nothing yet. */
-  function inboxSummary(tasks: Card[]) {
-    const today = new Date().toDateString();
+  const COUNT_WORDS = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine'];
+
+  /** The page's title: how many tasks wait for you, else what goes on. */
+  function homeTitle(tasks: Card[]) {
     const n = (g: string) => tasks.filter((t) => t.status.group === g).length;
-    const done = tasks.filter((t) => t.status.group === 'done' && new Date(t.updatedAt).toDateString() === today).length;
-    const parts = [n('attention') ? `${n('attention')} need you` : '', n('running') ? `${n('running')} running` : '', done ? `${done} finished today` : ''].filter(Boolean);
-    return parts.length ? parts.join(' · ') : tasks.length ? 'Nothing waits for you' : 'Describe a task, or paste a Jira key or an issue link';
+    const count = (k: number) => `${COUNT_WORDS[k] ?? k} ${k === 1 ? 'task is' : 'tasks are'}`;
+    if (n('attention')) return `${count(n('attention'))} waiting for you`;
+    if (n('running')) return `${count(n('running'))} being worked on`;
+    return tasks.length ? 'Nothing waits for you' : 'What should be done first?';
   }
 
   /** The finished tasks in one line of the Tasks page: they stay in the rail's tree, and the page lists them on request. */
@@ -121,29 +125,27 @@ interface Views {
   }
 
   function taskCard(t: Card) {
-    const live = t.status.key === 'running' && t.live;
+    const live = t.status.key === 'running' ? t.live : null;
     let cta = '';
-    if (t.status.key === 'waiting') cta = `<button class="btn primary sm" data-action="open-task" data-id="${t.taskId}">${icon('bell')}${esc(t.checkpoint?.id === 'approve-plan' ? 'Review plan' : t.checkpoint?.id === 'confirm-push' ? 'Review & push' : 'Decide')}</button>`;
-    else if (t.status.resumable) cta = `<button class="btn sm" data-action="run" data-id="${t.taskId}">${icon('play')}${t.status.key === 'ready' && t.phase === 'intake' ? 'Start' : 'Resume'}</button>`;
-    else if (t.status.key === 'running' || t.status.key === 'queued') cta = `<button class="btn ghost sm" data-action="stop" data-id="${t.taskId}">${icon('stop')}Stop</button>`;
+    if (t.status.key === 'waiting') cta = `<button class="btn you" data-action="open-task" data-id="${t.taskId}">${esc(t.checkpoint?.id === 'approve-plan' ? 'Read the plan' : t.checkpoint?.id === 'confirm-push' ? 'Review and push' : 'Decide')}</button>`;
+    else if (t.status.resumable) cta = `<button class="btn" data-action="run" data-id="${t.taskId}">${icon('play')}${t.status.key === 'ready' && t.phase === 'intake' ? 'Start' : 'Resume'}</button>`;
+    else if (t.status.key === 'running' || t.status.key === 'queued') cta = `<button class="btn ghost" data-action="stop" data-id="${t.taskId}">${icon('stop')}Stop</button>`;
     const prs = Object.entries(t.prs || {});
+    // One line says how it is; the rest is what tells it from another task.
+    const line = t.error ? `<div class="tc-error">${icon('alert')}${esc(t.error.message)}</div>` : `<div class="tc-line">${esc(t.queued ? `Queued: ${t.queued}` : t.checkpoint ? t.checkpoint.hint : live ? live.text : t.status.label)}</div>`;
+    const facts = [
+      `<span class="mono">${esc(t.taskId)}</span>`,
+      t.group ? esc(t.group.jira || t.group.label) : '',
+      t.scenario && t.scenario !== 'deliver' ? esc(t.scenarioLabel || scInfo(t.scenario).label) : '',
+      t.branch ? esc(t.branch) : '',
+      t.cost ? money(t.cost) : '',
+      live && live.since ? `<span data-since="${live.since}"></span>` : ago(t.updatedAt),
+    ].filter(Boolean);
     return `<article class="task-card tone-${t.status.tone}" data-action="open-task" data-id="${t.taskId}" tabindex="0">
-      <span class="tc-marker" aria-hidden="true">${icon(statusIcon(t))}</span>
       <div class="tc-main">
-        <div class="tc-title">${esc(t.title)}${newDot(t)}</div>
-        <div class="tc-meta">
-          <span class="chip mono">${esc(t.taskId)}</span>
-          ${scenarioChip(t.scenario, t.scenarioLabel)}
-          ${groupChip(t.group)}
-          ${statusBadge(t.status, t.live)}
-          ${t.result && t.result.kind === 'audit' ? sevCounts(t.result.counts ?? {}) : ''}
-          ${live && live.since ? `<span class="muted small" data-since="${live.since}"></span>` : ''}
-          ${t.branch ? `<span class="muted small">${icon('branch')}${esc(t.branch)}</span>` : ''}
-          ${t.cost ? `<span class="muted small">${money(t.cost)}</span>` : ''}
-          <span class="muted small">${ago(t.updatedAt)}</span>
-        </div>
-        ${t.error ? `<div class="tc-error">${icon('alert')}${esc(t.error.message)}</div>` : t.queued ? `<div class="tc-hint">${icon('clock')}Queued: ${esc(t.queued)}</div>` : t.checkpoint ? `<div class="tc-hint">${esc(t.checkpoint.hint)}</div>` : ''}
-        ${miniSteps(t.mini)}
+        <div class="tc-title">${statusMark(t)}<span class="tt-title">${esc(t.title)}</span>${newDot(t)}</div>
+        ${line}
+        <div class="tc-meta">${miniSteps(t.mini)}${t.result && t.result.kind === 'audit' ? sevCounts(t.result.counts ?? {}) : ''}<span class="tc-facts">${facts.join(' · ')}</span></div>
       </div>
       <div class="tc-side">
         ${prs.length ? prs.map(([r, u]) => `<a class="chip link-chip" data-action="open-url" data-url="${esc(u)}">${icon('pr')}${esc(r)}</a>`).join('') : ''}
@@ -167,7 +169,7 @@ interface Views {
       }
       $('#view')!.innerHTML = `
         <div class="page home">
-          <header class="page-head inbox-head"><div><h1>Tasks</h1><p class="lead" data-region="inbox-summary"></p></div></header>
+          <header class="page-head inbox-head"><h1 data-region="home-title"></h1></header>
           <div data-region="onboarding"></div>
           <section class="composer card" data-region-static="composer"></section>
           <div data-region="health"></div>
@@ -218,7 +220,7 @@ interface Views {
           <div class="hero-actions"><button class="btn primary" data-action="nav" data-name="setup">${icon('wand')}Set up workspace</button></div>
         </div>` : o!.config && !o!.config.ok ? `
         <div class="banner error">${icon('alert')}<div><b>The config has errors, so tasks cannot start.</b><ul>${o!.config.errors.map((e) => `<li>${esc(e)}</li>`).join('')}</ul></div><button class="btn sm" data-action="open-config">Open config.yaml</button></div>` : '');
-      patch('inbox-summary', esc(inboxSummary(o!.tasks)));
+      patch('home-title', esc(homeTitle(o!.tasks)));
       patch('health', homeHealth(o!.health));
       patch('tasks', this.tasksHtml(o!.tasks));
       patch('machines', machinesHtml(o!.machines));
@@ -233,9 +235,9 @@ interface Views {
         </div>`;
       }
       const groups = [
-        { id: 'attention', title: 'Needs you', icon: 'bell', open: true },
-        { id: 'running', title: 'Running', icon: 'activity', open: true },
-        { id: 'stopped', title: 'Paused', icon: 'pause', open: true },
+        { id: 'attention', title: 'Your turn', open: true },
+        { id: 'running', title: 'Working now', open: true },
+        { id: 'stopped', title: 'Paused', open: true },
       ];
       const active = groups
         .map((g) => {
@@ -243,7 +245,7 @@ interface Views {
           if (!list.length) return '';
           const collapsed = S.ui[`group-${g.id}`] === undefined ? !g.open : S.ui[`group-${g.id}`];
           return `<section class="group ${collapsed ? 'collapsed' : ''}">
-            <button class="group-head" data-action="toggle-group" data-id="${g.id}">${icon('chevron', 'chev')}${icon(g.icon)}<span>${g.title}</span><span class="count">${list.length}</span></button>
+            <button class="group-head" data-action="toggle-group" data-id="${g.id}"><span>${g.title}</span><span class="count">${list.length}</span>${icon('chevron', 'chev')}</button>
             <div class="cards">${list.map(taskCard).join('')}</div>
           </section>`;
         })
@@ -264,18 +266,20 @@ interface Views {
         <div class="composer-bar">
           <div class="scenarios" data-region="scenarios"></div>
           <div class="composer-extras" data-region="extras"></div>
+          <div data-region="effort-all"></div>
+          <div data-region="more-button"></div>
           <div class="composer-actions">
-            <span data-region="awake"></span>
-            <span data-region="auto-switch"></span>
             <button class="btn primary" data-action="start" id="start-btn" ${disabled ? 'disabled' : ''}>${icon('play')}<span data-region="start-label">Start</span><kbd>⌘↵</kbd></button>
           </div>
         </div>
         <div data-region="extra-editor"></div>
-        <div class="composer-row">
+        <div class="composer-more" id="composer-more" ${this.moreOpen() ? '' : 'hidden'}>
+          <div class="composer-row">
+            <div class="composer-extras" data-region="instructions"></div>
+            <span data-region="awake"></span>
+            <span data-region="auto-switch"></span>
+          </div>
           <div class="agents-chips" data-region="agent-chips"></div>
-        </div>
-        <details class="composer-more" ${S.draft.key || S.draft.base ? 'open' : ''}>
-          <summary>More options${S.draft.base ? ` <span class="chip mono">${icon('branch')}from ${esc(S.draft.base)}</span>` : ''}</summary>
           <div class="field-row">
             <label class="field"><span>Task key <span class="muted">(optional)</span></span><input id="composer-key" class="input" placeholder="e.g. PROJ-123, or any id" value="${esc(S.draft.key)}" spellcheck="false"></label>
             <p class="muted small">By default a Jira issue keeps its key, a Confluence page becomes DOC-&lt;id&gt; and a description gets a time-based id. Starting a task that already exists continues it.</p>
@@ -284,12 +288,24 @@ interface Views {
             <label class="field"><span>Start from branch <span class="muted">(optional)</span></span><input id="composer-base" class="input mono" list="composer-base-list" placeholder="each repo's base (main)" value="${esc(S.draft.base)}" spellcheck="false" autocomplete="off"><datalist id="composer-base-list"></datalist></label>
             <p class="muted small">The task's branches start from it and its PRs go into it, in each repo where origin has it; the others start from their own base. The planner reads the code there, whatever is checked out. <code>--base release/2.x</code> in the text says the same.</p>
           </div>
-        </details>`;
+        </div>`;
       this.loadStartBranches();
       this.renderAgentsChips();
       this.renderExtras();
       this.renderAwake();
       autosize($('#composer-text'));
+    },
+    /** The rest of the options shows when you ask for it, and while a key or a branch is typed there. */
+    moreOpen() {
+      return Boolean(S.ui.composerMore || S.draft.key || S.draft.base);
+    },
+    /** The button of the rest of the options, with how many of them are set while they are out of sight. */
+    renderMore() {
+      const open = this.moreOpen();
+      const d = S.draft;
+      const set = d.instructions.length + (d.auto ? 1 : 0) + d.no.length + (d.awake ? 1 : 0);
+      patch('more-button', `<button class="btn ghost more-options" data-action="composer-more" aria-expanded="${open}" aria-controls="composer-more" title="Instructions, agents, plan approval, task key, start branch">${icon('sliders')}${set && !open ? `<span class="nb run" title="${plural(set, 'option')} set">${set}</span>` : ''}</button>`);
+      $('#composer-more')?.toggleAttribute('hidden', !open);
     },
     /** The branches the start field offers, once per composer: origin's, as last fetched. */
     async loadStartBranches() {
@@ -348,7 +364,11 @@ interface Views {
     renderAgentsChips() {
       const c = okConfig();
       this.renderScenario();
-      if (!c) return patch('agent-chips', '');
+      if (!c) {
+        patch('effort-all', '');
+        patch('agent-chips', '');
+        return;
+      }
       const sc = this.scenario();
       const enabled = c.agents.filter((a) => a.enabled && (a.scenario || 'deliver') === sc);
       const own = (a: AgentSummary) => S.draft.effort[a.name];
@@ -361,9 +381,13 @@ interface Views {
         ${EFFORT_LEVELS.map((l) => `<button data-action="set-effort" data-name="${esc(name)}" data-level="${l}" class="${current === l ? 'current' : ''}">${current === l ? icon('check') : '<span class="ic"></span>'}<span class="effort eff-${l}">${l}</span><span class="muted small">${EFFORT_HINTS[l]}</span></button>`).join('')}
       </div>`;
       patch(
+        'effort-all',
+        `<span class="menu-wrap"><button class="sc-current eff-all" data-action="eff-menu" title="Set the effort of every agent for this task">${icon('gauge')}Effort: <b>${esc(allLabel)}</b><span class="sc-caret">▾</span></button>${menu({ name: '*', configured: '', current: levels.size === 1 && on.some(own) ? [...levels][0] : '' })}</span>`
+      );
+      this.renderMore();
+      patch(
         'agent-chips',
-        `<span class="menu-wrap"><button class="btn ghost sm eff-all" data-action="eff-menu" title="Set the effort of every agent for this task">${icon('gauge')}Effort: <b>${esc(allLabel)}</b></button>${menu({ name: '*', configured: '', current: levels.size === 1 && on.some(own) ? [...levels][0] : '' })}</span>
-        <span class="muted small chips-label">Agents</span>${enabled
+        `<span class="muted small chips-label">Agents</span>${enabled
           .map((a) => {
             const off = S.draft.no.includes(a.name);
             const override = own(a);
@@ -381,11 +405,13 @@ interface Views {
     },
     renderAwake() {
       patch('awake', awakeMenu({ scope: 'draft', choice: S.draft.awake }));
+      this.renderMore();
     },
     renderExtras() {
       const c = okConfig();
       if (!c) {
         patch('extras', '');
+        patch('instructions', '');
         patch('extra-editor', '');
         return;
       }
@@ -413,8 +439,11 @@ interface Views {
             ${c.groups.map(groupItem).join('')}
             <div class="sc-foot"><button class="sc-manage" data-action="extra-new" data-kind="group">${icon('plus')}New group…<span class="muted small">an epic, a story or a group, with its Jira key if it has one</span></button></div>
           </div>
-        </span>
-        <span class="menu-wrap extra-select instructions-select">
+        </span>`
+      );
+      patch(
+        'instructions',
+        `<span class="menu-wrap extra-select instructions-select">
           <button class="sc-current ${picked.length ? 'picked' : ''}" data-action="eff-menu" aria-haspopup="menu" title="${esc(picked.length ? `Every agent of the task follows: ${picked.map((x) => x.label).join(', ')}` : 'Instructions of your own every agent of the task follows')}">${icon('list')}${instructionsLabel}<span class="sc-caret">▾</span></button>
           <div class="menu sc-menu" role="menu">
             ${c.instructions.length ? c.instructions.map(instructionItem).join('') : '<div class="muted small extra-empty">None yet: write down what you keep telling the agents, then tick it for the tasks that need it.</div>'}
@@ -422,6 +451,7 @@ interface Views {
           </div>
         </span>`
       );
+      this.renderMore();
       patch('extra-editor', this.extraEditorHtml());
       autosize($('[data-key="extra-text"]'));
     },

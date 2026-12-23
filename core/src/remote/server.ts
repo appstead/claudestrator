@@ -86,7 +86,7 @@ const CSP = [
   `script-src 'self' ${new URL(TELEGRAM_SCRIPT).origin}`,
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data:",
-  "font-src 'self'",
+  'font-src data:',
   "connect-src 'self'",
   "base-uri 'none'",
   "form-action 'none'",

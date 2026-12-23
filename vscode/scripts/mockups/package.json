@@ -1,0 +1,10 @@
+{
+  "name": "claudestrator-mockups",
+  "private": true,
+  "version": "0.0.0",
+  "description": "The redesign's mockups: HTML drawn by Node, rebuilt in Penpot.",
+  "type": "module",
+  "dependencies": {
+    "lucide-static": "^1.96.0"
+  }
+}

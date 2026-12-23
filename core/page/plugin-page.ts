@@ -7,15 +7,31 @@
 
   /**
    * The tokens a plugin's page is told, so that it looks like the dashboard: sent as it loads and again when the
-   * editor's theme changes, with the theme's kind.
+   * editor's theme or the dashboard's colours change, with the theme's kind.
    */
   const THEME_TOKENS = ['bg-app', 'bg-surface', 'bg-raised', 'bg-hover', 'bg-selected', 'code-bg', 'text-primary', 'text-secondary', 'text-link', 'text-on-accent', 'border-default', 'border-strong', 'border-focus', 'accent-default', 'accent-hover', 'button-secondary-bg', 'button-secondary-fg', 'button-secondary-hover', 'input-bg', 'input-fg', 'input-border', 'menu-bg', 'menu-fg', 'menu-selected-bg', 'menu-selected-fg', 'hue-run', 'hue-ok', 'hue-warn', 'hue-err', 'hue-blue', 'hue-green', 'hue-purple', 'hue-orange'];
 
+  /**
+   * A token's colour as every plugin's page takes one: a hex or rgb(a). A mix (`color-mix(…)`) is worked out here, by
+   * the browser, which gives it as `color(srgb …)`.
+   */
+  function plainColour(token: string): string {
+    const value = getComputedStyle(document.body).getPropertyValue(token).trim();
+    if (!value || value.startsWith('#')) return value;
+    const probe = document.createElement('i');
+    probe.style.color = value;
+    document.body.append(probe);
+    const colour = getComputedStyle(probe).color;
+    probe.remove();
+    const [r, g, b, a = 1] = /^color\(srgb /.test(colour) ? (colour.slice(11).match(/[\d.e-]+/g) ?? []).map(Number) : [];
+    if (r === undefined || g === undefined || b === undefined) return colour;
+    return `rgba(${[r, g, b].map((v) => Math.round(v * 255)).join(', ')}, ${a})`;
+  }
+
   function pluginTheme(): { kind: 'dark' | 'light' | 'high-contrast'; tokens: Record<string, string> } {
-    const css = getComputedStyle(document.body);
     const b = document.body.classList;
     const kind = b.contains('vscode-high-contrast') || b.contains('vscode-high-contrast-light') ? 'high-contrast' : b.contains('vscode-light') ? 'light' : 'dark';
-    return { kind, tokens: Object.fromEntries(THEME_TOKENS.map((t) => [t, css.getPropertyValue(`--cs-${t}`).trim()])) };
+    return { kind, tokens: Object.fromEntries(THEME_TOKENS.map((t) => [t, plainColour(`--cs-${t}`)])) };
   }
 
   /** What a plugin's page may ask of the dashboard, read from its message: open a link outside, or open a task. */
@@ -114,6 +130,7 @@
       el.addEventListener('load', theme);
       const watch = new MutationObserver(theme);
       watch.observe(document.body, { attributes: true, attributeFilter: ['class'] });
+      watch.observe(document.documentElement, { attributes: true, attributeFilter: ['data-colors', 'data-buttons', 'style'] });
       pluginFrame = { el, origin, stop: () => (window.removeEventListener('message', onMessage), watch.disconnect()) };
     },
     leave() {

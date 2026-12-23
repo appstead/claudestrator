@@ -206,7 +206,10 @@ async function screen(answer: unknown) {
     go: async (r: unknown) => void went.push(r),
   };
   const CS = new Proxy(known, { get: (t, k: string) => (k in t ? t[k] : () => '') });
-  const body = { classList: { contains: (c: string) => c === 'vscode-light' } };
+  const body = { classList: { contains: (c: string) => c === 'vscode-light' }, append() {} };
+  // The browser's part in a colour: a token's value as written, and what a mix comes to.
+  const values: Record<string, string> = { '--cs-bg-app': ' #fff ', '--cs-text-link': 'rgb(1, 2, 3)', '--cs-bg-hover': 'color-mix(in srgb, #f1f1f3 5%, transparent)' };
+  const computed = (el: { style?: { color: string } }) => ({ getPropertyValue: (n: string) => values[n] ?? '', color: el.style?.color.startsWith('color-mix') ? 'color(srgb 0.945098 0.945098 0.952941 / 0.05)' : el.style?.color });
   const window = { CS, addEventListener: (type: string, fn: (e: unknown) => void) => type === 'message' && listeners.push(fn), removeEventListener: (_t: string, fn: (e: unknown) => void) => listeners.splice(listeners.indexOf(fn), 1), dispatchEvent: (e: Record<string, unknown>) => void pressed.push({ ...e, keyCode: e.keyCode }) };
   // What a browser makes of one: its type and init, as own properties to compare.
   class KeyboardEvent {
@@ -216,7 +219,7 @@ async function screen(answer: unknown) {
   }
   const script = fs.readFileSync(path.join(__dirname, '..', 'page', 'plugin-page.js'), 'utf8');
   class MutationObserver { observe() {} disconnect() {} }
-  vm.runInNewContext(script, { window, document: { body, addEventListener() {} }, getComputedStyle: () => ({ getPropertyValue: (n: string) => (n === '--cs-bg-app' ? ' #fff ' : '') }), MutationObserver, KeyboardEvent, URL, setTimeout, clearTimeout, console });
+  vm.runInNewContext(script, { window, document: { body, addEventListener() {}, createElement: () => ({ style: { color: '' }, remove() {} }) }, getComputedStyle: computed, MutationObserver, KeyboardEvent, URL, setTimeout, clearTimeout, console });
   const v = views['plugin-page']!;
   await v.enter(route);
   const send = (data: unknown, from: { source?: unknown; origin?: string } = {}) => listeners.forEach((fn) => fn({ data, source: from.source ?? frame.contentWindow, origin: from.origin ?? 'http://127.0.0.1:4790' }));
@@ -244,6 +247,8 @@ test('plugin page: its frame is told the theme, and only it may open a link or a
   assert.equal(theme.type, 'claudestrator:theme');
   assert.equal(theme.kind, 'light');
   assert.equal(theme.tokens['bg-app'], '#fff');
+  assert.equal(theme.tokens['text-link'], 'rgb(1, 2, 3)');
+  assert.equal(theme.tokens['bg-hover'], 'rgba(241, 241, 243, 0.05)', 'a mix as a plain colour: plugins take a hex or rgb(a) only');
 
   s.send({ type: 'claudestrator:ready' });
   assert.equal(s.frame.contentWindow.posted.length, 2, 'a page that says it is ready is told again');

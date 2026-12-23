@@ -7,6 +7,7 @@ import test, { after, before } from 'node:test';
 import * as assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -267,11 +268,11 @@ test("agents: an agent's MCP servers are named in its card, a name with a space 
   }
 });
 
-test('rail: the terminal button opens Claude Code with Claudestrator, and says so', async () => {
+test('tabs bar: the terminal button opens Claude Code with Claudestrator, and says so', async () => {
   await b.eval(`(async () => { await window.CS.go({ name: 'home' }); return true; })()`);
-  await until(`!!document.querySelector('.rail-terminal')`, 'the terminal button');
-  assert.match(await b.eval(`document.querySelector('.rail-terminal').title`), /Claude Code in a terminal, with Claudestrator in context/);
-  await b.eval(`document.querySelector('.rail-terminal').click(); true`);
+  await until(`!!document.querySelector('.bar-terminal')`, 'the terminal button');
+  assert.match(await b.eval(`document.querySelector('.bar-terminal').title`), /Claude Code in a terminal, with Claudestrator in context/);
+  await b.eval(`document.querySelector('.bar-terminal').click(); true`);
   await until(`[...document.querySelectorAll('.toast')].some((t) => /Claude Code opened in a terminal, with Claudestrator in context/.test(t.textContent))`, 'the toast');
 });
 
@@ -525,7 +526,7 @@ test('PR review: Fix in terminal on its question finishes it and opens the termi
 test('task tabs: none for tasks from before; "Open in Tab" adds one, a drag reorders them, × closes one', async () => {
   const tasks = [card('t-a', 'Alpha', true), card('t-b', 'Beta', false), card('t-c', 'Gamma', true)];
   await b.eval(`(async () => { window.__overview = { tasks: ${JSON.stringify(tasks)}, sections: [] }; window.CS.S.ui.taskTabs = []; await window.CS.loadOverview(); await window.CS.go({ name: 'settings' }); return true; })()`);
-  assert.equal(await b.eval(`!!document.querySelector('.task-tabs')`), false, 'tasks from before the page loaded open no tab by themselves');
+  assert.equal(await b.eval(`!!document.querySelector('.task-tab')`), false, 'tasks from before the page loaded open no tab by themselves');
 
   // As the host sends it for the menu's Open in Tab.
   for (const id of ['t-a', 't-b', 't-c']) {
@@ -572,7 +573,7 @@ test('task tabs: a task that starts gets one, over its screen and beside its own
   assert.match(await b.eval(`document.querySelector('.task-tab .tab-open').title`), /^A long title that the tab cuts short, told whole on hover\nt-new · Running\nScenario: PR review\nRepos: api\nBranch: feat\/x$/);
 
   await b.eval(`document.querySelector('.task-tab .tab-x').click(); true`);
-  await show([{ ...fresh, status: { key: 'waiting', label: 'Approve the plan', tone: 'warn', group: 'attention', resumable: false } }, old]);
+  await show([{ ...fresh, status: { key: 'waiting', label: 'Approve the plan', tone: 'you', group: 'attention', resumable: false } }, old]);
   await show([fresh, old]);
   assert.deepEqual(await tabs(), []);
 
@@ -593,7 +594,7 @@ test('task tabs: a task that starts gets one, over its screen and beside its own
 test('task tabs: ⌘-click on a task of the rail opens it in a tab; a plain click opens it alone', async () => {
   const tasks = [card('t-a', 'Alpha', true), card('t-b', 'Beta', false)];
   const sections = [{ key: 'ungrouped', kind: 'ungrouped', label: 'Ungrouped', taskIds: ['t-a', 't-b'] }];
-  await b.eval(`(async () => { window.__overview = { tasks: ${JSON.stringify(tasks)}, sections: ${JSON.stringify(sections)} }; window.CS.S.ui.taskTabs = []; window.CS.S.ui.tasksOpen = true; window.CS.S.ui.treeOpen = { ungrouped: true }; await window.CS.loadOverview(); await window.CS.go({ name: 'settings' }); return true; })()`);
+  await b.eval(`(async () => { window.__overview = { tasks: ${JSON.stringify(tasks)}, sections: ${JSON.stringify(sections)} }; window.CS.S.ui.taskTabs = []; window.CS.S.ui.treeOpen = { finished: true, ungrouped: true }; await window.CS.loadOverview(); await window.CS.go({ name: 'home' }); return true; })()`);
   /** Clicks a task of the rail with the mouse; `modifiers` 4 is ⌘ (Meta). */
   const click = async (id, modifiers = 0) => {
     const at = await b.eval(`(() => { const r = document.querySelector('.tree-task[data-id="${id}"]').getBoundingClientRect(); return { x: r.left + 20, y: r.top + r.height / 2 }; })()`);
@@ -613,51 +614,424 @@ test('task tabs: ⌘-click on a task of the rail opens it in a tab; a plain clic
   await b.eval(`(async () => { window.__overview = {}; window.CS.S.ui.taskTabs = []; await window.CS.loadOverview(); return true; })()`);
 });
 
-test('rail: the tasks not finished are listed first, under Active; the finished ones stay folded in their group, and the filter finds a task by its group', async () => {
+test('rail: the tasks not finished are listed first, under Active, then the finished ones by group, each half folded until opened; and the filter finds a task by its group', async () => {
   const story = { id: 's1', type: 'story', label: 'Tower', jira: 'CP-1559' };
-  const tasks = [{ ...card('t-a', 'Alpha', true), group: story }, card('t-b', 'Beta', true), { ...card('t-c', 'Gamma', false), group: story }];
+  const waits = { ...card('t-a', 'Alpha', true), status: { key: 'checkpoint', label: 'Plan approval', tone: 'you', group: 'attention', resumable: false } };
+  const tasks = [{ ...waits, group: story }, card('t-b', 'Beta', true), { ...card('t-c', 'Gamma', false), group: story }];
   const sections = [
     { key: 'active', kind: 'active', label: 'Active', taskIds: ['t-a', 't-b'] },
     { key: 'story:s1', kind: 'story', label: 'Tower', jira: 'CP-1559', taskIds: ['t-c'] },
   ];
   const listed = () => b.eval(`[...document.querySelectorAll('.tree-sections .tree-sec .ts-name, .tree-sections .tree-task')].map((e) => e.dataset.id ?? e.textContent)`);
   const filter = (text) => b.eval(`(() => { const el = document.querySelector('.tree-filter'); el.value = ${JSON.stringify(text)}; el.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
-  await b.eval(`(async () => { window.__overview = { tasks: ${JSON.stringify(tasks)}, sections: ${JSON.stringify(sections)} }; window.CS.S.ui.taskTabs = []; window.CS.S.ui.tasksOpen = true; window.CS.S.ui.treeOpen = {}; await window.CS.loadOverview(); await window.CS.go({ name: 'settings' }); return true; })()`);
-  assert.deepEqual(await listed(), ['Active', 't-a', 't-b', 'Story CP-1559']);
+  await b.eval(`(async () => { window.__overview = { tasks: ${JSON.stringify(tasks)}, sections: ${JSON.stringify(sections)} }; window.CS.S.ui.taskTabs = []; window.CS.S.ui.treeOpen = {}; await window.CS.loadOverview(); await window.CS.go({ name: 'home' }); return true; })()`);
+  assert.deepEqual(await listed(), ['Active', 'Finished'], 'both folded until you open them');
+  const half = (key) => `document.querySelector('.tree-half[data-key="${key}"]')`;
+  assert.equal(await b.eval(`${half('active')}.querySelector('.nb.you')?.textContent`), '1', 'folded, it still says how many wait for you');
+  await b.eval(`${half('active')}.click(); ${half('finished')}.click(); true`);
+  assert.deepEqual(await listed(), ['Active', 't-a', 't-b', 'Finished', 'Story CP-1559']);
 
   assert.match(await b.eval(`document.querySelector('.tree-task[data-id="t-a"]').title`), /\nStory CP-1559 · Tower\n/, 'which group an active task belongs to, on hover');
 
+  assert.equal(await b.eval(`!!document.querySelector('.tree-filter')`), false, 'the field is behind its button');
+  await b.eval(`document.querySelector('.rail-search').click(); true`);
+  await until(`document.activeElement?.id === 'tree-filter'`, 'the field, ready to type in');
   await filter('cp-1559');
   await until(`!!document.querySelector('.tree-task[data-id="t-c"]')`, 'the story opened by the filter');
-  assert.deepEqual(await listed(), ['Active', 't-a', 'Story CP-1559', 't-c'], "the story's task still going is found too");
-  await filter('');
-  await until(`!document.querySelector('.tree-task[data-id="t-c"]')`, 'the story folded again');
+  assert.deepEqual(await listed(), ['Active', 't-a', 'Finished', 'Story CP-1559', 't-c'], "the story's task still going is found too");
+  await b.eval(`document.querySelector('.rail-search').click(); true`);
+  await until(`!document.querySelector('.tree-filter') && !document.querySelector('.tree-task[data-id="t-c"]')`, 'the field closed, the story folded again');
 
   if (process.env.RAIL_SHOT) {
     const { data } = await b.send('Page.captureScreenshot', { format: 'png' });
     writeFileSync(process.env.RAIL_SHOT, Buffer.from(data, 'base64'));
   }
-  await b.eval(`(async () => { window.__overview = {}; delete window.CS.S.ui.tasksOpen; await window.CS.loadOverview(); return true; })()`);
+  await b.eval(`(async () => { window.__overview = {}; await window.CS.loadOverview(); return true; })()`);
 });
 
-test('rail: the tasks are folded under Tasks until you open them, and stay as you leave them', async () => {
-  const tasks = [card('t-a', 'Alpha', true)];
-  const sections = [{ key: 'ungrouped', kind: 'ungrouped', label: 'Ungrouped', taskIds: ['t-a'] }];
-  await b.eval(`(async () => { window.__overview = { tasks: ${JSON.stringify(tasks)}, sections: ${JSON.stringify(sections)} }; window.CS.S.ui.taskTabs = []; delete window.CS.S.ui.tasksOpen; window.CS.S.ui.treeOpen = { ungrouped: true }; await window.CS.loadOverview(); await window.CS.go({ name: 'settings' }); return true; })()`);
-  const root = `document.querySelector('.nav-item[data-action="tasks-toggle"]')`;
-  assert.equal(await b.eval(`${root}.getAttribute('aria-expanded')`), 'false', 'folded on a first load');
-  assert.equal(await b.eval(`!!document.querySelector('.tree-filter')`), false);
+test('rail: its edge is dragged to a width, which stays after a reload; a double-click brings its own back', async () => {
+  await b.eval(`(async () => { await window.CS.go({ name: 'home' }); return true; })()`);
+  const width = () => b.eval(`Math.round(document.querySelector('#rail').getBoundingClientRect().width)`);
+  const own = await width();
+  const mouse = (type, x, more = {}) => b.send('Input.dispatchMouseEvent', { type, x, y: 400, button: 'left', clickCount: 1, ...more });
+  const drag = async (by) => {
+    const x = (await width()) - 3;
+    await mouse('mousePressed', x);
+    await mouse('mouseMoved', x + by / 2, { buttons: 1 });
+    await mouse('mouseMoved', x + by, { buttons: 1 });
+    await mouse('mouseReleased', x + by);
+    await b.sleep(100);
+  };
+  await drag(100);
+  assert.equal(await width(), own + 100);
+  assert.equal(await b.eval(`Math.round(document.querySelector('.workarea').getBoundingClientRect().left)`), own + 100, 'the page gives way');
+  await drag(-400);
+  assert.equal(await width(), 200, 'no narrower than its names need');
+  await drag(60);
+  await b.goto(URL_);
+  await b.eval(HEALTH);
+  await until('!!(window.CS && window.CS.S.overview)', 'the page again');
+  await setHealth({});
+  assert.equal(await width(), 260);
+  const x = (await width()) - 3;
+  for (const clickCount of [1, 2]) {
+    await mouse('mousePressed', x, { clickCount });
+    await mouse('mouseReleased', x, { clickCount });
+  }
+  await b.sleep(100);
+  assert.equal(await width(), own);
+});
 
-  await b.eval(`${root}.click(); true`);
-  await until(`!!document.querySelector('.tree-filter')`, 'the tasks under Tasks');
-  assert.equal(await b.eval(`${root}.getAttribute('aria-expanded')`), 'true');
-  assert.equal(await b.eval('window.CS.S.ui.tasksOpen'), true, 'kept for the next time the page loads');
+test("settings: the page's colours are picked under Appearance and change at once, for the rail and the page", async () => {
+  const ground = () => b.eval(`[document.documentElement.dataset.colors, getComputedStyle(document.querySelector('#rail')).backgroundColor]`);
+  await b.eval(`(async () => { await window.CS.go({ name: 'settings' }); return true; })()`);
+  await until(`!!document.querySelector('[data-key="colors"]')`, 'the setting');
+  const pick = (v) => b.eval(`(() => { const el = document.querySelector('[data-key="colors"]'); el.value = '${v}'; el.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+  const before = await ground();
+  assert.equal(before[0], 'custom');
+  await pick('slate');
+  await until(`document.documentElement.dataset.colors === 'slate'`, 'slate');
+  assert.notEqual((await ground())[1], before[1]);
+  await pick('custom');
+  await until(`document.documentElement.dataset.colors === 'custom'`, 'your own again');
+  assert.deepEqual(await ground(), before);
+  await b.eval(`(async () => { await window.CS.go({ name: 'home' }); return true; })()`);
+});
 
-  await b.eval(`${root}.click(); true`);
-  await until(`!document.querySelector('.tree-filter')`, 'the tasks folded again');
-  assert.equal(await b.eval('window.CS.S.ui.tasksOpen'), false);
+test('settings: the page takes a colour of your own: picked, it is drawn in its shades; another palette leaves it', async () => {
+  const ground = () => b.eval(`getComputedStyle(document.querySelector('#rail')).backgroundColor`);
+  await b.eval(`(async () => { await window.CS.go({ name: 'settings' }); return true; })()`);
+  await until(`!!document.querySelector('select[data-key="colors"]')`, 'the setting');
+  const own = await ground();
+  const set = (sel, value, type) => b.eval(`(() => { const el = document.querySelector('${sel}'); el.value = '${value}'; el.dispatchEvent(new Event('${type}', { bubbles: true })); return true; })()`);
+  assert.equal(await b.eval(`document.querySelector('.input[data-key="themeColor"]').value`), '73, 98, 156', 'the default');
+  await set('[type=color][data-key="themeColor"]', '#ff0000', 'input');
+  const red = await ground();
+  assert.match(red, /^rgb\((\d+), (\d+), \2\)$/, 'shown while the picker is open');
+  await set('.input[data-key="themeColor"]', '0, 160, 60', 'change');
+  await until(`document.querySelector('.input[data-key="themeColor"]')?.value === '0, 160, 60' && getComputedStyle(document.querySelector('#rail')).backgroundColor !== '${red}'`, 'saved');
+  const [r, g, bl] = (await ground()).match(/\d+/g).map(Number);
+  assert.ok(g > r && g > bl, 'shades of green');
+  await set('select[data-key="colors"]', 'graphite', 'change');
+  await until(`document.documentElement.dataset.colors === 'graphite' && !document.querySelector('[data-key="themeColor"]')`, 'another palette, the picker away');
+  await set('select[data-key="colors"]', 'custom', 'change');
+  await until(`!!document.querySelector('[data-action="reset-color"][data-key="themeColor"]')`, 'your own again');
+  await b.eval(`document.querySelector('[data-action="reset-color"][data-key="themeColor"]').click(); true`);
+  await until(`document.querySelector('.input[data-key="themeColor"]')?.value === '73, 98, 156'`, 'reset');
+  assert.equal(await ground(), own);
+  await b.eval(`(async () => { await window.CS.go({ name: 'home' }); return true; })()`);
+});
 
-  await b.eval(`(async () => { window.__overview = {}; window.CS.S.ui.tasksOpen = true; await window.CS.loadOverview(); return true; })()`);
+test('settings: the buttons take a colour of your own, picked or typed as RGB, with text that reads on it, until reset', async () => {
+  await b.eval(`(async () => { await window.CS.go({ name: 'settings' }); return true; })()`);
+  await until(`!!document.querySelector('.colour-row')`, 'the setting');
+  const look = (sel) => b.eval(`(() => { const c = getComputedStyle(document.querySelector('.button-sample ${sel}')); return [c.backgroundColor, c.color]; })()`);
+  const own = [await look('.primary'), await look('.you')];
+  const set = (sel, value, type) => b.eval(`(() => { const el = document.querySelector('.colour-row:has([data-key="buttonColor"]) ${sel}'); el.value = '${value}'; el.dispatchEvent(new Event('${type}', { bubbles: true })); return true; })()`);
+
+  await set('[type=color]', '#ffe000', 'input');
+  await b.sleep(300); // the button's own transition
+  assert.deepEqual(await look('.primary'), ['rgb(255, 224, 0)', 'rgb(0, 0, 0)'], 'shown while the picker is open');
+  await set('.input', '20, 60, 160', 'change');
+  await until(`document.querySelector('.colour-row:has([data-key="buttonColor"]) .input')?.value === '20, 60, 160' && !!document.querySelector('[data-action="reset-color"]')`, 'saved');
+  await b.sleep(300);
+  for (const sel of ['.primary', '.you']) assert.deepEqual(await look(sel), ['rgb(20, 60, 160)', 'rgb(255, 255, 255)'], sel);
+  await set('.input', 'blue-ish', 'change');
+  assert.equal(await b.eval(`document.documentElement.dataset.buttons`), '#143ca0', 'what is no colour changes nothing');
+
+  await b.eval(`document.querySelector('[data-action="reset-color"]').click(); true`);
+  await until(`document.documentElement.dataset.buttons === '#57ff97' && !document.querySelector('[data-action="reset-color"]')`, 'reset');
+  await b.sleep(300);
+  assert.deepEqual([await look('.primary'), await look('.you')], own);
+  await set('.input', '', 'change');
+  await until(`!document.documentElement.dataset.buttons`, "emptied: the palette's");
+  await b.eval(`document.querySelector('[data-action="reset-color"]').click(); true`);
+  await until(`document.documentElement.dataset.buttons === '#57ff97'`, 'the default again');
+  await b.eval(`(async () => { await window.CS.go({ name: 'home' }); return true; })()`);
+});
+
+/** Draws the page in a look, with the overview saying the same, and nothing on its way to another colour. */
+const wear = (look, theme = 'vscode-dark') => b.eval(`(async () => {
+  if (!window.__still) { window.__still = new CSSStyleSheet(); window.__still.replaceSync('*, *::before, *::after { transition: none !important; animation: none !important; }'); }
+  document.adoptedStyleSheets = [window.__still];
+  Object.assign(window.__overview, ${JSON.stringify(look)});
+  document.body.classList.remove('vscode-dark', 'vscode-light', 'vscode-high-contrast', 'cs-phone');
+  document.body.classList.add(...${JSON.stringify(theme.split(' '))});
+  await window.CS.loadOverview();
+  return true;
+})()`);
+/** The page as it was before `wear`. */
+const undress = () => b.eval(`(async () => {
+  for (const k of ['colors', 'themeColor', 'buttonColor']) delete window.__overview[k];
+  document.adoptedStyleSheets = [];
+  document.body.classList.remove('vscode-light', 'vscode-high-contrast', 'cs-phone');
+  document.body.classList.add('vscode-dark');
+  await window.CS.loadOverview();
+  return true;
+})()`);
+
+/** The controls on screen whose text reads worse than 4.5:1 on what is drawn under it, as the browser mixes it. */
+const FAINT = `(() => {
+  const at = Object.assign(document.createElement('canvas'), { width: 1, height: 1 }).getContext('2d', { willReadFrequently: true });
+  const paint = (colours) => { at.clearRect(0, 0, 1, 1); for (const c of colours) { at.fillStyle = c; at.fillRect(0, 0, 1, 1); } return [...at.getImageData(0, 0, 1, 1).data].slice(0, 3); };
+  const light = (rgb) => { const [r, g, b] = rgb.map((v) => (v / 255 <= 0.03928 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4)); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  const seen = [], faint = [];
+  for (const el of document.querySelectorAll('.btn, .nav-item, .tree-sec, .tree-task, .tab, .chip, .nb, .badge')) {
+    if (el.disabled || !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) || !el.textContent.trim()) continue;
+    const under = [];
+    for (let e = el; e; e = e.parentElement) under.unshift(getComputedStyle(e).backgroundColor);
+    const ground = paint(under), text = paint([...under, getComputedStyle(el).color]);
+    const [hi, lo] = [light(ground), light(text)].sort((x, y) => y - x);
+    seen.push(el);
+    if ((hi + 0.05) / (lo + 0.05) < 4.5) faint.push(el.className + ' "' + el.textContent.trim().slice(0, 24) + '" ' + ((hi + 0.05) / (lo + 0.05)).toFixed(2));
+  }
+  return { seen: seen.length, faint: [...new Set(faint)] };
+})()`;
+
+test('colours: every button, tab, chip and item of the rail reads on what is under it, in each palette, dark and light', async () => {
+  const taskId = await b.eval(`(async () => (await window.CS.call('start', { text: 'Read me in every colour' })).taskId)()`);
+  const looks = [
+    { colors: 'custom', themeColor: '#49629c', buttonColor: '#57ff97' },
+    { colors: 'custom', themeColor: '#ffe000', buttonColor: '#808080' },
+    { colors: 'graphite', buttonColor: '' },
+    { colors: 'slate', buttonColor: '#143ca0' },
+    { colors: 'warm', buttonColor: '#ff0000' },
+  ];
+  const faint = [];
+  try {
+    await b.eval(`(async () => { window.CS.S.ui.treeOpen = { active: true, finished: true }; await window.CS.loadOverview(); return true; })()`);
+    await until(`(window.CS.loadOverview(), window.CS.S.overview.tasks.some((t) => t.taskId === ${JSON.stringify(taskId)} && t.status.group === 'attention'))`, 'the task to ask');
+    for (const route of [{ name: 'home' }, { name: 'task', taskId }, { name: 'settings' }]) {
+      await b.eval(`(async () => { await window.CS.go(${JSON.stringify(route)}); return true; })()`);
+      if (route.name === 'task') await until(`!!document.querySelector('.cp-foot .btn.you')`, 'the question');
+      if (route.name === 'settings') await until(`!!document.querySelector('.button-sample .btn')`, 'Settings');
+      for (const look of looks) for (const theme of ['vscode-dark', 'vscode-light']) {
+        await wear(look, theme);
+        const r = await b.eval(FAINT);
+        assert.ok(r.seen >= 5, `${route.name}: something to read`);
+        for (const f of r.faint) faint.push(`${route.name}, ${look.colors} ${look.themeColor ?? ''} ${look.buttonColor}, ${theme}: ${f}`);
+      }
+    }
+    assert.deepEqual(faint, []);
+  } finally {
+    await undress();
+    await b.eval(`(async () => { await window.CS.call('stop', { taskId: ${JSON.stringify(taskId)} }).catch(() => undefined); window.CS.S.ui.treeOpen = {}; window.CS.S.ui.taskTabs = []; await window.CS.go({ name: 'home' }); return true; })()`);
+  }
+});
+
+test("colours: high contrast and the phone keep their own, whatever is picked; the editor's palette is the editor's", async () => {
+  const drawn = () => b.eval(`[document.querySelector('#rail'), document.querySelector('.rail-new')].map((e) => getComputedStyle(e).backgroundColor)`);
+  const plain = { colors: 'graphite', buttonColor: '' }, mine = { colors: 'custom', themeColor: '#ff0000', buttonColor: '#00ff00' };
+  try {
+    for (const theme of ['vscode-dark vscode-high-contrast', 'vscode-dark cs-phone']) {
+      await wear(plain, theme);
+      const own = await drawn();
+      await wear(mine, theme);
+      assert.deepEqual(await drawn(), own, theme);
+    }
+    await wear({ colors: 'editor', buttonColor: '' });
+    const theirs = await b.eval(`(() => { const css = getComputedStyle(document.body); return ['--vscode-sideBar-background', '--vscode-button-background'].map((v) => { const i = document.createElement('i'); i.style.color = css.getPropertyValue(v); document.body.append(i); const c = getComputedStyle(i).color; i.remove(); return c; }); })()`);
+    assert.deepEqual(await drawn(), theirs);
+  } finally {
+    await undress();
+  }
+});
+
+test('colours: a page loaded again is drawn as it was before the host has said anything', async () => {
+  await b.eval(`(async () => { await window.CS.call('updateSetting', { key: 'colors', value: 'warm' }); await window.CS.call('updateSetting', { key: 'buttonColor', value: '#143ca0' }); return true; })()`);
+  // Changed by the host, not on the Settings page: Home hears of it.
+  await until(`document.documentElement.dataset.colors === 'warm' && document.documentElement.dataset.buttons === '#143ca0'`, 'the change to come by itself');
+  // What the shell looks like as it is first drawn, kept by the first element of it.
+  const { identifier } = await b.send('Page.addScriptToEvaluateOnNewDocument', { source: `new MutationObserver((_, o) => { if (!document.querySelector('.shell')) return; o.disconnect(); window.__first = [document.documentElement.dataset.colors, document.documentElement.dataset.buttons, !!window.CS?.S.overview]; }).observe(document, { childList: true, subtree: true });` });
+  await b.goto(URL_);
+  await b.eval(HEALTH);
+  await until('!!(window.CS && window.CS.S.overview)', 'the page again');
+  await b.send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+  assert.deepEqual(await b.eval('window.__first'), ['warm', '#143ca0', false]);
+  await setHealth({});
+  await b.eval(`(async () => { await window.CS.call('updateSetting', { key: 'colors', value: 'custom' }); await window.CS.call('updateSetting', { key: 'buttonColor', value: '#57ff97' }); return true; })()`);
+  await until(`document.documentElement.dataset.colors === 'custom' && document.documentElement.dataset.buttons === '#57ff97'`, 'the defaults again');
+});
+
+test("plugins in the rail: folded to one item each, their pages under it; a page's frame gets the colours, plain, and again as they change", async () => {
+  // A plugin's page, as far as the dashboard sees one: it says it is ready and gives back what it is told.
+  const plugin = http.createServer((_req, res) => res.writeHead(200, { 'content-type': 'text/html' }).end(`<script>addEventListener('message', (e) => parent.postMessage({ echo: e.data }, '*')); parent.postMessage({ type: 'claudestrator:ready' }, '*');</script>`));
+  await new Promise((r) => plugin.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${plugin.address().port}/`;
+  const menus = [{ plugin: 'cchand', file: '/p/cchand/library.yaml', title: 'Cloud', icon: 'cloud', pages: [{ page: 'sessions', title: 'Sessions' }, { page: 'servers', title: 'Servers' }] }];
+  const item = `document.querySelector('.nav-menu[data-plugin="cchand"]')`;
+  const pages = () => b.eval(`[...document.querySelectorAll('.nav-sub')].filter((e) => e.checkVisibility()).map((e) => [e.innerText.trim(), e.classList.contains('active')])`);
+  const last = () => b.eval('window.__told.at(-1)');
+  await b.eval(`(async () => {
+    window.__told = [];
+    window.__echo = (e) => { if (e.data && e.data.echo) window.__told.push(e.data.echo); };
+    window.addEventListener('message', window.__echo);
+    window.__fetch = window.fetch;
+    window.fetch = (url, o) => {
+      const m = o && o.body ? JSON.parse(o.body) : {};
+      if (m.method !== 'pluginPage') return window.__fetch.call(window, url, o);
+      setTimeout(() => window.dispatchEvent(new MessageEvent('message', { data: { type: 'res', id: m.id, ok: true, data: { url: ${JSON.stringify(url)} } } })));
+      return Promise.resolve();
+    };
+    window.__overview.pluginMenus = ${JSON.stringify(menus)};
+    await window.CS.loadOverview();
+    return true;
+  })()`);
+  try {
+    assert.deepEqual(await pages(), [], 'folded until opened');
+    await b.eval(`${item}.click(); true`);
+    assert.deepEqual(await pages(), [['Sessions', false], ['Servers', false]]);
+    await b.eval(`[...document.querySelectorAll('.nav-sub')].at(-1).click(); true`);
+    await until(`window.__told.length > 0`, 'the frame to be told');
+    assert.deepEqual(await pages(), [['Sessions', false], ['Servers', true]]);
+    await b.eval(`${item}.click(); true`);
+    assert.equal(await b.eval(`${item}.classList.contains('active')`), true, 'folded, the item itself is marked');
+
+    const first = await last();
+    assert.deepEqual([first.type, first.kind], ['claudestrator:theme', 'dark']);
+    // The form every plugin takes a colour in: a hex or rgb(a). Anything else it leaves out.
+    const COLOUR = /^(#[0-9a-f]{3,8}|rgba?\([\d\s.,%/+-]+\))$/i;
+    for (const [name, value] of Object.entries(first.tokens)) assert.match(value, COLOUR, name);
+    assert.deepEqual([first.tokens['accent-default'], first.tokens['text-on-accent']], ['#57ff97', '#000000'], "the button's colour, with what reads on it");
+
+    const told = await b.eval('window.__told.length');
+    await wear({ colors: 'slate', buttonColor: '#143ca0' });
+    await until(`window.__told.length > ${told} && window.__told.at(-1).tokens['accent-default'] === '#143ca0'`, 'the frame to hear of the new colours');
+    const next = await last();
+    assert.equal(next.tokens['text-on-accent'], '#ffffff');
+    assert.notEqual(next.tokens['bg-app'], first.tokens['bg-app']);
+    await wear({ colors: 'slate', buttonColor: '#143ca0' }, 'vscode-light');
+    await until(`window.__told.at(-1).kind === 'light'`, 'the light theme');
+  } finally {
+    await undress();
+    await b.eval(`(async () => { window.fetch = window.__fetch; window.removeEventListener('message', window.__echo); delete window.__overview.pluginMenus; window.CS.S.ui.menuOpen = {}; await window.CS.go({ name: 'home' }); await window.CS.loadOverview(); return true; })()`);
+    plugin.closeAllConnections();
+    plugin.close();
+  }
+});
+
+test('rail: its edge moves with the arrow keys too, leaves the page its room, and is not there on a folded or a narrow one', async () => {
+  const width = () => b.eval(`Math.round(document.querySelector('#rail').getBoundingClientRect().width)`);
+  const shown = () => b.eval(`document.querySelector('.rail-grip').checkVisibility()`);
+  const press = async (key, times = 1) => {
+    for (let i = 0; i < times; i++) for (const type of ['keyDown', 'keyUp']) await b.send('Input.dispatchKeyEvent', { type, key, code: key });
+  };
+  const size = (w) => b.send('Emulation.setDeviceMetricsOverride', { width: w, height: 800, deviceScaleFactor: 1, mobile: false });
+  try {
+    await b.eval(`document.querySelector('.rail-grip').focus(); true`);
+    const own = await width();
+    await press('ArrowRight', 2);
+    assert.equal(await width(), own + 32);
+    await press('ArrowLeft');
+    assert.equal(await width(), own + 16);
+    await press('ArrowUp');
+    assert.equal(await width(), own + 16, 'only left and right');
+    await press('ArrowRight', 20);
+    assert.equal(await width(), 520, 'no wider than this');
+    assert.equal(await b.eval('window.CS.S.ui.railWidth'), 520);
+
+    await size(900);
+    assert.equal(await width(), 420, 'the page beside it keeps 480 px');
+    await size(700);
+    assert.equal(await shown(), false, 'a narrow panel opens the rail as a sheet');
+    await b.send('Emulation.clearDeviceMetricsOverride');
+    assert.equal(await width(), 520, 'and it is as wide as before in a wide one');
+    await b.eval(`document.querySelector('.rail-fold').click(); true`);
+    assert.equal(await width(), 60);
+    assert.equal(await shown(), false);
+    await b.eval(`document.querySelector('.rail-fold').click(); true`);
+    assert.equal(await width(), 520);
+  } finally {
+    await b.send('Emulation.clearDeviceMetricsOverride');
+    await b.eval(`document.querySelector('.rail-grip').dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); document.activeElement.blur(); true`);
+  }
+});
+
+test('rail: MCP servers in Setup: how many have a problem, else a dot for all connected or not checked yet', async () => {
+  const badge = async (mcp) => {
+    await b.eval(`(async () => { window.__overview.mcp = ${JSON.stringify({ installed: 0, checking: false, ...mcp })}; await window.CS.loadOverview(); await window.CS.go({ name: 'mcp' }); return true; })()`);
+    return b.eval(`(() => { const e = document.querySelector('.nav-item[data-name="mcp"] :is(.nb, .mcp-dot)'); return e && [e.className, e.innerText, e.title]; })()`);
+  };
+  try {
+    assert.deepEqual(await badge({ total: 3, connected: 1, problems: 2 }), ['nb warn', '2', '2 servers with a problem']);
+    assert.deepEqual(await badge({ total: 3, connected: 3, problems: 0 }), ['mcp-dot s-connected', '', 'All connected']);
+    assert.deepEqual(await badge({ total: 3, connected: 1, problems: 0 }), ['mcp-dot s-installed', '', 'Not checked yet']);
+    assert.equal(await badge({ total: 0, connected: 0, problems: 0 }), null);
+  } finally {
+    await b.eval(`(async () => { delete window.__overview.mcp; await window.CS.go({ name: 'home' }); await window.CS.loadOverview(); return true; })()`);
+  }
+});
+
+test('rail: Active and Finished stay as you left them after a reload', async () => {
+  const open = () => b.eval(`[...document.querySelectorAll('.tree-half')].map((e) => [e.dataset.key, e.getAttribute('aria-expanded')])`);
+  await b.eval(`(async () => { window.CS.S.ui.treeOpen = {}; await window.CS.loadOverview(); document.querySelector('.tree-half[data-key="active"]').click(); return true; })()`);
+  const before = await open();
+  assert.deepEqual(before[0], ['active', 'true']);
+  await b.goto(URL_);
+  await b.eval(HEALTH);
+  await until('!!(window.CS && window.CS.S.overview)', 'the page again');
+  await setHealth({});
+  assert.deepEqual(await open(), before);
+  await b.eval(`document.querySelector('.tree-half[data-key="active"]').click(); true`);
+  assert.equal((await open())[0][1], 'false');
+});
+
+test('rail: Setup takes the rail with its sections, and its back button returns to the screen it was opened from', async () => {
+  const items = () => b.eval(`[...document.querySelectorAll('.rail .nav-item .nav-label')].map((e) => e.textContent)`);
+  const visible = (sel) => b.eval(`(() => { const e = document.querySelector('${sel}'); return !!e && e.getClientRects().length > 0; })()`);
+  await b.eval(`(async () => { await window.CS.go({ name: 'home' }); return true; })()`);
+  const work = await items();
+  assert.equal(work[0], 'Home');
+  assert.equal(work.at(-1), 'Setup');
+  assert.equal(await visible('.rail-back'), false);
+
+  await b.eval(`document.querySelector('[data-action="open-setup"]').click(); true`);
+  await until(`document.querySelector('.nav-item.active')?.textContent.trim() === 'Agents'`, 'Setup, on its first section');
+  assert.deepEqual(await items(), ['Agents', 'Scenarios', 'Repos & checks', 'Plugins', 'Integrations', 'Settings']);
+  assert.equal(await visible('.rail-new'), false, 'New task is for the work');
+  assert.equal(await visible('.rail-back'), true);
+
+  await b.eval(`document.querySelector('.nav-item[data-name="settings"]').click(); true`);
+  await until(`document.querySelector('.nav-item.active')?.textContent.trim() === 'Settings'`, 'another section');
+  await b.eval(`document.querySelector('.rail-back').click(); true`);
+  await until(`document.querySelector('.nav-item.active')?.textContent.trim().startsWith('Home')`, 'Home again');
+  assert.deepEqual(await items(), work);
+});
+
+test('composer: the rest of the options is behind a button, which counts what is set while they are out of sight', async () => {
+  await b.eval(`(async () => { delete window.CS.S.ui.composerMore; await window.CS.go({ name: 'home' }); return true; })()`);
+  const visible = (sel) => b.eval(`(() => { const e = document.querySelector('${sel}'); return !!e && e.getClientRects().length > 0; })()`);
+  const more = `document.querySelector('[data-action="composer-more"]')`;
+  await until(`!!${more}`, 'the button');
+  assert.equal(await visible('#composer-auto + .track'), false);
+  await b.eval(`${more}.click(); true`);
+  await until(`document.querySelector('#composer-auto + .track').getClientRects().length > 0`, 'the options');
+  await b.eval(`document.querySelector('#composer-auto').click(); true`);
+  await b.eval(`${more}.click(); true`);
+  await until(`${more}.getAttribute('aria-expanded') === 'false' && /1/.test(${more}.innerText)`, 'folded, one option set');
+  await b.eval(`${more}.click(); document.querySelector('#composer-auto').click(); ${more}.click(); true`);
+  assert.equal(await textOf(more), '');
+});
+
+test("task screen: its way is a row over the page, and segments with a list behind a button in a narrow panel", async () => {
+  const taskId = await b.eval(`(async () => (await window.CS.call('start', { text: 'Show the way of a task' })).taskId)()`);
+  await b.eval(`(async () => { await window.CS.loadOverview(); await window.CS.go({ name: 'task', taskId: ${JSON.stringify(taskId)} }); return true; })()`);
+  try {
+    await until(`document.querySelectorAll('.score .score-card').length > 3`, 'the way');
+    /** What runs over the window's right edge, by class. */
+    const over = () => b.eval(`document.documentElement.scrollWidth <= window.innerWidth ? [] : [...document.querySelectorAll('body *')].filter((e) => e.getClientRects().length && e.getBoundingClientRect().right > window.innerWidth + 0.5).map((e) => e.tagName + '.' + e.getAttribute('class') + ' ' + Math.round(e.getBoundingClientRect().right))`);
+    const tops = await b.eval(`[...document.querySelectorAll('.score .score-head')].map((e) => Math.round(e.getBoundingClientRect().top))`);
+    assert.equal(new Set(tops).size, 1, 'one row');
+    assert.deepEqual(await over(), [], 'nothing runs over the page');
+    await b.send('Emulation.setDeviceMetricsOverride', { width: 400, height: 800, deviceScaleFactor: 1, mobile: false });
+    await until(`!!document.querySelector('.way-narrow') && !document.querySelector('.score')`, 'the segments');
+    await b.eval(`document.querySelector('[data-action="toggle-steps"]').click(); true`);
+    await until(`!!document.querySelector('.score.tall')`, 'the list');
+    assert.deepEqual(await over(), [], 'nothing runs over a narrow panel');
+  } finally {
+    await b.send('Emulation.clearDeviceMetricsOverride');
+    await b.eval(`(async () => { delete window.CS.S.ui.stepsOpen; await window.CS.call('stop', { taskId: ${JSON.stringify(taskId)} }).catch(() => undefined); window.CS.S.ui.taskTabs = []; await window.CS.go({ name: 'home' }); return true; })()`);
+  }
 });
 
 test('integrations: a hidden MCP server leaves the list for a folded one, and Show brings it back', async () => {

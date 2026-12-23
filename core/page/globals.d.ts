@@ -1,6 +1,6 @@
-// What the dashboard scripts share. They are plain scripts loaded one after the other (markdown.js, stream.js, app.js,
-// home.js, scenarios.js, setup.js, task.js, diagram-model.js, diagram-canvas.js, diagram-side.js, diagram.js, start.js, config.js), not modules: markdown.js and
-// stream.js set functions on `window`, app.js publishes the shell API on `window.CS`, the diagram-*.js scripts each a
+// What the dashboard scripts share. They are plain scripts loaded one after the other (markdown.js, stream.js, score.js, app.js,
+// home.js, scenarios.js, setup.js, task.js, diagram-model.js, diagram-canvas.js, diagram-side.js, diagram.js, start.js, config.js), not modules: markdown.js,
+// stream.js and score.js set functions on `window`, app.js publishes the shell API on `window.CS`, the diagram-*.js scripts each a
 // `const` the next ones read (dgModel, dgCanvas, dgSide), and the views register themselves there. The page is built from HTML strings and DOM events.
 // What the host sends comes through the types of src/wire.ts.
 
@@ -31,6 +31,7 @@ type AccountEntry = import('../src/wire').AccountEntry;
 type Preview = import('../src/wire').Preview;
 type HostMessage = import('../src/wire').HostMessage;
 type SoundKind = import('../src/sounds').SoundKind;
+type Stage = import('../src/types').Stage;
 type ScenarioStep = import('../src/types').ScenarioStep;
 type LoopRule = import('../src/types').LoopRule;
 type Severity = import('../src/types').Severity;
@@ -170,15 +171,19 @@ interface UiState {
   showAllDone?: boolean;
   /** The Tasks page lists the finished tasks too (they are always in the rail's tree). */
   showFinished?: boolean;
-  /** The rail lists the tasks under the Tasks item (else they are folded, as they are until you open them). */
-  tasksOpen?: boolean;
+  /** The rest of the composer's options is on screen. */
+  composerMore?: boolean;
   /** A plugin's item in the rail opened by hand, by plugin name; the rest are folded, as they are until you open them. */
   menuOpen?: Record<string, boolean>;
   /** The rail is folded to its icons (a wide panel; a narrow one opens it as a sheet anyway). */
   railCollapsed?: boolean;
   /** A scenario diagram's right column is hidden: the canvas takes the width. */
   dgSideCollapsed?: boolean;
-  /** Sections of the rail's tree opened or folded by hand, by key; the rest are open while they hold unfinished tasks. */
+  /** The page's colours as the overview last said. */
+  look?: PageLook;
+  /** The rail's width in pixels, drawn by its edge; unset, its own. */
+  railWidth?: number | undefined;
+  /** The rail's tree by hand, by key: Active and Finished are folded unless opened here, a section inside is open while it holds unfinished tasks. */
   treeOpen?: Record<string, boolean>;
   /** The cards of the Integrations page opened by hand, by key (atlassian, bitbucket); the rest are folded. */
   integrationsOpen?: Record<string, boolean>;
@@ -190,6 +195,8 @@ interface UiState {
   syncSkip?: string[];
   /** The Integrations page lists the MCP servers you hid. */
   mcpHiddenOpen?: boolean;
+  /** The rail shows the field that finds a task. */
+  treeSearch?: boolean;
   /** What the rail's tree is filtered by. */
   treeFilter?: string;
   /** The tasks with a tab over the screen, in the order they got one. */
@@ -208,6 +215,9 @@ interface UiState {
   reviewFixEffort?: string;
   [flag: string]: unknown;
 }
+
+/** The page's colours: which palette, what `custom` is made of, and your own colour of the buttons. */
+type PageLook = Pick<Overview, 'colors' | 'themeColor' | 'buttonColor'>;
 
 interface AppState {
   route: Route;
@@ -369,6 +379,10 @@ interface CSApi {
   /** Services that wait for your yes to run outside the sandbox, with the button (`action`) that lets them. */
   servicesWaitHtml(list: PendingService[], action: string, repo?: string): string;
   loadOverview(): Promise<Overview>;
+  LOOK: PageLook;
+  hexOf(text: string): string | null;
+  setColors(look: PageLook): void;
+  setButtons(hex: string): void;
   autosize(ta: HTMLElement | null): void;
   shake(el: HTMLElement | null): void;
   refreshSoon(): void;
@@ -387,7 +401,7 @@ interface CSApi {
   /** The config when it is valid; the dashboard offers nothing to change in a broken one. */
   okConfig(): Extract<ConfigSummary, { ok: true }> | null;
   /** The task's status as one icon: the cards and the rail's tree draw the same. */
-  statusIcon(t: Card): string;
+  statusMark(t: Card): string;
   /** A finished task whose result you have not opened since: a dot, as an unread message has. */
   newDot(t: Pick<Card, 'unseen'>): string;
   /** The health line for home: only when something needs you. */
@@ -405,6 +419,44 @@ interface LiveTexts {
   take(key: string, item: TranscriptItem): void;
   /** Its text so far: '' before its first words, null when the page missed its start, undefined when it writes none. */
   writing(key: string): string | null | undefined;
+}
+
+/** What a task's way is drawn from (score.ts). */
+interface ScoreArgs {
+  steps: StepItem[];
+  stages: readonly Stage[];
+  reviewLoop: { restartAt: number; end: number } | null;
+  /** The plan goes on without your approval. */
+  auto: boolean;
+  /** What you answered, the oldest first. */
+  answers: readonly { id: string; at: string }[];
+  /** How many columns fit in a row. */
+  fits: number;
+}
+
+/** One card of the way: an agent's run (in one repo), the ticket, your decision. */
+interface ScoreNode {
+  step: StepItem;
+  /** Its runs of earlier rounds and tries, the oldest first. */
+  past: StepItem[];
+}
+
+interface ScoreCol {
+  head: string;
+  nodes: ScoreNode[];
+  /** The pipeline's stages it shows, by index: none for the ticket, your decisions and the push. */
+  stages: number[];
+  /** It is in the review loop, and a fix round has begun. */
+  loop: boolean;
+}
+
+interface Score {
+  /** The finished columns that did not fit, shown as one card. */
+  before: ScoreCol[];
+  cols: ScoreCol[];
+  /** Those far ahead that did not fit, one card before the last column. */
+  ahead: ScoreCol[];
+  round: number;
 }
 
 /** What a transcript just loaded holds of the items pushed while it was read (stream.ts). */
@@ -447,5 +499,6 @@ interface Window {
   stripJsonBlock: (text: string) => string;
   liveTexts: () => LiveTexts;
   loadedEdge: (items: TranscriptItem[]) => LoadedEdge;
+  scoreOf: (args: ScoreArgs) => Score;
   CS: CSApi;
 }

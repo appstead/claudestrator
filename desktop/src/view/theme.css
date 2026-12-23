@@ -1,9 +1,9 @@
-/* The Claudestrator palette (the Penpot design file's Theme/* tokens, as vscode/scripts/design-sync/themes.mjs gives
-   them) under the names of VS Code's theme variables, which the page's --cs-* tokens are made from (core/page/app.css).
-   In an editor the editor's theme fills them; here the system's appearance picks one of four (src/view/index.ts sets
-   <html data-theme>). The hues stay the dark ones: the page darkens them itself for light themes. */
+/* What an editor gives the page and the desktop has to: the window's appearance and, in high contrast, the colours, under
+   the names of VS Code's theme variables, which the page's --cs-* tokens are made from (core/page/app.css). Dark and
+   light are the page's own palettes there. The system's appearance picks one of four (src/view/index.ts sets
+   <html data-theme>). */
 :root {
-  --vscode-font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --vscode-font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   --vscode-font-size: 13px;
   --vscode-editor-font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --vscode-charts-blue: #7fb2ff;
@@ -19,52 +19,10 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --vscode-foreground: #edece7;
-  --vscode-descriptionForeground: #a8a69e;
-  --vscode-editor-background: #131312;
-  --vscode-sideBar-background: #1b1b19;
-  --vscode-editorWidget-background: #232321;
-  --vscode-panel-border: #34332f;
-  --vscode-list-hoverBackground: #2a2a27;
-  --vscode-focusBorder: #ec9574;
-  --vscode-textLink-foreground: #ec9574;
-  --vscode-button-background: #b0522f;
-  --vscode-button-foreground: #ffffff;
-  --vscode-button-hoverBackground: #a24826;
-  --vscode-button-secondaryBackground: #2a2a27;
-  --vscode-button-secondaryForeground: #edece7;
-  --vscode-button-secondaryHoverBackground: #34332f;
-  --vscode-input-background: #131312;
-  --vscode-input-foreground: #edece7;
-  --vscode-input-border: #34332f;
-  --vscode-textCodeBlock-background: #232321;
-  --vscode-menu-background: #232321;
-  --vscode-notifications-background: #232321;
 }
 
 :root[data-theme="light"] {
   color-scheme: light;
-  --vscode-foreground: #1b1b19;
-  --vscode-descriptionForeground: #57554e;
-  --vscode-editor-background: #f6f5f1;
-  --vscode-sideBar-background: #ffffff;
-  --vscode-editorWidget-background: #fbfaf7;
-  --vscode-panel-border: #e2e0d9;
-  --vscode-list-hoverBackground: #edece7;
-  --vscode-focusBorder: #b0522f;
-  --vscode-textLink-foreground: #a24826;
-  --vscode-button-background: #b0522f;
-  --vscode-button-foreground: #ffffff;
-  --vscode-button-hoverBackground: #a24826;
-  --vscode-button-secondaryBackground: #edece7;
-  --vscode-button-secondaryForeground: #1b1b19;
-  --vscode-button-secondaryHoverBackground: #e2e0d9;
-  --vscode-input-background: #ffffff;
-  --vscode-input-foreground: #1b1b19;
-  --vscode-input-border: #e2e0d9;
-  --vscode-textCodeBlock-background: #fbfaf7;
-  --vscode-menu-background: #fbfaf7;
-  --vscode-notifications-background: #fbfaf7;
 }
 
 :root[data-theme="hc-dark"] {
@@ -123,11 +81,14 @@
 
 /* The window's own ground while the page loads: no white flash in dark mode. */
 html {
-  background: var(--vscode-editor-background, #f6f5f1);
+  background: var(--vscode-editor-background, #e0e5f0);
+}
+html[data-theme="dark"] {
+  background: #0b0f18;
 }
 @media (prefers-color-scheme: dark) {
   html:not([data-theme]) {
-    background: #131312;
+    background: #0b0f18;
   }
 }
 

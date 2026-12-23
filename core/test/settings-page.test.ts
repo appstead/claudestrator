@@ -5,6 +5,7 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vm from 'vm';
+import { DEFAULT_LOOK } from '../src/colors';
 
 const esc = (s: unknown): string => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
@@ -16,13 +17,16 @@ const blank: unknown = new Proxy(function () {}, {
 /** `o`, with a blank for what it lacks; not a promise (no `then`), so it can be awaited. */
 const withBlanks = <T extends object>(o: T): T => new Proxy(o, { get: (t, k) => (k in t ? (t as Record<string | symbol, unknown>)[k] : k === 'then' ? undefined : blank) });
 
-async function settingsPage({ state, desktop = false, answers = {}, policy }: { state: unknown; desktop?: boolean; policy?: object; answers?: Record<string, unknown> }) {
+async function settingsPage({ state, desktop = false, answers = {}, policy, look = {} }: { state: unknown; desktop?: boolean; policy?: object; answers?: Record<string, unknown>; look?: object }) {
   const regions: Record<string, string> = {};
   const attempts: [string, unknown][] = [];
   const toasts: [string, string][] = [];
   let loads = 0;
-  const views: Record<string, { enter(r: unknown): Promise<void>; load(): Promise<void>; actions: Record<string, (el: unknown) => unknown> }> = {};
-  const settings = withBlanks({ root: '/ws', workspaceFolder: undefined, state, health: withBlanks({ checking: true }) });
+  let overviews = 0;
+  /** The colours the page was drawn in while a picker was open. */
+  const drawn: unknown[] = [];
+  const views: Record<string, { enter(r: unknown): Promise<void>; load(): Promise<void>; actions: Record<string, (el: unknown) => unknown>; changes: Record<string, (el: unknown) => unknown>; inputs: Record<string, (el: unknown) => unknown>; onConfig(): void }> = {};
+  const settings = withBlanks({ root: '/ws', workspaceFolder: undefined, state, health: withBlanks({ checking: true }), ...DEFAULT_LOOK, ...look });
   const config = withBlanks({ ok: Boolean(policy), ...(policy && { config: withBlanks({ policy: withBlanks(policy) }) }), errors: [], warnings: [], languages: [] });
   const known: Record<string, unknown> = {
     views,
@@ -35,7 +39,12 @@ async function settingsPage({ state, desktop = false, answers = {}, policy }: { 
     // As app.js has it.
     save: async ({ method, params }: { method: string; params: unknown }) => (await (known.attempt as (m: string, p: unknown) => Promise<unknown>)(method, params)) !== undefined,
     toast: (text: string, tone: string) => void toasts.push([text, tone]),
-    loadOverview: async () => undefined,
+    loadOverview: async () => void overviews++,
+    LOOK: DEFAULT_LOOK,
+    // As app.js reads what is typed (palette.test.ts has it whole).
+    hexOf: (text: string) => (/^#[0-9a-f]{6}$/i.test(text) ? text.toLowerCase() : text === '20, 60, 160' ? '#143ca0' : null),
+    setColors: (l: object) => void drawn.push({ ...l }),
+    setButtons: (hex: string) => void drawn.push(hex),
     $: () => null,
     $$: () => [],
   };
@@ -45,7 +54,7 @@ async function settingsPage({ state, desktop = false, answers = {}, policy }: { 
   vm.runInNewContext(script, { window, document: { body: {}, addEventListener() {} }, setTimeout, clearTimeout, console });
   await views.settings!.load();
   const workspace = (regions.settings ?? '').match(/<section class="card settings-card" id="sec-workspace">[\s\S]*?<\/section>/)?.[0] ?? '';
-  return { html: regions.settings ?? '', workspace, attempts, toasts, view: views.settings!, loads: () => loads };
+  return { html: regions.settings ?? '', workspace, attempts, toasts, view: views.settings!, loads: () => loads, overviews: () => overviews, drawn };
 }
 
 test('settings page: a project in the work directory says where its tasks are, with Open, and offers no Move', async () => {
@@ -99,4 +108,58 @@ test('settings page: opening the sandbox without asking is a switch of its own, 
   assert.doesNotMatch(await box(false), / checked/);
   assert.match(await box(true), /data-change="set-bool" data-path="policy\.autoWiden" checked/);
   assert.match(await box(true), /can be sent your code/);
+});
+
+const IN_WORKDIR = { root: '/h/ws-1', inOrch: false, legacy: null };
+const appearance = (html: string) => /<section class="card settings-card" id="sec-appearance">[\s\S]*?<\/section>/.exec(html)![0];
+const typed = (html: string) => [...html.matchAll(/class="input mono" aria-label="[^"]*" data-change="set-color" data-key="(\w+)" value="([^"]*)"/g)].map((m) => m.slice(1));
+
+test('settings page: Appearance has the palettes, a colour of your own for the page and one for the buttons, as RGB', async () => {
+  const own = appearance((await settingsPage({ state: IN_WORKDIR })).html);
+  assert.deepEqual([...own.matchAll(/<option value="(\w+)" (selected)?/g)].map((m) => [m[1], m[2]]), [['custom', 'selected'], ['graphite', undefined], ['slate', undefined], ['warm', undefined], ['editor', undefined]]);
+  assert.deepEqual(typed(own), [['themeColor', '73, 98, 156'], ['buttonColor', '87, 255, 151']]);
+  assert.match(own, /<input type="color"[^>]*data-key="themeColor" value="#49629c">/);
+  assert.doesNotMatch(own, /reset-color/, 'the defaults have nothing to reset');
+  assert.match(own, /follows the editor's theme/);
+
+  const slate = appearance((await settingsPage({ state: IN_WORKDIR, look: { colors: 'slate', buttonColor: '' } })).html);
+  assert.deepEqual(typed(slate), [['buttonColor', '']], "a palette has no colour to pick; the buttons are the palette's");
+  assert.match(slate, /<input type="color"[^>]*data-key="buttonColor" value="#57ff97">/, 'the picker opens at the default');
+  assert.match(slate, /data-action="reset-color" data-key="buttonColor"/);
+
+  const desktop = appearance((await settingsPage({ state: IN_WORKDIR, desktop: true })).html);
+  assert.doesNotMatch(desktop, /value="editor"/, 'the desktop app has no editor to follow');
+  assert.match(desktop, /follows your system's theme/);
+});
+
+test('settings page: a colour typed or picked is saved as hex; emptied, the buttons go back to the palette; what is no colour is not saved', async () => {
+  const { view, attempts, toasts } = await settingsPage({ state: IN_WORKDIR });
+  const set = (key: string, value: string) => view.changes['set-color']!({ value, dataset: { key } });
+  await set('themeColor', '20, 60, 160');
+  await set('buttonColor', '#FFD24D');
+  await set('buttonColor', ' ');
+  assert.deepEqual(JSON.parse(JSON.stringify(attempts)), [['updateSetting', { key: 'themeColor', value: '#143ca0' }], ['updateSetting', { key: 'buttonColor', value: '#ffd24d' }], ['updateSetting', { key: 'buttonColor', value: '' }]]);
+  attempts.length = 0;
+  await set('buttonColor', 'blue');
+  await set('themeColor', '');
+  assert.deepEqual(attempts, [], 'the page is always made of some colour');
+  assert.deepEqual(toasts.map(([text, tone]) => [text.slice(0, 12), tone]), [['Not a colour', 'warn'], ['Not a colour', 'warn']]);
+  for (const key of ['themeColor', 'buttonColor']) await view.actions['reset-color']!({ dataset: { key } });
+  assert.deepEqual(JSON.parse(JSON.stringify(attempts)), [['updateSetting', { key: 'themeColor', value: '#49629c' }], ['updateSetting', { key: 'buttonColor', value: '#57ff97' }]]);
+});
+
+test('settings page: while a picker is open the page shows the colour and saves nothing', async () => {
+  const { view, attempts, drawn } = await settingsPage({ state: IN_WORKDIR });
+  view.inputs['try-color']!({ value: '#ff0000', dataset: { key: 'themeColor' } });
+  view.inputs['try-color']!({ value: '#00ff00', dataset: { key: 'buttonColor' } });
+  assert.deepEqual(JSON.parse(JSON.stringify(drawn)), [{ colors: 'custom', themeColor: '#ff0000', buttonColor: '' }, '#00ff00']);
+  assert.deepEqual(attempts, []);
+});
+
+test('settings page: a setting changed elsewhere is read again, with the overview the colours come with', async () => {
+  const { view, loads, overviews } = await settingsPage({ state: IN_WORKDIR });
+  const before = [loads(), overviews()];
+  view.onConfig();
+  await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual([loads(), overviews()], [before[0]! + 1, before[1]! + 1]);
 });

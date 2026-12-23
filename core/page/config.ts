@@ -895,6 +895,20 @@ interface IntegrationHeadArgs {
 
   // ---------- settings ----------
 
+  interface ColourRowArgs {
+    /** The setting it writes. */
+    key: 'themeColor' | 'buttonColor';
+    name: string;
+    value: string;
+  }
+  /** A colour setting: picked from the palette, or typed as RGB or hex. */
+  const colourRow = ({ key, name, value }: ColourRowArgs) => `<div class="input-row colour-row">
+    <input type="color" aria-label="Pick ${esc(name)}" title="Pick a colour" data-input="try-color" data-change="set-color" data-key="${key}" value="${esc(value || window.CS.LOOK[key])}">
+    <input class="input mono" aria-label="${esc(name[0]!.toUpperCase() + name.slice(1))}, as RGB or hex" data-change="set-color" data-key="${key}" value="${esc(value ? rgbText(value) : '')}" placeholder="As in the colours above">
+    ${value !== window.CS.LOOK[key] ? `<button class="btn ghost" data-action="reset-color" data-key="${key}">Reset</button>` : ''}
+  </div>`;
+  const rgbText = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(', ');
+
   /** The sections of Settings, in their order on the page: the list on its left jumps to them. */
   const SETTINGS_SECTIONS: readonly (readonly [string, string])[] = [
     ['general', 'How agents work'],
@@ -902,6 +916,7 @@ interface IntegrationHeadArgs {
     ['safety', 'Safety'],
     ['claude', 'Claude Code'],
     ['skills', 'Skills'],
+    ['appearance', 'Appearance'],
     ['notifications', 'Notifications'],
     ['config', 'Config files'],
   ];
@@ -997,6 +1012,7 @@ interface IntegrationHeadArgs {
     },
     onConfig() {
       this.load();
+      window.CS.loadOverview(); // the page's colours come with it
     },
     refresh() {
       return window.CS.loadOverview();
@@ -1076,6 +1092,21 @@ interface IntegrationHeadArgs {
           ${(this.k || []).map(skillHtml).join('')}
         </section>
 
+        <section class="card settings-card" id="sec-appearance"><h3>${icon('eye')}Appearance</h3>
+          <label class="field"><span>Colours</span>
+            <select class="input" data-change="set-setting" data-key="colors">
+              ${[['custom', 'Your own colour…'], ['graphite', 'Graphite'], ['slate', 'Slate'], ['warm', 'Warm'], ...(DESKTOP ? [] : [['editor', "Same as the editor's theme"]])].map(([v, l]) => `<option value="${v}" ${s.colors === v ? 'selected' : ''}>${l}</option>`).join('')}
+            </select>
+          </label>
+          ${s.colors === 'custom' ? `<div class="field"><span>Your colour</span>${colourRow({ key: 'themeColor', name: "the page's colour", value: s.themeColor })}<small class="muted">The page is drawn in shades of it. How bright they are is up to the dark or light theme, so that text stays readable.</small></div>` : ''}
+          <p class="muted small">Dark or light follows ${DESKTOP ? "your system's" : "the editor's"} theme.</p>
+          <div class="field"><span>Buttons</span>
+            ${colourRow({ key: 'buttonColor', name: "the buttons' colour", value: s.buttonColor })}
+            <div class="row button-sample" aria-hidden="true"><span class="btn sm primary">Start</span><span class="btn sm primary you">Approve plan</span><span class="btn sm">Edit</span></div>
+            <small class="muted">RGB (61, 126, 255) or hex (#3d7eff); empty: as in the colours above. The text on a button turns dark or light to stay readable. What deletes or warns keeps its own colour.</small>
+          </div>
+        </section>
+
         <section class="card settings-card" id="sec-notifications"><h3>${icon('bell')}Notifications</h3>
           <select class="input" data-change="set-setting" data-key="notifications">
             ${[['all', 'When a task needs you, finishes or fails'], ['needsYou', 'Only when a task needs you'], ['off', 'Never']].map(([v, l]) => `<option value="${v}" ${s.notifications === v ? 'selected' : ''}>${l}</option>`).join('')}
@@ -1097,6 +1128,9 @@ interface IntegrationHeadArgs {
       );
     },
     actions: {
+      'reset-color': async (el) => {
+        if (await save({ method: 'updateSetting', params: { key: el.dataset.key, value: window.CS.LOOK[el.dataset.key as keyof PageLook] } })) views.settings.load();
+      },
       'pick-workspace': async () => {
         const dir = await attempt('pickWorkspace');
         if (!dir) return;
@@ -1137,6 +1171,10 @@ interface IntegrationHeadArgs {
         $(`#sec-${el.dataset.sec}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       },
     },
+    inputs: {
+      // While the picker is open the page shows the colour; it is saved as the picker closes.
+      'try-color': (el) => (el.dataset.key === 'buttonColor' ? window.CS.setButtons(el.value) : window.CS.setColors({ colors: 'custom', themeColor: el.value, buttonColor: '' })),
+    },
     changes: {
       'set-language': async (el) => {
         const value = el.value;
@@ -1176,6 +1214,12 @@ interface IntegrationHeadArgs {
       },
       'set-setting': async (el) => {
         const value = el.type === 'checkbox' ? el.checked : el.value.trim();
+        if (await save({ method: 'updateSetting', params: { key: el.dataset.key, value } })) views.settings.load();
+      },
+      'set-color': async (el) => {
+        // Emptied, the buttons have the palette's colour again.
+        const value = !el.value.trim() && el.dataset.key === 'buttonColor' ? '' : window.CS.hexOf(el.value);
+        if (value === null) return toast('Not a colour: type RGB (61, 126, 255) or hex (#3d7eff)', 'warn');
         if (await save({ method: 'updateSetting', params: { key: el.dataset.key, value } })) views.settings.load();
       },
       'set-account': async (el) => {

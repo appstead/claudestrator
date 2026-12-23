@@ -3,3 +3,4 @@ node_modules/
 .orch/
 dist/
 scripts/design-sync/out/
+scripts/mockups/out/
