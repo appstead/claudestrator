@@ -1,4 +1,4 @@
-// Sidebar: tasks by the epic, story or group they belong to; each task's icon says what it needs from you.
+// Sidebar: the tasks not finished, then the finished ones by the epic, story or group they belong to; each task's icon says what it needs from you.
 import * as vscode from 'vscode';
 import * as view from '../../core/src/view';
 import type { Orchestrator } from './orchestrator';
@@ -8,6 +8,7 @@ type TreeNode = { section: view.Section } | { card: view.Card };
 
 /** What a section's header shows per kind; `color` is one of the colors `package.json` contributes. */
 const SECTION_LOOK: Record<view.SectionKind, { prefix: string; icon: string; color: string }> = {
+  active: { prefix: '', icon: 'pulse', color: 'claudestrator.activeForeground' },
   epic: { prefix: 'Epic', icon: 'zap', color: 'claudestrator.epicForeground' },
   story: { prefix: 'Story', icon: 'bookmark', color: 'claudestrator.storyForeground' },
   group: { prefix: 'Group', icon: 'folder', color: 'claudestrator.groupForeground' },
@@ -152,7 +153,7 @@ class TaskTree implements vscode.TreeDataProvider<TreeNode> {
   }
 }
 
-const sectionName = (s: view.Section): string => (s.kind === 'ungrouped' ? s.label : `${SECTION_LOOK[s.kind].prefix} ${s.jira || s.label}`);
+const sectionName = (s: view.Section): string => (SECTION_LOOK[s.kind].prefix ? `${SECTION_LOOK[s.kind].prefix} ${s.jira || s.label}` : s.label);
 
 /** A section's header: `Epic CP-12` with the epic's name beside it, open while any of its tasks is not finished. */
 function sectionItem(s: view.Section): vscode.TreeItem {

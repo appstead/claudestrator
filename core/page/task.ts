@@ -132,7 +132,7 @@ interface FixReviewTextArgs {
     },
     split: {
       title: 'The ticket has sub-tasks',
-      lead: 'Work on the ticket you gave, or have its sub-tasks become tasks of their own too: they go into its group in the side rail, not started, and you start each when you want it. Nothing runs until you choose.',
+      lead: 'Work on the ticket you gave, or have its sub-tasks become tasks of their own too: they are listed under Active in the side rail, not started, and you start each when you want it. Nothing runs until you choose.',
       options: {
         continue: { label: 'Only this ticket', kind: 'primary', icon: 'play', hint: 'This task works on the whole ticket; no task is made for its sub-tasks.' },
         both: { label: 'This ticket and its sub-tasks', kind: 'secondary', icon: 'plus', hint: 'The sub-tasks become tasks, and this task works on the whole ticket too.' },

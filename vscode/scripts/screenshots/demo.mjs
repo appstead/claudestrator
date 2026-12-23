@@ -70,7 +70,8 @@ export const DEMO = `(() => {
     groups.sort((a, b) => kinds.indexOf(a.type) - kinds.indexOf(b.type));
     const ids = (f) => tasks.filter(f).sort((a, b) => order.indexOf(a.status.group) - order.indexOf(b.status.group)).map((t) => t.taskId);
     d.tasks = tasks;
-    d.sections = [...groups.map((g) => ({ key: g.type + ':' + g.id, kind: g.type, label: g.label, ...(g.jira ? { jira: g.jira } : {}), taskIds: ids((t) => t.group && t.group.id === g.id) })), { key: 'ungrouped', kind: 'ungrouped', label: 'Ungrouped', taskIds: ids((t) => !t.group) }].filter((s) => s.taskIds.length);
+    const done = (t) => t.status.group === 'done';
+    d.sections = [{ key: 'active', kind: 'active', label: 'Active', taskIds: ids((t) => !done(t)) }, ...groups.map((g) => ({ key: g.type + ':' + g.id, kind: g.type, label: g.label, ...(g.jira ? { jira: g.jira } : {}), taskIds: ids((t) => done(t) && t.group && t.group.id === g.id) })), { key: 'ungrouped', kind: 'ungrouped', label: 'Ungrouped', taskIds: ids((t) => done(t) && !t.group) }].filter((s) => s.taskIds.length);
   }, true);
   return true;
 })()`;

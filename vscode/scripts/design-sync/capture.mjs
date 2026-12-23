@@ -61,9 +61,10 @@ const FIX = `(() => {
     const d = e.data && e.data.data;
     if (!(e.data && e.data.type === 'res' && d && Array.isArray(d.tasks) && Array.isArray(d.sections))) return;
     const tasks = [...d.tasks.filter((t) => !fx.some((f) => f.taskId === t.taskId)), ...fx];
-    const sec = (key, kind, gr) => ({ key, kind, label: gr ? gr.label : 'Ungrouped', ...(gr && gr.jira ? { jira: gr.jira } : {}), taskIds: sort(tasks.filter((t) => (gr ? t.group && t.group.id === gr.id : !t.group))) });
+    const sec = (key, kind, gr) => ({ key, kind, label: gr ? gr.label : 'Ungrouped', ...(gr && gr.jira ? { jira: gr.jira } : {}), taskIds: sort(tasks.filter((t) => t.status.group === 'done' && (gr ? t.group && t.group.id === gr.id : !t.group))) });
+    const active = { key: 'active', kind: 'active', label: 'Active', taskIds: sort(tasks.filter((t) => t.status.group !== 'done')) };
     d.tasks = tasks;
-    d.sections = [sec('epic:g3', 'epic', g.ep), sec('story:g1', 'story', g.loc), sec('story:g2', 'story', g.pl), sec('group:g4', 'group', g.docs), sec('ungrouped', 'ungrouped', null)];
+    d.sections = [active, sec('epic:g3', 'epic', g.ep), sec('story:g1', 'story', g.loc), sec('story:g2', 'story', g.pl), sec('group:g4', 'group', g.docs), sec('ungrouped', 'ungrouped', null)].filter((s) => s.taskIds.length);
   }, true);
   return true;
 })()`;

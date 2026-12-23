@@ -521,7 +521,7 @@ test('task tabs: none by default; "Open in Tab" adds one, a drag reorders them, 
 test('task tabs: ⌘-click on a task of the rail opens it in a tab; a plain click opens it alone', async () => {
   const tasks = [card('t-a', 'Alpha', true), card('t-b', 'Beta', false)];
   const sections = [{ key: 'ungrouped', kind: 'ungrouped', label: 'Ungrouped', taskIds: ['t-a', 't-b'] }];
-  await b.eval(`(async () => { window.__overview = { tasks: ${JSON.stringify(tasks)}, sections: ${JSON.stringify(sections)} }; window.CS.S.ui.taskTabs = []; window.CS.S.ui.tasksOpen = true; window.CS.S.ui.treeOpen = { ungrouped: true }; window.CS.S.ui.treeDone = { ungrouped: true }; await window.CS.loadOverview(); await window.CS.go({ name: 'settings' }); return true; })()`);
+  await b.eval(`(async () => { window.__overview = { tasks: ${JSON.stringify(tasks)}, sections: ${JSON.stringify(sections)} }; window.CS.S.ui.taskTabs = []; window.CS.S.ui.tasksOpen = true; window.CS.S.ui.treeOpen = { ungrouped: true }; await window.CS.loadOverview(); await window.CS.go({ name: 'settings' }); return true; })()`);
   /** Clicks a task of the rail with the mouse; `modifiers` 4 is ⌘ (Meta). */
   const click = async (id, modifiers = 0) => {
     const at = await b.eval(`(() => { const r = document.querySelector('.tree-task[data-id="${id}"]').getBoundingClientRect(); return { x: r.left + 20, y: r.top + r.height / 2 }; })()`);
@@ -539,6 +539,31 @@ test('task tabs: ⌘-click on a task of the rail opens it in a tab; a plain clic
   assert.deepEqual(await tabs(), ['t-b']);
 
   await b.eval(`(async () => { window.__overview = {}; window.CS.S.ui.taskTabs = []; await window.CS.loadOverview(); return true; })()`);
+});
+
+test('rail: the tasks not finished are listed first, under Active; the finished ones stay folded in their group, and the filter finds a task by its group', async () => {
+  const story = { id: 's1', type: 'story', label: 'Tower', jira: 'CP-1559' };
+  const tasks = [{ ...card('t-a', 'Alpha', true), group: story }, card('t-b', 'Beta', true), { ...card('t-c', 'Gamma', false), group: story }];
+  const sections = [
+    { key: 'active', kind: 'active', label: 'Active', taskIds: ['t-a', 't-b'] },
+    { key: 'story:s1', kind: 'story', label: 'Tower', jira: 'CP-1559', taskIds: ['t-c'] },
+  ];
+  const listed = () => b.eval(`[...document.querySelectorAll('.tree-sections .tree-sec .ts-name, .tree-sections .tree-task')].map((e) => e.dataset.id ?? e.textContent)`);
+  const filter = (text) => b.eval(`(() => { const el = document.querySelector('.tree-filter'); el.value = ${JSON.stringify(text)}; el.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+  await b.eval(`(async () => { window.__overview = { tasks: ${JSON.stringify(tasks)}, sections: ${JSON.stringify(sections)} }; window.CS.S.ui.taskTabs = []; window.CS.S.ui.tasksOpen = true; window.CS.S.ui.treeOpen = {}; await window.CS.loadOverview(); await window.CS.go({ name: 'settings' }); return true; })()`);
+  assert.deepEqual(await listed(), ['Active', 't-a', 't-b', 'Story CP-1559']);
+
+  await filter('cp-1559');
+  await until(`!!document.querySelector('.tree-task[data-id="t-c"]')`, 'the story opened by the filter');
+  assert.deepEqual(await listed(), ['Active', 't-a', 'Story CP-1559', 't-c'], "the story's task still going is found too");
+  await filter('');
+  await until(`!document.querySelector('.tree-task[data-id="t-c"]')`, 'the story folded again');
+
+  if (process.env.RAIL_SHOT) {
+    const { data } = await b.send('Page.captureScreenshot', { format: 'png' });
+    writeFileSync(process.env.RAIL_SHOT, Buffer.from(data, 'base64'));
+  }
+  await b.eval(`(async () => { window.__overview = {}; delete window.CS.S.ui.tasksOpen; await window.CS.loadOverview(); return true; })()`);
 });
 
 test('rail: the tasks are folded under Tasks until you open them, and stay as you leave them', async () => {

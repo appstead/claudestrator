@@ -667,6 +667,7 @@ interface HealthItemArgs {
 
   /** What a section's header shows per kind, as the sidebar tree in VS Code does. */
   const SECTION_LOOK: Record<TaskSection['kind'], { prefix: string; icon: string }> = {
+    active: { prefix: '', icon: 'activity' },
     epic: { prefix: 'Epic', icon: 'zap' },
     story: { prefix: 'Story', icon: 'file' },
     group: { prefix: 'Group', icon: 'folder' },
@@ -710,7 +711,7 @@ interface HealthItemArgs {
     const on = S.route.name === 'task' && S.route.taskId === t.taskId;
     const since = t.status.key === 'running' && t.live && t.live.since;
     const hint = since ? `<span data-since="${since}"></span>` : t.status.group === 'done' ? esc(ago(t.updatedAt)) : t.status.group === 'attention' ? esc((t.checkpoint && CHECKPOINT_WORD[t.checkpoint.id]) || t.status.label) : '';
-    return `<button class="tree-task tone-${t.status.tone} ${on ? 'active' : ''}" data-action="open-task" data-id="${esc(t.taskId)}" data-vscode-context="${taskMenu(t)}" title="${esc(`${t.title} · ${t.taskId} · ${t.status.label}\n${MOD}-click: open in a tab`)}"${on ? ' aria-current="page"' : ''}>${icon(statusIcon(t))}<span class="tt-title">${esc(t.title)}</span>${newDot(t)}${hint ? `<span class="tt-hint">${hint}</span>` : ''}</button>`;
+    return `<button class="tree-task tone-${t.status.tone} ${on ? 'active' : ''}" data-action="open-task" data-id="${esc(t.taskId)}" data-vscode-context="${taskMenu(t)}" title="${esc(`${t.title} · ${t.taskId} · ${t.status.label}\n${t.group ? `${groupName(t.group)}\n` : ''}${MOD}-click: open in a tab`)}"${on ? ' aria-current="page"' : ''}>${icon(statusIcon(t))}<span class="tt-title">${esc(t.title)}</span>${newDot(t)}${hint ? `<span class="tt-hint">${hint}</span>` : ''}</button>`;
   }
 
   /**
@@ -736,31 +737,30 @@ interface HealthItemArgs {
       </div></span>`;
   }
 
+  /** A task's group in words: `Story CP-12 · Round state`. */
+  const groupName = (g: NonNullable<Card['group']>) => [`${SECTION_LOOK[g.type].prefix} ${g.jira || g.label}`, g.jira && g.label].filter(Boolean).join(' · ');
+
   /**
-   * One section of the tree: open while it holds unfinished tasks (or the one on screen) unless folded by hand; its
-   * finished tasks folded into one row beside the others. A filter opens every section that has a match.
+   * One section of the tree: open while it holds unfinished tasks (or the one on screen) unless folded by hand. A filter
+   * opens every section that has a match.
    */
   function treeSection({ s, byId, filter }: TreeSectionArgs) {
     const all = s.taskIds.flatMap((id) => byId.get(id) ?? []);
-    // A filter that names the section (its Jira key or label) keeps all of it; else the tasks it names.
+    // A filter that names the section (its Jira key or label) keeps all of it; else the tasks it names, by their group too.
     const named = filter && `${s.jira ?? ''} ${s.label}`.toLowerCase().includes(filter);
-    const cards = filter && !named ? all.filter((c) => `${c.title} ${c.taskId}`.toLowerCase().includes(filter)) : all;
+    const cards = filter && !named ? all.filter((c) => `${c.title} ${c.taskId} ${c.group ? `${c.group.jira ?? ''} ${c.group.label}` : ''}`.toLowerCase().includes(filter)) : all;
     if (!cards.length) return '';
-    const active = cards.filter((c) => c.status.group !== 'done');
-    const done = cards.filter((c) => c.status.group === 'done');
     const here = S.route.name === 'task' ? S.route.taskId : undefined;
-    const open = filter ? true : (S.ui.treeOpen?.[s.key] ?? (active.length > 0 || cards.some((c) => c.taskId === here)));
-    const doneOpen = Boolean(filter) || !active.length || Boolean(S.ui.treeDone?.[s.key]) || done.some((c) => c.taskId === here);
+    const open = filter ? true : (S.ui.treeOpen?.[s.key] ?? cards.some((c) => c.status.group !== 'done' || c.taskId === here));
     const look = SECTION_LOOK[s.kind];
-    const name = s.kind === 'ungrouped' ? s.label : `${look.prefix} ${s.jira || s.label}`;
+    const name = !look.prefix ? s.label : `${look.prefix} ${s.jira || s.label}`;
     const needs = all.some((c) => c.status.group === 'attention');
     const head = `<button class="tree-sec kind-${s.kind}" data-action="tree-section" data-key="${esc(s.key)}" aria-expanded="${open}" title="${esc(`${name}${s.jira ? ` · ${s.label}` : ''} · ${plural(all.length, 'task')}`)}">${icon('chevron', 'chev')}${icon(look.icon, 'kind')}<span class="ts-name">${esc(name)}</span>${s.jira ? `<span class="ts-label">${esc(s.label)}</span>` : ''}${needs ? `<span class="ts-dot" title="A task here needs you"></span>` : ''}<span class="ts-count">${all.length}</span></button>`;
     if (!open) return `<div class="tree-group">${head}</div>`;
-    const fold = active.length && done.length ? `<button class="tree-more" data-action="tree-done" data-key="${esc(s.key)}" aria-expanded="${doneOpen}">${icon('chevron', 'chev')}<span>${done.length} finished</span></button>` : '';
-    return `<div class="tree-group open">${head}<div class="tree-items">${active.map(treeTask).join('')}${fold}${doneOpen ? done.map(treeTask).join('') : ''}</div></div>`;
+    return `<div class="tree-group open">${head}<div class="tree-items">${cards.map(treeTask).join('')}</div></div>`;
   }
 
-  /** The tasks under the Tasks item, by epic, story and group, as the sidebar tree in VS Code lists them. */
+  /** The tasks under the Tasks item, the active ones, then by epic, story and group, as the sidebar tree in VS Code lists them. */
   function taskTree(o: Overview | null) {
     if (!o || !o.tasks.length) return '';
     const byId = new Map(o.tasks.map((t) => [t.taskId, t]));
@@ -1737,12 +1737,6 @@ interface HealthItemArgs {
     'tree-section': (el) => {
       const key = el.dataset.key ?? '';
       S.ui.treeOpen = { ...S.ui.treeOpen, [key]: el.getAttribute('aria-expanded') !== 'true' };
-      persist();
-      renderNav();
-    },
-    'tree-done': (el) => {
-      const key = el.dataset.key ?? '';
-      S.ui.treeDone = { ...S.ui.treeDone, [key]: el.getAttribute('aria-expanded') !== 'true' };
       persist();
       renderNav();
     },

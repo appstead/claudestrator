@@ -180,8 +180,6 @@ interface UiState {
   dgSideCollapsed?: boolean;
   /** Sections of the rail's tree opened or folded by hand, by key; the rest are open while they hold unfinished tasks. */
   treeOpen?: Record<string, boolean>;
-  /** Sections whose finished tasks are listed, not folded into one row. */
-  treeDone?: Record<string, boolean>;
   /** The cards of the Integrations page opened by hand, by key (atlassian, bitbucket); the rest are folded. */
   integrationsOpen?: Record<string, boolean>;
   /** The plugins of the Plugins page opened by hand, by their library file; the rest are one row each. */

@@ -112,6 +112,7 @@ body {
   --cs-agent-pink: var(--cs-hue-pink);
   --cs-agent-cyan: var(--cs-hue-cyan);
   /* What a section of tasks is: the same hues as the sidebar tree's epic, story and group headers. */
+  --cs-kind-active-text: var(--cs-agent-orange);
   --cs-kind-epic-text: var(--cs-agent-purple);
   --cs-kind-story-text: var(--cs-agent-green);
   --cs-kind-group-text: var(--cs-agent-blue);
@@ -311,11 +312,12 @@ button.rail-health { width: 100%; padding: 2px 0; border: 0; background: transpa
 .nav .tree-filter { margin: var(--cs-space-1) 0 var(--cs-space-2) 22px; width: calc(100% - 22px); }
 .tree-sections { display: flex; flex-direction: column; gap: 1px; margin-bottom: var(--cs-space-2); }
 .tree-empty { padding: var(--cs-space-2) var(--cs-space-3); }
-.tree-sec, .tree-task, .tree-more { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 26px; padding: 3px var(--cs-space-2); border: 0; border-radius: var(--cs-radius-md); background: transparent; color: var(--cs-text-secondary); font: inherit; font-size: var(--cs-font-sm); text-align: left; cursor: pointer; }
-.tree-sec:hover, .tree-task:hover, .tree-more:hover { background: var(--cs-bg-hover); color: var(--cs-text-primary); }
-.tree-sec .chev, .tree-more .chev { width: 12px; height: 12px; color: var(--cs-text-secondary); transition: transform var(--cs-duration); }
-.tree-sec[aria-expanded="true"] .chev, .tree-more[aria-expanded="true"] .chev { transform: rotate(90deg); }
+.tree-sec, .tree-task { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 26px; padding: 3px var(--cs-space-2); border: 0; border-radius: var(--cs-radius-md); background: transparent; color: var(--cs-text-secondary); font: inherit; font-size: var(--cs-font-sm); text-align: left; cursor: pointer; }
+.tree-sec:hover, .tree-task:hover { background: var(--cs-bg-hover); color: var(--cs-text-primary); }
+.tree-sec .chev { width: 12px; height: 12px; color: var(--cs-text-secondary); transition: transform var(--cs-duration); }
+.tree-sec[aria-expanded="true"] .chev { transform: rotate(90deg); }
 .tree-sec .kind { width: 14px; height: 14px; }
+.tree-sec.kind-active { --kind: var(--cs-kind-active-text); }
 .tree-sec.kind-epic { --kind: var(--cs-kind-epic-text); }
 .tree-sec.kind-story { --kind: var(--cs-kind-story-text); }
 .tree-sec.kind-group { --kind: var(--cs-kind-group-text); }
@@ -325,6 +327,8 @@ button.rail-health { width: 100%; padding: 2px 0; border: 0; background: transpa
 .ts-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ts-dot { width: 7px; height: 7px; flex: none; border-radius: var(--cs-radius-full); background: var(--cs-status-warn-text); }
 .ts-count { margin-left: auto; flex: none; font-size: var(--cs-font-xs); color: var(--cs-text-secondary); font-variant-numeric: tabular-nums; }
+/* The tasks not finished, set apart from the finished ones by group under them. */
+.tree-group:has(> .kind-active):not(:last-child) { margin-bottom: var(--cs-space-1); padding-bottom: var(--cs-space-1); border-bottom: 1px solid var(--cs-border-default); }
 .tree-items { display: flex; flex-direction: column; gap: 1px; }
 .tree-sec { padding-left: 18px; }
 .tree-task { padding-left: 38px; color: var(--cs-text-primary); }
@@ -340,7 +344,6 @@ button.rail-health { width: 100%; padding: 2px 0; border: 0; background: transpa
 .tree-row > .tree-task { flex: 1; min-width: 0; }
 .tree-task-menu { flex: none; }
 .tree-task-menu .menu { top: 28px; }
-.tree-more { padding-left: 38px; font-size: var(--cs-font-xs); }
 /* The finished tasks in one row of the Tasks page. */
 .finished-row { display: flex; align-items: center; gap: var(--cs-space-3); margin-top: var(--cs-space-4); padding: var(--cs-space-3) var(--cs-space-4); background: var(--cs-bg-raised); border: 1px solid var(--cs-border-default); border-radius: var(--cs-radius-lg); }
 .finished-row .btn .chev { transition: transform var(--cs-duration); }
