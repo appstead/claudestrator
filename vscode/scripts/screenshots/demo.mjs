@@ -148,7 +148,7 @@ export async function openDemo(b, url) {
   await b.eval(DEMO);
   await until(b, '!!(window.CS && window.CS.S.overview)');
   // The Docs group folded, so the rail's last items stay in view.
-  await b.eval(`window.CS.S.ui.treeOpen = { 'group:demo-docs': false }; window.CS.persist(); true`);
+  await b.eval(`window.CS.S.ui.treeOpen = { active: true, finished: true, 'group:demo-docs': false }; window.CS.persist(); true`);
 
   // An instruction and the epic it comes with, as the composer's menus offer them.
   const ids = await b.eval(`(async () => {

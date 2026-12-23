@@ -593,7 +593,7 @@ test('task tabs: a task that starts gets one, over its screen and beside its own
 test('task tabs: ⌘-click on a task of the rail opens it in a tab; a plain click opens it alone', async () => {
   const tasks = [card('t-a', 'Alpha', true), card('t-b', 'Beta', false)];
   const sections = [{ key: 'ungrouped', kind: 'ungrouped', label: 'Ungrouped', taskIds: ['t-a', 't-b'] }];
-  await b.eval(`(async () => { window.__overview = { tasks: ${JSON.stringify(tasks)}, sections: ${JSON.stringify(sections)} }; window.CS.S.ui.taskTabs = []; window.CS.S.ui.treeOpen = { ungrouped: true }; await window.CS.loadOverview(); await window.CS.go({ name: 'home' }); return true; })()`);
+  await b.eval(`(async () => { window.__overview = { tasks: ${JSON.stringify(tasks)}, sections: ${JSON.stringify(sections)} }; window.CS.S.ui.taskTabs = []; window.CS.S.ui.treeOpen = { finished: true, ungrouped: true }; await window.CS.loadOverview(); await window.CS.go({ name: 'home' }); return true; })()`);
   /** Clicks a task of the rail with the mouse; `modifiers` 4 is ⌘ (Meta). */
   const click = async (id, modifiers = 0) => {
     const at = await b.eval(`(() => { const r = document.querySelector('.tree-task[data-id="${id}"]').getBoundingClientRect(); return { x: r.left + 20, y: r.top + r.height / 2 }; })()`);
@@ -613,9 +613,10 @@ test('task tabs: ⌘-click on a task of the rail opens it in a tab; a plain clic
   await b.eval(`(async () => { window.__overview = {}; window.CS.S.ui.taskTabs = []; await window.CS.loadOverview(); return true; })()`);
 });
 
-test('rail: the tasks not finished are listed first, under Active; the finished ones stay folded in their group, and the filter finds a task by its group', async () => {
+test('rail: the tasks not finished are listed first, under Active, then the finished ones by group, each half folded until opened; and the filter finds a task by its group', async () => {
   const story = { id: 's1', type: 'story', label: 'Tower', jira: 'CP-1559' };
-  const tasks = [{ ...card('t-a', 'Alpha', true), group: story }, card('t-b', 'Beta', true), { ...card('t-c', 'Gamma', false), group: story }];
+  const waits = { ...card('t-a', 'Alpha', true), status: { key: 'checkpoint', label: 'Plan approval', tone: 'you', group: 'attention', resumable: false } };
+  const tasks = [{ ...waits, group: story }, card('t-b', 'Beta', true), { ...card('t-c', 'Gamma', false), group: story }];
   const sections = [
     { key: 'active', kind: 'active', label: 'Active', taskIds: ['t-a', 't-b'] },
     { key: 'story:s1', kind: 'story', label: 'Tower', jira: 'CP-1559', taskIds: ['t-c'] },
@@ -623,7 +624,11 @@ test('rail: the tasks not finished are listed first, under Active; the finished 
   const listed = () => b.eval(`[...document.querySelectorAll('.tree-sections .tree-sec .ts-name, .tree-sections .tree-task')].map((e) => e.dataset.id ?? e.textContent)`);
   const filter = (text) => b.eval(`(() => { const el = document.querySelector('.tree-filter'); el.value = ${JSON.stringify(text)}; el.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
   await b.eval(`(async () => { window.__overview = { tasks: ${JSON.stringify(tasks)}, sections: ${JSON.stringify(sections)} }; window.CS.S.ui.taskTabs = []; window.CS.S.ui.treeOpen = {}; await window.CS.loadOverview(); await window.CS.go({ name: 'home' }); return true; })()`);
-  assert.deepEqual(await listed(), ['Active', 't-a', 't-b', 'Story CP-1559']);
+  assert.deepEqual(await listed(), ['Active', 'Finished'], 'both folded until you open them');
+  const half = (key) => `document.querySelector('.tree-half[data-key="${key}"]')`;
+  assert.equal(await b.eval(`${half('active')}.querySelector('.nb.you')?.textContent`), '1', 'folded, it still says how many wait for you');
+  await b.eval(`${half('active')}.click(); ${half('finished')}.click(); true`);
+  assert.deepEqual(await listed(), ['Active', 't-a', 't-b', 'Finished', 'Story CP-1559']);
 
   assert.match(await b.eval(`document.querySelector('.tree-task[data-id="t-a"]').title`), /\nStory CP-1559 · Tower\n/, 'which group an active task belongs to, on hover');
 
@@ -632,7 +637,7 @@ test('rail: the tasks not finished are listed first, under Active; the finished 
   await until(`document.activeElement?.id === 'tree-filter'`, 'the field, ready to type in');
   await filter('cp-1559');
   await until(`!!document.querySelector('.tree-task[data-id="t-c"]')`, 'the story opened by the filter');
-  assert.deepEqual(await listed(), ['Active', 't-a', 'Story CP-1559', 't-c'], "the story's task still going is found too");
+  assert.deepEqual(await listed(), ['Active', 't-a', 'Finished', 'Story CP-1559', 't-c'], "the story's task still going is found too");
   await b.eval(`document.querySelector('.rail-search').click(); true`);
   await until(`!document.querySelector('.tree-filter') && !document.querySelector('.tree-task[data-id="t-c"]')`, 'the field closed, the story folded again');
 
@@ -641,6 +646,55 @@ test('rail: the tasks not finished are listed first, under Active; the finished 
     writeFileSync(process.env.RAIL_SHOT, Buffer.from(data, 'base64'));
   }
   await b.eval(`(async () => { window.__overview = {}; await window.CS.loadOverview(); return true; })()`);
+});
+
+test('rail: its edge is dragged to a width, which stays after a reload; a double-click brings its own back', async () => {
+  await b.eval(`(async () => { await window.CS.go({ name: 'home' }); return true; })()`);
+  const width = () => b.eval(`Math.round(document.querySelector('#rail').getBoundingClientRect().width)`);
+  const own = await width();
+  const mouse = (type, x, more = {}) => b.send('Input.dispatchMouseEvent', { type, x, y: 400, button: 'left', clickCount: 1, ...more });
+  const drag = async (by) => {
+    const x = (await width()) - 3;
+    await mouse('mousePressed', x);
+    await mouse('mouseMoved', x + by / 2, { buttons: 1 });
+    await mouse('mouseMoved', x + by, { buttons: 1 });
+    await mouse('mouseReleased', x + by);
+    await b.sleep(100);
+  };
+  await drag(100);
+  assert.equal(await width(), own + 100);
+  assert.equal(await b.eval(`Math.round(document.querySelector('.workarea').getBoundingClientRect().left)`), own + 100, 'the page gives way');
+  await drag(-400);
+  assert.equal(await width(), 200, 'no narrower than its names need');
+  await drag(60);
+  await b.goto(URL_);
+  await b.eval(HEALTH);
+  await until('!!(window.CS && window.CS.S.overview)', 'the page again');
+  await setHealth({});
+  assert.equal(await width(), 260);
+  const x = (await width()) - 3;
+  for (const clickCount of [1, 2]) {
+    await mouse('mousePressed', x, { clickCount });
+    await mouse('mouseReleased', x, { clickCount });
+  }
+  await b.sleep(100);
+  assert.equal(await width(), own);
+});
+
+test("settings: the page's colours are picked under Appearance and change at once, for the rail and the page", async () => {
+  const ground = () => b.eval(`[document.documentElement.dataset.colors, getComputedStyle(document.querySelector('#rail')).backgroundColor]`);
+  await b.eval(`(async () => { await window.CS.go({ name: 'settings' }); return true; })()`);
+  await until(`!!document.querySelector('[data-key="colors"]')`, 'the setting');
+  const pick = (v) => b.eval(`(() => { const el = document.querySelector('[data-key="colors"]'); el.value = '${v}'; el.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+  const before = await ground();
+  assert.equal(before[0], 'graphite');
+  await pick('slate');
+  await until(`document.documentElement.dataset.colors === 'slate'`, 'slate');
+  assert.notEqual((await ground())[1], before[1]);
+  await pick('graphite');
+  await until(`document.documentElement.dataset.colors === 'graphite'`, 'graphite again');
+  assert.deepEqual(await ground(), before);
+  await b.eval(`(async () => { await window.CS.go({ name: 'home' }); return true; })()`);
 });
 
 test('rail: Setup takes the rail with its sections, and its back button returns to the screen it was opened from', async () => {
