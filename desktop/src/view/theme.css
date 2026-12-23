@@ -81,14 +81,14 @@
 
 /* The window's own ground while the page loads: no white flash in dark mode. */
 html {
-  background: var(--vscode-editor-background, #e8e8eb);
+  background: var(--vscode-editor-background, #e0e5f0);
 }
 html[data-theme="dark"] {
-  background: #121213;
+  background: #0b0f18;
 }
 @media (prefers-color-scheme: dark) {
   html:not([data-theme]) {
-    background: #121213;
+    background: #0b0f18;
   }
 }
 
