@@ -605,6 +605,8 @@ body.vscode-high-contrast .task-tab.active, body.vscode-high-contrast .tab-home.
 .cs-tip[hidden] { display: none; }
 @media (min-width: 761px) {
   .shell.rail-collapsed { grid-template-columns: 60px minmax(0, 1fr); }
+  /* The room a folded rail leaves goes to the task on screen, not to its margins. */
+  .shell.rail-collapsed .task-page { max-width: none; }
   .shell.rail-collapsed .rail { padding-left: var(--cs-space-2); padding-right: var(--cs-space-2); align-items: center; }
   .shell.rail-collapsed .rail-head { flex-direction: column; padding: var(--cs-space-2) 0; }
   /* Folded, the button that unfolds it comes first, above the folder. */
@@ -1119,7 +1121,11 @@ body.vscode-high-contrast .score-card.s-running { border-color: var(--cs-status-
 @media (max-width: 1180px) {
   .task-layout { grid-template-columns: minmax(0, 1fr); }
 }
+/* Beside a column of steps the details need more room, which a folded rail gives. */
 @media (max-width: 1480px) {
+  .shell:not(.rail-collapsed) .way-down > .task-layout { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 1280px) {
   .way-down > .task-layout { grid-template-columns: minmax(0, 1fr); }
 }
 /* Home and the tabs are over a wide page; a narrow one, and the phone, have the way back here. */
