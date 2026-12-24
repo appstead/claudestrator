@@ -32,7 +32,7 @@ test('push page: the files with their lines, the first one open, and another rea
   const body = () => regions['task-checkpoint']!;
   assert.match(regions['task-head']!, /<h2>What changes in api<\/h2>/);
   assert.match(body(), /feat\/cap<\/code><span class="muted">→ main/);
-  assert.match(body(), /cf-check ok"><i data-icon="check"><\/i>lint and test pass/);
+  assert.match(body(), /cf-check ok"><i data-icon="check"><\/i>lint and test passed</);
   assert.match(body(), /class="cf-file on" data-action="push-file" data-repo="api" data-path="src\/a\.ts"[\s\S]*\+2<\/span><span class="cf-del">−1/);
   assert.match(body(), /gap"><span class="cf-no"><\/span><span class="cf-mark"><\/span><span class="cf-text">⋯ export function cap\(/);
   assert.match(body(), /del"><span class="cf-no">11<\/span><span class="cf-mark">−<\/span><span class="cf-text">was &lt;b&gt;</, 'a removed line by its old number, nothing of it run as markup');
@@ -50,7 +50,7 @@ test('push page: a red check is said, and what several repos send is listed per 
   const two = { repos: [...context.repos, { name: 'web', branch: 'feat/cap', base: 'dev', files: 1, dir: '/web' }], changes: [...changes, { repo: 'web', path: 'x.vue', state: 'new', added: 3, removed: 0 }], checks: [{ repo: 'api', name: 'lint', ok: true }, { repo: 'web', name: 'test', ok: false }] };
   const { regions } = await taskScreen(asked(two), { patches, shell: { plural: (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}` } });
   assert.match(regions['task-head']!, /What changes in 2 repositories/);
-  assert.match(regions['task-checkpoint']!, /cf-check err"><i data-icon="alert"><\/i>test is red/);
+  assert.match(regions['task-checkpoint']!, /cf-check err"><i data-icon="alert"><\/i>test red</);
   assert.match(regions['task-checkpoint']!, /<\/i>web<span class="muted small">→ dev<\/span><\/h3><button class="cf-file"/);
   assert.match(regions['task-form']!, /Push and open 2 PRs/);
 });

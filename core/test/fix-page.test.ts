@@ -102,6 +102,7 @@ test('fix page: red checks that wait for services show what they would run, and 
   );
   assert.deepEqual(drawn, [[services, 'approve-services']], 'what the engine found, with the button the screen answers');
   assert.match(regions['task-checkpoint']!, /data-action="approve-services">waits<\/div><pre class="log error">FAIL api services/, 'above the red output');
+  assert.match(regions['task-form']!, /data-option="retry"[\s\S]*data-action="fix-in-chat"[\s\S]*data-option="continue"[\s\S]*data-option="stop"/, 'the answers beside it');
 
   await view.actions['approve-services']!({ classList: { add() {}, remove() {} } });
   const sentCalls = sent(calls) as [string, Record<string, unknown>][];

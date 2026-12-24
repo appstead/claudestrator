@@ -213,11 +213,11 @@ function taskRpc(ctx: RpcContext) {
       return ctx.engine.repoStarts(taskId);
     },
 
-    async $answer({ taskId, checkpointId, option, feedback, at, omit, pr }: Rpc['answer']['params']) {
+    async $answer({ taskId, checkpointId, option, feedback, at, omit, pr, model }: Rpc['answer']['params']) {
       await ctx.orch.health.ensureReady();
       // The page is the person's own: its button is the yes. The phone's page reaches this only after the server asked
       // for `confirmed` (core/src/remote/server.ts), and the engine refuses a publishing answer without it for every other caller.
-      await ctx.engine.answer({ taskId, checkpointId, option, args: { feedback, at, omit, pr, confirmed: true } });
+      await ctx.engine.answer({ taskId, checkpointId, option, args: { feedback, at, omit, pr, model, confirmed: true } });
     },
 
     async $pushDiff({ taskId, ...of }: Rpc['pushDiff']['params']) {

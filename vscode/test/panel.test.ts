@@ -969,7 +969,7 @@ test("panel: an answer from the page reaches the engine as the person's own, so 
     orch: { health: { ensureReady: async () => {} }, engine: { answer: async (a: unknown) => void calls.push(a) } },
   });
   await p.rpc.$answer({ taskId: 'T-1', checkpointId: 'confirm-push', option: 'push', at: 'A' });
-  assert.deepEqual(calls, [{ taskId: 'T-1', checkpointId: 'confirm-push', option: 'push', args: { feedback: undefined, at: 'A', omit: undefined, pr: undefined, confirmed: true } }]);
+  assert.deepEqual(calls, [{ taskId: 'T-1', checkpointId: 'confirm-push', option: 'push', args: { feedback: undefined, at: 'A', omit: undefined, pr: undefined, model: undefined, confirmed: true } }]);
 });
 
 test('panel: Run in a worktree reaches the engine with the branches picked, once Claude Code is ready', async () => {

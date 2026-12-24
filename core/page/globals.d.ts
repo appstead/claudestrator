@@ -116,7 +116,7 @@ type Attempted<R> = (R extends void ? true : R) | undefined;
 type DataKey =
   | 'name' | 'id' | 'repo' | 'path' | 'i' | 'j' | 'field' | 'file' | 'preview' | 'tab' | 'url' | 'pipe' | 'tool' | 'since'
   | 'sev' | 'scenario' | 'level' | 'kind' | 'dir' | 'allow' | 'text' | 'seq' | 'runs' | 'option' | 'cmd' | 'key' | 'action'
-  | 'change' | 'input' | 'href' | 'q' | 'news' | 'lane' | 'lanes';
+  | 'change' | 'input' | 'href' | 'q' | 'news' | 'lane' | 'lanes' | 'model';
 interface WithData {
   readonly dataset: Readonly<Record<DataKey, string>>;
 }
@@ -507,6 +507,7 @@ interface Lanes {
 
 type ChangedFile = import('../src/wire').ChangedFile;
 type FilePatch = import('../src/wire').FilePatch;
+type GateTry = import('../src/wire').GateTry;
 type RepoFile = NonNullable<import('../src/wire').CheckpointContext['changes']>[number];
 
 /** What a push would send, drawn (change.ts). */

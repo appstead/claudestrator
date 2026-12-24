@@ -84,10 +84,10 @@ interface FixReviewTextArgs {
     },
     'gate-failure': {
       title: 'Checks are still red',
-      lead: 'The agent tried to fix the failing checks but they stayed red. Let it try again (with a hint), or continue and the failure is noted in the PR.',
+      lead: '',
       options: {
-        retry: { label: 'Let the agent fix it', kind: 'primary', icon: 'refresh', feedback: 'optional' },
-        continue: { label: 'Continue with red checks', kind: 'warn', icon: 'alert' },
+        retry: { label: 'Try again', kind: 'primary', icon: 'refresh', feedback: 'optional' },
+        continue: { label: 'Go on without this', kind: 'warn', icon: 'alert' },
         stop: { label: 'Stop task', kind: 'ghost', icon: 'stop' },
       },
       placeholder: 'A hint for the agent (optional), e.g. "the snapshot needs updating"',
@@ -156,7 +156,7 @@ interface FixReviewTextArgs {
 
 
   /** What you do with a question starts anew with each. */
-  const NEW_QUESTION = () => ({ file: null, patches: {}, pr: { draft: false, comment: false }, saying: false });
+  const NEW_QUESTION = () => ({ attempt: 0, file: null, patches: {}, pr: { draft: false, comment: false }, saying: false });
 
   /** What the screen remembers between refreshes. */
   const T: {
@@ -180,6 +180,8 @@ interface FixReviewTextArgs {
     msgTo: string;
     cpKey: string | null;
     feedback: string;
+    /** At red checks: the try whose output is on screen; 0 for the last. */
+    attempt: number;
     /** Before a push: the file on screen, the changes read so far, and how you want the PRs opened. */
     file: { repo: string; path: string } | null;
     patches: Record<string, FilePatch | { error: string } | undefined>;
@@ -569,7 +571,7 @@ interface FixReviewTextArgs {
         // Posting a review: the findings you unticked stay out of it.
         const omit = checkpointId === 'post-review' && option === 'post' ? untickedFindings() : [];
         const pr = option === 'push' || option === 'push-comment' ? prWish(T.d!) : {};
-        const ok = await attempt('answer', { taskId: T.taskId, checkpointId, option, feedback: spec?.feedback ? feedback || undefined : undefined, at: T.d!.checkpointFull!.at, ...(omit.length && { omit }), ...(Object.keys(pr).length && { pr }) });
+        const ok = await attempt('answer', { taskId: T.taskId, checkpointId, option, feedback: spec?.feedback ? feedback || undefined : undefined, at: T.d!.checkpointFull!.at, ...(omit.length && { omit }), ...(Object.keys(pr).length && { pr }), ...(el.dataset.model && { model: el.dataset.model }) });
         $$<HTMLButtonElement>(':is(.checkpoint, .ask) button').forEach((b) => (b.disabled = false));
         el.classList.remove('busy');
         if (ok !== undefined) {
@@ -670,6 +672,10 @@ interface FixReviewTextArgs {
         redrawCheckpoint();
         drawForm(T.d!);
         if (T.saying) $<HTMLTextAreaElement>('#cp-feedback')?.focus();
+      },
+      'red-try': (el) => {
+        T.attempt = Number(el.dataset.i);
+        redrawCheckpoint();
       },
       'push-file': (el) => {
         T.file = { repo: el.dataset.repo, path: el.dataset.path };
@@ -842,6 +848,7 @@ interface FixReviewTextArgs {
         T.feedback = el.value;
         const cp = T.d && T.d.checkpointFull;
         if (cp) el.title = sendsHint(submitOption(cp, cpUi(cp)), cpUi(cp).options);
+        for (const word of $$('.retry-word')) word.textContent = retryWord();
       },
     },
   };
@@ -1156,6 +1163,8 @@ interface FixReviewTextArgs {
       body = protectedChangesHtml(ctx);
     } else if (cp.id === 'confirm-push') {
       body = pushHtml(d, ctx);
+    } else if (cp.id === 'gate-failure') {
+      body = redHtml(d, ctx);
     } else if (cp.id === 'post-review') {
       body = postReviewHtml(ctx);
     } else if (cp.id === 'split' && ctx.subtasks) {
@@ -1176,8 +1185,7 @@ interface FixReviewTextArgs {
       // What the step wrote (one report per repo), each without its data block.
       body = `<div class="doc-frame"><div class="markdown">${(ctx.text || '').split('\n\n---\n\n').map((part) => md(stripJsonBlock(part))).join('<hr>')}</div></div>`;
     } else {
-      body = ctx.text ? `<pre class="log ${cp.id === 'gate-failure' || cp.id === 'hook-failure' ? 'error' : ''}">${esc(ctx.text)}</pre>` : '';
-      if (cp.id === 'gate-failure' && ctx.services && ctx.services.length) body = servicesWaitHtml(ctx.services, 'approve-services') + body;
+      body = ctx.text ? `<pre class="log ${cp.id === 'hook-failure' ? 'error' : ''}">${esc(ctx.text)}</pre>` : '';
       // An agent that failed because Claude Code is signed out needs a sign-in, not a retry.
       if (cp.id === 'agent-failure' && /Failed to authenticate|OAuth (session|token) (has )?expired|Invalid API key|Please run \/login|not logged in|authentication_error/i.test(ctx.text || '')) {
         body += `<div class="banner error">${icon('user')}<div class="grow"><b>Claude Code is signed out for this account.</b> Sign in again (or switch the account), then retry the step.</div><div class="banner-actions"><button class="btn sm primary" data-action="claude-login">Sign in to Claude</button><button class="btn sm" data-action="open-account-menu">Switch account</button></div></div>`;
@@ -1247,9 +1255,8 @@ interface FixReviewTextArgs {
   /** How the checks of what is pushed went the last time they ran, in one line. */
   function checksHtml(checks: NonNullable<CheckpointContext['checks']>): string {
     const names = (ok: boolean) => [...new Set(checks.filter((c) => c.ok === ok).map((c) => c.name))];
-    const list = (x: string[]) => (x.length > 1 ? `${x.slice(0, -1).join(', ')} and ${x[x.length - 1]!}` : x.join(''));
-    const line = ({ tone, ic, x, one, many }: { tone: string; ic: string; x: string[]; one: string; many: string }) => (x.length ? `<span class="cf-check ${tone}">${icon(ic)}${esc(list(x))} ${x.length > 1 ? many : one}</span>` : '');
-    return line({ tone: 'err', ic: 'alert', x: names(false), one: 'is red', many: 'are red' }) || line({ tone: 'ok', ic: 'check', x: names(true), one: 'passes', many: 'pass' });
+    const line = ({ tone, ic, x, how }: { tone: string; ic: string; x: string[]; how: string }) => (x.length ? `<span class="cf-check ${tone}">${icon(ic)}${esc(listed(x))} ${how}</span>` : '');
+    return line({ tone: 'err', ic: 'alert', x: names(false), how: 'red' }) || line({ tone: 'ok', ic: 'check', x: names(true), how: 'passed' });
   }
 
   /** What the push would send: what to look at before it goes, its files, and the change of one of them. */
@@ -1322,16 +1329,81 @@ interface FixReviewTextArgs {
     return `${form}${paused}<div class="ask-go">${pr ? '<p class="muted small">Nothing leaves this computer until you push.</p>' : ''}${button({ option: comments && T.pr.comment ? 'push-comment' : 'push', label: push, cls: 'primary you' })}<div class="ask-more">${cp.options.includes('change') ? `<button class="btn ghost" data-action="say-change">${icon('back')}${esc(ui.options.change!.label)}</button>` : ''}${button({ option: 'local', label: ui.options.local!.label, cls: 'ghost' })}</div></div>`;
   }
 
+  // ---------- red checks ----------
+
+  const listed = (x: readonly string[]) => (x.length > 1 ? `${x.slice(0, -1).join(', ')} and ${x[x.length - 1]!}` : x.join(''));
+
+  /** What is red, and after how many tries, as the question's heading. */
+  function redTitle(tries: readonly GateTry[]): string {
+    const last = tries[tries.length - 1];
+    if (!last?.red.length) return CP_UI['gate-failure']!.title;
+    const names = [...new Set(last.red.map((c) => c.name))];
+    const repos = [...new Set(last.red.map((c) => c.repo))];
+    return `${listed(names)} ${last.attempt > 1 ? 'still ' : ''}red in ${listed(repos)}${last.attempt > 1 ? ` after ${last.attempt} tries` : ''}`;
+  }
+
+  /** A line of a check's output, by what it says: what failed stands out, what passed steps back. */
+  const outputLine = (line: string): string => {
+    const tone = /^\s*(PASS\b|ok\b|✓|✔)/.test(line) ? 'ok' : /\bFAIL(ED|URE)?\b|✖|✗|✕|×|\b[Ee]rror\b|\bERR|^\s*(Expected|Received|expected|actual)\b|^\s*[+-] /.test(line) ? 'err' : '';
+    return tone ? `<span class="${tone}">${esc(line)}</span>` : esc(line);
+  };
+
+  /** The red checks of a try, each with its output, and the agent's last words under them. */
+  function redHtml(d: TaskScreen, ctx: Partial<CheckpointContext>): string {
+    const tries = ctx.tries ?? [];
+    const last = tries[tries.length - 1];
+    const services = ctx.services?.length ? servicesWaitHtml(ctx.services, 'approve-services') : '';
+    if (!last) return `${services}<pre class="log error">${esc(ctx.text)}</pre>`;
+    const shown = tries.find((t) => t.attempt === T.attempt) ?? last;
+    const pick = tries.length > 1 ? `<span class="red-tries">${tries.map((t) => `<button class="link${t === shown ? ' on' : ''}" data-action="red-try" data-i="${t.attempt}" aria-pressed="${t === shown}">Try ${t.attempt}</button>`).join('')}</span>` : '';
+    const cards = shown.red.map((c, i) => {
+      const log = c.log && shown === last ? `<button class="link" data-action="open-path" data-path="${esc(c.log)}" title="All of its output">Open the log</button>` : '';
+      return `<section class="red-check"><header>${icon('circle-x')}<b>${esc(c.name)}${d.repos.length > 1 ? ` in ${esc(c.repo)}` : ''}</b><span class="muted">try ${shown.attempt} of ${Math.max(ctx.maxTries ?? 0, last.attempt)}</span><span class="grow"></span>${log}${i ? '' : pick}</header><pre>${c.cmd ? `<b>$ ${esc(c.cmd)}</b>\n` : ''}${c.output.split('\n').map(outputLine).join('\n')}</pre></section>`;
+    });
+    const step = d.checkpointFull?.step;
+    const says = stripJsonBlock(ctx.says ?? '').trim();
+    const word = says && step ? `<section class="red-says"><span class="score-av ${agentColor(colors()[step.agent])}">${icon(OUTPUT_ICON[outputOf(d, step.agent)] ?? 'bot')}</span><div><p class="muted small">${esc(step.agent)}${step.repo ? ` in ${esc(step.repo)}` : ''}</p><div class="markdown">${md(says)}</div></div></section>` : '';
+    return `<p class="cp-lead">${last.passed.length ? `${esc(listed([...new Set(last.passed)]))} passed. ` : ''}The work so far is kept.</p>${services}${cards.join('')}${word}`;
+  }
+
+  /** The models from the weakest on, by what their names say. */
+  const STRENGTH = ['haiku', 'sonnet', 'opus', 'fable'];
+  const strengthOf = (model: string): number => STRENGTH.findIndex((m) => model.toLowerCase().includes(m));
+
+  /** The next model up from the one the step ran on, of those there are here: `[value, label]`. */
+  function strongerThan(d: TaskScreen, agent: string): [string, string] | undefined {
+    const own = S.overview?.config?.ok ? S.overview.config.agents.find((a) => a.name === agent)?.actual.modelName : undefined;
+    const now = strengthOf(d.model[agent] ?? d.steps.filter((s) => s.agent === agent && s.model).pop()?.model ?? own ?? '');
+    if (now < 0) return undefined;
+    return modelChoices(S.overview && S.overview.defaults)
+      .filter(([value]) => strengthOf(value) > now)
+      .sort(([a], [b]) => strengthOf(a) - strengthOf(b))[0];
+  }
+
+  /** What to do about red checks: another try with your words, by hand, or past them. */
+  function redFormHtml(d: TaskScreen, cp: NonNullable<TaskScreen['checkpointFull']>): string {
+    const ui = CP_UI['gate-failure']!;
+    const agent = cp.step?.agent ?? '';
+    const stronger = cp.options.includes('retry') ? strongerThan(d, agent) : undefined;
+    const way = ({ option, ic, label, says, model }: { option: string; ic: string; label: string; says: string; model?: string }) =>
+      cp.options.includes(option) ? `<button class="ask-way" data-action="answer" data-option="${option}"${model ? ` data-model="${esc(model)}"` : ''}>${icon(ic)}<span><b>${label}</b><span class="muted small">${says}</span></span></button>` : '';
+    return `<h2>What now?</h2>${d.status.key === 'stopped' ? '<p class="muted small">The task is paused here; answering continues it.</p>' : ''}
+      <textarea id="cp-feedback" class="input" rows="4" data-input="cp-feedback" aria-label="A hint for the agent" placeholder="${esc(ui.placeholder)}" title="⌘↵ Try again">${esc(T.feedback)}</textarea>
+      <div class="ask-do"><button class="btn primary you" data-action="answer" data-option="retry" title="${esc(agent)} goes on from its work so far">${icon('refresh')}<span class="retry-word">${retryWord()}</span></button>${d.fix === 'checkpoint' ? fixButton({ size: '' }) : ''}</div>
+      <div class="ask-ways">${way({ option: 'continue', ic: 'onward', label: 'Go on without this', says: 'The pull request will say it was red' })}${stronger ? way({ option: 'retry', ic: 'stronger', label: 'Give it to a stronger model', says: `${esc(stronger[1])} works as ${esc(agent)} from here on`, model: stronger[0] }) : ''}${way({ option: 'stop', ic: 'pause', label: 'Pause the task', says: 'Nothing is lost' })}</div>`;
+  }
+  const retryWord = (): string => (T.feedback.trim() ? 'Try again with this' : 'Try again');
+
   /** The question on screen drawn again, with what you typed in it: the screen's render leaves it while it is the same one. */
   function redrawCheckpoint(): void {
     if (T.d && T.d.checkpointFull) patch('task-checkpoint', checkpointHtml(T.d));
   }
 
   /** The questions whose answer is a form of its own, beside what they are about, in place of the bar under it. */
-  const askHtml = (d: TaskScreen): string => (d.checkpointFull?.id === 'confirm-push' ? pushFormHtml(d, d.checkpointFull) : '');
-  const FORMS: ReadonlySet<string> = new Set(['confirm-push']);
+  const FORMS: Record<string, (d: TaskScreen, cp: NonNullable<TaskScreen['checkpointFull']>) => string> = { 'confirm-push': pushFormHtml, 'gate-failure': redFormHtml };
+  const askHtml = (d: TaskScreen): string => FORMS[d.checkpointFull!.id]!(d, d.checkpointFull!);
   /** Where that form is: beside the work, or under it where there is no room. */
-  const formAt = (d: TaskScreen): '' | 'side' | 'below' => (!d.checkpointFull || !FORMS.has(d.checkpointFull.id) ? '' : room() >= FORM_FROM ? 'side' : 'below');
+  const formAt = (d: TaskScreen): '' | 'side' | 'below' => (!d.checkpointFull || !Object.hasOwn(FORMS, d.checkpointFull.id) ? '' : room() >= FORM_FROM ? 'side' : 'below');
 
   function drawForm(d: TaskScreen): void {
     T.formAt = formAt(d);
@@ -1449,7 +1521,7 @@ interface FixReviewTextArgs {
   function cardText(d: TaskScreen, s: StepItem): { title: string; line: string } {
     if (s.kind === 'intake') return { title: esc(d.source && d.source.kind !== 'text' ? d.source.label : 'Description'), line: s.status === 'done' ? 'read' : s.status === 'running' ? 'being read' : '' };
     if (s.kind === 'human') {
-      const [open, done, what] = s.id === 'approve-plan' ? ['Approve', 'Approved', 'the plan'] : s.id === 'confirm-push' ? ['Confirm', 'Confirmed', 'the push'] : s.id === 'approve-step' ? ['Approve', 'Approved', 'the result'] : [s.label ?? 'Decide', s.label ?? 'Decided', s.status === 'waiting' ? 'waits for you' : ''];
+      const [open, done, what] = s.id === 'approve-plan' ? ['Approve', 'Approved', 'the plan'] : s.id === 'confirm-push' ? ['Confirm', 'Confirmed', 'the push'] : s.id === 'approve-step' ? ['Approve', 'Approved', 'the result'] : s.id === 'gate-failure' ? ['Decide', 'Decided', 'on red checks'] : [s.label ?? 'Decide', s.label ?? 'Decided', s.status === 'waiting' ? 'waits for you' : ''];
       return { title: esc(s.status === 'done' ? done : open), line: esc(s.status === 'done' && s.endedAt ? `${s.id === 'approve-plan' ? 'by you, ' : ''}${new Date(s.endedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}` : what) };
     }
     // What the way ends in: a PR per repo.
@@ -1484,8 +1556,9 @@ interface FixReviewTextArgs {
     // A run that is still to come opens the one before it, if there was one.
     const key = s.key ?? past[past.length - 1]?.key;
     const selected = T.viewKey && [s, ...past].some((x) => x.key === T.viewKey);
-    const told = s.kind !== 'agent' ? '' : s.status === 'done' && !(s.verdict && s.verdict.status !== 'approved') ? icon('check', 'score-ok') : ['failed', 'interrupted'].includes(s.status) ? icon('alert', 'score-bad') : '';
-    return `<button class="score-card s-${s.status} k-${s.kind} ${colorClass(s)} ${selected ? 'selected' : ''}" ${key ? `data-action="select-step" data-key="${esc(key)}"` : s.status === 'waiting' ? 'data-action="to-checkpoint"' : 'disabled'} title="${esc(stepTitle(s))}">${markOf(d, s)}<span class="score-text"><span class="score-name">${title}</span>${line ? `<span class="score-line">${told}${line}</span>` : ''}</span></button>`;
+    const told = s.kind !== 'agent' ? '' : s.gateRuns?.[s.gateRuns.length - 1]?.status === 'fail' && s.status === 'done' ? '' : s.status === 'done' && !(s.verdict && s.verdict.status !== 'approved') ? icon('check', 'score-ok') : ['failed', 'interrupted'].includes(s.status) ? icon('alert', 'score-bad') : '';
+    const red = s.status === 'done' && s.gateRuns?.[s.gateRuns.length - 1]?.status === 'fail' ? ' red' : '';
+    return `<button class="score-card s-${s.status}${red} k-${s.kind} ${colorClass(s)} ${selected ? 'selected' : ''}" ${key ? `data-action="select-step" data-key="${esc(key)}"` : s.status === 'waiting' ? 'data-action="to-checkpoint"' : 'disabled'} title="${esc(stepTitle(s))}">${markOf(d, s)}<span class="score-text"><span class="score-name">${title}</span>${line ? `<span class="score-line">${told}${line}</span>` : ''}</span></button>`;
   }
 
   /** Several steps as one card, and the list of them it opens. */
@@ -1658,6 +1731,7 @@ interface FixReviewTextArgs {
           const repos = d.checkpointContext?.repos ?? [];
           return `What changes in ${repos.length === 1 ? repos[0]!.name : repos.length ? plural(repos.length, 'repository', 'repositories') : 'the task'}`;
         }
+        if (cp?.id === 'gate-failure') return redTitle(d.checkpointContext?.tries ?? []);
         return cp ? (cp.id === 'approve-plan' && planWaits(d) ? 'The plan needs your answer' : cpUi(cp).title) : d.result ? 'What the check found' : 'What came of it';
       case 'output':
         return crewTitle(d);

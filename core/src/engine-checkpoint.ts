@@ -3,7 +3,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { publishes } from './protocol';
-import { branchName, latestPlan, onlyHumanFindings, reviewedVerdicts } from './machine';
+import { branchName, latestPlan, onlyHumanFindings, reviewedVerdicts, sameStep } from './machine';
 import { isInstructionsOnly } from './protected';
 import { AS_TEXT, pushBase, taskRepos } from './git';
 import { inGitMetadata } from './guard';
@@ -13,7 +13,7 @@ import { openSubtasks } from './engine-intake';
 import { EngineError } from './errors';
 import { wideningText } from './widen';
 import type { TaskService, DispatchResult } from './store';
-import { checksOf } from './gates';
+import { checksOf, gateTries } from './gates';
 import { openingTitle, prSummary } from './pr';
 import type { CheckpointContext, CommentResult, FilePatch, PendingService } from './wire';
 import type { Checkpoint, Config, EventBody, EventOf, PrWish, Spec, TaskGroup, TaskState } from './types';
@@ -30,6 +30,8 @@ export interface AnswerArgs {
   omit?: string[] | undefined;
   /** With a push: how its PRs open. */
   pr?: PrWish | undefined;
+  /** With another try at red checks: the model its agent goes on with, from here to the task's end. */
+  model?: string | undefined;
   confirmed?: boolean | undefined;
 }
 
@@ -58,7 +60,7 @@ export class Checkpoints {
    * Answers the open question. With `at` (when the question you saw was asked) it answers that one only: a page that
    * had not caught up with a new plan must not approve one you never read.
    */
-  async answer(taskId: string, checkpointId: string, option: string, { feedback, at, omit, pr, confirmed = false }: AnswerArgs = {}): Promise<void> {
+  async answer(taskId: string, checkpointId: string, option: string, { feedback, at, omit, pr, model, confirmed = false }: AnswerArgs = {}): Promise<void> {
     let s = await this.ctx.svc.state(taskId);
     // What goes out of this machine is the user's to say: an answer that is not marked as theirs is refused, not applied.
     if (!confirmed && (publishes(checkpointId, option) || (s.checkpoint && publishes(s.checkpoint.id, option)))) {
@@ -74,7 +76,7 @@ export class Checkpoints {
       if (!split) throw new EngineError('split_failed', 'None of the sub-tasks became a task (the log says why): work on this ticket alone, or try again');
     }
     if (s.status === 'stopped' && s.checkpoint) s = (await this.ctx.dispatch(taskId, { type: 'resumed' })).state;
-    const r = await this.ctx.dispatch(taskId, { type: 'checkpoint_answered', id: checkpointId, option, ...(feedback && { feedback }), ...(checkpointId === 'post-review' && omit && omit.length && { omit }), ...(split && { split }), ...(checkpointId === 'confirm-push' && publishes(checkpointId, option) && pr && { pr }) });
+    const r = await this.ctx.dispatch(taskId, { type: 'checkpoint_answered', id: checkpointId, option, ...(feedback && { feedback }), ...(checkpointId === 'post-review' && omit && omit.length && { omit }), ...(split && { split }), ...(checkpointId === 'confirm-push' && publishes(checkpointId, option) && pr && { pr }), ...(checkpointId === 'gate-failure' && option === 'retry' && model && { model }) });
     if (option === 'approve-post') {
       const ctx = await this.context(s, s.checkpoint);
       // Posted while the task goes on; how it went is in the task's log (`comment` never rejects).
@@ -129,10 +131,15 @@ export class Checkpoints {
         if (s.children) return { format: 'markdown', text: '', children: s.children };
         return { format: 'markdown', text: '', subtasks: s.spec ? openSubtasks(s.source, s.spec).map(({ key, summary, type }) => ({ key, summary, type })) : [] };
       case 'gate-failure': {
-        const gates = (await this.ctx.svc.events(s.taskId)).filter((e): e is EventOf<'gates_ran'> => e.type === 'gates_ran');
+        const events = await this.ctx.svc.events(s.taskId);
+        const step = cp.step!;
+        // Of the step's last run only: a retry starts its tries anew.
+        const from = events.map((e) => e.type === 'stage_started' && sameStep(e, step)).lastIndexOf(true);
+        const gates = events.slice(from + 1).filter((e): e is EventOf<'gates_ran'> => e.type === 'gates_ran' && sameStep(e, step));
         const g = gates[gates.length - 1];
+        const report = s.artifacts.filter((a) => sameStep(a, step)).pop();
         const services = this.ctx.serviceWaits.get(s.taskId);
-        return { format: 'log', text: g ? g.summary : cp.reason || '', ...(services && services.length && { services }) };
+        return { format: 'log', text: g ? g.summary : cp.reason || '', tries: gateTries(gates), maxTries: (await this.ctx.config()).limits.gateAttempts, says: await read(report?.path), ...(services && services.length && { services }) };
       }
       case 'confirm-push': {
         // Several git calls per repo, asked again on every refresh of the task screen; nothing they read changes while

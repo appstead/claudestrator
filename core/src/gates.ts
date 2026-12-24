@@ -8,7 +8,7 @@ import { plainLauncher, type Launcher } from './sandbox';
 import { AGENT_ENV, credentialVars, GITHUB_TOKENS } from './settings';
 import { isRecord } from './narrow';
 import type { Gate, RepoConfig } from './types';
-import type { GateCheck, GateResult, LastCheck, RepoGates } from './wire';
+import type { GateCheck, GateResult, GateTry, LastCheck, RepoGates } from './wire';
 
 /** What an agent reads of a failing check: its last lines, a long line cut, all of it within a few KB. The log has it all. */
 const TAIL_LINES = 40;
@@ -336,14 +336,47 @@ async function runGates({ repo, dir, logDir, timeoutMs = 15 * 60000, force = fal
 }
 
 export type { GateResult, RepoGates };
-/** How each check went the last time a task's steps ran it, from their `gates_ran` events (`runGates` writes the lines). */
+interface GateLine extends GateCheck {
+  cmd?: string;
+  log?: string;
+  output: string;
+}
+
+/** The checks a `gates_ran` event tells of, from its summary: `runGates` writes a line for each, a red one's output indented under it. */
+function gateLines(summary: string): GateLine[] {
+  const out: GateLine[] = [];
+  for (const line of summary.split('\n')) {
+    const m = /^(PASS|FAIL|SKIP) (\S+) (.+)$/.exec(line);
+    if (!m) {
+      const red = out[out.length - 1];
+      if (red && !red.ok) red.output += `${red.output && '\n'}${line.replace(/^ {4}/, '')}`;
+      continue;
+    }
+    const [repo, rest] = [m[2]!, m[3]!];
+    if (m[1] === 'SKIP') continue;
+    const ran = /^(.+?) \(exit [^;]*; cd \S+ && (.*)\) log: (.+)$/.exec(rest);
+    // What kept the services of a repo from starting is in the line itself.
+    const services = /^services: (.+)$/.exec(rest);
+    out.push({ repo, name: ran ? ran[1]! : services ? 'services' : rest, ok: m[1] === 'PASS', output: services ? services[1]! : '', ...(ran && { cmd: ran[2]!, log: ran[3]! }) });
+  }
+  return out;
+}
+
+/** How each check went the last time a task's steps ran it, from the summaries of their runs. */
 function checksOf(summaries: readonly string[]): GateCheck[] {
   const last = new Map<string, GateCheck>();
-  for (const line of summaries.join('\n').split('\n')) {
-    const m = /^(PASS|FAIL) (\S+) (.+?)(?: \(exit .*)?$/.exec(line);
-    if (m) last.set(`${m[2]} ${m[3]}`, { repo: m[2]!, name: m[3]!, ok: m[1] === 'PASS' });
-  }
+  for (const { repo, name, ok } of summaries.flatMap(gateLines)) last.set(`${repo} ${name}`, { repo, name, ok });
   return [...last.values()];
 }
 
-export { activeGates, checksOf, changedUnder, lastRuns, plain, PLAIN_ENV, rememberRuns, runGates, runShell, sandboxNote, tailOf, withoutCredentials };
+/** Each try of a step at its checks: what passed, and what stayed red with its output. A try run again counts once. */
+function gateTries(runs: readonly { attempt: number; summary: string }[]): GateTry[] {
+  const tries = new Map<number, GateTry>();
+  for (const { attempt, summary } of runs) {
+    const lines = gateLines(summary);
+    tries.set(attempt, { attempt, passed: lines.filter((l) => l.ok).map((l) => l.name), red: lines.filter((l) => !l.ok).map(({ ok: _ok, ...l }) => l) });
+  }
+  return [...tries.values()];
+}
+
+export { activeGates, checksOf, gateTries, changedUnder, lastRuns, plain, PLAIN_ENV, rememberRuns, runGates, runShell, sandboxNote, tailOf, withoutCredentials };

@@ -880,7 +880,7 @@ export type OrchEvent = EventBase &
       }
     /** `omit`: posting a pull request's review or finishing it to fix it, the findings you left out (their ids, `<verdict>.<finding>`). */
     /** `split`: at the `split` question, the tasks the ticket's sub-tasks became, in `group`. */
-    | { type: 'checkpoint_answered'; id: string; option: string; feedback?: string; omit?: string[]; split?: { group: TaskGroup; children: string[] }; pr?: PrWish }
+    | { type: 'checkpoint_answered'; id: string; option: string; feedback?: string; omit?: string[]; split?: { group: TaskGroup; children: string[] }; pr?: PrWish; model?: string }
     | ({ type: 'sandbox_widened'; agent: string; repo?: string } & Widening)
     /** The task's repos are on the branch its group's tasks share: the commit each was at then (`TaskState.starts`). */
     | { type: 'branch_joined'; branch: string; starts: Record<string, string> }

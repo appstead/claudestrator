@@ -131,7 +131,7 @@ test('task screen: a card says how its step ended: the time it took, the verdict
   assert.deepEqual(await line({}), ['[check] 5m', 'done']);
   assert.deepEqual(await line({ startedAt: undefined }), ['[check] done', 'done']);
   assert.deepEqual(await line({ gateRuns: [{ status: 'fail' }, { status: 'pass' }] }), ['[check] 5m', 'done'], 'the last run of the checks counts');
-  assert.deepEqual(await line({ gateRuns: [{ status: 'pass' }, { status: 'fail' }] }), ['[check] checks are red', 'done']);
+  assert.deepEqual(await line({ gateRuns: [{ status: 'pass' }, { status: 'fail' }] }), ['checks are red', 'done']);
   assert.deepEqual(await line({ verdict: { status: 'approved', blocking: 0 } }), ['[check] approved', 'done']);
   assert.deepEqual(await line({ verdict: { status: 'changes_requested', blocking: 2 } }), ['2 blockers', 'done'], 'no tick on a review that asks for changes');
   assert.deepEqual(await line({ audit: { findings: 1 } }), ['[check] 1 finding', 'done']);

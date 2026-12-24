@@ -179,7 +179,7 @@ export interface Rpc {
   /** Where each repo of a task would start, and what it could start from instead. */
   repoStarts: { params: { taskId: string }; result: RepoStart[] };
   /** `at`: when the question the page showed was asked; another one asked since (a new plan) is not answered by it. */
-  answer: { params: { taskId: string; checkpointId: string; option: string; feedback?: string | undefined; at?: string | undefined; omit?: string[] | undefined; pr?: PrWish | undefined; confirmed?: boolean | undefined }; result: Void };
+  answer: { params: { taskId: string; checkpointId: string; option: string; feedback?: string | undefined; at?: string | undefined; omit?: string[] | undefined; pr?: PrWish | undefined; model?: string | undefined; confirmed?: boolean | undefined }; result: Void };
   postReport: { params: { taskId: string }; result: CommentResult };
   retryComment: { params: { taskId: string; seq: number }; result: CommentResult };
   message: { params: { taskId: string } & AgentMessage; result: Void };

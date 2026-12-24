@@ -111,7 +111,7 @@ const PARAMS: { [M in keyof Rpc]: Check } = {
   stop: task,
   useWorktree: obj({ taskId: id, 'bases?': T.rec(T.str(1), T.str(1)) }),
   repoStarts: task,
-  answer: obj({ taskId: id, checkpointId: id, option: id, 'feedback?': T.str(), 'at?': T.str(1), 'omit?': T.arr(T.str(1)), 'pr?': obj({ 'title?': T.str(), 'summary?': T.str(), 'draft?': T.bool() }), 'confirmed?': T.bool() }),
+  answer: obj({ taskId: id, checkpointId: id, option: id, 'feedback?': T.str(), 'at?': T.str(1), 'omit?': T.arr(T.str(1)), 'pr?': obj({ 'title?': T.str(), 'summary?': T.str(), 'draft?': T.bool() }), 'model?': T.re(MODEL_ID, 'a model alias or id, e.g. opus'), 'confirmed?': T.bool() }),
   postReport: task,
   retryComment: obj({ taskId: id, seq: T.int(1) }),
   message: obj({ taskId: id, text: T.str(1), 'key?': id }),

@@ -93,6 +93,8 @@ interface HealthItemArgs {
     upload: 'M12 15V3m0 0L8 7m4-4 4 4M5 21h14',
     play: 'M7 4.5v15l12-7.5z',
     stop: 'M6 6h12v12H6z',
+    stronger: 'M12 21V9m0 0-5 5m5-5 5 5M5 3h14',
+    onward: 'M5 5v14l9-7zM19 5v14',
     pause: 'M7 5h3v14H7zM14 5h3v14h-3z',
     check: 'M20 6 9 17l-5-5',
     x: 'M18 6 6 18M6 6l12 12',
@@ -877,7 +879,7 @@ interface HealthItemArgs {
     ungrouped: { prefix: '', icon: 'inbox' },
   };
   /** A checkpoint in a word, beside a task waiting at it. */
-  const CHECKPOINT_WORD: Record<string, string> = { 'approve-plan': 'plan', 'confirm-push': 'push' };
+  const CHECKPOINT_WORD: Record<string, string> = { 'approve-plan': 'plan', 'confirm-push': 'push', 'gate-failure': 'red' };
 
   /** The task's status as one mark, told by its shape as well as its colour: the cards, the rail and the tabs draw the same. */
   function statusMark(t: Card) {

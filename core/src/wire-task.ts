@@ -337,6 +337,15 @@ export interface GateCheck {
   ok: boolean;
 }
 
+/** One try of a step at its repo's checks. */
+export interface GateTry {
+  attempt: number;
+  /** The names of the checks that passed. */
+  passed: string[];
+  /** The end of each red one's output; `log` has all of it, of the last try. */
+  red: { repo: string; name: string; cmd?: string; log?: string; output: string }[];
+}
+
 /** One file's change as a patch; `cut`: too long, so only its start. */
 export interface FilePatch {
   patch: string;
@@ -348,6 +357,10 @@ export interface CheckpointContext {
   text: string;
   /** Red checks that wait for your approval of the services they need. */
   services?: PendingService[];
+  /** Red checks: every try of the step at them, how many it had, and what its agent said in the end. */
+  tries?: GateTry[];
+  maxTries?: number;
+  says?: string;
   /** After a split: the tasks the ticket's sub-tasks became. */
   children?: string[];
   /** Before a split: the ticket's open sub-tasks, which become tasks if you say so. */

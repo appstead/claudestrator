@@ -364,8 +364,10 @@ function checkpointAnswered(s: TaskState, e: Ev<'checkpoint_answered'>): Transit
       else advance({ s, from: cp.step!, at: e.at });
       break;
     case 'gate-failure':
-      if (e.option === 'retry') setNext({ s, step: cp.step!, mode: 'retry', feedback });
-      else {
+      if (e.option === 'retry') {
+        if (e.model) s.model = { ...s.model, [cp.step!.agent]: e.model };
+        setNext({ s, step: cp.step!, mode: 'retry', feedback });
+      } else {
         s.gateFailures.push(cp.step!);
         afterWork({ s, step: cp.step!, at: e.at });
       }

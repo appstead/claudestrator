@@ -1080,11 +1080,17 @@ test('engine: a retried step is told why its attempt before failed', async () =>
     const { taskId } = await h.engine.start({ text: 'Add the feature', auto: true });
     let s = await runTask(h.engine, taskId);
     assert.equal(s.checkpoint && s.checkpoint.id, 'gate-failure');
-    await h.engine.answer({ taskId, checkpointId: 'gate-failure', option: 'retry' });
+    const ctx = await h.engine.checkpointContext(s, s.checkpoint!);
+    assert.deepEqual(ctx.tries!.map((t) => [t.attempt, t.red.map((c) => [c.name, c.cmd, c.output])]), [[1, [['lint', 'echo "lint: 1 error in src/a.ts"; exit 1', 'lint: 1 error in src/a.ts']]]]);
+    assert.equal(ctx.maxTries, 1);
+    assert.match(ctx.says!, /Changed feature\.txt/);
+    await h.engine.answer({ taskId, checkpointId: 'gate-failure', option: 'retry', args: { model: 'opus' } });
     s = await waitFor(async () => (h.engine.isRunning(taskId) ? null : await h.engine.svc.state(taskId)), 60000);
     const steps = (await view.detail(h.engine, taskId)).steps.filter((st) => st.agent === 'developer' && st.key);
     const prompt = text((await h.engine.svc.readTranscript({ taskId, key: steps[steps.length - 1]!.key! })).find((i) => i.type === 'prompt')!.text);
     assert.match(prompt, /Mode: retry: the previous attempt failed; why is below/);
+    assert.deepEqual(s.model, { developer: 'opus' }, 'the model you gave it to does it from here on');
+    assert.equal((await h.engine.checkpointContext(s, s.checkpoint!)).tries!.length, 1, 'its tries start anew');
     assert.match(prompt, /Why the previous attempt failed[^\n]*:\nChecks were still red after 1 attempt:\n[\s\S]*lint: 1 error in src\/a\.ts/);
   } finally {
     h.hooks.dispose();

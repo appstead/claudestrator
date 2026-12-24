@@ -1109,8 +1109,32 @@ body.vscode-high-contrast :is(.cf-diff, .cf-file.on) { border: 1px solid var(--c
 .ask-switch > span:first-child { flex: 1; }
 .ask-go { position: sticky; bottom: 0; display: flex; flex-direction: column; gap: 8px; margin-top: auto; padding: 14px 0 20px; background: var(--cs-bg-app); }
 .ask-go > .btn { justify-content: center; min-height: 42px; }
+/* The two things to do first, then the other ways on, each with what it comes to. */
+.ask-do { display: flex; flex-direction: column; gap: 10px; }
+.ask-do > .btn, .ask-do .split-btn > .btn:first-child { flex: 1; justify-content: center; min-height: 42px; }
+.ask-do .split-btn { display: flex; }
+.ask-ways { display: flex; flex-direction: column; gap: 4px; margin: 8px 0 20px; padding-top: 14px; border-top: 1px solid var(--cs-border-default); }
+.ask-way { display: flex; gap: 12px; padding: 8px; margin: 0 -8px; border: 0; border-radius: 9px; background: none; color: var(--cs-text-primary); font: inherit; text-align: left; cursor: pointer; }
+.ask-way:hover { background: var(--cs-bg-hover); }
+.ask-way .ic { flex: none; width: 16px; height: 16px; margin-top: 3px; color: var(--cs-text-secondary); }
+.ask-way b { display: block; font-weight: var(--cs-weight-medium); }
 .ask-more { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; }
 [data-tab="now"] > .ask { margin-top: 20px; }
+/* Red checks: the output of each, and what its agent said in the end. */
+.cp-gate-failure .cp-body { margin-top: 0; }
+.red-check { margin-top: 16px; overflow: hidden; border-radius: 14px; background: var(--cs-bg-surface); }
+body.vscode-high-contrast .red-check { border: 1px solid var(--cs-border-default); }
+.red-check header { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; min-height: 42px; padding: 4px 16px; border-bottom: 1px solid var(--cs-border-default); font-size: var(--cs-font-sm); }
+.red-check header .ic { width: 16px; height: 16px; color: var(--cs-status-err-text); }
+.red-check pre { max-height: 56vh; margin: 0; padding: 14px 16px; overflow: auto; background: none; color: var(--cs-text-secondary); font-family: var(--cs-font-mono); font-size: var(--cs-font-sm); line-height: 1.75; }
+.red-check pre b { color: var(--cs-text-primary); font-weight: var(--cs-weight-medium); }
+.red-check pre .err { color: var(--cs-status-err-text); }
+.red-check pre .ok { color: var(--cs-text-tertiary); }
+.red-tries { display: inline-flex; gap: 10px; }
+.red-tries .on { color: var(--cs-text-primary); text-decoration: none; cursor: default; }
+.red-says { display: flex; gap: 12px; max-width: 760px; margin-top: 16px; }
+.red-says > div { flex: 1; min-width: 0; }
+.red-says p.muted { margin: 0 0 2px; }
 .protected-change { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; margin-top: 8px; border-radius: var(--cs-radius-md); background: var(--cs-bg-app); border: 1px solid var(--cs-border-default); }
 .protected-change .row { gap: 8px; align-items: center; flex-wrap: wrap; }
 .protected-change b { display: inline-flex; gap: 6px; align-items: center; }
@@ -1155,7 +1179,7 @@ pre.log.error, .code-pre.error { border-left: 3px solid var(--cs-status-err-text
 .score-card.s-running { border-color: var(--cs-status-run-text); background: var(--cs-status-run-tint); }
 .score-card.s-waiting { background: var(--cs-you); color: var(--cs-you-on); }
 .score-card.s-waiting .score-line { color: inherit; }
-.score-card.s-failed { border-color: var(--cs-status-err-text); background: var(--cs-status-err-tint); }
+.score-card:is(.s-failed, .red) { border-color: var(--cs-status-err-text); background: var(--cs-status-err-tint); }
 .score-card.s-interrupted, .score-card.s-paused { border-color: var(--cs-status-warn-text); }
 .score-card:is(.s-pending, .s-next, .s-skipped) { border-color: var(--cs-border-default); background: transparent; color: var(--cs-text-tertiary); }
 .score-card:is(.s-pending, .s-next, .s-skipped) .score-line { color: inherit; }
