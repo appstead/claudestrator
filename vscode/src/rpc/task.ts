@@ -109,11 +109,12 @@ function taskRpc(ctx: RpcContext) {
       const m = machines();
       const task = m.list().find((x) => x.name === machine)?.tasks.find((t) => t.taskId === taskId);
       // A push, its PRs, a review on a PR or a Jira comment goes out from that machine: said first, as the command line does.
-      if (task && task.checkpoint && publishes(task.checkpoint.id, option)) {
-        const go = await vscode.window.showWarningMessage(`${option} on ${machine}: ${taskId} sends this out.`, { modal: true, detail: task.checkpoint.text.slice(0, 2000) }, 'Send');
+      const asked = task && task.checkpoint && publishes(task.checkpoint.id, option) ? task.checkpoint : null;
+      if (asked) {
+        const go = await vscode.window.showWarningMessage(`${option} on ${machine}: ${taskId} sends this out.`, { modal: true, detail: asked.text.slice(0, 2000) }, 'Send');
         if (go !== 'Send') throw Object.assign(new Error('cancelled'), { code: 'cancelled' });
       }
-      await m.answer({ machine, taskId, option });
+      await m.answer({ machine, taskId, option, ...(asked && { at: asked.at, confirmed: true }) });
     },
 
     async $machineStop({ machine, taskId }: Rpc['machineStop']['params']) {

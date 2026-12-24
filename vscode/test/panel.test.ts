@@ -944,7 +944,7 @@ test('panel: Resolve with Claude opens Claude Code in the repo whose merge stopp
 
 test("panel: a task of another machine is answered there; an answer that sends something out is asked about first", async () => {
   const answered: unknown[] = [];
-  const view = { name: 'box', state: 'connected', error: null, retryAt: null, tasks: [{ taskId: 'T-2', title: 'Rate limits', status: 'Confirm push', state: 'waiting', updatedAt: '', checkpoint: { id: 'confirm-push', options: ['push', 'local'], text: 'api: 2 commits' } }] };
+  const view = { name: 'box', state: 'connected', error: null, retryAt: null, tasks: [{ taskId: 'T-2', title: 'Rate limits', status: 'Confirm push', state: 'waiting', updatedAt: '', checkpoint: { id: 'confirm-push', options: ['push', 'local'], text: 'api: 2 commits', at: 'A' } }] };
   const machines = { list: () => [view], answer: async (a: unknown) => void answered.push(a), stop: async () => {}, resume: async () => {} };
   const p = integrationsPanel({ machines });
   const asked: string[] = [];
@@ -956,7 +956,7 @@ test("panel: a task of another machine is answered there; an answer that sends s
     answer = 'Send';
     await p.rpc.$machineAnswer({ machine: 'box', taskId: 'T-2', option: 'push' });
     await p.rpc.$machineAnswer({ machine: 'box', taskId: 'T-2', option: 'local' });
-    assert.deepEqual(answered, [{ machine: 'box', taskId: 'T-2', option: 'push' }, { machine: 'box', taskId: 'T-2', option: 'local' }]);
+    assert.deepEqual(answered, [{ machine: 'box', taskId: 'T-2', option: 'push', at: 'A', confirmed: true }, { machine: 'box', taskId: 'T-2', option: 'local' }]);
     assert.equal(asked.length, 2, 'keeping it local asks nothing');
     await assert.rejects(integrationsPanel({ machines: null }).rpc.$machineStop({ machine: 'box', taskId: 'T-2' }), /reaches no other machine/);
   } finally {

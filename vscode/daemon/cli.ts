@@ -216,7 +216,7 @@ async function run({ command, client, ws, b }: RunArgs): Promise<number> {
       const r = await client.call({ method: 'task', params: { taskId: command.taskId } });
       if (!r.checkpoint) throw new CliError('no_question', `${command.taskId} waits for no answer now (${r.status})`);
       if (publishes(r.checkpoint.id, command.option) && !command.yes) throw new CliError('needs_yes', publishRefusal(r, command.option));
-      await client.call({ method: 'answer', params: { taskId: command.taskId, option: command.option, ...(command.feedback && { feedback: command.feedback }) } });
+      await client.call({ method: 'answer', params: { taskId: command.taskId, option: command.option, at: r.checkpoint.at, ...(command.feedback && { feedback: command.feedback }), ...(command.yes && { confirmed: true }) } });
       return show({ taskId: command.taskId, answered: r.checkpoint.id, option: command.option }, () => `${command.taskId}: ${command.option} (${r.checkpoint!.id}); it goes on`);
     }
     case 'stop':

@@ -187,6 +187,11 @@ test('cli: a task started and waited for at its plan, answered, followed to its 
     assert.equal(push.code, 1);
     assert.match(push.stderr, /push at confirm-push sends this out[\s\S]*--yes/);
     assert.equal((JSON.parse((await cli(['status', taskId, '--json'])).stdout) as { checkpoint: { id: string } }).checkpoint.id, 'confirm-push', 'still asked');
+    // There is no remote to push to: the yes reached the engine, which tried.
+    const yes = await cli(['answer', taskId, 'push', '--yes']);
+    assert.equal(yes.code, 0, yes.stderr);
+    const tried = await cli(['wait', taskId, '--timeout', '60', '--json']);
+    assert.notEqual((JSON.parse(tried.stdout) as { report: { checkpoint: { id: string } | null } }).report.checkpoint?.id, 'confirm-push', tried.stdout);
 
     const late = await cli(['wait', taskId, '--until', 'done', '--timeout', '0.3']);
     assert.equal(late.code, 1);
