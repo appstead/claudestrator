@@ -1,3 +1,13 @@
+## [0.25.0](https://github.com/appstead/claudestrator/compare/desktop-claudestrator-v0.24.0...desktop-claudestrator-v0.25.0) (2026-12-24)
+
+### Features
+
+* **core:** the redesign on every screen, with Plum as the default palette ([#66](https://github.com/appstead/claudestrator/issues/66)) ([028283c](https://github.com/appstead/claudestrator/commit/028283c822af426cb3dede1120ee2cfc20871b4e))
+
+### Bug Fixes
+
+* harden approvals, git handling, remote answers and the hosts ([#67](https://github.com/appstead/claudestrator/issues/67)) ([755b488](https://github.com/appstead/claudestrator/commit/755b488f5aa3b5e97376a79ba2b17cf4a3e49232))
+
 ## [0.24.0](https://github.com/appstead/claudestrator/compare/desktop-claudestrator-v0.23.0...desktop-claudestrator-v0.24.0) (2026-12-23)
 
 ### Features
