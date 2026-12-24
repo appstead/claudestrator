@@ -109,6 +109,23 @@ test('a terminal: opened through the host, closed when the host says its process
   assert.deepEqual(closed, [0]);
 });
 
+test('a terminal the host could not start is a closed one, and you are told why', async () => {
+  const h = fakeHost((method) => {
+    if (method === 'terminalOpen') throw new Error('no such file: claude');
+    return null;
+  });
+  const closed: shim.Terminal[] = [];
+  const sub = shim.window.onDidCloseTerminal((t) => closed.push(t));
+  const t = shim.window.createTerminal({ name: 'Claude sign-in', shellPath: 'claude' });
+  assert.equal(t.exitStatus, undefined, 'not known yet');
+  await new Promise((r) => setImmediate(r));
+  sub.dispose();
+  assert.deepEqual(closed, [t]);
+  assert.deepEqual(t.exitStatus, { code: undefined });
+  assert.ok(!shim.window.terminals.includes(t));
+  assert.deepEqual(h.calls.at(-1), { method: 'showMessage', params: { level: 'error', message: 'The terminal "Claude sign-in" did not open: no such file: claude', modal: false, detail: undefined, items: [] } });
+});
+
 test("a terminal's id starts where the host says: past those of an engine before this one, whose terminals the IDE still has", () => {
   fakeHost();
   shim.startTerminalIdsAt(200001);

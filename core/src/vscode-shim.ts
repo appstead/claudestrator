@@ -311,8 +311,18 @@ class Terminal {
     // A terminal that runs one process (a sign-in) is run by the IDE and reports when it ends; one without is a shell
     // the engine types a command into.
     const { shellPath, shellArgs, ...rest } = options;
-    void request('terminalOpen', { id: this.id, ...rest, command: shellPath ? [shellPath, ...(shellArgs || [])] : null }).catch((e) => console.error('[claudestrator] terminal', (e as Error).message));
     terminals.set(this.id, this);
+    request('terminalOpen', { id: this.id, ...rest, command: shellPath ? [shellPath, ...(shellArgs || [])] : null }).catch((e: Error) => {
+      this.#failed(e);
+      // One that did not open is closed: a sign-in that waits for its end would wait for good.
+      terminalClosed(this.id, undefined);
+    });
+  }
+
+  /** As VS Code does, tells you of a terminal it could not start: nothing else would show. */
+  #failed(e: Error): void {
+    console.error('[claudestrator] terminal', e.message);
+    showMessage({ level: 'error', message: `The terminal "${this.options.name}" did not open: ${e.message}`, args: [] }).catch(() => undefined);
   }
 
   show(): void {
@@ -320,7 +330,7 @@ class Terminal {
   }
 
   sendText(text: string): void {
-    void request('terminalSend', { id: this.id, text: withEnv(text, this.options.env) }).catch(() => undefined);
+    request('terminalSend', { id: this.id, text: withEnv(text, this.options.env) }).catch((e: Error) => this.#failed(e));
   }
 
   /** As in VS Code, a disposed terminal is a closed one: `onDidCloseTerminal` fires (the engine waits for it). */
@@ -652,4 +662,4 @@ export {
   terminalClosed,
   startTerminalIdsAt,
 };
-export type { ExtensionContext, Settings, ShimHost };
+export type { ExtensionContext, Settings, ShimHost, Terminal };
