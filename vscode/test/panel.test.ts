@@ -549,12 +549,15 @@ test('panel: the Repos page lists a repo’s services without their variables, a
     serviceWaits: new Map([['checks:api', waiting]]),
     approveServices: async (taskId: string) => void approved.push(taskId),
   };
-  const config = { repos: { api: { name: 'api', path: 'api', baseBranch: 'main', gates: [], services: [service] } }, context: [], baseBranch: 'main', repoSets: {} };
+  fs.writeFileSync(path.join(ws, 'map.md'), 'x'.repeat(41));
+  const context = ['map.md', 'gone.md', '.'].map((f) => path.join(ws, f));
+  const config = { repos: { api: { name: 'api', path: 'api', baseBranch: 'main', gates: [], services: [service] } }, context, baseBranch: 'main', repoSets: {} };
   const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { root: ws, engine, config: async () => ({ ok: true, config }) } });
   const data = await p.rpc.$repos();
   const repo = data.repos[0]!;
   assert.deepEqual(repo.services, [{ name: 'db', run: 'docker compose up', from: 'project', state: 'ready' }]);
   assert.deepEqual(repo.servicesWaiting, waiting);
+  assert.deepEqual(data.context.map((f) => [f.rel, f.exists, f.tokens]), [['map.md', true, 11], ['gone.md', false, undefined], ['', true, undefined]], 'what each context file costs an agent, where that can be told');
   assert.doesNotMatch(JSON.stringify(data), /secret/, 'a variable may hold a password: it stays with the host');
   await p.rpc.$approveServices({ taskId: 'checks:api' });
   assert.deepEqual(approved, ['checks:api']);
@@ -987,6 +990,44 @@ test("panel: an answer from the page reaches the engine as the person's own, so 
   });
   await p.rpc.$answer({ taskId: 'T-1', checkpointId: 'confirm-push', option: 'push', at: 'A' });
   assert.deepEqual(calls, [{ taskId: 'T-1', checkpointId: 'confirm-push', option: 'push', args: { feedback: undefined, at: 'A', omit: undefined, pr: undefined, model: undefined, confirmed: true } }]);
+});
+
+test('panel: a file of the change, a message for an agent and an attached file reach the engine and the editor', async () => {
+  const ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-attached-')));
+  fs.mkdirSync(path.join(ws, 'files'));
+  fs.writeFileSync(path.join(ws, 'files', 'mockup.png'), 'png');
+  const calls: unknown[] = [];
+  const p = integrationsPanel({
+    engine: { fileDiff: async (...a: unknown[]) => (calls.push(a), { patch: '+x', cut: false }), svc: { artifactFile: (_id: string, file: string) => path.join(ws, file) } },
+    sendMessage: async (...a: unknown[]) => void calls.push(a),
+  });
+  assert.deepEqual(await p.rpc.$fileDiff({ taskId: 'T-1', repo: 'api', file: 'a.ts' }), { patch: '+x', cut: false });
+  await p.rpc.$message({ taskId: 'T-1', text: 'use the lock' });
+  await p.rpc.$message({ taskId: 'T-1', text: 'you', key: 'dev-1' });
+  assert.deepEqual(calls, [['T-1', { repo: 'api', file: 'a.ts' }], ['T-1', { text: 'use the lock' }], ['T-1', { text: 'you', key: 'dev-1' }]]);
+
+  const ran: unknown[][] = [];
+  const execute = vscodeStub.commands.executeCommand;
+  vscodeStub.commands.executeCommand = async (...a: unknown[]) => void ran.push(a);
+  try {
+    await p.rpc.$openFile({ taskId: 'T-1', file: 'files/mockup.png' });
+    assert.deepEqual(ran, [['vscode.open', { fsPath: path.join(ws, 'files', 'mockup.png') }, { viewColumn: -2, preview: true }]], 'the editor picks what shows a picture');
+    await assert.rejects(p.rpc.$openFile({ taskId: 'T-1', file: 'files/gone.png' }), /gone\.png does not exist/);
+  } finally {
+    vscodeStub.commands.executeCommand = execute;
+  }
+});
+
+test('panel: a test message goes to the phone; the GitHub account is changed only where gh is', async () => {
+  const did: string[] = [];
+  const current = { gh: {} as { version?: string } };
+  const p = integrationsPanel({ telegram: { test: async () => void did.push('test') }, health: { current, ghAccount: () => void did.push('account') } });
+  await p.rpc.$telegramTest();
+  await assert.rejects(p.rpc.$ghAccount(), /GitHub CLI is not installed/);
+  assert.deepEqual(did, ['test']);
+  current.gh.version = '2.60';
+  await p.rpc.$ghAccount();
+  assert.deepEqual(did, ['test', 'account']);
 });
 
 test('panel: Run in a worktree reaches the engine with the branches picked, once Claude Code is ready', async () => {

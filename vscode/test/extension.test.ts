@@ -58,6 +58,16 @@ test('extension: Open in Tab on a task opens the dashboard on it, with a tab of 
     await commands.get('claudestrator.openTaskInTab')!({ webviewSection: 'task', taskId: 'PROJ-3' });
     assert.deepEqual(went, [{ name: 'task', taskId: 'PROJ-2' }, { name: 'task', taskId: 'PROJ-3', tab: true }]);
     assert.equal(panels.length, 1);
+
+    // New Task from Selection: the words with where they are from; nothing selected, an empty task.
+    const stub = vscodeStub as unknown as { window: { activeTextEditor?: unknown }; workspace: { asRelativePath?: unknown } };
+    stub.workspace.asRelativePath = () => 'src/pay.ts';
+    const editor = (text: string) => ({ document: { uri: {}, getText: () => text }, selection: { start: { line: 6 } } });
+    for (const active of [editor('const cap = 1'), editor(''), undefined]) {
+      stub.window.activeTextEditor = active;
+      await commands.get('claudestrator.newTaskFromSelection')!();
+    }
+    assert.deepEqual(went.slice(2), [{ name: 'newtask', compose: 'const cap = 1\n\n(from src/pay.ts:7)' }, { name: 'newtask', compose: '' }, { name: 'newtask', compose: '' }]);
   } finally {
     api.DashboardPanel.current?.dispose();
     for (const d of context.subscriptions) d.dispose();

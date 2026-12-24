@@ -81,6 +81,35 @@ async function detect(text, marker) {
   return textOf(region);
 }
 
+/**
+ * Has the page's requests in `answers` answered here, not by the host, while `fn` runs: a window of the computer's own
+ * (a folder or a file to pick), a sign-in. `fn` is given what was asked, as [method, params].
+ */
+async function answering(answers, fn) {
+  await b.eval(`(() => {
+    const answers = ${JSON.stringify(answers)}, real = window.fetch;
+    window.__asked = [];
+    window.__realFetch = real;
+    window.fetch = (url, init) => {
+      const m = init && init.body && String(url).startsWith('/rpc') ? JSON.parse(init.body) : {};
+      if (!(m.method in answers)) return real(url, init);
+      window.__asked.push([m.method, m.params ?? null]);
+      setTimeout(() => window.dispatchEvent(new MessageEvent('message', { data: { type: 'res', id: m.id, ok: true, data: answers[m.method] ?? undefined } })));
+      return Promise.resolve(new Response('{}'));
+    };
+    return true;
+  })()`);
+  try {
+    await fn(() => b.eval('window.__asked'));
+  } finally {
+    await b.eval(`window.fetch = window.__realFetch; true`);
+  }
+}
+
+const press = (sel) => b.eval(`(() => { const el = document.querySelector(${JSON.stringify(sel)}); if (!el) throw new Error('not there: ' + ${JSON.stringify(sel)}); el.click(); return true; })()`);
+/** Types `value` in the field, as a person does: an input and, on leaving it, a change. */
+const typeIn = (sel, value) => b.eval(`(() => { const el = document.querySelector(${JSON.stringify(sel)}); el.value = ${JSON.stringify(value)}; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+
 before(async () => {
   execFileSync('npm', ['run', 'build'], { cwd: ROOT, stdio: 'ignore' });
   ws = await startPreview();
@@ -1669,6 +1698,11 @@ test('home: the first day offers what to begin with and what to bring in, in pla
     await b.eval(`${page}.querySelector('.idea[data-id="audit"]').click(); true`);
     await until(`/^What to audit/.test(document.querySelector('#composer-text').placeholder)`, 'the scenario picked');
     assert.equal(await b.eval(`document.activeElement.id`), 'composer-text');
+    // Add brings a plugin in; the list is read again, now without it.
+    await b.eval(`(() => { const add = window.CS.installPlugin; window.CS.installPlugin = async (...a) => (window.__added = a, window.CS.installPlugin = add, true); return true; })()`);
+    await b.eval(`${page}.querySelector('[data-action="app-add"]').click(); true`);
+    await until(`!!window.__added && window.CS.views.home.apps !== null`, 'the list read again');
+    assert.equal(await b.eval(`window.__added[0]`), 'catalog');
   } finally {
     await b.eval(`(async () => { window.__overview = {}; window.CS.S.draft.scenario = 'auto'; await window.CS.go({ name: 'home' }); return true; })()`);
   }
@@ -1757,6 +1791,251 @@ test('task list: a task never run has Start, one stopped has Resume', async () =
 });
 
 // Last: it leaves the page as the phone shows it.
+test('scenarios: a new one as a list is named before it is saved, or left; one is used in a new task; earlier versions of the config are listed', async () => {
+  const title = `document.querySelector('.sc-draft h2')?.textContent`;
+  await b.eval(`(async () => { window.CS.S.ui.scEdit = null; window.CS.S.ui.scForm = 'list'; await window.CS.go({ name: 'scenarios' }); return true; })()`);
+  try {
+    await until(`!!document.querySelector('.sc-main .pipe-row')`, 'the scenarios, as lists');
+    await press('[data-action="sc-new"]');
+    await until(`${title} === 'New scenario'`, 'the new one');
+    assert.equal(await b.eval(`document.activeElement.dataset.change`), 'scd-label', 'its name is there to type');
+    await typeIn('[data-change="scd-label"]', ' Hotfix ');
+    assert.equal(await b.eval(title), 'Hotfix');
+    await typeIn('[data-change="scd-label"]', ' ');
+    assert.equal(await b.eval(`document.querySelector('[data-change="scd-label"]').value`), 'Hotfix', 'it keeps a name');
+    await typeIn('[data-change="scd-desc"]', 'Code and a quick review');
+    assert.deepEqual(await b.eval(`window.CS.S.ui.scDraft`), { label: 'Hotfix', description: 'Code and a quick review' });
+    await press('[data-action="sc-draft-cancel"]');
+    await until(`!document.querySelector('.sc-draft') && !!document.querySelector('.sc-main .pipe-row')`, 'the scenarios again');
+
+    await press('[data-action="sc-versions"]');
+    await until(`/Earlier versions of config\\.yaml/.test(document.querySelector('.sc-versions')?.innerText ?? '')`, 'the versions');
+    assert.ok(await b.eval(`document.querySelectorAll('.sc-versions .snap-row').length`), "this project's, from the tests before");
+    await press('.sc-versions [data-action="snap-diff"]');
+    await until(`document.querySelector('.sc-versions [data-action="snap-diff"]')?.getAttribute('aria-expanded') === 'true'`, 'its changes');
+    await press('.sc-versions [data-action="sc-versions"]');
+    await until(`!document.querySelector('.sc-versions') && !!document.querySelector('.sc-row[data-id="audit"]')`, 'closed');
+
+    await press('.sc-row[data-id="audit"]');
+    await until(`document.querySelector('.sc-head h2')?.textContent === 'Audit'`, 'the audit');
+    await press('.sc-head [data-action="sc-use"]');
+    await until(`window.CS.S.route.name === 'newtask' && !!document.querySelector('.nt-card')`, 'New task');
+    assert.equal(await b.eval(`document.querySelector('.nt-card[aria-checked="true"]').dataset.id`), 'audit');
+    await b.eval(`document.activeElement.blur(); true`);
+    await press('.rail-new');
+    assert.equal(await b.eval(`document.activeElement.id`), 'composer-text', 'New task, on New task: the words');
+    await press('.nt-card[data-id="deliver"]');
+    assert.equal(await b.eval(`document.querySelector('.nt-card[aria-checked="true"]').dataset.id`), 'deliver');
+  } finally {
+    await b.eval(`(async () => { const { S } = window.CS; S.ui.scDraft = null; S.ui.scVersions = false; S.ui.scEdit = null; delete S.ui.scForm; S.draft = window.CS.emptyDraft(); await window.CS.go({ name: 'home' }); return true; })()`);
+  }
+});
+
+test('scenarios: a diagram fits its canvas at one press, shows as a list at another, and is drawn anew once its scenario goes', async () => {
+  await b.eval(`(async () => { window.CS.S.ui.scEdit = null; delete window.CS.S.ui.scForm; window.CS.S.ui.diagram = null; await window.CS.go({ name: 'scenario-diagram' }); return true; })()`);
+  try {
+    await until(`!!document.querySelector('.dg-canvas .dg-node')`, 'the canvas');
+    await press('[data-action="dg-zoom"][data-level="1"]');
+    await press('[data-action="dg-fit"]');
+    const zoom = parseInt(await textOf(`document.querySelector('[data-region="dg-zoom"]')`), 10);
+    assert.ok(zoom <= 100, `never larger than it is: ${zoom}`);
+    assert.equal(await b.eval(`(() => { const c = document.querySelector('.dg-canvas'); return c.scrollHeight <= c.clientHeight; })()`), true, 'all of it in sight');
+
+    await b.eval(`(async () => { window.CS.S.ui.diagram = null; window.CS.S.ui.diagramEdit = null; const { id } = await window.CS.call('saveScenario', { label: 'Hotfix', agents: [{ name: 'developer' }, { name: 'reviewer' }] }); await window.CS.loadOverview(); await window.CS.go({ name: 'scenario-diagram', scenario: id }); return true; })()`);
+    await until(`!!document.querySelector('[data-action="dg-list"]')`, 'the scenario as a diagram');
+    // A step picked up and let go of outside any wire stays where it is.
+    await b.eval(`(() => { const data = new DataTransfer(), el = document.querySelector('.dg-step'); el.setAttribute('draggable', 'true'); for (const type of ['dragstart', 'dragend']) el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: data })); return true; })()`);
+    assert.equal(await b.eval(`document.querySelectorAll('.dg-step.dragging').length`), 0);
+    await press('[data-action="dg-list"]');
+    await until(`window.CS.S.route.name === 'scenarios' && !!document.querySelector('.sc-main .pipe-row')`, 'its agents as chips');
+    assert.equal(await b.eval(`document.querySelector('.sc-head h2').textContent`), 'Hotfix');
+
+    // Taken away while it is looked at as a diagram: the next one is drawn in its place.
+    await press('.sc-head [data-action="sc-view-diagram"]');
+    await until(`window.CS.S.route.view === true && !!document.querySelector('.dg-step')`, 'its diagram');
+    await b.eval(`document.querySelector('[data-action="sc-delete"]').click(); true`);
+    await until(`!document.querySelector('.sc-row[data-id="hotfix"]') && !!document.querySelector('.sc-head h2') && document.querySelector('.sc-head h2').textContent !== 'Hotfix'`, 'another one');
+  } finally {
+    await b.eval(`(async () => { await window.CS.call('deleteScenario', { id: 'hotfix' }).catch(() => null); const u = window.CS.S.ui; u.diagram = null; u.diagramEdit = null; u.scEdit = null; delete u.scForm; await window.CS.go({ name: 'home' }); return true; })()`);
+  }
+});
+
+test("new task: a group ticks its instructions, one of a task's own is ticked by hand, and each can be written, left and deleted", async () => {
+  const S = (expr) => b.eval(`(() => { const S = window.CS.S; return ${expr}; })()`);
+  const written = async (kind, name, text) => {
+    await press(`[data-action="extra-new"][data-kind="${kind}"]`);
+    await until(`!!document.querySelector('.extra-editor')`, 'the editor');
+    await typeIn('[data-key="extra-label"]', name);
+    if (text) await typeIn('[data-key="extra-text"]', text);
+  };
+  const saved = async () => {
+    await press('[data-action="extra-save"]');
+    await until(`!document.querySelector('.extra-editor')`, 'saved');
+  };
+  await b.eval(`(async () => { window.CS.S.draft = window.CS.emptyDraft(); await window.CS.go({ name: 'newtask' }); return true; })()`);
+  await until(`!!document.querySelector('[data-action="extra-new"][data-kind="instruction"]')`, 'the screen');
+  try {
+    await written('instruction', 'Left behind');
+    await press('[data-action="extra-cancel"]');
+    assert.equal(await b.eval(`!!document.querySelector('.extra-editor')`), false);
+
+    await written('instruction', 'No new packages', 'Do not add a dependency.');
+    await saved();
+    const [id] = await S('S.draft.instructions');
+    assert.ok(id, 'the new one is ticked for this task');
+    const box = `[data-change="draft-instruction"][data-id="${id}"]`;
+    await press(box);
+    assert.deepEqual(await S('S.draft.instructions'), []);
+    await press(box);
+    assert.deepEqual(await S('S.draft.instructions'), [id]);
+    await press(box);
+
+    await written('group', 'Checkout');
+    assert.equal(await b.eval(`document.querySelector('[data-action="extra-default"]').getAttribute('aria-pressed')`), 'false');
+    await press('[data-action="extra-default"]');
+    assert.equal(await b.eval(`document.querySelector('[data-action="extra-default"]').getAttribute('aria-pressed')`), 'true');
+    assert.equal(await b.eval(`document.querySelector('[data-key="extra-label"]').value`), 'Checkout', 'what is typed stays');
+    await press('[data-action="extra-default"]');
+    await press('[data-action="extra-default"]');
+    await saved();
+    const group = await S('S.draft.group');
+    assert.ok(group, 'the new group is picked');
+    assert.deepEqual(await S('S.draft.instructions'), [id], 'and ticks its instruction');
+    await press('[data-action="set-group"][data-id=""]');
+    assert.deepEqual([await S(`S.draft.group || ''`), await S('S.draft.instructions')], ['', []], 'no group: what it ticked goes');
+    await press(`[data-action="set-group"][data-id="${group}"]`);
+    assert.deepEqual([await S('S.draft.group'), await S('S.draft.instructions')], [group, [id]]);
+
+    // The page asked to draw itself again keeps the task being written.
+    await b.eval(`(async () => { await window.CS.views.newtask.refresh(); return true; })()`);
+    assert.equal(await S('S.draft.group'), group);
+
+    await press(`[data-action="extra-delete"][data-kind="group"][data-id="${group}"]`);
+    await until(`!window.CS.S.overview.config.groups.some((g) => g.id === ${JSON.stringify(group)})`, 'the group gone');
+    await press(`[data-action="extra-edit"][data-kind="instruction"][data-id="${id}"]`);
+    await press(`[data-action="extra-delete"][data-kind="instruction"][data-id="${id}"]`);
+    await until(`!document.querySelector('${box}')`, 'the instruction gone');
+    assert.deepEqual([await S(`S.draft.group || ''`), await S('S.draft.instructions')], ['', []], 'the task being written has neither');
+  } finally {
+    await b.eval(`(async () => { window.CS.S.ui.extraEdit = null; window.CS.S.draft = window.CS.emptyDraft(); await window.CS.go({ name: 'home' }); return true; })()`);
+  }
+});
+
+test('home: repos are ticked in a menu that stays open; a picked file and a dropped one go with the task; See them shows what is finished', async () => {
+  await b.eval(`(async () => { window.CS.S.draft = window.CS.emptyDraft(); await window.CS.go({ name: 'home' }); return true; })()`);
+  try {
+    await until(`!!document.querySelector('.repos-select [data-action="toggle-repo"]')`, 'the repos');
+    await press('.repos-select [data-action="toggle-repo"]');
+    assert.equal(await b.eval(`document.querySelector('.repos-select').classList.contains('open')`), true, 'open, to tick more');
+    assert.ok(await b.eval(`window.CS.S.draft.repos.length > 0`));
+
+    await b.eval(`(() => { const d = new DataTransfer(); d.items.add(new File(['a'], 'picked.log')); const i = document.querySelector('#attach-input'); i.files = d.files; i.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+    await until(`document.querySelectorAll('.file-chip').length === 1`, 'the picked file');
+    assert.equal(await b.eval(`(() => { const d = new DataTransfer(); d.items.add(new File(['b'], 'dropped.log')); const fire = (type) => document.querySelector('#composer-text').dispatchEvent(new DragEvent(type, { dataTransfer: d, bubbles: true, cancelable: true })); return [fire('dragover'), fire('drop')].join(); })()`), 'false,false', 'the browser does not open the file instead');
+    await until(`document.querySelectorAll('.file-chip').length === 2`, 'the dropped file');
+    assert.match(await textOf(`document.querySelector('.composer-files')`), /picked\.log.*dropped\.log/);
+
+    const done = { taskId: 'DONE-1', title: 'Cap gift cards', updatedAt: Date.now(), section: 'done', unseen: false, status: { key: 'done', group: 'done', tone: 'ok', label: 'Done' } };
+    await b.eval(`(() => { const o = window.CS.S.overview; window.__overview = { tasks: [Object.assign({}, o.tasks[0] || {}, ${JSON.stringify(done)})] }; return true; })()`);
+    await b.eval(`(async () => { await window.CS.go({ name: 'agents' }); await window.CS.go({ name: 'home' }); return true; })()`);
+    await until(`!!document.querySelector('[data-action="see-finished"]')`, 'the finished row');
+    await press('[data-action="see-finished"]');
+    await until(`window.CS.S.route.name === 'tasks'`, 'All tasks');
+    assert.equal(await b.eval(`window.CS.S.ui.tasksShow`), 'done');
+  } finally {
+    await b.eval(`(async () => { window.__overview = {}; delete window.CS.S.ui.tasksShow; window.CS.S.draft = window.CS.emptyDraft(); window.CS.views.home.files = []; await window.CS.loadOverview(); await window.CS.go({ name: 'home' }); return true; })()`);
+  }
+});
+
+test("rail: another folder and another account are picked from its menus; the tool for Stay awake is looked for again, a backup says what it brought back", async () => {
+  const account = { dir: '/home/ann/.claude', email: 'ann@example.com', label: 'ann', shownDir: '~/.claude', loggedIn: true, source: 'setting' };
+  const accounts = [{ dir: account.dir, email: account.email, label: 'ann', current: true }, { dir: '/home/ann/.claude-work', email: 'ann@work.example', label: 'work', current: false }];
+  await b.eval(`window.__overview = ${JSON.stringify({ account, accounts })}; true`);
+  try {
+    await answering({ pickWorkspace: '/work/shop', setAccount: null, checkAwake: { name: 'caffeinate', path: '/usr/bin/caffeinate' }, restoreConfigBackup: { agents: ['developer'], pipeline: true, scenarios: ['hotfix'], skipped: [{ id: 'old', reason: 'its agent is gone' }] } }, async (asked) => {
+      await b.eval(`(async () => { await window.CS.go({ name: 'agents' }); await window.CS.go({ name: 'home' }); return true; })()`);
+      await until(`document.querySelectorAll('[data-action="set-account"]').length === 3`, 'the accounts, and Automatic');
+      assert.match(await b.eval(`document.querySelector('[data-action="set-account"].current').textContent`), /ann@example\.com/);
+      await press('[data-action="set-account"][data-dir="/home/ann/.claude-work"]');
+      await press('[data-action="pick-workspace"]');
+      await until(`/Workspace: \\/work\\/shop/.test(document.querySelector('#toasts').textContent)`, 'the folder said');
+      const action = (name) => b.eval(`(() => { const x = document.createElement('button'); x.dataset.action = ${JSON.stringify(name)}; document.querySelector('#view').append(x); x.click(); x.remove(); return true; })()`);
+      await action('awake-check');
+      await until(`/caffeinate is installed/.test(document.querySelector('#toasts').textContent)`, 'the tool found');
+      await action('backup-restore');
+      await until(`/Restored 1 agent, the pipeline, 1 scenario; left out: old/.test(document.querySelector('#toasts').textContent)`, 'what came back');
+      assert.deepEqual((await asked()).filter(([m]) => m !== 'checkAwake').map(([m]) => m), ['setAccount', 'pickWorkspace', 'restoreConfigBackup']);
+    });
+  } finally {
+    await b.eval(`(async () => { window.__overview = {}; await window.CS.go({ name: 'home' }); return true; })()`);
+  }
+});
+
+test('settings: a language of your own is typed, the command line goes back to the one found; repos: a check is taken away, and one switched off waits with the other changes', async () => {
+  const card = '.rp-card:first-child';
+  const gates = () => b.eval(`window.CS.call('repos').then((r) => r.repos.find((x) => x.name === 'api').gates)`);
+  await b.eval(`window.CS.go({ name: 'settings' }).then(() => true)`);
+  try {
+    await until(`!!document.querySelector('[data-change="set-language"]')`, 'the settings');
+    await typeIn('[data-change="set-language"]', '__other');
+    await until(`!!document.querySelector('[data-change="set-value"][data-path="language"]')`, 'a field in its place');
+    await typeIn('[data-change="set-value"][data-path="language"]', 'Czech');
+    await until(`document.querySelector('[data-change="set-language"]')?.value === 'Czech'`, 'the language in the list');
+    await answering({ updateSetting: null }, async (asked) => {
+      await b.eval(`(() => { const x = document.createElement('button'); x.dataset.action = 'reset-claude'; document.querySelector('#view').append(x); x.click(); x.remove(); return true; })()`);
+      await until(`window.__asked.length === 1`, 'the setting');
+      assert.deepEqual(await asked(), [['updateSetting', { key: 'claudePath', value: '' }]]);
+    });
+
+    await b.eval(`window.CS.go({ name: 'repos' }).then(() => true)`);
+    await until(`!!document.querySelector('${card} [data-change="gate-on"]')`, 'the checks');
+    await press(`${card} [data-action="gate-add"]`);
+    await press(`${card} [data-change="gate-on"]`);
+    assert.equal(await b.eval(`!!document.querySelector('${card} .rp-check.off')`), true);
+    assert.deepEqual(await gates(), [{ name: 'lint', cmd: 'true' }], 'not saved: another change waits for Save');
+    await press(`${card} [data-change="gate-on"]`);
+    await press(`${card} .rp-check.editing [data-action="gate-remove"]`);
+    assert.equal(await b.eval(`document.querySelectorAll('${card} .rp-check').length`), 1);
+    await press(`${card} [data-action="repo-cancel"]`);
+  } finally {
+    await b.eval(`window.CS.call('setValue', { keyPath: ['language'], value: undefined }).then(() => window.CS.go({ name: 'home' })).then(() => true)`);
+  }
+});
+
+test('integrations: one press signs in to every server that asks for it, not to a hidden one', async () => {
+  const server = (name, state) => ({ name, scope: 'user', state, transport: 'http', target: `https://${name}.example/mcp`, canLogin: true, login: null });
+  await answering({ mcpLogin: null }, async (asked) => {
+    await b.eval(`(async () => { await window.CS.go({ name: 'mcp' }); const v = window.CS.views.mcp; v.m = { ...v.m, servers: ${JSON.stringify([server('asana', 'needs_auth'), server('linear', 'needs_auth'), server('jira', 'connected'), server('old', 'needs_auth')])}, hidden: ['old'] }; v.render(); return true; })()`);
+    assert.match(await textOf(`document.querySelector('.in-warning')`), /Sign in to both$/);
+    await press('[data-action="mcp-login-all"]');
+    await until(`window.__asked.length === 2`, 'the sign-ins');
+    assert.deepEqual(await asked(), [['mcpLogin', { name: 'asana' }], ['mcpLogin', { name: 'linear' }]]);
+  });
+  await b.eval(`window.CS.go({ name: 'home' }).then(() => true)`);
+});
+
+test('search: a press on the page around the box closes it', async () => {
+  await b.eval(`document.dispatchEvent(new KeyboardEvent('keydown', { key: '/', bubbles: true })); true`);
+  await until(`!!document.querySelector('.search-box[open]')`, 'the search');
+  await b.eval(`document.querySelector('.search-box .sr-field').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); true`);
+  assert.equal(await b.eval(`!!document.querySelector('.search-box')`), true, 'one in it does not');
+  await b.eval(`document.querySelector('.search-box').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); true`);
+  await until(`!document.querySelector('.search-box')`, 'closed');
+});
+
+test('home and scenarios: a machine out of reach says why and when it is tried again; a config with errors says them in place of the scenarios', async () => {
+  const machines = [{ name: 'studio', state: 'unreachable', error: 'connect refused', retryAt: new Date(Date.now() + 60000).toISOString(), tasks: [] }];
+  await b.eval(`window.__overview = ${JSON.stringify({ machines })}; true`);
+  try {
+    await b.eval(`(async () => { await window.CS.go({ name: 'agents' }); await window.CS.go({ name: 'home' }); return true; })()`);
+    await until(`/studio.*unreachable.*connect refused · tries again at/.test(document.querySelector('[data-region="machines"]')?.innerText.replace(/\\s+/g, ' ') ?? '')`, 'the machine');
+    await b.eval(`(async () => { window.__overview = { config: { ok: false, errors: ['agents.x: no <output>'] } }; await window.CS.loadOverview(); await window.CS.go({ name: 'scenarios' }); return true; })()`);
+    await until(`/The config has errors, so scenarios cannot be shown\\..*agents\\.x: no <output>/s.test(document.querySelector('[data-region="scenarios-page"]')?.innerText ?? '')`, 'its errors');
+  } finally {
+    await b.eval(`(async () => { window.__overview = {}; await window.CS.loadOverview(); await window.CS.go({ name: 'home' }); return true; })()`);
+  }
+});
+
 test('the phone: the bar along the bottom goes everywhere, + writes a task, and nothing is wider than the screen', async () => {
   await b.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
   try {
@@ -1772,6 +2051,8 @@ test('the phone: the bar along the bottom goes everywhere, + writes a task, and 
     await tab('apps', 'Apps');
     await tab('more', 'Setup');
     assert.equal(await b.eval(`!!document.querySelector('.phone-fab')`), false);
+    // Its rows come with the overview, after its title.
+    await until(`!!document.querySelector('.phone-row[data-name="agents"]')`, 'the rows of Setup');
     await b.eval(`document.querySelector('.phone-row[data-name="agents"]').click(); true`);
     await until(`window.CS.S.route.name === 'agents'`, 'the agents');
     assert.equal(await b.eval(`document.querySelector('[data-region="phone-nav"] .active').dataset.name`), 'more');
