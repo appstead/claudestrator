@@ -69,6 +69,7 @@ type GateConfig = import('../src/wire').GateConfig;
 type SettingsData = import('../src/wire').SettingsData;
 type TelegramSettings = import('../src/wire').TelegramSettings;
 type TunnelChoice = import('../src/wire').TunnelChoice;
+type PhoneNews = import('../src/wire').PhoneNews;
 type ServerTunnel = import('../src/wire').ServerTunnel;
 type SkillView = import('../src/wire').SkillView;
 type McpData = import('../src/wire').McpData;
@@ -114,7 +115,7 @@ type Attempted<R> = (R extends void ? true : R) | undefined;
 type DataKey =
   | 'name' | 'id' | 'repo' | 'path' | 'i' | 'j' | 'field' | 'file' | 'preview' | 'tab' | 'url' | 'pipe' | 'tool' | 'since'
   | 'sev' | 'scenario' | 'level' | 'kind' | 'dir' | 'allow' | 'text' | 'seq' | 'runs' | 'option' | 'cmd' | 'key' | 'action'
-  | 'change' | 'input' | 'href' | 'q';
+  | 'change' | 'input' | 'href' | 'q' | 'news';
 interface WithData {
   readonly dataset: Readonly<Record<DataKey, string>>;
 }
@@ -419,6 +420,8 @@ interface CSApi {
   homeHealth(h: HealthSummary | null | undefined): string;
   /** After a scenario changed: the screen that shows scenarios draws them again. */
   scRefresh(): void;
+  /** The tasks of another machine, each with what it can be asked (home.ts); the phone's page shows them too. */
+  machineTasks(m: MachineView): string;
   /** Whether the screen is the one shown: one left while it loaded does not draw over the next. */
   onScreen(v: View): boolean;
   boot(): Promise<void>;

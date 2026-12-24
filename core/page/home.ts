@@ -63,6 +63,27 @@ interface Views {
 
   const RESUMABLE_STATES = ['stopped', 'failed', 'interrupted', 'ready'];
 
+  /** The tasks of another machine, newest first, with what each can be asked. */
+  function machineTasks(m: MachineView) {
+    const task = (t: MachineTask) => {
+      const attrs = `data-machine="${esc(m.name)}" data-task="${esc(t.taskId)}"`;
+      const cp = t.checkpoint;
+      const answer = cp
+        ? `<details class="machine-question"><summary>${esc(cp.id)}: what it asks</summary><pre class="log small">${esc(cp.text)}</pre></details>
+           <div class="row">${cp.options.map((o) => `<button class="btn sm" data-action="machine-answer" ${attrs} data-option="${esc(o)}">${esc(o)}</button>`).join('')}</div>`
+        : '';
+      const stop = ['running', 'elsewhere', 'waiting'].includes(t.state) ? `<button class="btn ghost sm" data-action="machine-stop" ${attrs}>${icon('pause')}Stop</button>` : '';
+      const resume = RESUMABLE_STATES.includes(t.state) && !t.offeredTo ? `<button class="btn ghost sm" data-action="machine-resume" ${attrs}>${icon('play')}Resume</button>` : '';
+      const take = !['done', 'handed', 'corrupt'].includes(t.state) ? `<button class="btn ghost sm" data-action="machine-take" ${attrs} title="It is stopped there and goes on here">${icon('download')}Bring here</button>` : '';
+      const offered = t.offeredTo ? `<span class="badge tone-accent" title="It comes to ${esc(t.offeredTo)} as soon as Claudestrator there reaches ${esc(m.name)}">to ${esc(t.offeredTo)}</span>` : '';
+      return `<div class="machine-task card">
+        <div class="row"><b class="grow">${esc(t.taskId)} · ${esc(t.title)}</b>${offered}<span class="badge tone-${MACHINE_TONE[t.state] || 'muted'}">${esc(t.status)}</span><span class="muted small">${esc(ago(t.updatedAt))}</span>${stop}${resume}${take}</div>
+        ${answer}
+      </div>`;
+    };
+    return m.tasks.length ? m.tasks.map(task).join('') : m.state === 'connected' ? '<p class="muted small">No tasks there yet.</p>' : '';
+  }
+
   /** Your other machines (the desktop app's machines.yaml): each one's state, and its tasks, newest first. */
   function machinesHtml(machines: MachineView[] | null) {
     if (!machines || !machines.length) return '';
@@ -74,32 +95,16 @@ interface Views {
             ? `<span class="badge tone-muted">connecting…</span>`
             : `<span class="badge tone-error">unreachable</span>`;
       const why = m.state === 'unreachable' && m.error ? `<div class="small muted">${esc(m.error)}${m.retryAt ? ` · tries again at ${esc(clock(m.retryAt))}` : ''}</div>` : '';
-      const task = (t: MachineTask) => {
-        const attrs = `data-machine="${esc(m.name)}" data-task="${esc(t.taskId)}"`;
-        const cp = t.checkpoint;
-        const answer = cp
-          ? `<details class="machine-question"><summary>${esc(cp.id)}: what it asks</summary><pre class="log small">${esc(cp.text)}</pre></details>
-             <div class="row">${cp.options.map((o) => `<button class="btn sm" data-action="machine-answer" ${attrs} data-option="${esc(o)}">${esc(o)}</button>`).join('')}</div>`
-          : '';
-        const stop = ['running', 'elsewhere', 'waiting'].includes(t.state) ? `<button class="btn ghost sm" data-action="machine-stop" ${attrs}>${icon('pause')}Stop</button>` : '';
-        const resume = RESUMABLE_STATES.includes(t.state) && !t.offeredTo ? `<button class="btn ghost sm" data-action="machine-resume" ${attrs}>${icon('play')}Resume</button>` : '';
-        const take = !['done', 'handed', 'corrupt'].includes(t.state) ? `<button class="btn ghost sm" data-action="machine-take" ${attrs} title="It is stopped there and goes on here">${icon('download')}Bring here</button>` : '';
-        const offered = t.offeredTo ? `<span class="badge tone-accent" title="It comes to ${esc(t.offeredTo)} as soon as Claudestrator there reaches ${esc(m.name)}">to ${esc(t.offeredTo)}</span>` : '';
-        return `<div class="machine-task card">
-          <div class="row"><b class="grow">${esc(t.taskId)} · ${esc(t.title)}</b>${offered}<span class="badge tone-${MACHINE_TONE[t.state] || 'muted'}">${esc(t.status)}</span><span class="muted small">${esc(ago(t.updatedAt))}</span>${stop}${resume}${take}</div>
-          ${answer}
-        </div>`;
-      };
-      const list = m.tasks.length ? m.tasks.map(task).join('') : m.state === 'connected' ? '<p class="muted small">No tasks there yet.</p>' : '';
       return `<section class="group machine">
         <div class="group-head">${icon('server')}<span>${esc(m.name)}</span>${state}</div>
-        ${why}${list}
+        ${why}${machineTasks(m)}
       </section>`;
     };
     return `<h2 class="machines-title">Other machines</h2>${machines.map(machine).join('')}`;
   }
 
   const COUNT_WORDS = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine'];
+  window.CS.machineTasks = machineTasks;
 
   /** The page's title: how many tasks wait for you, else what goes on. */
   function homeTitle(tasks: Card[]) {

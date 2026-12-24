@@ -435,6 +435,21 @@ test('orchestrator: closing the window lets the computer sleep; a tool that does
   broken.dispose();
 });
 
+test('orchestrator: the GitHub account changes in a terminal: a switch between two, a sign-in otherwise; the tools are checked after', () => {
+  const orch = orchestratorFor('/nowhere');
+  let checked = 0;
+  orch.health.refresh = async () => (checked++, null as never);
+  terminals.length = 0;
+  orch.health.current = { claude: { ok: true }, git: {}, glab: {}, gh: { ok: true, several: true } };
+  orch.health.ghAccount();
+  orch.health.current = { claude: { ok: true }, git: {}, glab: {}, gh: { ok: false } };
+  orch.health.ghAccount();
+  assert.deepEqual(terminals.map((t) => t.sent), [['gh auth switch'], ['gh auth login']]);
+  for (const fn of [...closeListeners]) fn(terminals[0]!);
+  assert.equal(checked, 1);
+  orch.dispose();
+});
+
 test('orchestrator: Install… types the command into a terminal for you to run, and looks for the tool again when it closes', async () => {
   const orch = orchestratorFor('/nowhere');
   orch.health.awakeTool = { name: 'systemd-inhibit', path: null, install: 'sudo apt-get install -y systemd', about: 'systemd-inhibit (part of systemd) is not installed' };

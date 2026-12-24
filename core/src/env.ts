@@ -176,6 +176,8 @@ interface GhProbe {
   version?: string;
   account?: string | undefined;
   error?: string;
+  /** More than one account is signed in. */
+  several?: true;
 }
 interface Probe {
   PATH: string;
@@ -265,6 +267,7 @@ async function forgeCli({ cmd, PATH, env, needed }: ForgeCliArgs): Promise<GhPro
   const out = `${a.stdout}\n${a.stderr}`;
   const account = out.match(/account (\S+)/) || out.match(/as (\S+)/);
   if (account) probe.account = account[1];
+  if ((out.match(/Logged in to \S+ account /g) ?? []).length > 1) probe.several = true;
   if (!probe.ok) probe.error = `not logged in (run: ${cmd} auth login)`;
   return probe;
 }

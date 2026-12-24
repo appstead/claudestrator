@@ -337,6 +337,9 @@ export interface MachineTask {
 /** Another machine (`~/.claudestrator/machines.yaml`, the desktop app's), reached over ssh. */
 export interface MachineView {
   name: string;
+  /** Its host as ssh knows it, and the workspace folder there. */
+  ssh: string;
+  workspace: string;
   state: 'connecting' | 'connected' | 'unreachable';
   /** Why it is unreachable, as ssh or its engine said. */
   error: string | null;

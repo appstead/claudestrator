@@ -3,6 +3,7 @@
 import * as path from 'path';
 import { T, CONDITION, EFFORTS, GROUP_TYPES, OUTPUTS, type Check } from './protocol';
 import { MODEL_ID } from './fix';
+import { PHONE_NEWS } from './remote/pairing';
 import { realpathLoose } from './files';
 import type { Rpc } from './wire';
 
@@ -90,6 +91,11 @@ const PARAMS: { [M in keyof Rpc]: Check } = {
   saveTelegram: obj({ token: T.str() }),
   telegramPair: none,
   telegramUnpair: none,
+  telegramNews: obj({ news: T.oneOf(PHONE_NEWS), on: T.bool() }),
+  telegramTest: none,
+  saveMachine: obj({ 'was?': id, machine: obj({ name: T.str(1, 40), ssh: T.str(1, 200), workspace: T.str(1), 'cli?': T.str() }) }),
+  removeMachine: named,
+  ghAccount: none,
   mcp: obj({ 'refresh?': T.bool() }),
   mcpLogin: named,
   setMcpHidden: obj({ name: T.str(1, 200), hidden: T.bool() }),

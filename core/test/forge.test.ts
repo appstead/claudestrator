@@ -293,6 +293,9 @@ test('env: a forge CLI is found, its version and account read, and what is wrong
   const gh = await forgeCli({ cmd: 'gh', PATH: bin, env, needed: 'needed only for GitHub' });
   assert.equal(gh.ok, false);
   assert.equal(gh.error, 'not logged in (run: gh auth login)');
+  script('gh', 'echo "github.com\n  ✓ Logged in to github.com account ann (keyring)\n  - Active account: true\n  ✓ Logged in to github.com account ann-work (keyring)"; exit 0');
+  const two = await forgeCli({ cmd: 'gh', PATH: bin, env, needed: 'needed only for GitHub' });
+  assert.deepEqual([two.account, two.several], ['ann', true]);
   fs.rmSync(path.join(bin, 'glab'));
   assert.deepEqual(await forgeCli({ cmd: 'glab', PATH: bin, env, needed: 'needed only for GitLab' }), { path: null, ok: false, error: 'not installed (needed only for GitLab)' });
 });

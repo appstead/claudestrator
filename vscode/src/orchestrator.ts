@@ -7,7 +7,7 @@ import { exists } from '../../core/src/files';
 import { sameWindows } from '../../core/src/runner';
 import { HookServer } from '../../core/src/hookserver';
 import { TerminalSessions } from './terminals';
-import type { Machines } from '../../core/src/machines';
+import type { MachineEdit, Machines } from '../../core/src/machines';
 import { openMachines, type OpenMachines } from '../../core/src/machines-open';
 import { OfferTaker } from './offers';
 import { Credentials } from './credentials';
@@ -393,6 +393,12 @@ class Orchestrator {
     };
     this.#reached = openMachines({ onChange: changed, log: (level, message) => this._onEngine.fire({ name: 'log', data: { level, message } }) });
     this.runAside(this.#reached.reload(), 'Reading machines.yaml');
+  }
+
+  /** Adds a machine to machines.yaml, changes the one of this name, or takes it off the list (null). */
+  async saveMachine(name: string, machine: MachineEdit | null): Promise<void> {
+    if (!this.#reached) throw new Error('This app reaches no other machine');
+    await this.#reached.save(name, machine);
   }
 
   /** Coalesces bursts (streaming output, gate progress) into one UI refresh. */

@@ -6,7 +6,7 @@ import * as fs from 'fs';
 import * as net from 'net';
 import * as path from 'path';
 
-import { Machines, ensureCommand, parseMachines, type Clock, type Forward, type MachineView, type Ssh } from '../src/machines';
+import { Machines, editMachines, ensureCommand, parseMachines, type Clock, type Forward, type MachineView, type Ssh } from '../src/machines';
 import { frame, lineReader, parseToDaemon } from '../src/daemon/protocol';
 import { socketHome } from './fixtures/socket-home';
 
@@ -26,6 +26,26 @@ test('machines: machines.yaml is narrowed, with what is wrong by machine; ssh ne
   assert.deepEqual(parseMachines(''), { machines: [], errors: [] });
   assert.equal(ensureCommand(machines[0]!), `"$HOME"/'.local/bin/claudestrator' daemon ensure --print --workspace "$HOME"/'work/app'`);
   assert.equal(ensureCommand({ ...machines[1]!, workspace: "/srv/it's" }), `'/opt/bin/claudestrator' daemon ensure --print --workspace '/srv/it'\\''s'`);
+});
+
+test('machines: a machine is added, changed and removed in the file, the rest of it as you wrote it', () => {
+  const box = { name: 'box', ssh: 'dev@box', workspace: '~/app' };
+  const first = editMachines('', { name: 'box', machine: box });
+  assert.deepEqual(parseMachines(first).machines.map((m) => [m.name, m.ssh, m.workspace]), [['box', 'dev@box', '~/app']]);
+
+  const mine = `# mine\nmachines:\n  - name: gpu # the big one\n    ssh: gpu\n    workspace: /srv/app\n    cli: /opt/bin/claudestrator\n  - { name: bad, ssh: -x, workspace: /x }\nother: 1\n`;
+  const renamed = editMachines(mine, { name: 'gpu', machine: { name: 'gpu2', ssh: 'gpu.lan', workspace: '/srv/app' } });
+  assert.deepEqual(parseMachines(renamed).machines, [{ name: 'gpu2', ssh: 'gpu.lan', workspace: '/srv/app', cli: '/opt/bin/claudestrator' }], 'its own cli stays');
+  for (const kept of ['# mine', '# the big one', 'name: bad', 'other: 1']) assert.ok(renamed.includes(kept), kept);
+  const gone = editMachines(mine, { name: 'gpu', machine: null });
+  assert.deepEqual(parseMachines(gone).machines, []);
+  assert.ok(gone.includes('name: bad'));
+
+  assert.throws(() => editMachines(mine, { name: 'nope', machine: null }), /no machine named nope/);
+  assert.throws(() => editMachines(mine, { name: 'evil', machine: { ...box, name: 'evil', ssh: '-oProxyCommand=sh' } }), /evil: ssh is a host/);
+  assert.throws(() => editMachines(mine, { name: 'rel', machine: { ...box, name: 'rel', workspace: 'app' } }), /rel: workspace is an absolute path/);
+  assert.throws(() => editMachines('machines: [', { name: 'box', machine: box }), /is not YAML/);
+  assert.throws(() => editMachines('machines: 3', { name: 'box', machine: box }), /not a list/);
 });
 
 interface Engine {

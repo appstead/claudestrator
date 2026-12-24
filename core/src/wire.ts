@@ -8,7 +8,7 @@ import type { Chip } from './pipeline';
 import type { SoundKind } from './sounds';
 import type { DiffLine } from './lines';
 import type { Account, AccountEntry, AddedRepo, AwakeChoice, AwakeTool, BackupRestoreResult, ConfigData, Deleted, DetectData, GateConfig, HealthSummary, McpData, Overview, PickedRepos, PluginCatalogView, PluginDetailsView, PluginPageOpen, PluginRunView, PluginState, PluginUpdates, RepoGates, ReposData, SaveGroupParams, SaveInstructionParams, SaveScenarioParams, SetupParams, SkillScope, SkillView, StoredLimits, SyncRun } from './wire-config';
-import type { AtlassianUser, SettingsData, TelegramCode } from './wire-settings';
+import type { AtlassianUser, PhoneNews, SettingsData, TelegramCode } from './wire-settings';
 import type { BlockedRepo, CommentResult, ComposerArgs, Live, Moved, PermissionRequest, Preview, ReviewStart, TaskScreen, TranscriptItem, WorktreeResult } from './wire-task';
 
 export type * from './wire-task';
@@ -153,6 +153,15 @@ export interface Rpc {
   /** A code to send the bot as `/start <code>`; whoever it answered before, it answers no more. */
   telegramPair: { params: void; result: TelegramCode };
   telegramUnpair: { params: void; result: Void };
+  /** Has the bot write about something by itself, or not. */
+  telegramNews: { params: { news: PhoneNews; on: boolean }; result: Void };
+  /** A message to the paired phone, to see that it arrives. */
+  telegramTest: { params: void; result: Void };
+  /** Adds one of your other machines, or changes the one named `was`; in machines.yaml. */
+  saveMachine: { params: { was?: string; machine: { name: string; ssh: string; workspace: string; cli?: string } }; result: Void };
+  removeMachine: { params: { name: string }; result: Void };
+  /** `gh auth switch` in a terminal, or `gh auth login` while no account is signed in. */
+  ghAccount: { params: void; result: Void };
   mcp: { params: { refresh?: boolean }; result: McpData };
   mcpLogin: { params: { name: string }; result: Void };
   /** Hides a server from the counts and warnings, or shows it again; kept on this machine. */

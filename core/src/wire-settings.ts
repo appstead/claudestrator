@@ -69,11 +69,18 @@ export interface TelegramSettings {
   app: string | null;
   tunnel: TunnelChoice;
   server: ServerTunnel;
+  /** What the bot writes about by itself. */
+  news: PhoneNews[];
 }
+
+/** What the bot can write about: a task's question, a task's end, a tool an agent asks to use, a limit almost used up. */
+export type PhoneNews = 'needsYou' | 'finished' | 'permission' | 'limit';
 
 export interface TelegramCode {
   code: string;
   expiresAt: number;
+  /** The link that sends the code, as a QR code for the phone's camera; null until the bot's name is known. */
+  qr: { side: number; path: string } | null;
 }
 
 export interface AtlassianUser {

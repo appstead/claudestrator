@@ -92,6 +92,9 @@
   --cs-radius-lg: 14px;
   --cs-radius-full: 999px;
   --cs-shadow: 0 1px 2px rgba(0, 0, 0, 0.08), 0 4px 16px rgba(0, 0, 0, 0.08);
+  /* A QR code is dark on light in every theme: a camera reads no other. */
+  --cs-qr-light: #ffffff;
+  --cs-qr-dark: #1b1920;
   /* what dims the page behind a sheet */
   --cs-scrim: rgba(0, 0, 0, 0.45);
   --cs-z-menu: 30;
@@ -1537,19 +1540,18 @@ b.err, .lim-pct.err { color: var(--cs-status-err-text); }
 .mcp-dot.checking { animation: blink 1s infinite; }
 .mcp-hi { cursor: pointer; }
 .hi.warn b { color: var(--cs-text-primary); }
-.mcp-legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: var(--cs-font-sm); color: var(--cs-text-secondary); margin: 4px 0 14px; }
-.mcp-legend span { display: inline-flex; align-items: center; gap: 6px; }
-.mcp-list { display: flex; flex-direction: column; gap: 8px; }
-.mcp-row { background: var(--cs-bg-surface); border: 1px solid var(--cs-border-default); border-radius: var(--cs-radius-lg); padding: 10px 14px; }
-.mcp-row.s-failed, .mcp-row.s-needs_auth { border-color: color-mix(in srgb, var(--cs-status-err-text) 45%, var(--cs-border-default)); }
-.mcp-main { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-.mcp-name { font-weight: var(--cs-weight-strong); font-size: var(--cs-font-md); }
-.mcp-target { font-family: var(--cs-font-mono); font-size: var(--cs-font-xs); color: var(--cs-text-secondary); max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mcp-state { font-size: var(--cs-font-sm); font-weight: var(--cs-weight-strong); }
-.mcp-state.s-connected { color: var(--cs-status-ok-text); }
-.mcp-state.s-installed { color: var(--cs-status-warn-text); }
-.mcp-state.s-failed, .mcp-state.s-needs_auth { color: var(--cs-status-err-text); }
-.mcp-actions { margin-left: auto; display: flex; gap: 6px; align-items: center; }
+.mcp-row { border-bottom: 1px solid var(--cs-border-default); }
+.mcp-main { display: flex; align-items: center; gap: 14px; min-height: 56px; }
+.mcp-main > .ic { flex: none; width: 17px; height: 17px; color: var(--tone); }
+.mcp-main > .spinner { flex: none; width: 17px; height: 17px; }
+.mcp-name { flex: 0 1 170px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--cs-weight-medium); }
+.mcp-state { flex: 0 0 200px; font-size: var(--cs-font-sm); color: var(--tone); }
+.mcp-target { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--cs-font-mono); font-size: var(--cs-font-xs); color: var(--cs-text-secondary); }
+.mcp-actions { flex: none; display: flex; gap: 6px; align-items: center; }
+.mcp-more { padding: 0 0 14px 31px; }
+.mcp-more .row { flex-wrap: wrap; }
+.mcp-more .log { margin: 10px 0; }
+.mcp-more .row:last-child { margin-left: -10px; }
 /* Repos & checks → Sync: the repos to pick, the sets kept, and what each repo's sync came to. */
 .sync-sets { display: flex; flex-wrap: wrap; align-items: center; gap: var(--cs-space-2); margin-bottom: var(--cs-space-3); }
 .sync-set { display: inline-flex; align-items: center; }
@@ -1574,24 +1576,77 @@ b.err, .lim-pct.err { color: var(--cs-status-err-text); }
 /* Integrations: the agents that use a server, ticked in its menu. */
 .mcp-agents-menu { width: 300px; max-width: calc(100vw - 40px); }
 .mcp-agents-menu .menu-title { font-size: var(--cs-font-xs); color: var(--cs-text-secondary); padding: 4px 10px 6px; }
-/* The servers you hid: folded under one row, dimmed when listed. */
-/* Integrations: a card folded to its name and status until you open it; its name is the button. */
-.integ-card h3 { margin-bottom: 0; }
-.integ-card h3:has([aria-expanded="true"]) { margin-bottom: 12px; }
-/* A banner in an open card (Telegram's pairing code): apart from the buttons above it, nothing below it. */
-.integ-card .banner { margin: var(--cs-space-4) 0 0; }
-.integ-fold { display: flex; align-items: center; gap: var(--cs-space-2); width: 100%; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-.integ-fold .chev { width: 14px; height: 14px; transition: transform var(--cs-duration); }
-.integ-fold[aria-expanded="true"] .chev { transform: rotate(90deg); }
+/* Integrations: what keeps servers from working, the cards of where work comes from, one grown wide while it is open. */
+.in-warning { display: flex; align-items: center; gap: 10px; margin: 8px 0 28px; padding: 14px 18px; border-radius: var(--cs-radius-lg); background: color-mix(in srgb, var(--cs-status-warn-text) 14%, var(--cs-bg-app)); }
+.in-warning > .ic { flex: none; width: 18px; height: 18px; color: var(--cs-status-warn-text); }
+.in-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); gap: 16px; margin: 12px 0 32px; }
+.in-card { min-width: 0; padding: 18px 20px; border-radius: var(--cs-radius-lg); background: var(--cs-bg-surface); scroll-margin-top: var(--cs-space-5); }
+.in-card.open { grid-column: 1 / -1; }
+.in-head { display: flex; align-items: center; gap: 12px; }
+.in-head > div { min-width: 0; }
+.in-head h3 { margin: 0; font-size: var(--cs-font-md); }
+.in-icon { display: grid; place-items: center; flex: none; width: 38px; height: 38px; border-radius: 12px; background: var(--cs-bg-hover); }
+.in-icon .ic { width: 19px; height: 19px; }
+.in-state { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--cs-font-sm); color: var(--cs-text-tertiary); }
+.in-state.on { color: var(--cs-text-secondary); }
+.in-body { margin-top: 16px; }
+.in-body .in-projects { margin-top: 18px; max-width: 420px; }
+.in-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.in-title { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 16px; margin-bottom: 4px; }
+.in-title h2 { margin: 0; }
+/* Phone & machines: the bot's card with the code for the camera beside it, and the machines reached over ssh. */
+.ph-top { display: grid; grid-template-columns: minmax(0, 1fr) 300px; align-items: start; gap: 20px; margin-bottom: 34px; }
+.ph-card, .ph-pair, .ph-form { border-color: transparent; }
+.ph-card { padding: 24px 26px; }
+.ph-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.ph-head h2 { margin: 0; }
+.ph-lead { max-width: 400px; margin: 6px 0 20px; color: var(--cs-text-secondary); }
+.ph-card h4 { margin: 18px 0 4px; font-size: var(--cs-font-sm); }
+.ph-token { display: flex; gap: 8px; }
+.ph-token .input { flex: 1; min-width: 0; }
+.ph-bot { display: flex; align-items: center; gap: 8px; }
+.ph-wrong { color: var(--cs-status-err-text); }
+.ph-news { display: flex; min-height: 40px; font-size: inherit; }
+.ph-actions { flex-wrap: wrap; margin-top: 14px; }
+.ph-about, .ph-server { margin-top: 14px; }
+.ph-about summary, .ph-server summary { font-size: var(--cs-font-sm); color: var(--cs-text-secondary); cursor: pointer; }
+.ph-pair { display: flex; flex-direction: column; align-items: center; padding: 24px; text-align: center; }
+.ph-pair b { margin-top: 16px; }
+.ph-pair p { margin: 4px 0 0; }
+.ph-pair .btn { margin-top: 16px; }
+.ph-pic { display: grid; place-items: center; width: 72px; height: 72px; border-radius: 18px; background: var(--cs-bg-hover); color: var(--cs-text-secondary); }
+.ph-pic .ic { width: 30px; height: 30px; }
+/* A camera reads dark on light only, in every theme. */
+.ph-qr { width: 200px; height: 200px; border-radius: 18px; background: var(--cs-qr-light); fill: var(--cs-qr-dark); shape-rendering: crispEdges; }
+.ph-form { margin: 8px 0 16px; padding: 18px 20px; }
+.ph-machine { border-bottom: 1px solid var(--cs-border-default); }
+.ph-row { display: flex; align-items: center; gap: 14px; min-height: 64px; }
+.ph-row > .ic { flex: none; width: 20px; height: 20px; color: var(--cs-text-secondary); }
+.ph-row > .grow { display: flex; flex-direction: column; min-width: 0; }
+.ph-row > .grow b { font-weight: var(--cs-weight-medium); }
+.ph-row > .grow .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--cs-font-xs); }
+.ph-tasks { padding: 0 0 14px 34px; }
+@media (max-width: 900px) { .ph-top { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 760px) {
+  .mcp-main { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 2px 12px; padding: 8px 0; }
+  .mcp-state, .mcp-target { grid-column: 2; }
+  .mcp-actions { grid-area: 1 / 3 / 4 / 4; flex-direction: column; }
+  .mcp-more, .ph-tasks { padding-left: 0; }
+  .in-warning { flex-wrap: wrap; }
+  .ph-card { padding: 18px 16px; }
+  .ph-token { flex-wrap: wrap; }
+  .ph-row { flex-wrap: wrap; gap: 8px 12px; padding: 10px 0; }
+  .ph-row > .grow { flex: 1 1 60%; }
+}
+body.vscode-high-contrast :is(.in-card, .in-warning, .ph-card, .ph-pair, .ph-form) { box-shadow: inset 0 0 0 1px var(--cs-border-default); }
 .mcp-hidden-fold { display: flex; align-items: center; gap: var(--cs-space-2); width: 100%; margin-top: var(--cs-space-4); padding: var(--cs-space-2) 0; border: 0; background: transparent; color: var(--cs-text-primary); font: inherit; font-weight: var(--cs-weight-strong); text-align: left; cursor: pointer; }
 .mcp-hidden-fold .muted { font-weight: var(--cs-weight-regular); }
 .mcp-hidden-fold .chev { width: 14px; height: 14px; transition: transform var(--cs-duration); }
 .mcp-hidden-fold[aria-expanded="true"] .chev { transform: rotate(90deg); }
-.mcp-hidden .mcp-row { opacity: 0.65; border-color: var(--cs-border-default); }
+.mcp-hidden .mcp-row { opacity: 0.65; }
 .mcp-hidden .mcp-row:hover, .mcp-hidden .mcp-row:focus-within { opacity: 1; }
 .mcp-login { margin-top: 8px; padding: 8px 10px; border-radius: var(--cs-radius-md); background: color-mix(in srgb, var(--cs-status-run-text) 8%, transparent); border: 1px solid color-mix(in srgb, var(--cs-status-run-text) 35%, transparent); font-size: var(--cs-font-sm); }
 .mcp-login .log { margin-top: 6px; }
-.mcp-state.missing { color: var(--cs-text-secondary); }
 
 /* ---------- account switcher ---------- */
 .acc-wrap { position: relative; }

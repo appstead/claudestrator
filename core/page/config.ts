@@ -102,10 +102,17 @@ interface ServerPatchArgs {
   all: string[];
 }
 
-interface IntegrationHeadArgs {
+/** A card of "Where work comes from": what it connects, how it is now, and its settings once opened. */
+interface ConnectionArgs {
   key: string;
   glyph: string;
   name: string;
+  state: string;
+  connected: boolean;
+  /** Buttons beside the one that opens the settings. */
+  actions?: string;
+  /** Its settings, drawn while it is open; none for one set up elsewhere. */
+  body?: () => string;
 }
 
 (function () {
@@ -882,120 +889,71 @@ interface IntegrationHeadArgs {
   /** Whether a card of the Integrations page is open: each is folded to its name and status until you open it. */
   const integrationOpen = (key: string): boolean => Boolean(S.ui.integrationsOpen && S.ui.integrationsOpen[key]);
 
-  /** A card's name on the Integrations page, as the button that opens or folds the card. */
-  function integrationHead({ key, glyph, name }: IntegrationHeadArgs) {
-    const open = integrationOpen(key);
-    return `<h3><button class="integ-fold" data-action="integ-fold" data-key="${key}" aria-expanded="${open}" title="${open ? 'Fold' : 'Open its settings'}">${icon('chevron', 'chev')}${icon(glyph)}${esc(name)}</button></h3>`;
+  function connectionCard({ key, glyph, name, state, connected, actions = '', body }: ConnectionArgs) {
+    const open = Boolean(body) && integrationOpen(key);
+    const fold = body ? `<button class="btn ${connected || open ? 'ghost' : ''} sm" data-action="integ-fold" data-key="${key}" aria-expanded="${open}">${open ? 'Done' : connected ? 'Edit' : 'Connect'}</button>` : '';
+    return `<section class="in-card ${open ? 'open' : ''}" id="sec-${key}">
+      <div class="in-head"><span class="in-icon">${icon(glyph)}</span><div><h3>${esc(name)}</h3><span class="in-state ${connected ? 'on' : ''}">${esc(state)}</span></div></div>
+      ${open ? `<div class="in-body">${body!()}</div>` : ''}
+      <div class="in-actions">${actions}${fold}</div>
+    </section>`;
   }
 
-  /** Bitbucket Cloud, on the Integrations page: the API token its repos' pull requests are opened with. */
-  function bitbucketSection(s: SettingsData) {
+  /** GitHub: gh opens the pull requests, under the account it is signed in with. */
+  function githubCard(h: HealthSummary) {
+    const gh = h.checking ? null : h.gh;
+    return connectionCard({
+      key: 'github',
+      glyph: 'pr',
+      name: 'GitHub',
+      connected: Boolean(gh?.ok),
+      state: !gh ? 'Checking…' : gh.ok ? `gh${gh.account ? `, as ${gh.account}` : ''}` : gh.installed ? 'gh is not signed in' : 'gh is not installed',
+      actions: !gh ? '' : gh.installed ? `<button class="btn sm" data-action="gh-account" title="Opens a terminal with gh">${gh.ok ? 'Switch account' : 'Sign in'}</button>` : '<a class="btn sm" data-href="https://cli.github.com">Get gh</a>',
+    });
+  }
+
+  /** Bitbucket Cloud: the API token its repos' pull requests are opened with. */
+  function bitbucketCard(s: SettingsData) {
     const b = s.bitbucket;
-    const open = integrationOpen('bitbucket');
-    return `<section class="card settings-card integ-card" id="sec-bitbucket">${integrationHead({ key: 'bitbucket', glyph: 'pr', name: 'Bitbucket Cloud' })}
-      ${b.connected ? `<div class="tool-check ok">${icon('check')}<b>Opening pull requests</b><span>with the API token ${open ? 'below' : 'saved here'}, for repos whose origin is on bitbucket.org</span></div>` : `<div class="tool-check">${icon('info')}<b>Opening pull requests</b><span>not set up: needed only for repos on bitbucket.org (GitHub uses gh, GitLab glab)</span></div>`}
-      ${open ? `<p class="muted small">Bitbucket has no CLI like gh, so Claudestrator opens its pull requests over Bitbucket's API, with an Atlassian API token with Bitbucket's scopes (pull requests: read and write; repositories and your account: read). It is kept in ${SECRET_STORE}, and no agent gets it. Create one at <a data-href="https://id.atlassian.com/manage-profile/security/api-tokens">id.atlassian.com</a>.</p>
+    return connectionCard({
+      key: 'bitbucket',
+      glyph: 'merge',
+      name: 'Bitbucket',
+      connected: b.connected,
+      state: b.connected ? `API token of ${b.email || s.atlassian.email}` : 'Not connected',
+      actions: b.connected ? '<button class="btn sm" data-action="bb-test">Test</button>' : '',
+      body: () => `<p class="muted small">Needed only for repos on bitbucket.org. Bitbucket has no CLI like gh, so Claudestrator opens its pull requests over Bitbucket's API, with an Atlassian API token with Bitbucket's scopes (pull requests: read and write; repositories and your account: read). It is kept in ${SECRET_STORE}, and no agent gets it. Create one at <a data-href="https://id.atlassian.com/manage-profile/security/api-tokens">id.atlassian.com</a>.</p>
       <div class="field-row">
         <label class="field"><span>Email <span class="muted">empty = the Jira email</span></span><input id="bb-email" class="input" value="${esc(b.email)}" placeholder="${esc(s.atlassian.email || 'you@acme.com')}"></label>
         <label class="field"><span>API token ${b.hasToken ? '<span class="badge tone-ok">saved</span>' : b.fromEnv ? '<span class="chip small">from env</span>' : ''}</span><input id="bb-token" class="input mono" type="password" placeholder="${b.hasToken ? '•••••••• (leave empty to keep)' : 'paste the token'}"></label>
       </div>
-      <div class="row"><button class="btn primary sm" data-action="bb-save">${icon('check')}Save</button><button class="btn sm" data-action="bb-test" ${b.connected ? '' : 'disabled'}>${icon('zap')}Test connection</button>${b.hasToken ? `<button class="btn ghost sm danger" data-action="bb-forget">Forget token</button>` : ''}</div>` : ''}
-    </section>`;
+      <div class="row"><button class="btn primary sm" data-action="bb-save">Save</button>${b.hasToken ? '<button class="btn ghost sm danger" data-action="bb-forget">Forget token</button>' : ''}</div>`,
+    });
   }
 
-  /** What the Telegram bot's state says, as the card's status line: null when there is nothing wrong to say. */
-  function telegramTrouble(t: TelegramSettings, bot: string): string | null {
-    if (t.state === 'rejected') return 'Telegram does not know the saved token: copy it again from @BotFather';
-    if (t.state === 'conflict') return `Something else polls ${bot} (another computer, or another program with its token), so Claudestrator does not`;
-    return null;
-  }
-
-  /** What each tunnel needs before the phone reaches the dashboard. */
-  const TUNNEL_NEEDS: Record<TunnelChoice, string> = {
-    cloudflared: 'cloudflared must be installed (<code>brew install cloudflared</code>)',
-    ngrok: 'ngrok must be installed (<code>brew install ngrok</code>), up to date and signed in (<code>ngrok config add-authtoken</code>)',
-    ssh: 'your server must let <code>ssh</code> in with a key, and its web server must serve your address from the port below',
-  };
-
-  /** Your own server, for the ssh tunnel: where ssh goes, the address, the port; and what to set up there once. */
-  function serverFields(s: ServerTunnel) {
-    const host = (() => {
-      try {
-        return new URL(s.url).host;
-      } catch {
-        return 'cs.example.com';
-      }
-    })();
-    return `<div class="field-row three">
-        <label class="field"><span>SSH host <span class="muted">user@host, or a Host of ~/.ssh/config</span></span><input id="tg-ssh-host" class="input mono" value="${esc(s.host)}" placeholder="root@203.0.113.5"></label>
-        <label class="field"><span>Address</span><input id="tg-ssh-url" class="input mono" value="${esc(s.url)}" placeholder="https://cs.example.com"></label>
-        <label class="field"><span>Port on the server</span><input id="tg-ssh-port" class="input mono" type="number" min="1024" max="65535" value="${s.port}"></label>
-      </div>
-      <div class="row"><button class="btn primary sm" data-action="tg-ssh-save">${icon('check')}Save the server</button></div>
-      <p class="muted small">Claudestrator keeps <code>ssh -N -R 127.0.0.1:${s.port}:127.0.0.1:…</code> open to the server, and opens it again when it drops. ssh must let you in with a key, without a password: run <code>ssh ${esc(s.host || 'user@host')}</code> once in a terminal to accept the server's key. On the server, point the address's DNS at it, open ports 80 and 443, and let a web server with a certificate proxy the address to the port, e.g. Caddy (it gets the certificate itself):</p>
-      <pre class="log small">${esc(`${host} {\n  reverse_proxy 127.0.0.1:${s.port}\n}`)}</pre>
-      <p class="muted small">No domain? <code>&lt;your-ip-with-dashes&gt;.sslip.io</code> resolves to your server and gets a certificate too. The encryption ends on your server, so only you see what passes.</p>`;
-  }
-
-  /** Telegram, on the Integrations page: a bot that brings your tasks' questions to your phone, paired with you alone. */
-  function telegramSection(s: SettingsData) {
-    const t = s.telegram;
-    const open = integrationOpen('telegram');
-    const bot = t.bot ? `@${t.bot}` : 'the bot';
-    const trouble = t.hasToken ? telegramTrouble(t, bot) : null;
-    const status = !t.hasToken
-      ? `<div class="tool-check">${icon('info')}<b>Your phone</b><span>not set up: a Telegram bot of yours brings your tasks' questions to your phone, with the answers as buttons</span></div>`
-      : trouble
-        ? `<div class="tool-check bad">${icon('alert')}<b>Your phone</b><span>${esc(trouble)}</span></div>`
-        : t.paired
-          ? `<div class="tool-check ok">${icon('check')}<b>Your phone</b><span>${esc(bot)} answers ${esc(t.paired)}${t.state === 'elsewhere' ? ', from another Claudestrator window or the background engine' : ''}</span></div>`
-          : `<div class="tool-check">${icon('info')}<b>Your phone</b><span>${esc(bot)} is ready: pair your phone ${open ? 'below' : 'in its settings'}</span></div>`;
-    // The dashboard on the phone: known only to the process that polls the bot (another one serves it otherwise).
-    const app = t.hasToken && !trouble && t.paired && t.state === 'polling'
-      ? t.app
-        ? `<div class="tool-check ok">${icon('check')}<b>The dashboard on your phone</b><span>the menu button of ${esc(bot)} opens it, and each message has an Open button</span></div>`
-        : `<div class="tool-check">${icon('info')}<b>The dashboard on your phone</b><span>not reachable yet: ${TUNNEL_NEEDS[t.tunnel]}. What went wrong shows as a notice</span></div>`
-      : '';
-    const until = t.code ? new Date(t.code.expiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
-    const pairing = !t.hasToken
-      ? ''
-      : t.code
-        ? `<div class="banner info">${icon('send')}<div class="grow">Send ${esc(bot)} <code>/start ${esc(t.code.code)}</code> in Telegram, until ${esc(until)}${t.bot ? `, or <a data-href="https://t.me/${esc(t.bot)}?start=${esc(t.code.code)}">open it on this computer</a>` : ''}. Whoever sends it first is the one the bot answers.</div><div class="banner-actions"><button class="btn sm" data-action="tg-refresh">${icon('refresh')}Sent it</button></div></div>`
-        : `<div class="row"><button class="btn sm" data-action="tg-pair">${icon('send')}${t.paired ? 'Pair another phone' : 'Pair your phone'}</button>${t.paired ? `<button class="btn ghost sm danger" data-action="tg-unpair">Unpair ${esc(t.paired)}</button>` : ''}</div>`;
-    return `<section class="card settings-card integ-card" id="sec-telegram">${integrationHead({ key: 'telegram', glyph: 'send', name: 'Telegram' })}
-      ${status}${app}
-      ${open ? `<p class="muted small">In Telegram, send <code>/newbot</code> to <a data-href="https://t.me/BotFather">@BotFather</a> and paste the token it gives below; it is kept in ${SECRET_STORE}. Then pair your phone: the bot answers you alone. Its messages carry a task's title, its question and the agent's tool, never a plan, a diff or a command: they pass through Telegram's servers. The dashboard on the phone comes from this computer through the tunnel you choose below, and only you can sign in to it. Both run while Claudestrator does, here or in the background engine.</p>
-      <div class="field-row">
-        <label class="field"><span>Bot token ${t.hasToken ? '<span class="badge tone-ok">saved</span>' : ''}</span><input id="tg-token" class="input mono" type="password" placeholder="${t.hasToken ? '•••••••• (leave empty to keep)' : '123456789:AAH…'}"></label>
-      </div>
-      <div class="row"><button class="btn primary sm" data-action="tg-save">${icon('check')}Save</button>${t.hasToken ? `<button class="btn ghost sm danger" data-action="tg-forget">Forget token</button>` : ''}</div>
-      ${pairing}
-      <label class="field"><span>Tunnel to the phone <span class="muted">Telegram opens the dashboard only from an https address</span></span><select class="input" data-change="tg-tunnel">
-        <option value="cloudflared" ${t.tunnel === 'cloudflared' ? 'selected' : ''}>Cloudflare (cloudflared): no account, a new address on each start</option>
-        <option value="ngrok" ${t.tunnel === 'ngrok' ? 'selected' : ''}>ngrok: a free account, signed in once with ngrok config add-authtoken</option>
-        <option value="ssh" ${t.tunnel === 'ssh' ? 'selected' : ''}>Custom: your own server, over ssh</option>
-      </select></label>
-      ${t.tunnel === 'ssh' ? serverFields(t.server) : `<p class="muted small">The service ends the encryption at its servers, so what the dashboard shows passes through them readable. With ngrok's free plan the phone shows ngrok's warning page the first time: tap Visit Site.</p>`}` : ''}
-    </section>`;
-  }
-
-  /** Jira & Confluence, on the Integrations page: how tickets are read, the API token, the projects tasks may come from. */
-  function atlassianSection(s: SettingsData, c: ConfigData) {
+  /** Jira and Confluence: how tickets are read, the API token, the projects tasks may come from. */
+  function atlassianCard(s: SettingsData, c: ConfigData) {
     const cfg = c.ok ? c.config : null;
     const tag = projectTag(c);
-    const open = integrationOpen('atlassian');
-    return `<section class="card settings-card integ-card" id="sec-atlassian">${integrationHead({ key: 'atlassian', glyph: 'jira', name: 'Jira & Confluence' })}
-      ${s.atlassian.connected ? `<div class="tool-check ok">${icon('check')}<b>Reading tickets</b><span>with the API token ${open ? 'below' : 'saved here'} (Jira REST)</span></div>` : s.atlassian.mcp ? `<div class="tool-check ok">${icon('check')}<b>Reading tickets</b><span>through the MCP server “${esc(s.atlassian.mcp.server)}”, signed in with Claude Code. No token needed; a short read-only agent reads each issue (a few cents).</span></div>` : `<div class="tool-check bad">${icon('alert')}<b>Reading tickets</b><span>not set up: sign in to an Atlassian MCP server below, or add an API token</span></div>`}
-      ${open ? `<p class="muted small">An API token (optional with MCP) makes reading instant and free, and lets Claudestrator post Jira comments. It is kept in ${SECRET_STORE}. Create one at <a data-href="https://id.atlassian.com/manage-profile/security/api-tokens">id.atlassian.com</a>.</p>
+    const a = s.atlassian;
+    return connectionCard({
+      key: 'atlassian',
+      glyph: 'ticket',
+      name: 'Jira and Confluence',
+      connected: a.connected || Boolean(a.mcp),
+      state: a.connected ? a.site : a.mcp ? `Through the MCP server “${a.mcp.server}”` : 'Not connected',
+      actions: a.connected ? '<button class="btn sm" data-action="at-test">Test</button>' : '',
+      body: () => `${!a.connected && a.mcp ? '<p class="small">Tickets are read through the MCP server, signed in with Claude Code. No token is needed: a short read-only agent reads each issue (a few cents).</p>' : ''}
+      <p class="muted small">An API token${a.mcp ? ' (optional with MCP)' : ''} makes reading instant and free, and lets Claudestrator post Jira comments. It is kept in ${SECRET_STORE}. Create one at <a data-href="https://id.atlassian.com/manage-profile/security/api-tokens">id.atlassian.com</a>.</p>
       <div class="field-row three">
-        <label class="field"><span>Site</span><input id="at-site" class="input mono" value="${esc(s.atlassian.site)}" placeholder="acme.atlassian.net"></label>
-        <label class="field"><span>Email</span><input id="at-email" class="input" value="${esc(s.atlassian.email)}" placeholder="you@acme.com"></label>
-        <label class="field"><span>API token ${s.atlassian.hasToken ? '<span class="badge tone-ok">saved</span>' : s.atlassian.fromEnv ? '<span class="chip small">from env</span>' : ''}</span><input id="at-token" class="input mono" type="password" placeholder="${s.atlassian.hasToken ? '•••••••• (leave empty to keep)' : 'paste the token'}"></label>
+        <label class="field"><span>Site</span><input id="at-site" class="input mono" value="${esc(a.site)}" placeholder="acme.atlassian.net"></label>
+        <label class="field"><span>Email</span><input id="at-email" class="input" value="${esc(a.email)}" placeholder="you@acme.com"></label>
+        <label class="field"><span>API token ${a.hasToken ? '<span class="badge tone-ok">saved</span>' : a.fromEnv ? '<span class="chip small">from env</span>' : ''}</span><input id="at-token" class="input mono" type="password" placeholder="${a.hasToken ? '•••••••• (leave empty to keep)' : 'paste the token'}"></label>
       </div>
-      <div class="row"><button class="btn primary sm" data-action="at-save">${icon('check')}Save</button><button class="btn sm" data-action="at-test" ${s.atlassian.connected ? '' : 'disabled'}>${icon('zap')}Test connection</button>${s.atlassian.hasToken ? `<button class="btn ghost sm danger" data-action="at-forget">Forget token</button>` : ''}</div>
-      <label class="field"><span>Allowed Jira projects ${tag(['jira', 'allowedProjects'])}<span class="muted">empty = any</span></span><input class="input mono" data-change="set-list" data-path="jira.allowedProjects" value="${esc(cfg ? cfg.jira.allowedProjects.join(', ') : '')}" placeholder="CP, OPS"></label>
-      ${cfg ? intakeFields(c, cfg.intake) : ''}` : ''}
-    </section>`;
+      <div class="row"><button class="btn primary sm" data-action="at-save">Save</button>${a.hasToken ? '<button class="btn ghost sm danger" data-action="at-forget">Forget token</button>' : ''}</div>
+      <label class="field in-projects"><span>Allowed Jira projects ${tag(['jira', 'allowedProjects'])}<span class="muted">empty = any</span></span><input class="input mono" data-change="set-list" data-path="jira.allowedProjects" value="${esc(cfg ? cfg.jira.allowedProjects.join(', ') : '')}" placeholder="CP, OPS"></label>
+      ${cfg ? intakeFields(c, cfg.intake) : ''}`,
+    });
   }
 
   /**
@@ -1360,14 +1318,45 @@ interface IntegrationHeadArgs {
   interface McpLabel {
     label: string;
     hint: string;
+    /** Its colour (`tone-…`) and icon. */
+    tone: string;
+    glyph: string;
   }
-  const MCP_INSTALLED: McpLabel = { label: 'Configured', hint: 'not checked yet, disabled, or waiting for approval' };
+  const MCP_INSTALLED: McpLabel = { label: 'Not checked yet', hint: 'Claude Code has it, and the check has not reached it', tone: 'warn', glyph: 'circle-alert' };
   const MCP_STATE: Record<string, McpLabel> = {
-    connected: { label: 'Connected', hint: 'working' },
+    connected: { label: 'Connected', hint: 'It answers', tone: 'ok', glyph: 'circle-check' },
     installed: MCP_INSTALLED,
-    needs_auth: { label: 'Needs sign-in', hint: 'the login expired or never happened' },
-    failed: { label: 'Error', hint: 'cannot connect' },
+    needs_auth: { label: 'Needs you to sign in', hint: 'The sign-in expired or never happened', tone: 'error', glyph: 'circle-x' },
+    failed: { label: 'Does not answer', hint: 'Claude Code cannot connect to it', tone: 'error', glyph: 'circle-x' },
   };
+  /** How a server is, in words: what keeps it from being checked comes before "not checked". */
+  function mcpState(x: McpServerView): McpLabel {
+    const st = MCP_STATE[x.state] ?? MCP_INSTALLED;
+    if (x.missing) return { ...st, label: 'Not loaded for this account', tone: 'warn', glyph: 'circle-alert' };
+    if (x.disabled) return { ...st, label: 'Off for this project' };
+    if (x.pending) return { ...st, label: 'Waits for your yes in Claude Code' };
+    return st;
+  }
+  /** `a`, `a and b`, `a, b and c`. */
+  const inWords = (names: readonly string[]) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
+
+  /** What keeps servers from working, in one line over the page, with the sign-in to all that need one. */
+  function mcpWarning(servers: readonly McpServerView[]) {
+    const needs = servers.filter((x) => x.state === 'needs_auth');
+    const silent = servers.filter((x) => x.state === 'failed');
+    const bad = needs.length + silent.length;
+    if (!bad) return '';
+    const names = (list: readonly McpServerView[]) => esc(inWords(list.map((x) => x.name)));
+    const text = [
+      needs.length ? `${names(needs)} ${needs.length === 1 ? 'needs' : 'need'} you to sign in.` : '',
+      silent.length ? `${names(silent)} ${silent.length === 1 ? 'does' : 'do'} not answer.` : '',
+      `Until then agents work without ${bad === 1 ? 'it' : 'them'}.`,
+    ].filter(Boolean);
+    const ask = needs.filter((x) => x.canLogin && !x.login);
+    const button = ask.length ? `<button class="btn primary sm" data-action="mcp-login-all">${ask.length === 1 ? 'Sign in' : ask.length === 2 ? 'Sign in to both' : `Sign in to all ${ask.length}`}</button>` : '';
+    return `<div class="in-warning">${icon('circle-alert')}<span class="grow">${text.join(' ')}</span>${button}</div>`;
+  }
+
   const MCP_ORDER: Record<string, number> = { failed: 0, needs_auth: 0, installed: 1, connected: 2 };
   const order = (x: McpServerView) => MCP_ORDER[x.state] ?? 3;
 
@@ -1405,20 +1394,13 @@ interface IntegrationHeadArgs {
       const servers = sorted.filter((x) => !m.hidden.includes(x.name));
       const hidden = sorted.filter((x) => m.hidden.includes(x.name));
       const hiddenOpen = Boolean(S.ui.mcpHiddenOpen);
-      const count = (st: string) => servers.filter((x) => x.state === st).length;
       patch(
         'mcp',
-        `<div class="page-head"><div><h1>${icon('plug')}Integrations</h1>
-          <p class="lead">Tickets, docs and tools the agents can reach: Jira and Confluence, and the MCP servers Claude Code loads for your account; Bitbucket, where pull requests open; and Telegram, which brings your tasks' questions to your phone. The check runs <code>claude mcp list</code>, which contacts every server.</p>
-          ${m.account ? `<div class="acc-line">${icon('user')}Account <b>${esc(m.account.email || m.account.label)}</b><span class="muted small">${esc(tilde(m.account.shownDir))} · ${esc(m.account.sourceText)}</span><button class="link small" data-action="open-account-menu">Switch account</button></div>` : ''}</div>
-          <div class="row"><span class="muted small">${m.checking ? '<span class="spinner xs"></span> checking…' : m.checkedAt ? `checked ${ago(m.checkedAt)}` : ''}</span><button class="btn" data-action="mcp-refresh" ${m.checking ? 'disabled' : ''}>${icon('refresh')}Check again</button></div></div>
-        ${this.s && this.c ? `<h3 class="section-title">Tickets</h3>${atlassianSection(this.s, this.c)}<h3 class="section-title">Pull requests</h3>${bitbucketSection(this.s)}<h3 class="section-title">Phone</h3>${telegramSection(this.s)}` : ''}
-        <h3 class="section-title">MCP servers</h3>
-        <div class="mcp-legend">
-          <span><span class="mcp-dot s-connected"></span>connected · ${count('connected')}</span>
-          <span><span class="mcp-dot s-installed"></span>configured, not checked · ${count('installed')}</span>
-          <span><span class="mcp-dot s-failed"></span>error or needs sign-in · ${count('failed') + count('needs_auth')}</span>
-        </div>
+        `<div class="page-head"><h1>Integrations</h1>
+          <div class="row"><span class="muted small">${m.checking ? '<span class="spinner xs"></span> Checking…' : m.checkedAt ? `Checked ${ago(m.checkedAt)}` : ''}</span><button class="btn" data-action="mcp-refresh" title="Runs claude mcp list, which contacts every server" ${m.checking ? 'disabled' : ''}>${icon('refresh')}Check again</button></div></div>
+        ${mcpWarning(servers)}
+        ${this.s && this.c ? `<h2>Where work comes from</h2><div class="in-cards">${atlassianCard(this.s, this.c)}${githubCard(this.s.health)}${bitbucketCard(this.s)}</div>` : ''}
+        <div class="in-title"><h2>MCP servers</h2>${m.account ? `<span class="muted small" title="${esc(`${tilde(m.account.shownDir)} · ${m.account.sourceText}`)}">What Claude Code loads for ${esc(m.account.email || m.account.label)} <button class="link small" data-action="open-account-menu">Switch account</button></span>` : ''}</div>
         ${m.error ? `<div class="banner error">${icon('alert')}<div class="grow"><b>The check failed.</b><pre class="log small">${esc(m.error)}</pre></div></div>` : ''}
         ${servers.length ? `<div class="mcp-list">${servers.map((x) => this.row(x, { checking: m.checking, hidden: false })).join('')}</div>` : hidden.length ? `<p class="muted small">Every server is hidden.</p>` : `<div class="empty-state">${icon('plug', 'big')}<h2>No MCP servers configured</h2><p>Add one in a terminal, e.g. <code>claude mcp add --transport http sentry https://mcp.sentry.dev/mcp</code>, then check again.</p></div>`}
         ${hidden.length ? `<button class="mcp-hidden-fold" data-action="mcp-hidden-fold" aria-expanded="${hiddenOpen}">${icon('chevron', 'chev')}<span>Hidden · ${hidden.length}</span><span class="muted small">their errors count in no warning; Show brings one back</span></button>
@@ -1445,40 +1427,34 @@ interface IntegrationHeadArgs {
       </span>`;
     },
     row(x, { checking, hidden }) {
-      const st = MCP_STATE[x.state] || MCP_INSTALLED;
-      const detailText = x.disabled ? 'disabled for this project' : x.pending ? 'waiting for your approval in Claude Code' : x.detail && x.detail.toLowerCase() !== st.label.toLowerCase() ? x.detail : '';
-      const label = x.missing ? 'Not loaded' : st.label;
+      const st = mcpState(x);
       const plugin = x.name.startsWith('plugin:') ? x.name.split(':')[1] : null;
       const bad = !hidden && (x.state === 'failed' || x.state === 'needs_auth');
-      const login = x.login;
+      const why = x.detail && !x.disabled && !x.pending ? x.detail : st.hint;
+      const { login } = x;
       const opened = this.details[x.name];
-      return `<div class="mcp-row s-${x.state}">
+      const name = esc(x.name);
+      const sign = !x.canLogin ? '' : login ? `<button class="btn sm" data-action="mcp-show-login" data-name="${name}">Show terminal</button><button class="btn ghost sm" data-action="mcp-cancel" data-name="${name}">Cancel</button>` : `<button class="btn ${bad ? 'primary' : ''} sm" data-action="mcp-login" data-name="${name}">${x.state === 'connected' ? 'Sign in again' : 'Sign in'}</button>`;
+      return `<div class="mcp-row tone-${st.tone}">
         <div class="mcp-main">
-          <span class="mcp-dot s-${x.state} ${checking && x.state === 'installed' ? 'checking' : ''}" title="${esc(`${st.label}: ${st.hint}`)}"></span>
-          <span class="mcp-name">${esc(x.name)}</span>${plugin ? `<span class="muted small" title="Claude Code loads this server from an installed plugin; it is not part of this VS Code extension">from the Claude Code plugin “${esc(plugin)}”</span>` : ''}
-          <span class="chip small">${esc(x.scope)}</span>
-          ${x.transport ? `<span class="chip small mono">${esc(x.transport)}</span>` : ''}
-          ${x.target ? `<span class="mcp-target" title="${esc(x.target)}">${esc(x.target)}</span>` : ''}
-          <span class="mcp-state s-${x.state} ${x.missing ? 'missing' : ''}">${esc(label)}${detailText ? `<span class="muted"> · ${esc(detailText)}</span>` : ''}</span>
-          <span class="mcp-actions">
-            ${x.canLogin ? (login ? `<button class="btn sm" data-action="mcp-show-login" data-name="${esc(x.name)}">${icon('terminal')}Show terminal</button><button class="btn ghost sm" data-action="mcp-cancel" data-name="${esc(x.name)}">${icon('x')}Cancel</button>` : `<button class="btn ${bad ? 'primary' : 'ghost'} sm" data-action="mcp-login" data-name="${esc(x.name)}" title="Runs claude mcp login: the provider's sign-in page opens in your browser">${icon('key')}${x.state === 'connected' ? 'Sign in again' : 'Sign in'}</button>`) : ''}
-            ${this.agentsMenu(x.name)}
-            <button class="btn ghost sm" data-action="mcp-details" data-name="${esc(x.name)}">${icon(opened ? 'x' : 'info')}${opened ? 'Hide details' : 'Details'}</button>
-            <button class="btn ghost sm" data-action="mcp-hide" data-name="${esc(x.name)}" data-hidden="${hidden ? '0' : '1'}" title="${hidden ? 'Show it, and count its errors again' : 'Hide it: its errors count in no warning. The agents still have it.'}">${icon(hidden ? 'eye' : 'eyeOff')}${hidden ? 'Show' : 'Hide'}</button>
-          </span>
+          ${checking && x.state === 'installed' ? '<span class="spinner xs"></span>' : icon(st.glyph)}
+          <b class="mcp-name" title="${name}">${name}</b>
+          <span class="mcp-state" title="${esc(why)}">${esc(st.label)}</span>
+          <span class="mcp-target" title="${esc(x.target ?? '')}">${esc(x.target ?? '')}</span>
+          <span class="mcp-actions">${bad || login ? sign : ''}<button class="btn ghost sm" data-action="mcp-details" data-name="${name}" aria-expanded="${Boolean(opened)}">${opened ? 'Close' : 'Details'}</button></span>
         </div>
-        ${login ? `<div class="mcp-login"><span class="spinner xs"></span> A terminal is running <code>claude mcp login ${esc(x.name)}</code>. Finish the sign-in in the browser it opens; if the terminal asks for the redirect URL, paste it there. The list checks again when it is done.</div>` : ''}
-        ${opened ? `<pre class="log small">${esc(opened === true ? 'Loading…' : opened)}</pre>` : ''}
+        ${login ? `<div class="mcp-login"><span class="spinner xs"></span> A terminal is running <code>claude mcp login ${name}</code>. Finish the sign-in in the browser it opens; if the terminal asks for the redirect URL, paste it there. The list checks again when it is done.</div>` : ''}
+        ${opened ? `<div class="mcp-more">
+          <div class="row"><span class="chip small">${esc(x.scope)}</span>${x.transport ? `<span class="chip small mono">${esc(x.transport)}</span>` : ''}${plugin ? `<span class="muted small">Comes with the Claude Code plugin “${esc(plugin)}”</span>` : ''}${bad ? `<span class="small">${esc(why)}</span>` : ''}</div>
+          <pre class="log small">${esc(opened === true ? 'Loading…' : opened)}</pre>
+          <div class="row">${this.agentsMenu(x.name)}${bad || login ? '' : sign}<button class="btn ghost sm" data-action="mcp-hide" data-name="${name}" data-hidden="${hidden ? '0' : '1'}" title="${hidden ? 'Show it, and count its errors again' : 'Hide it: its errors count in no warning. The agents still have it.'}">${icon(hidden ? 'eye' : 'eyeOff')}${hidden ? 'Show' : 'Hide'}</button></div>
+        </div>` : ''}
       </div>`;
     },
     changes: {
       'set-list': async (el) => {
         const value = el.value.split(/[\s,]+/).filter(Boolean);
         if (await save({ method: 'setValue', params: { keyPath: el.dataset.path.split('.'), value: value.length ? value : undefined } })) views.mcp.load();
-      },
-      'tg-tunnel': async (el) => {
-        const via = el.value === 'ssh' ? 'your server' : el.value === 'ngrok' ? 'ngrok' : 'cloudflared';
-        if (await save({ method: 'updateSetting', params: { key: 'telegramTunnel', value: el.value }, ok: `The dashboard reaches your phone through ${via} now` })) views.mcp.load();
       },
       // The default (in data-key) is written as no setting at all.
       'set-intake': async (el) => {
@@ -1500,33 +1476,6 @@ interface IntegrationHeadArgs {
       'bb-forget': async () => {
         if (await save({ method: 'saveBitbucket', params: { email: $<HTMLInputElement>('#bb-email')!.value, token: '' }, ok: 'Token removed' })) views.mcp.load();
       },
-      'tg-save': async () => {
-        const token = $<HTMLInputElement>('#tg-token')!.value.trim();
-        if (!token) return toast('Paste the token @BotFather gave you', 'warn');
-        if (await save({ method: 'saveTelegram', params: { token } })) views.mcp.load();
-      },
-      'tg-forget': async () => {
-        if (await save({ method: 'saveTelegram', params: { token: '' }, ok: 'Token removed: the bot stops' })) views.mcp.load();
-      },
-      'tg-pair': async () => {
-        if (await save({ method: 'telegramPair', params: undefined, ok: null })) views.mcp.load();
-      },
-      'tg-unpair': async () => {
-        if (await save({ method: 'telegramUnpair', params: undefined, ok: 'The bot answers no one now' })) views.mcp.load();
-      },
-      'tg-refresh': async () => {
-        await views.mcp.load();
-      },
-      'tg-ssh-save': async () => {
-        const host = $<HTMLInputElement>('#tg-ssh-host')!.value.trim();
-        const url = $<HTMLInputElement>('#tg-ssh-url')!.value.trim();
-        const port = Number($<HTMLInputElement>('#tg-ssh-port')!.value);
-        for (const [key, value] of [['telegramTunnelHost', host], ['telegramTunnelUrl', url], ['telegramTunnelPort', port]] as const) {
-          if (!(await save({ method: 'updateSetting', params: { key, value }, ok: null }))) return;
-        }
-        toast('Saved: the tunnel to your server starts', 'ok');
-        views.mcp.load();
-      },
       'bb-test': async () => {
         const me = await attempt('testBitbucket');
         if (me) toast(`Bitbucket: connected as ${me.name}${me.email ? ` (${me.email})` : ''}`, 'ok');
@@ -1543,6 +1492,13 @@ interface IntegrationHeadArgs {
         if ((await attempt('mcpLogin', { name: el.dataset.name })) !== undefined) views.mcp.load();
         else el.disabled = false;
       },
+      'mcp-login-all': async (el) => {
+        el.disabled = true;
+        const m = views.mcp.m;
+        for (const x of m ? m.servers.filter((s) => s.state === 'needs_auth' && s.canLogin && !s.login && !m.hidden.includes(s.name)) : []) await attempt('mcpLogin', { name: x.name });
+        await views.mcp.load();
+      },
+      'gh-account': () => attempt('ghAccount'),
       'mcp-hide': async (el) => {
         if ((await attempt('setMcpHidden', { name: el.dataset.name, hidden: el.dataset.hidden === '1' })) === undefined) return;
         // The rail's warning and the nav badge count the shown servers only.

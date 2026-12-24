@@ -11,9 +11,9 @@
 import { CHECKPOINT_TITLE } from '../describe';
 import { publishes } from '../protocol';
 import type { BridgeOps, TaskReport } from '../bridge';
-import type { EngineEvent } from '../wire';
+import type { EngineEvent, PhoneNews } from '../wire';
 import { TelegramError, parseSent, parseUpdate, type TelegramApi, type Update } from './telegram';
-import { claim, pairedWith, type Paired, type PairingState } from './pairing';
+import { claim, newsOf, pairedWith, type Paired, type PairingState } from './pairing';
 import type { Workspace, WorkspaceProvider } from './hub';
 
 type BotOps = Pick<BridgeOps, 'scenarios' | 'tasks' | 'task' | 'start' | 'answer' | 'stop' | 'resume'>;
@@ -120,6 +120,11 @@ const OPTION_LABEL: Record<string, string> = {
 /** The answers that need words, as the page asks for them: the bot asks for a reply first. */
 const FEEDBACK_REQUIRED: Readonly<Record<string, readonly string[]>> = { 'approve-step': ['retry'], 'approve-plan': ['change'] };
 
+/** What each event is told as; one without a name here is told whatever you chose (it only edits a message sent before). */
+const NEWS_OF: Partial<Record<EngineEvent['name'], PhoneNews>> = { checkpoint: 'needsYou', finished: 'finished', permission: 'permission', limits: 'limit' };
+/** From this share of a window on, a limit is almost used up. */
+const LIMIT_NEAR = 90;
+
 const STATE_ICON: Record<string, string> = { waiting: '⏸', running: '▶️', elsewhere: '▶️', queued: '⏳', done: '✅', failed: '❌', corrupt: '❌', stopped: '⏹', interrupted: '⚠️', ready: '○' };
 const RUNNING = new Set(['running', 'elsewhere', 'queued']);
 const RESUMABLE = new Set(['stopped', 'failed', 'interrupted', 'ready']);
@@ -161,6 +166,9 @@ function describeInput(input: unknown): string {
 
 const label = (option: string): string => OPTION_LABEL[option] ?? option;
 const cut = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+/** When a window starts again, on this computer's clock: the weekly one is days away, so with the day. */
+const resetTime = (ms: number): string => new Date(ms).toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+
 const icon = (state: string): string => STATE_ICON[state] ?? '•';
 const questionOf = (id: string): string => CHECKPOINT_TITLE[id] ?? id;
 /** A task, or an agent's question, of a folder: ids are a folder's own. */
@@ -249,6 +257,8 @@ class TelegramBot {
   #queue: Promise<void> = Promise.resolve();
   /** Pairing: what comes one at a time (see #serially), and the wrong codes tried against the pending one. */
   #pairing: Promise<void> = Promise.resolve();
+  /** The windows told to be almost used up, by name and when they start again: each is told once. */
+  readonly #limitsTold = new Set<string>();
   #tries: { code: string | null; byUser: Map<number, number> } = { code: null, byUser: new Map() };
   /** The Mini App's address while its tunnel is up; null: no dashboard on the phone now. */
   #app: string | null = null;
@@ -307,6 +317,7 @@ class TelegramBot {
       case 'permissionDone':
       case 'checkpoint':
       case 'finished':
+      case 'limits':
         this.#queue = this.#queue.then(() => this.#notify(ws, e)).catch((err: Error) => this.#a.log('warn', `Telegram: ${err.message}`));
         return;
       default:
@@ -419,8 +430,10 @@ class TelegramBot {
   // ---------- what the engine says ----------
 
   async #notify(w: Workspace, e: EngineEvent): Promise<void> {
-    const owner = await this.#owner();
-    if (!owner) return;
+    const state = await this.#a.pairing.read();
+    const owner = pairedWith(state, this.#a.botId);
+    const news = NEWS_OF[e.name];
+    if (!owner || (news && !newsOf(state).includes(news))) return;
     const chat = owner.chatId;
     const ws = w.id;
     switch (e.name) {
@@ -452,6 +465,14 @@ class TelegramBot {
         await this.#send({ chatId: chat, text: `${this.#where(w)}${report ? this.#reportText(report) : `${taskId} ended.`}`, rows: [[{ text: 'Details', action: { ws, kind: 'task', taskId } }, ...this.#open(ws, taskId)]] });
         return;
       }
+      case 'limits':
+        for (const [label, window] of [['5-hour', e.data.fiveHour], ['weekly', e.data.sevenDay]] as const) {
+          const key = `${label}:${window?.resetsAt ?? ''}`;
+          if (!window || window.pct < LIMIT_NEAR || this.#limitsTold.has(key)) continue;
+          this.#limitsTold.add(key);
+          await this.#send({ chatId: chat, text: `⚠️ ${window.pct}% of the ${label} limit is used${window.resetsAt ? `; it starts again ${resetTime(window.resetsAt * 1000)}` : ''}.` });
+        }
+        return;
       default:
         return;
     }
@@ -519,7 +540,7 @@ class TelegramBot {
       case 'new':
         return this.#newTask(chat, cmd.args);
       case 'open':
-        await this.#send({ chatId: chat, text: this.#app ? 'The dashboard, on your phone:' : 'The dashboard is not reachable from your phone now: its tunnel is not up on the computer (see Integrations → Telegram).', rows: [this.#open()] });
+        await this.#send({ chatId: chat, text: this.#app ? 'The dashboard, on your phone:' : 'The dashboard is not reachable from your phone now: its tunnel is not up on the computer (see Setup → Phone & machines).', rows: [this.#open()] });
         return;
       default:
         await this.#send({ chatId: chat, text: HELP });

@@ -521,27 +521,27 @@ test('setup: the tools list GitLab CLI as optional, signed in or how to sign in'
 test('integrations: Bitbucket is set up with an email and a token, which the page never shows, and forgotten again', async () => {
   const card = `(document.querySelector('#sec-bitbucket') || {}).innerText?.replace(/\\s+/g, ' ') || ''`;
   await b.eval(`window.CS.S.ui.integrationsOpen = {}; window.CS.go({ name: 'mcp' }); true`);
-  await until(`${card}.includes('Bitbucket Cloud')`, 'the Bitbucket card');
-  assert.match(await b.eval(card), /Opening pull requests not set up: needed only for repos on bitbucket\.org/);
+  await until(`${card}.includes('Bitbucket')`, 'the Bitbucket card');
+  assert.match(await b.eval(card), /Bitbucket Not connected Connect/);
   assert.equal(await b.eval(`!!document.querySelector('#bb-email')`), false, 'folded to its name and status');
   await b.eval(`document.querySelector('#sec-bitbucket [data-action="integ-fold"]').click(); true`);
   await until(`!!document.querySelector('#bb-email')`, 'the card open');
-  assert.equal(await b.eval(`document.querySelector('[data-action="bb-test"]').disabled`), true, 'nothing to test yet');
+  assert.equal(await b.eval(`!!document.querySelector('[data-action="bb-test"]')`), false, 'nothing to test yet');
 
   await b.eval(`(() => { document.querySelector('#bb-email').value = 'ci@acme.com'; document.querySelector('#bb-token').value = 'bb-ui-secret-123'; document.querySelector('[data-action="bb-save"]').click(); return true; })()`);
   await until(`!!document.querySelector('[data-action="bb-forget"]')`, 'the token saved');
   assert.match(await b.eval(card), /API token saved/);
-  assert.match(await b.eval(card), /Opening pull requests with the API token below, for repos whose origin is on bitbucket\.org/);
+  assert.match(await b.eval(card), /Bitbucket API token of ci@acme\.com/);
   assert.equal(await b.eval(`document.querySelector('#bb-email').value`), 'ci@acme.com');
-  assert.equal(await b.eval(`document.querySelector('[data-action="bb-test"]').disabled`), false);
+  assert.equal(await b.eval(`!!document.querySelector('[data-action="bb-test"]')`), true);
   assert.equal(await b.eval(`document.documentElement.outerHTML.includes('bb-ui-secret-123')`), false, 'the token is not in the page');
   const settings = await b.eval(`window.CS.call('settings')`);
   assert.deepEqual(settings.bitbucket, { email: 'ci@acme.com', hasToken: true, fromEnv: false, connected: true });
 
   await b.eval(`document.querySelector('[data-action="bb-forget"]').click(); true`);
   await until(`!document.querySelector('[data-action="bb-forget"]')`, 'the token forgotten');
-  assert.match(await b.eval(card), /Opening pull requests not set up/);
-  assert.equal(await b.eval(`document.querySelector('[data-action="bb-test"]').disabled`), true);
+  assert.match(await b.eval(card), /Bitbucket Not connected/);
+  assert.equal(await b.eval(`!!document.querySelector('[data-action="bb-test"]')`), false);
 });
 
 test('integrations: Jira & Confluence and Bitbucket are folded to their status until you open one; a link to a card opens it', async () => {
@@ -549,7 +549,7 @@ test('integrations: Jira & Confluence and Bitbucket are folded to their status u
   await b.eval(`window.CS.S.ui.integrationsOpen = {}; window.CS.go({ name: 'mcp' }); true`);
   await until(`!!document.querySelector('#sec-atlassian')`, 'the Jira card');
   assert.equal(await b.eval(`!!document.querySelector('#at-site') || !!document.querySelector('#bb-email')`), false, 'no fields while folded');
-  assert.match(await b.eval(`document.querySelector('#sec-atlassian').innerText`), /Reading tickets/, 'the status shows folded');
+  assert.match(await b.eval(`document.querySelector('#sec-atlassian').innerText`), /Jira and Confluence\s+Not connected/, 'the status shows folded');
 
   await b.eval(`document.querySelector('#sec-atlassian [data-action="integ-fold"]').click(); true`);
   await until(`!!document.querySelector('#at-site')`, 'the Jira card open');
@@ -1124,7 +1124,7 @@ test('rail: Setup takes the rail with its sections, and its back button returns 
 
   await b.eval(`document.querySelector('[data-action="open-setup"]').click(); true`);
   await until(`document.querySelector('.nav-item.active')?.textContent.trim() === 'Agents'`, 'Setup, on its first section');
-  assert.deepEqual(await items(), ['Agents', 'Scenarios', 'Repos & checks', 'Plugins', 'Integrations', 'Settings']);
+  assert.deepEqual(await items(), ['Agents', 'Scenarios', 'Repos & checks', 'Plugins', 'Integrations', 'Phone & machines', 'Settings']);
   assert.equal(await visible('.rail-new'), false, 'New task is for the work');
   assert.equal(await visible('.rail-back'), true);
 
@@ -1291,12 +1291,15 @@ test('integrations: a hidden MCP server leaves the list for a folded one, and Sh
   })()`);
   const shown = () => b.eval(`[...document.querySelectorAll('.mcp-list:not(.mcp-hidden) .mcp-name')].map((n) => n.textContent)`);
   await until(`document.querySelectorAll('.mcp-row').length === 3`, 'the servers');
-  assert.match(await textOf(`document.querySelector('.mcp-legend')`), /error or needs sign-in · 2/);
+  assert.match(await textOf(`document.querySelector('.in-warning')`), /^asana needs you to sign in\. jenkins does not answer\. Until then agents work without them\. Sign in$/);
+  const details = (name) => b.eval(`document.querySelector('[data-action="mcp-details"][data-name="${name}"]').click(); true`);
+  await details('jenkins');
+  await until(`!!document.querySelector('[data-action="mcp-hide"][data-name="jenkins"]')`, "jenkins' details");
 
   await b.eval(`document.querySelector('[data-action="mcp-hide"][data-name="jenkins"]').click(); true`);
   await until(`!!document.querySelector('.mcp-hidden-fold')`, 'the hidden servers');
   assert.deepEqual(await shown(), ['asana', 'atlassian']);
-  assert.match(await textOf(`document.querySelector('.mcp-legend')`), /error or needs sign-in · 1/, 'its error counts no more');
+  assert.match(await textOf(`document.querySelector('.in-warning')`), /^asana needs you to sign in\. Until then agents work without it\. Sign in$/, 'its error counts no more');
   assert.match(await textOf(`document.querySelector('.mcp-hidden-fold')`), /Hidden · 1/);
   assert.equal(await b.eval(`!!document.querySelector('.mcp-hidden')`), false, 'folded');
 
@@ -1311,7 +1314,8 @@ test("integrations: a server's menu gives it to an agent or takes it away; the a
   const agents = async () => Object.fromEntries((await b.eval(`window.CS.call('config')`)).agents.map((a) => [a.name, { mcp: a.mcp, mcpServers: a.mcpServers }]));
   const wrap = (server) => `document.querySelector('.mcp-agents[data-server="${server}"]')`;
   const ticked = (server, agent) => `${wrap(server)}.querySelector('[data-agent="${agent}"]').getAttribute('aria-checked') === 'true'`;
-  await until(`!!${wrap('asana')}`, 'the agents menu');
+  await b.eval(`for (const name of ['asana', 'jenkins']) { const d = document.querySelector('[data-action="mcp-details"][data-name="' + name + '"]'); if (d.getAttribute('aria-expanded') !== 'true') d.click(); } true`);
+  await until(`!!${wrap('asana')} && !!${wrap('jenkins')}`, 'the agents menus');
   assert.deepEqual((await agents()).planner, { mcp: undefined, mcpServers: undefined }, 'the planner sees every server');
   assert.equal(await b.eval(ticked('asana', 'planner')), true);
   assert.equal(await b.eval(ticked('asana', 'developer')), false, 'the developer sees none (mcp: false)');
@@ -1332,6 +1336,45 @@ test("integrations: a server's menu gives it to an agent or takes it away; the a
   assert.deepEqual((await agents()).developer, { mcp: false, mcpServers: undefined }, 'its last server taken: none at all');
 
   await b.eval(`(async () => { await window.CS.call('updateAgent', { name: 'planner', patch: { mcpServers: null } }); await window.CS.call('updateAgent', { name: 'developer', patch: { mcp: null } }); return true; })()`);
+});
+
+test('phone: the bot is set up in Phone & machines, the code is a QR to scan, and the switches say what it writes about', async () => {
+  // The harness has no bot and no other machine: the page is told of them, and what it asks is recorded.
+  await b.eval(`(() => {
+    window.__tg = { hasToken: false, bot: null, paired: null, code: null, state: null, app: null, tunnel: 'cloudflared', server: { host: '', url: '', port: 8787 }, news: ['needsYou'] };
+    window.__machines = [{ name: 'box', ssh: 'dev@box', workspace: '~/app', state: 'connected', error: null, retryAt: null, tasks: [{ taskId: 'T-7', title: 'Retry webhooks', status: 'Working', state: 'running', updatedAt: new Date().toISOString(), checkpoint: null, offeredTo: null }] }];
+    window.addEventListener('message', (e) => { const d = e.data && e.data.data; if (!(e.data && e.data.type === 'res' && d)) return; if (d.telegram && window.__tg) d.telegram = window.__tg; if (Array.isArray(d.sections) && window.__machines) d.machines = window.__machines; }, true);
+    window.CS.go({ name: 'phone' });
+    return true;
+  })()`);
+  const page = `document.querySelector('.ph-page')`;
+  const show = (tg) => b.eval(`(async () => { Object.assign(window.__tg, ${JSON.stringify(tg)}); await window.CS.views.phone.refresh(); return true; })()`);
+  await until(`!!document.querySelector('#tg-token')`, 'the token field');
+  assert.match(await textOf(page), /Make your bot/);
+  assert.equal(await b.eval(`!!document.querySelector('.ph-news')`), false, 'nothing to choose without a bot');
+
+  await show({ hasToken: true, bot: 'acme_bot', state: 'polling', code: { code: '042917', expiresAt: Date.now() + 60000, qr: { side: 41, path: 'M4 4h1v1h-1z' } } });
+  assert.match(await textOf(page), /No phone yet/);
+  assert.match(await textOf(`document.querySelector('.ph-pair')`), /Scan it with the camera .* send @acme_bot \/start 042917/);
+  assert.equal(await b.eval(`document.querySelector('.ph-qr path').getAttribute('d')`), 'M4 4h1v1h-1z');
+
+  await b.eval(`window.__tg.code = null; window.__tg.paired = 'Ada'; true`);
+  await until(`${page}.innerText.includes('Ada is connected')`, 'the page seeing by itself that the code was sent', 8000);
+  assert.deepEqual(await b.eval(`[...document.querySelectorAll('.ph-news input')].map((x) => [x.dataset.news, x.checked])`), [['needsYou', true], ['finished', false], ['permission', false], ['limit', false]]);
+  assert.match(await textOf(page), /A tool nobody answers for is denied/);
+  await b.eval(`document.querySelector('[data-news="limit"]').click(); true`);
+  await until(`!!document.querySelector('.toast')`, 'the choice saved');
+
+  const row = `[...document.querySelectorAll('.ph-machine')].at(-1)`;
+  assert.match(await textOf(row), /box ssh dev@box, ~\/app 1 task working Open/);
+  await b.eval(`${row}.querySelector('[data-action="mc-open"]').click(); true`);
+  assert.match(await textOf(row), /T-7 · Retry webhooks/);
+  await b.eval(`document.querySelector('[data-action="mc-add"]').click(); true`);
+  assert.equal(await b.eval(`document.activeElement.id`), 'mc-name');
+  await b.eval(`document.querySelector('#mc-name').value = 'mini'; window.CS.views.phone.refresh(); true`);
+  await b.sleep(300);
+  assert.equal(await b.eval(`document.querySelector('#mc-name').value`), 'mini', 'what you type outlives a refresh');
+  await b.eval(`document.querySelector('[data-action="mc-cancel"]').click(); window.__tg = null; window.__machines = null; true`);
 });
 
 test('composer: Stay awake names the tool of each system and whether this one has it, offers to install it, and takes hours', async () => {

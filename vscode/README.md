@@ -268,7 +268,7 @@ scenarios:                      # read-only agents of the report scenarios (buil
 limits: { reviewRounds: 2, gateAttempts: 3, budgetUsd: 20, parallelTasks: 2 }
 language: Ukrainian
 baseBranch: main
-intake: { model: haiku, effort: low }   # what reads a Jira issue or Confluence page through an MCP server (the default; Integrations → Jira & Confluence); a scenario can set its own
+intake: { model: haiku, effort: low }   # what reads a Jira issue or Confluence page through an MCP server (the default; Integrations → Jira and Confluence); a scenario can set its own
 context: [./workspace.md]
 git: { mode: worktree }
 groups:                          # what a task can belong to: epic, story or group, with an optional Jira key
@@ -388,7 +388,7 @@ With **`claudestrator.background`** on, a task you start, resume or answer runs 
 
 ### Other machines
 
-List the machines you reach over ssh in `~/.claudestrator/machines.yaml` (the fields and what each machine needs: [desktop/README.md, Other machines](https://github.com/appstead/claudestrator/blob/main/desktop/README.md#other-machines)). A window connects to them when its dashboard first opens, and Tasks lists their tasks under *Other machines*.
+Add the machines you reach over ssh in Setup → Phone & machines, or list them in `~/.claudestrator/machines.yaml` (the fields and what each machine needs: [desktop/README.md, Other machines](https://github.com/appstead/claudestrator/blob/main/desktop/README.md#other-machines)). A window connects to them when its dashboard first opens, and Tasks lists their tasks under *Other machines*.
 
 *Hand to &lt;machine&gt;*, at the top of a task's screen, moves the task there at any point before it is finished:
 
@@ -418,7 +418,7 @@ For Claude Code: Settings → Skills → *Running tasks from the shell* (`claude
 
 A Telegram bot of yours brings your tasks to your phone: what needs you comes as a message with the answers as buttons, and its menu button opens the dashboard itself (a Telegram Mini App), served by the computer.
 
-- **Set up.** In Telegram, send `/newbot` to @BotFather and copy the token it gives. Integrations → Telegram: paste it (Telegram checks it before it is kept, in VS Code's secret storage), **Pair your phone**, and send the bot the `/start <code>` it shows, or open its link. The bot answers you alone from then on; **Unpair** or **Forget token** end that.
+- **Set up.** In Telegram, send `/newbot` to @BotFather and copy the token it gives. Setup → Phone & machines: paste it (Telegram checks it before it is kept, in VS Code's secret storage), **Show the code**, and scan it with the phone's camera, or send the bot the `/start <code>` beside it. The bot answers you alone from then on; **Forget this phone** or **Forget the bot** end that. **Write to me when** says what it tells you by itself: a task that needs you, one that finishes, a tool an agent asks to use, and (off until you turn it on) a limit of your Claude account that is 90% used.
 - **The bot.** A plan to approve, a failed step, a push to confirm: a message with the answers as buttons. An answer that sends something out (push, post a review, comment on Jira) asks once more; one that needs words (*Request changes*) asks for a reply. An agent's question comes with Allow and Deny. A button of a question asked since (a new plan) does nothing. `/tasks`, `/task <id>`, `/new <what to do>` (asks the scenario) and `/open`.
 - **The dashboard on the phone.** The tasks, their agents' output as it comes, the answers, the agents with their models and efforts, the scenarios; start, stop, resume and delete a task (Telegram asks first), switch the Claude account. What opens something on the computer (a file, a terminal, a dialog), installs, signs in or touches a token is not there: the phone's page server refuses it too. The repos, the integrations and the settings stay the computer's.
 - **The way in.** Telegram opens a Mini App only from an https address, so the dashboard reaches the phone through a tunnel you choose (`claudestrator.telegramTunnel`): **cloudflared** (`brew install cloudflared`; no account, a new address on each start), **ngrok** (a free account, `ngrok config add-authtoken`; its warning page shows once, tap *Visit Site*), or **your own server over ssh**: `claudestrator.telegramTunnelHost` (`user@host`, or a `Host` of `~/.ssh/config`, in with a key), `claudestrator.telegramTunnelUrl` and `claudestrator.telegramTunnelPort` (8787). Claudestrator keeps `ssh -N -R 127.0.0.1:<port>:127.0.0.1:<the page's port>` open, and a web server there serves your address from that port; the card shows a Caddy block for it. A filter that blocks `trycloudflare.com` (some phones' DNS do) is a reason for ngrok or your server.

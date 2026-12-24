@@ -1050,6 +1050,33 @@ test('panel: another Claude Code path is saved only once you allow it', async ()
   }
 });
 
+test('panel: a machine is reached only after your yes to its address; a new folder there or its removal is said as it is', async () => {
+  const saved: unknown[] = [];
+  const list = [{ name: 'box', ssh: 'dev@box' }, { name: 'gpu', ssh: 'gpu' }];
+  const p = integrationsPanel({ machines: { list: () => list }, saveMachine: async (...args: unknown[]) => void saved.push(args) });
+  const asked: string[] = [];
+  let answer: string | undefined;
+  const { showWarningMessage } = vscodeStub.window;
+  vscodeStub.window.showWarningMessage = (async (message: string) => (asked.push(message), answer)) as typeof showWarningMessage;
+  try {
+    const machine = { name: 'mini', ssh: 'me@mini', workspace: '~/app' };
+    await assert.rejects(p.rpc.$saveMachine({ machine }), /Not saved/);
+    assert.deepEqual([asked, saved], [['Connect to me@mini?'], []]);
+    answer = 'Allow';
+    await p.rpc.$saveMachine({ machine });
+    await p.rpc.$saveMachine({ was: 'box', machine: { name: 'box', ssh: 'dev@box', workspace: '~/other' } });
+    assert.equal(asked.length, 2, 'the same address asks nothing');
+    await assert.rejects(p.rpc.$saveMachine({ was: 'box', machine: { ...machine, name: 'gpu' } }), /a machine named gpu already/);
+    await p.rpc.$removeMachine({ name: 'gpu' });
+    assert.equal(saved.length, 2, 'Allow is not Remove');
+    answer = 'Remove';
+    await p.rpc.$removeMachine({ name: 'gpu' });
+    assert.deepEqual(saved.at(-1), ['gpu', null]);
+  } finally {
+    vscodeStub.window.showWarningMessage = showWarningMessage;
+  }
+});
+
 test('panel: the account, the settings agents load, asking first and the phone\'s tunnel change from the page only as the editor lets them', async () => {
   const { p, asked } = confirmingPanel({ gates: {}, answer: undefined });
   try {

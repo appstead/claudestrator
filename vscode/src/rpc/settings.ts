@@ -9,7 +9,8 @@ import { expand } from '../../../core/src/env';
 import { validateSetting } from '../../../core/src/protocol';
 import { settings, settingOrigin } from '../settings';
 import type { Engine } from '../../../core/src/engine';
-import type { RpcHandlers, SettingsData } from '../../../core/src/wire';
+import type { PhoneNews, RpcHandlers, SettingsData } from '../../../core/src/wire';
+import type { MachineEdit } from '../../../core/src/machines';
 import { legacyState } from '../../../core/src/state-move';
 import { type RpcContext, ACCOUNT_ORDER, ACCOUNT_ALIASES, MCP_HIDDEN } from './context';
 
@@ -228,6 +229,36 @@ function settingsRpc(ctx: RpcContext) {
 
     async $telegramUnpair() {
       await ctx.orch.telegram.unpair();
+    },
+
+    async $telegramNews({ news, on }: { news: PhoneNews; on: boolean }) {
+      await ctx.orch.telegram.setNews(news, on);
+    },
+
+    async $telegramTest() {
+      await ctx.orch.telegram.test();
+    },
+
+    async $ghAccount() {
+      await ctx.orch.health.ensureReady();
+      if (!ctx.orch.health.current?.gh.version) throw new Error('GitHub CLI is not installed: get gh from cli.github.com first');
+      ctx.orch.health.ghAccount();
+    },
+
+    // ---------- your other machines ----------
+
+    /** The window reaches the machine over ssh as soon as it is listed, so a new address waits for your yes. */
+    async $saveMachine({ was, machine }: { was?: string; machine: MachineEdit }) {
+      const list = ctx.orch.machines?.list() ?? [];
+      const before = list.find((m) => m.name === was);
+      if (list.some((m) => m.name === machine.name && m !== before)) throw new Error(`There is a machine named ${machine.name} already`);
+      if (before?.ssh !== machine.ssh || machine.cli) await ctx.confirmRun({ message: `Connect to ${machine.ssh}?`, detail: `Claudestrator signs in there over ssh with your keys, and starts its engine for ${machine.workspace}${machine.cli ? ` with ${machine.cli}` : ''}.` });
+      await ctx.orch.saveMachine(was ?? machine.name, machine);
+    },
+
+    async $removeMachine({ name }: { name: string }) {
+      const yes = 'Remove';
+      if ((await vscode.window.showWarningMessage(`Remove ${name} from your machines?`, { modal: true, detail: 'Only its entry in machines.yaml goes; its tasks go on there.' }, yes)) === yes) await ctx.orch.saveMachine(name, null);
     },
   } satisfies Partial<RpcHandlers>;
   return rpc;

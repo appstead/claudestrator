@@ -33,4 +33,10 @@ test('machines: machines.yaml is read at start and again as it changes; a mistak
   for (let i = 0; i < 100 && m.machines.list()[0]?.name !== 'gpu'; i++) await sleep(20);
   assert.deepEqual(m.machines.list().map((x) => x.name), ['gpu']);
   assert.deepEqual(ran, ['build', 'gpu']);
+
+  await m.save('mini', { name: 'mini', ssh: 'mini.lan', workspace: '~/app' });
+  assert.deepEqual(m.machines.list().map((x) => [x.name, x.ssh, x.workspace]), [['gpu', 'gpu', '/srv/app'], ['mini', 'mini.lan', '~/app']], 'reached at once');
+  assert.equal(fs.statSync(machinesFile(home)).mode & 0o777, 0o600);
+  await m.save('gpu', null);
+  assert.deepEqual(m.machines.list().map((x) => x.name), ['mini']);
 });
