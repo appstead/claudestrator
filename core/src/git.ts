@@ -1,8 +1,10 @@
 // Git for the orchestrator: async everywhere (gates and fetches take seconds, the extension host must stay
-// responsive), with every read degrading to a safe answer when git fails.
+// responsive), with every read degrading to a safe answer when git fails. What has not been committed has none ("nothing"
+// would lose it), so `dirty` fails instead.
 import * as fs from 'fs';
 import * as path from 'path';
 import { spawn } from 'child_process';
+import { EngineError } from './errors';
 import { exists, ownTemp } from './files';
 import { ORCH_DIR, type StateLayout } from './state';
 import { branchName, sharedBranch } from './machine';
@@ -56,6 +58,9 @@ const SLOW_GIT_MS = 10 * 60000;
 /** The most a command's output is read into memory; more is cut, and the result says so (code 125). */
 const MAX_OUTPUT = 64 * 1024 * 1024;
 
+/** How long a command that ended may go without output before what still holds its output open is not waited for. */
+const DRAIN_MS = 500;
+
 /**
  * Stops a command and what it started (the ssh under a `git fetch`, a hook's children): its whole process group, as
  * killing the process ends only the process itself. A group is made by `detached`, so not on Windows.
@@ -90,7 +95,10 @@ function exec(cmd: string, args: readonly string[], { cwd, timeoutMs = 60000, en
       killGroup(child.pid, 'SIGKILL');
       child.kill('SIGKILL'); // where there is no group
     };
+    let exited: { code: number | null } | null = null;
+    let drain: NodeJS.Timeout | undefined;
     const take = (into: 'stdout' | 'stderr') => (chunk: string): void => {
+      if (exited && !timedOut && !stopped && !overflow) drainAfter(exited.code);
       if (overflow) return;
       const text = into === 'stdout' ? stdout + chunk : stderr + chunk;
       if (text.length > maxBytes) {
@@ -116,12 +124,31 @@ function exec(cmd: string, args: readonly string[], { cwd, timeoutMs = 60000, en
       if (done) return;
       done = true;
       clearTimeout(timer);
+      clearTimeout(drain);
       signal?.removeEventListener('abort', onAbort);
       const status = stopped ? 130 : overflow ? 125 : timedOut ? 124 : (code ?? 1);
       const why = stopped ? `\n${cmd}: stopped` : overflow ? `\n${cmd}: its output passed ${maxBytes} bytes and was cut there` : timedOut ? `\nkilled after ${Math.round(timeoutMs / 1000)}s` : '';
       resolve({ code: status, stdout, stderr: `${stderr}${note}${why}` });
     };
     child.on('error', (e) => finish(127, (e as NodeJS.ErrnoException).code === 'ENOENT' ? `${cmd}: not found` : `${cmd}: ${e.message}`));
+    // A process of its own group the command left behind (a daemon, ssh's connection master) is out of reach of the
+    // timeout and can hold the output open for good. The output is whole once the command has ended and nothing more of
+    // it comes: each piece starts the wait again, and what a busy event loop has not read yet is read before the end.
+    const drainAfter = (code: number | null): void => {
+      clearTimeout(drain);
+      const wait = (drain = setTimeout(() => {
+        setImmediate(() => {
+          if (done || drain !== wait) return;
+          finish(code, '');
+          child.stdout!.destroy();
+          child.stderr!.destroy();
+        });
+      }, DRAIN_MS));
+    };
+    child.on('exit', (code) => {
+      exited = { code };
+      drainAfter(code);
+    });
     child.on('close', (code) => finish(code, ''));
     if (input !== undefined && child.stdin) {
       child.stdin.on('error', () => {}); // a git that exits before reading it all
@@ -218,6 +245,11 @@ const AS_TEXT = ['--text', '--no-textconv', '--no-ext-diff'];
 const OWN = [`${ORCH_DIR}/`, '.claudestrator/'];
 const isOwn = (file: string): boolean => OWN.some((p) => file === p.slice(0, -1) || file.startsWith(p));
 const EXCLUDE = OWN.map((p) => `:(exclude)${p.slice(0, -1)}`);
+/**
+ * The same for `git add`, as patterns that name no folder outright: it takes a pathspec that does, an excluding one too,
+ * for a request to add the folder, and exits 1 over one `.gitignore` holds although it staged the rest.
+ */
+const EXCLUDE_FROM_ADD = OWN.flatMap((p) => [`:(exclude)[.]${p.slice(1, -1)}`, `:(exclude)[.]${p.slice(1)}*`]);
 
 /** The folder Claude Code stages its atomic writes in, made in a `.claude/` folder. */
 const WRITE_STAGING = '.cc-writes';
@@ -298,7 +330,6 @@ class GitRepo {
     return r.code === 0 ? r.stdout.trim() : null;
   }
 
-  /** `git status --porcelain` lines (`XY path`): uncommitted and untracked work. */
   /**
    * Removes the empty folders Claude Code leaves for its atomic writes: `.cc-writes`, which it makes in the `.claude/` of
    * each folder a session starts or `cd`s into (and again before its next sandboxed command). Git ignores them, but a
@@ -323,8 +354,14 @@ class GitRepo {
     return removed;
   }
 
+  /**
+   * `git status --porcelain` lines (`XY path`): uncommitted and untracked work. Throws when git cannot tell (a broken
+   * index, a timeout): taken for a clean tree, the work would be left out of the commit, or lost with its worktree.
+   */
   async dirty(): Promise<string[]> {
-    const entries = paths((await this.git('status', '--porcelain', '-z', NO_SUBMODULES)).stdout);
+    const r = await this.git('status', '--porcelain', '-z', NO_SUBMODULES);
+    if (r.code !== 0) throw new EngineError('git_failed', `git could not say what is not committed in ${this.dir} (git status, exit ${r.code}): ${r.stderr.trim()}`);
+    const entries = paths(r.stdout);
     const out: string[] = [];
     for (let i = 0; i < entries.length; i++) {
       const e = entries[i]!;
@@ -333,6 +370,17 @@ class GitRepo {
       if (!isOwn(e.slice(3))) out.push(e);
     }
     return out;
+  }
+
+  /**
+   * Whether a branch here, or the detached HEAD (`ref` HEAD), has commits nothing else holds: no other branch, no tag,
+   * no branch of a remote as last fetched, and none of `known`, commits that can be had again (a pull request's head).
+   */
+  async hasOwnCommits(ref: string, known: readonly string[] = []): Promise<boolean> {
+    const had: string[] = [];
+    for (const sha of known) if ((await this.git('cat-file', '-e', `${sha}^{commit}`)).code === 0) had.push(sha);
+    const r = await this.git('rev-list', '-n', '1', ref === 'HEAD' ? ref : `refs/heads/${ref}`, '--not', `--exclude=${ref}`, '--branches', '--tags', '--remotes', ...had);
+    return r.code !== 0 || r.stdout.trim() !== '';
   }
 
   async hasBranch(name: string): Promise<boolean> {
@@ -482,9 +530,12 @@ class GitRepo {
     return r.code === 0 ? [...new Set(r.stdout.split('\n').map((l) => l.trim()).filter(Boolean))] : [path.join(this.dir, '.git')];
   }
 
-  /** Stages everything except the orchestrator's own folders and the submodules' pointers, which stay as the branch has them. */
+  /**
+   * Stages everything except the orchestrator's own folders and the submodules' pointers, which stay as the branch has
+   * them. A result that is not 0 means the index does not hold the changes: nothing may be committed from it.
+   */
   async addAll(): Promise<ExecResult> {
-    const r = await this.git('add', '-A', '--', '.', ...EXCLUDE);
+    const r = await this.git('add', '-A', '--', '.', ...EXCLUDE_FROM_ADD);
     if (r.code !== 0) return r;
     const submodules = (await this.git('ls-tree', '-r', '-z', '--full-tree', 'HEAD')).stdout
       .split('\0')
@@ -855,6 +906,35 @@ async function taskDiff(repos: TaskRepo[]): Promise<{ text: string; empty: boole
   return { text: `${parts.join('\n\n')}\n`, empty: stats.length > 0 && stats.every((r) => r.files === 0), repos: stats };
 }
 
+interface HeldWorkArgs {
+  git: GitRepo;
+  /** The branch it may have checked out, null for none; left out, any will do: the branch keeps its commits. */
+  branch?: string | null;
+  /** Commits that can be had again: a pull request's head. */
+  known?: readonly string[];
+}
+
+/**
+ * What removing a task's worktree would take away: changes not committed (an agent's or yours, git cannot tell), the
+ * branch someone switched it to, commits on no branch. Null when nothing.
+ */
+async function heldWork({ git, branch, known = [] }: HeldWorkArgs): Promise<string | null> {
+  // All of it, where `dirty` leaves out what is never the task's: a submodule's work and Claudestrator's own folders.
+  const r = await git.git('status', '--porcelain', '-z', '--ignore-submodules=none');
+  if (r.code !== 0) return `git could not say what is not committed there: ${r.stderr.trim()}`;
+  const files = paths(r.stdout).map((e) => e.slice(3));
+  if (files.length) return `it has uncommitted changes (${files.slice(0, 5).join(', ')}${files.length > 5 ? ` and ${files.length - 5} more` : ''})`;
+  const on = await git.branch();
+  if (branch !== undefined && on !== 'HEAD' && on !== branch) return `it was switched to the branch ${on}`;
+  return on === 'HEAD' && (await git.hasOwnCommits('HEAD', known)) ? 'it has commits that are on no branch' : null;
+}
+
+/** Removes a worktree. One without `heldWork` goes also where git asks for force: over submodules that were checked out in it. */
+async function removeWorktree({ main, dir, force = false }: { main: GitRepo; dir: string; force?: boolean }): Promise<ExecResult> {
+  const r = await main.git('worktree', 'remove', ...(force ? ['--force'] : []), dir);
+  return r.code !== 0 && !force && /containing submodules/.test(r.stderr) ? main.git('worktree', 'remove', '--force', dir) : r;
+}
+
 interface RemoveWorktreesArgs {
   workspace: string;
   layout: StateLayout;
@@ -863,20 +943,25 @@ interface RemoveWorktreesArgs {
   force?: boolean | undefined;
 }
 
-/** Removes a finished task's worktrees. Refuses a worktree with uncommitted work unless `force`. */
+/** Removes a finished task's worktrees. Keeps one that holds work (`heldWork`), and says what, unless `force`. */
 async function removeWorktrees({ workspace, layout, state, config, force = false }: RemoveWorktreesArgs): Promise<{ repo: string; status: string; error?: string }[]> {
   if (state.gitMode !== 'worktree' && state.source.kind !== 'pr') return [];
   const out: { repo: string; status: string; error?: string }[] = [];
-  for (const { name, checkout, dir } of taskRepos({ workspace, layout, state, config, names: state.repos.map((r) => r.name) })) {
+  for (const { name, checkout, dir, git } of taskRepos({ workspace, layout, state, config, names: state.repos.map((r) => r.name) })) {
     if (!(await exists(dir))) {
       out.push({ repo: name, status: 'absent' });
       continue;
     }
-    const r = await new GitRepo(checkout).git('worktree', 'remove', ...(force ? ['--force'] : []), dir);
+    const held = force ? null : await heldWork({ git, known: state.spec?.pr ? [state.spec.pr.headSha] : [] });
+    if (held) {
+      out.push({ repo: name, status: 'kept', error: `${dir}: ${held}` });
+      continue;
+    }
+    const r = await removeWorktree({ main: new GitRepo(checkout), dir, force });
     out.push(r.code === 0 ? { repo: name, status: 'removed' } : { repo: name, status: 'kept', error: r.stderr.trim() });
   }
   return out;
 }
 
 export type { ExecResult, ExecOptions, TaskRepo, Prepared, PrepareErrorCode, PrepareResult, StartPoint };
-export { filesOf, nonInteractiveGit, HOST_GIT, AS_TEXT, OWNER_KEY, writeStagingDirs, exec, launch, setShim, setChildEnv, getChildEnv, GitRepo, branchAt, taskRepos, pushBase, worktreeOf, sharedStart, repoCheckout, prepareRepos, taskDiff, removeWorktrees, isOwn, atStart, SLOW_GIT_MS };
+export { filesOf, nonInteractiveGit, HOST_GIT, AS_TEXT, OWNER_KEY, writeStagingDirs, exec, launch, setShim, setChildEnv, getChildEnv, GitRepo, branchAt, taskRepos, pushBase, worktreeOf, sharedStart, repoCheckout, prepareRepos, taskDiff, heldWork, removeWorktree, removeWorktrees, isOwn, atStart, SLOW_GIT_MS };

@@ -87,6 +87,24 @@ test('a panel made quietly (for a page already on screen) is not brought forward
   assert.equal(h.reveals(), 0);
 });
 
+test('the dashboard is in view until the host says it is not; the engine hears each change once, and the next one opened starts in view', () => {
+  fakeHost();
+  const open = () => shim.window.createWebviewPanel() as { visible: boolean; onDidChangeViewState(fn: (e: { webviewPanel: { visible: boolean } }) => void): void };
+  const panel = open();
+  const heard: boolean[] = [];
+  panel.onDidChangeViewState((e) => heard.push(e.webviewPanel.visible));
+  assert.equal(panel.visible, true);
+  shim.dashboardShown(true);
+  shim.dashboardShown(false);
+  shim.dashboardShown(false);
+  assert.equal(panel.visible, false);
+  shim.dashboardShown(true);
+  assert.deepEqual(heard, [false, true]);
+  shim.dashboardShown(false);
+  shim.closeDashboard();
+  assert.equal(open().visible, true);
+});
+
 test('a status bar message shows on the page, as a toast', () => {
   const h = fakeHost();
   shim.window.setStatusBarMessage('report.md links images on the web: opened as text');
@@ -107,6 +125,23 @@ test('a terminal: opened through the host, closed when the host says its process
   shim.terminalClosed(t.id, 1); // told twice: heard once
   sub.dispose();
   assert.deepEqual(closed, [0]);
+});
+
+test('a terminal the host could not start is a closed one, and you are told why', async () => {
+  const h = fakeHost((method) => {
+    if (method === 'terminalOpen') throw new Error('no such file: claude');
+    return null;
+  });
+  const closed: shim.Terminal[] = [];
+  const sub = shim.window.onDidCloseTerminal((t) => closed.push(t));
+  const t = shim.window.createTerminal({ name: 'Claude sign-in', shellPath: 'claude' });
+  assert.equal(t.exitStatus, undefined, 'not known yet');
+  await new Promise((r) => setImmediate(r));
+  sub.dispose();
+  assert.deepEqual(closed, [t]);
+  assert.deepEqual(t.exitStatus, { code: undefined });
+  assert.ok(!shim.window.terminals.includes(t));
+  assert.deepEqual(h.calls.at(-1), { method: 'showMessage', params: { level: 'error', message: 'The terminal "Claude sign-in" did not open: no such file: claude', modal: false, detail: undefined, items: [] } });
 });
 
 test("a terminal's id starts where the host says: past those of an engine before this one, whose terminals the IDE still has", () => {

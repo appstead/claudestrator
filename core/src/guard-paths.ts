@@ -70,4 +70,4 @@ function settingsWay(abs: string, ctx: GuardContext): string {
   return root && /^\.(claude|mcp\.json|vscode)$/i.test(path.basename(root)) ? '. To change it, use the Write or Edit tool instead: Claudestrator keeps that change and puts it to the user when your step ends' : '';
 }
 
-export { CASELESS, FROM_SERVER, LOCAL_INSTRUCTIONS, TEMP_DIRS, inGitMetadata, inside, localInstructions, outsideLabel, ownedBy, settingsWay, within };
+export { CASELESS, FROM_SERVER, LOCAL_INSTRUCTIONS, TEMP_DIRS, fold, inGitMetadata, inside, localInstructions, outsideLabel, ownedBy, settingsWay, within };

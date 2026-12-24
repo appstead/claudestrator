@@ -186,6 +186,47 @@ test("git: a submodule at another commit than the branch says is the checkout's,
   assert.doesNotMatch((await taskDiff(taskRepos({ workspace: ws, layout: workspaceLayout(ws), state: task(['api'], 'branch'), config, names: ['api'] }))).text, /Subproject commit/);
 });
 
+test("git: the submodules' pointers stay out of the commit also where .gitignore names Claudestrator's folders, and what is in those does too", async () => {
+  const ws = workspace(['api', 'lib'], '');
+  const api = path.join(ws, 'api');
+  const lib = path.join(ws, 'lib');
+  git(api, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', lib, 'vendor/lib');
+  fs.mkdirSync(path.join(api, '.claudestrator'));
+  fs.writeFileSync(path.join(api, '.claudestrator', 'config.yaml'), 'language: German\n');
+  git(api, 'add', '.');
+  // Its config committed, its folders ignored since: a change to it is still not the task's.
+  fs.writeFileSync(path.join(api, '.gitignore'), '.claudestrator/\n.orch/\n');
+  git(api, 'add', '.gitignore');
+  git(api, 'commit', '-q', '-m', 'add lib');
+  fs.writeFileSync(path.join(api, '.claudestrator', 'config.yaml'), 'language: French\n');
+  fs.mkdirSync(path.join(api, '.orch'));
+  fs.writeFileSync(path.join(api, '.orch', 'x'), 'x');
+  // The submodule's checkout moved on since.
+  git(path.join(api, 'vendor', 'lib'), 'commit', '-q', '--allow-empty', '-m', 'v2');
+
+  fs.writeFileSync(path.join(api, 'feature.txt'), 'new\n');
+  const r = await new GitRepo(api).addAll();
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(git(api, 'diff', '--cached', '--name-only'), 'feature.txt');
+
+  // Not ignored, and new: they stay out as before.
+  fs.writeFileSync(path.join(api, '.gitignore'), '');
+  fs.writeFileSync(path.join(api, '.claudestrator', 'new.md'), 'x');
+  assert.equal((await new GitRepo(api).addAll()).code, 0);
+  assert.equal(git(api, 'diff', '--cached', '--name-only'), '.gitignore\nfeature.txt');
+});
+
+test('git: a git status that fails is an error, not a clean checkout, and a task is not started over it', async () => {
+  const ws = workspace(['api'], '');
+  const api = path.join(ws, 'api');
+  fs.writeFileSync(path.join(api, 'wip.txt'), 'mine');
+  fs.writeFileSync(path.join(api, '.git', 'index'), 'broken');
+  const failed = (e: { code?: string; message: string }): boolean => e.code === 'git_failed' && e.message.includes(api) && /git status, exit 128.*index/s.test(e.message);
+  await assert.rejects(new GitRepo(api).dirty(), failed);
+  await assert.rejects(prepareRepos({ workspace: ws, layout: workspaceLayout(ws), state: task(['api'], 'branch'), config }), failed);
+  assert.equal(git(api, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main', 'left where it was');
+});
+
 test('git: the diff shows a file as it is, whatever .gitattributes says of it', async () => {
   const ws = workspace(['api'], 'repos:\n  api: {}\n');
   const dir = path.join(ws, 'api');

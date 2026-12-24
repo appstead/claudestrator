@@ -21,6 +21,7 @@ test('messages of the protocol are narrowed field by field', () => {
   assert.deepEqual(parseIncoming('{"type":"terminalClosed","id":2,"code":1}'), { type: 'terminalClosed', id: 2, code: 1 });
   assert.deepEqual(parseIncoming('{"type":"dashboard","route":{"name":"home"},"reveal":false}'), { type: 'dashboard', route: { name: 'home' }, reveal: false });
   assert.deepEqual(parseIncoming('{"type":"taskList","shown":false}'), { type: 'taskList', shown: false });
+  assert.deepEqual(parseIncoming('{"type":"dashboardShown","shown":false}'), { type: 'dashboardShown', shown: false });
   assert.equal(parseIncoming('{"type":"taskList","shown":"no"}'), null, 'only a yes or no says whether the list shows');
   assert.deepEqual(parseIncoming('{"type":"dashboard","route":"home"}'), { type: 'dashboard' });
 });

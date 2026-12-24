@@ -1073,6 +1073,9 @@ function sharedBranch(s: Pick<TaskState, 'group' | 'source'>): string | null {
 /** The start branches chosen per repo, in words: `release/2.x in api, main in web`. */
 const startsText = (bases: Record<string, string>): string => Object.entries(bases).map(([repo, branch]) => `${branch} in ${repo}`).join(', ');
 
+/** The branch a pull request's task fixes it on. */
+const fixBranch = (taskId: string): string => `claudestrator/${taskId}`;
+
 /**
  * `<type>/<KEY>-<slug>` for a task of an issue (Jira, Linear: whose integrations link a branch by its key; GitHub,
  * GitLab: `api-12`), `<type>/<slug>` otherwise; its group's when that has one for all its tasks. Null until a plan exists.
@@ -1080,7 +1083,7 @@ const startsText = (bases: Record<string, string>): string => Object.entries(bas
 function branchName(s: TaskState): string | null {
   // A pull request is fixed on a branch of the task's own, which its push sends to the pull request's branch; one only
   // reviewed has none.
-  if (s.source.kind === 'pr') return s.pipeline.stages.some(onRepos) ? `claudestrator/${s.taskId}` : null;
+  if (s.source.kind === 'pr') return s.pipeline.stages.some(onRepos) ? fixBranch(s.taskId) : null;
   if (!s.plan) return null;
   const shared = sharedBranch(s);
   if (shared) return shared;
@@ -1089,4 +1092,4 @@ function branchName(s: TaskState): string | null {
 }
 
 export type { NextAction, RunAction, SessionTotals };
-export { latestPlan, bugFixSteps, MAX_EMPTY_ROUNDS, fixesPushed, reviewedVerdicts, waitsForFindings, groupSteps, groupPending, blockingQuestions, onlyHumanFindings, sessionTotals, spentOf, transition, replay, canPush, passSteps, editableFrom, stepRepos, nextAction, runOf, artifactPath, branchName, startsText, sharedBranch, sameStep, unknownRepos, TASK_FILES };
+export { latestPlan, bugFixSteps, MAX_EMPTY_ROUNDS, fixesPushed, reviewedVerdicts, waitsForFindings, groupSteps, groupPending, blockingQuestions, onlyHumanFindings, sessionTotals, spentOf, transition, replay, canPush, passSteps, editableFrom, stepRepos, nextAction, runOf, artifactPath, branchName, fixBranch, startsText, sharedBranch, sameStep, unknownRepos, TASK_FILES };

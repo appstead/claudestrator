@@ -5,7 +5,7 @@
 import * as http from 'http';
 import * as crypto from 'crypto';
 import type { Engine } from './engine';
-import { publishes } from './protocol';
+import { appliesChanges, needsYes } from './protocol';
 import { buildPipeline, takesPr } from './pipeline';
 import { scenarioLines, type ScenarioChoice, type TaskLine } from './terminal';
 import * as view from './view';
@@ -27,8 +27,11 @@ interface TaskReport {
   costUsd: number;
   taskDir: string;
   steps: { agent: string; repo?: string; status: string }[];
-  /** The question it waits at: its options, what the dashboard shows with it, and when it was asked (an answer may name it). */
-  checkpoint: { id: string; options: string[]; text: string; at: string } | null;
+  /**
+   * The question it waits at: its options, what the dashboard shows with it, and when it was asked (an answer may name
+   * it). `files`: the settings an agent changed, which "Apply" writes, each as `repo: path`.
+   */
+  checkpoint: { id: string; options: string[]; text: string; at: string; files?: string[] } | null;
   error: string | null;
   /** Why it is where it is: what it waits for, what holds it back, what a resume would run into. */
   why: string[];
@@ -42,8 +45,9 @@ interface BridgeOps {
   start(args: { text: string; scenario?: string; auto?: boolean; once?: boolean }): Promise<Started>;
   /**
    * With `at`, only the question asked then is answered: one asked since (a new plan) is not. An answer that sends
-   * something out (a push, a review, a Jira comment) is done only with `confirmed`: set by a path where the person
-   * saw what goes out and said yes (the bot's Yes button), never by a session's tool call.
+   * something out (a push, a review, a Jira comment), or applies an agent's changes to the repos' settings, is done
+   * only with `confirmed`: set by a path where the person saw what it does and said yes (the bot's Yes button), never
+   * by a session's tool call.
    */
   answer(args: { taskId: string; option: string; feedback?: string; at?: string; confirmed?: boolean }): Promise<void>;
   stop(taskId: string): Promise<void>;
@@ -133,6 +137,8 @@ function engineOps(engineOf: () => Engine | null): BridgeOps {
       const s = await e.svc.state(taskId);
       const cp = s.checkpoint;
       const context = cp ? await e.checkpointContext(s, cp).catch(() => null) : null;
+      // One tried with a shell command has no content to apply.
+      const files = context?.protectedChanges?.map((c) => `${c.repo}: ${c.file}${c.after === null ? ' (not applied: make it yourself)' : ''}`);
       return {
         taskId,
         title: d.title,
@@ -145,7 +151,7 @@ function engineOps(engineOf: () => Engine | null): BridgeOps {
         costUsd: d.cost,
         taskDir: d.taskDir,
         steps: d.steps.filter((x) => x.agent).map((x) => ({ agent: x.agent!, ...(x.repo && { repo: x.repo }), status: x.status })),
-        checkpoint: cp ? { id: cp.id, options: cp.options, text: ((context && context.text) || cp.reason || '').slice(0, CHECKPOINT_TEXT), at: cp.at } : null,
+        checkpoint: cp ? { id: cp.id, options: cp.options, text: ((context && context.text) || files?.join('\n') || cp.reason || '').slice(0, CHECKPOINT_TEXT), at: cp.at, ...(files && { files }) } : null,
         error: d.error && d.error.message ? d.error.message : null,
         why: d.why.map((r) => r.text),
       };
@@ -162,7 +168,7 @@ function engineOps(engineOf: () => Engine | null): BridgeOps {
       const cp = (await e.svc.state(taskId)).checkpoint;
       if (!cp) throw new Error(`${taskId} waits for no answer now`);
       if (!cp.options.includes(option)) throw new Error(`${option} is not an answer to ${cp.id}; choose one of ${cp.options.join(', ')}`);
-      if (publishes(cp.id, option) && !confirmed) throw new Error(`${option} sends this out (a push, a review or a Jira comment), so the user answers it themselves, in the dashboard or the bot: tell them ${taskId} waits for it`);
+      if (needsYes(cp.id, option) && !confirmed) throw new Error(`${option} ${appliesChanges(cp.id, option) ? "writes an agent's changes into the repos' settings" : 'sends this out (a push, a review or a Jira comment)'}, so the user answers it themselves, in the dashboard or the bot: tell them ${taskId} waits for it`);
       await e.answer({ taskId, checkpointId: cp.id, option, args: { ...(feedback && { feedback }), at: at ?? cp.at, ...(confirmed && { confirmed: true }) } });
     },
     async stop(taskId) {
@@ -255,7 +261,7 @@ const TOOLS: readonly ToolDef[] = [
   },
   {
     name: 'answer_checkpoint',
-    description: "Answers the checkpoint a task waits at, with one of its options (task_status lists them). Only with the user's own answer. An option that sends something out (push, post the review, post to Jira) is refused here: the user answers that one in the dashboard.",
+    description: "Answers the checkpoint a task waits at, with one of its options (task_status lists them). Only with the user's own answer. An option that sends something out (push, post the review, post to Jira) or applies an agent's changes to the repos' settings (apply) is refused here: the user answers that one in the dashboard.",
     inputSchema: { type: 'object', properties: { ...TASK_ID, option: { type: 'string' }, feedback: { type: 'string', description: 'What the agent reads with the answer (a change to the plan, say)' } }, required: ['taskId', 'option'] },
   },
   { name: 'stop_task', description: 'Stops a task; resume_task runs it again from where it stopped.', inputSchema: { type: 'object', properties: TASK_ID, required: ['taskId'] } },

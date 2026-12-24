@@ -7,7 +7,7 @@ import * as os from 'os';
 import * as path from 'path';
 
 import { Engine, type EngineOptions } from '../src/engine';
-import { CLI_FLAGS, harness, only, runTask, waitFor, workspace } from './helpers/e2e';
+import { CLI_FLAGS, git, harness, only, runTask, waitFor, workspace } from './helpers/e2e';
 import type { PermissionRequest } from '../src/wire';
 import { workspaceLayout } from '../src/state';
 
@@ -148,6 +148,110 @@ test('engine: an answer that sends something out is refused unless the user conf
     // Keeping it local sends nothing out: no confirmation needed.
     await h.engine.answer({ taskId, checkpointId: 'confirm-push', option: 'local' });
     assert.equal((await waitFor(async () => (h.engine.isRunning(taskId) ? null : await h.engine.svc.state(taskId)))).outcome, 'local');
+  } finally {
+    h.hooks.dispose();
+  }
+});
+
+test('engine: changes git cannot list or stage stop the commit with its error, and nothing half done is committed', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async () => {
+  const ws = workspace(['api', 'web'], 'pipeline: [planner, developer]\nrepos:\n  api: {}\n  web: {}\n');
+  const api = path.join(ws, 'api');
+  const h = await harness(ws, { FAKE_REPOS: 'api' });
+  try {
+    const { taskId } = await h.engine.start({ text: 'Add the feature' });
+    await runTask(h.engine, taskId);
+    // Before the commit: something staged by an earlier try, and a file git cannot read.
+    const dispatch = h.engine.svc.dispatch.bind(h.engine.svc);
+    let spoil: (() => void) | null = () => {
+      fs.writeFileSync(path.join(api, 'half.txt'), 'half\n');
+      git(api, 'add', 'half.txt');
+      fs.writeFileSync(path.join(api, 'locked.txt'), 'x', { mode: 0 });
+    };
+    h.engine.svc.dispatch = async (id, body) => {
+      const r = await dispatch(id, body);
+      if (body.type === 'stage_completed' && body.agent === 'developer') spoil?.();
+      return r;
+    };
+    await h.engine.answer({ taskId, checkpointId: 'approve-plan', option: 'approve' });
+    await waitFor(() => !h.engine.isRunning(taskId));
+    const said = (): string => String(h.engine.lastError(taskId)?.message);
+    assert.match(said(), /^api: the changes could not be staged, so nothing was committed \(git add, exit 128\):[\s\S]*locked\.txt/);
+    assert.equal(git(api, 'log', '-1', '--format=%s'), 'init');
+    spoil = null;
+
+    fs.rmSync(path.join(api, 'locked.txt'));
+    const index = fs.readFileSync(path.join(api, '.git', 'index'));
+    fs.writeFileSync(path.join(api, '.git', 'index'), 'broken');
+    await assert.rejects(h.engine.run(taskId), /git could not say what is not committed/);
+    assert.equal(only(await h.engine.svc.events(taskId), 'committed').length, 0, 'not "committed" with nothing in it');
+    const status = (await h.engine.repoStatus()).map((r) => [r.name, r.dirty, /git status/.test(r.dirtyError ?? '')]);
+    assert.deepEqual(status, [['api', undefined, true], ['web', 0, false]], 'the Repos page says it of that repo and shows the others');
+
+    fs.writeFileSync(path.join(api, '.git', 'index'), index);
+    assert.equal((await runTask(h.engine, taskId)).checkpoint?.id, 'confirm-push');
+    assert.equal(git(api, 'status', '--porcelain'), '');
+  } finally {
+    h.hooks.dispose();
+  }
+});
+
+test('engine: a run whose lease another process took over writes nothing more to the log, which is the other one\'s', async () => {
+  const ws = workspace(['api'], 'pipeline: [planner, developer]\nrepos:\n  api: {}\n');
+  const h = await harness(ws, { FAKE_REPOS: 'api', FAKE_HANG: 'developer' }, { leaseRenewMs: 30 });
+  try {
+    const { taskId } = await h.engine.start({ text: 'Add the feature', auto: true });
+    h.engine.launch(taskId);
+    const events = () => h.engine.svc.events(taskId);
+    await waitFor(async () => only(await events(), 'agent_progress').some((e) => e.agent === 'developer'));
+    const log = path.join(h.engine.svc.dir(taskId), 'events.ndjson');
+    const before = fs.readFileSync(log, 'utf8');
+    const lease = path.join(h.engine.svc.dir(taskId), 'run.lease');
+    fs.writeFileSync(lease, `${process.ppid} theirs\n`);
+    await waitFor(() => !h.engine.isRunning(taskId));
+    assert.equal(fs.readFileSync(log, 'utf8'), before, 'no failed step, no cost of the agent it ended');
+    assert.equal(h.engine.lastError(taskId), null, 'nor a failure on its screen');
+    assert.equal(fs.readFileSync(lease, 'utf8'), `${process.ppid} theirs\n`);
+    // Once it ended, what you do here goes into the log again.
+    await h.engine.stop(taskId);
+    assert.equal((await h.engine.svc.state(taskId)).status, 'stopped');
+  } finally {
+    h.hooks.dispose();
+  }
+});
+
+test('engine: a Resume that comes while the stopped agent still ends waits for it, here and in another window, and a Stop after it wins', { skip: process.platform === 'win32' }, async () => {
+  const ws = workspace(['api'], 'pipeline: [planner, developer]\nrepos:\n  api: {}\n');
+  const h = await harness(ws, { FAKE_REPOS: 'api', FAKE_HANG: 'developer', FAKE_STUBBORN: '1' });
+  // Another window on the same workspace.
+  const other = new Engine({ workspace: ws, layout: workspaceLayout(ws), home: h.state, runner: {} as EngineOptions['runner'], hooks: {} as EngineOptions['hooks'] });
+  const launched: string[] = [];
+  other.launcher = { launch: (id) => void launched.push(id) };
+  try {
+    const { taskId } = await h.engine.start({ text: 'Add the feature', auto: true });
+    h.engine.launch(taskId);
+    const working = () => waitFor(() => h.engine.live(taskId)?.phase === 'agent' && h.engine.live(taskId)?.step?.agent === 'developer');
+    const types = async (): Promise<string[]> => (await h.engine.svc.events(taskId)).map((e) => e.type);
+    await working();
+    await h.engine.stop(taskId);
+    assert.equal(h.engine.isRunning(taskId), true, 'its CLI does not end at once');
+    const started = Date.now();
+    await h.engine.resume(taskId);
+    assert.ok(Date.now() - started < 8000, `the caller is not kept (${Date.now() - started} ms)`);
+    await waitFor(async () => only(await h.engine.svc.events(taskId), 'agent_stopped').some((e) => e.agent === 'developer') && (await types()).includes('resumed'));
+    await working();
+    assert.ok(!(await types()).includes('stage_failed'), 'an interrupted step is no failed one');
+
+    // The other window resumes it; this one's Stop of that resume, and then its own.
+    await h.engine.stop(taskId);
+    const theirs = other.resume(taskId);
+    await other.stop(taskId);
+    await theirs;
+    await waitFor(() => !h.engine.isRunning(taskId));
+    await new Promise((r) => setTimeout(r, 500));
+    assert.deepEqual([launched, (await h.engine.svc.state(taskId)).status], [[], 'stopped'], 'a Stop takes the waiting Resume back');
+    await other.resume(taskId);
+    assert.deepEqual([launched, (await h.engine.svc.state(taskId)).status], [[taskId], 'active']);
+    assert.ok(!(await types()).includes('stage_failed'));
   } finally {
     h.hooks.dispose();
   }

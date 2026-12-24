@@ -24,7 +24,7 @@ import { TaskService } from '../../core/src/store';
 import { resolveLayout } from '../../core/src/state';
 import { DaemonClient } from '../src/daemon-client';
 import { USAGE, parseArgs, type CliCommand } from './cli-args';
-import { publishes } from '../../core/src/protocol';
+import { appliesChanges, needsYes } from '../../core/src/protocol';
 import { SKILLS } from '../../core/src/skills';
 import { formatReport, formatScenarios, formatTasks, formatTranscriptLine } from './cli-format';
 import type { EngineHost } from '../../core/src/daemon/discovery';
@@ -84,9 +84,10 @@ async function build(): Promise<{ host: EngineHost; version: string; extensionDi
   return { host, version, extensionDir };
 }
 
-/** What a task's question would send out, for an answer that needs --yes. */
-function publishRefusal(r: TaskReport, option: string): string {
-  return [`${option} at ${r.checkpoint!.id} sends this out (a push and its PRs, a review on a PR, or a Jira comment).`, `Answer again with --yes once the person you work for asked for it:`, `  claudestrator answer ${r.taskId} ${option} --yes`, '', r.checkpoint!.text.trim()].join('\n');
+/** What an answer that needs --yes would send out, or write into the repos' settings. */
+function yesRefusal(r: TaskReport, option: string): string {
+  const does = appliesChanges(r.checkpoint!.id, option) ? "writes an agent's changes to these files into the repos' settings, which Claude Code and VS Code then act on; read them on the dashboard." : 'sends this out (a push and its PRs, a review on a PR, or a Jira comment).';
+  return [`${option} at ${r.checkpoint!.id} ${does}`, `Answer again with --yes once the person you work for asked for it:`, `  claudestrator answer ${r.taskId} ${option} --yes`, '', r.checkpoint!.text.trim()].join('\n');
 }
 
 interface WaitForArgs {
@@ -165,7 +166,8 @@ async function telegramCommand(command: Extract<CliCommand, { cmd: 'telegram' }>
   const file = new PairingFile(os.homedir());
   if (command.action === 'pair') {
     const pending = newCode({ botId, now: Date.now() });
-    await file.write({ paired: null, pending });
+    // Whom it writes to is paired anew; what it writes about stays as chosen.
+    await file.write({ ...(await file.read()), paired: null, pending });
     const result = { bot, code: pending.code, expiresAt: pending.expiresAt };
     return shown(result, () => `Send the bot${bot ? ` @${bot}` : ''} this within 10 minutes:\n/start ${pending.code}\nThe bot answers once the engine of this machine is running (claudestrator daemon ensure).`);
   }
@@ -215,8 +217,8 @@ async function run({ command, client, ws, b }: RunArgs): Promise<number> {
     case 'answer': {
       const r = await client.call({ method: 'task', params: { taskId: command.taskId } });
       if (!r.checkpoint) throw new CliError('no_question', `${command.taskId} waits for no answer now (${r.status})`);
-      if (publishes(r.checkpoint.id, command.option) && !command.yes) throw new CliError('needs_yes', publishRefusal(r, command.option));
-      await client.call({ method: 'answer', params: { taskId: command.taskId, option: command.option, ...(command.feedback && { feedback: command.feedback }) } });
+      if (needsYes(r.checkpoint.id, command.option) && !command.yes) throw new CliError('needs_yes', yesRefusal(r, command.option));
+      await client.call({ method: 'answer', params: { taskId: command.taskId, option: command.option, at: r.checkpoint.at, ...(command.feedback && { feedback: command.feedback }), ...(command.yes && { confirmed: true }) } });
       return show({ taskId: command.taskId, answered: r.checkpoint.id, option: command.option }, () => `${command.taskId}: ${command.option} (${r.checkpoint!.id}); it goes on`);
     }
     case 'stop':

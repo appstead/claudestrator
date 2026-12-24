@@ -151,6 +151,29 @@ test('config edits: saving a repo changes only its fields that changed; comments
   assert.equal(r.config.repos.backend!.path, './api');
 });
 
+test('config edits: a repo or a scenario renamed onto one that is there is refused, and nothing is written', async () => {
+  const text = 'repos:\n  api: { role: Backend }\n  web: { role: Web app, path: ./site }\nscenarios:\n  quick: { label: Quick, agents: [developer] }\n  slow: { label: Slow, agents: [developer] }\n';
+  const ws = workspace(text);
+  await assert.rejects(() => config.setRepo({ workspace: ws, name: 'web', layer: { role: 'Backend' }, oldName: 'api' }), /repos\.web is there already/);
+  // One your own config brings, renamed here, is no entry of this file: the name is taken all the same.
+  await assert.rejects(() => config.setRepo({ workspace: ws, name: 'web', layer: { role: 'Docs' }, oldName: 'docs' }), /repos\.web is there already/);
+  await assert.rejects(() => config.setCustomScenario({ workspace: ws, id: 'slow', def: { label: 'Quick', agents: [{ name: 'developer' }] }, oldId: 'quick' }), /scenarios\.slow is there already/);
+  assert.equal(projectText(ws), text);
+});
+
+test('what an agent gains by a patch: read against the agent as it runs, a subagent file and the layers under the project included', async () => {
+  const ws = workspace('agents:\n  reviewer: { tools: [Read] }\n  helper: { file: ./helper.md, output: verdict, tools: [Read] }\n');
+  fs.writeFileSync(path.join(ws, '.claudestrator', 'helper.md'), '---\nname: helper\ndescription: Helps\ntools: Read, WebFetch\n---\nHelp.\n');
+  const home = tmp('cs-home-');
+  const gains = (agent: string, patch: Record<string, unknown>, now: Parameters<typeof config.agentGains>[0]['now']) => config.agentGains({ workspace: ws, home, agent, patch, now });
+  assert.deepEqual(await gains('helper', { tools: null }, { tools: ['Read'] }), ['Tools: WebFetch']);
+  assert.deepEqual(await gains('reviewer', { model: 'opus', mcp: true }, { tools: ['Read'] }), []);
+  assert.deepEqual(await gains('reviewer', { sandbox: false }, { sandbox: false }), [], 'it runs so already');
+  assert.deepEqual(await gains('reviewer', { mcp: true, mcpServers: ['jira'] }, { mcp: false }), ['MCP servers: jira']);
+  assert.deepEqual(await gains('reviewer', { mcpServers: ['jira'] }, {}), [], 'from every server to one');
+  await assert.rejects(() => gains('reviewer', { tools: 'Bash' }, undefined), /invalid agent change/);
+});
+
 const TEAM = `agents:
   developer: { model: sonnet, mcp: true }   # MCP for the Jira reads
   reviewer:

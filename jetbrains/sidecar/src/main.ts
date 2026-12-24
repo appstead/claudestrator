@@ -153,6 +153,8 @@ async function handle(msg: Incoming): Promise<void> {
       return;
     case 'dashboardClosed':
       return shim.closeDashboard();
+    case 'dashboardShown':
+      return shim.dashboardShown(msg.shown);
     case 'taskList':
       listShown = msg.shown;
       if (msg.shown) void pushState({ force: true });

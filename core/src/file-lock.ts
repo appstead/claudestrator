@@ -64,11 +64,18 @@ async function tryTake(file: string, text: string, { mode }: { mode?: number } =
   }
 }
 
-/** A lock or lease file's text and age, or null when it is gone. */
-async function readHolder(file: string): Promise<{ text: string; ageMs: number } | null> {
+/** What a lock or lease file holds, when it was last renewed, and how long ago that is. */
+interface Held {
+  text: string;
+  mtimeMs: number;
+  ageMs: number;
+}
+
+/** What a lock or lease file holds, or null when it is gone. */
+async function readHolder(file: string): Promise<Held | null> {
   try {
     const [text, st] = await Promise.all([fs.promises.readFile(file, 'utf8'), fs.promises.stat(file)]);
-    return { text, ageMs: Date.now() - st.mtimeMs };
+    return { text, mtimeMs: st.mtimeMs, ageMs: Date.now() - st.mtimeMs };
   } catch {
     return null;
   }
@@ -167,4 +174,5 @@ async function withLock<T>(file: string, fn: () => Promise<T>, { timeoutMs = 100
   }
 }
 
+export type { Held };
 export { alive, holderGone, holderLine, pidOf, readHolder, removeIfHeld, renew, tryTake, withLock };

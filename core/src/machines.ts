@@ -371,8 +371,9 @@ export class Machines {
     return m;
   }
 
-  async answer({ machine, taskId, option, feedback }: { machine: string; taskId: string; option: string; feedback?: string }): Promise<void> {
-    await this.#machine(machine).act('answer', { taskId, option, ...(feedback && { feedback }) });
+  /** `at` and `confirmed` as BridgeOps.answer takes them: the person's yes, and the question they gave it to. */
+  async answer({ machine, taskId, option, feedback, at, confirmed }: { machine: string; taskId: string; option: string; feedback?: string; at?: string; confirmed?: boolean }): Promise<void> {
+    await this.#machine(machine).act('answer', { taskId, option, ...(feedback && { feedback }), ...(at && { at }), ...(confirmed && { confirmed }) });
   }
 
   async stop(machine: string, taskId: string): Promise<void> {

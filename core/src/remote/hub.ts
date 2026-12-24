@@ -280,11 +280,12 @@ class HubServer {
     if (!socket.startsWith('\\\\.\\pipe')) await fs.chmod(socket, 0o600).catch(() => undefined);
   }
 
-  close(): void {
+  /** Resolves once its socket and token are gone: only then may another process be the hub, with its own at the same paths. */
+  async close(): Promise<void> {
     this.#server?.close();
     this.#server = null;
     for (const s of this.#sockets) s.destroy();
-    void fs.rm(this.#a.paths.token, { force: true }).catch(() => undefined);
+    await fs.rm(this.#a.paths.token, { force: true }).catch(() => undefined);
   }
 
   #accept(s: net.Socket, token: string): void {

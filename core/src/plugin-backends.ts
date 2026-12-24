@@ -22,7 +22,7 @@ export interface BackendSpec {
 
 /**
  * The programs you allowed, by library file: an approval covers exactly the program and arguments you saw, and the
- * script as it was then (its content, where its links lead, and its folder's package.json and lockfile).
+ * code of the plugin's folder as it was then (`backendFingerprint`).
  */
 export interface BackendApprovals {
   allowed(spec: BackendSpec): Promise<boolean>;
@@ -31,12 +31,60 @@ export interface BackendApprovals {
 
 const approvalKey = (s: BackendSpec): string => JSON.stringify([s.script, ...s.args]);
 
-/** What a backend's folder holds beside its script that decides what it runs: what Node loads for it. */
-const PACKAGE_FILES = ['package.json', 'package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb'];
+/** What decides which packages Node loads for a backend, in any folder of the plugin. */
+const PACKAGE_FILES = new Set(['package.json', 'package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb']);
+
+/** The files of a plugin's folder that can run: what Node loads, and scripts a backend starts. Its data (JSON, logs, a database) is not code. */
+const CODE_FILE = /\.([cm]?[jt]sx?|node|wasm|sh|bash|zsh|py|rb|pl|ps1|cmd|bat)$/i;
+
+/** Folders not looked in: git's metadata, and the packages, which the lockfile stands for. */
+const NOT_CODE = new Set(['node_modules', '.git']);
+
+/** The most a plugin's folder may hold for its code to be told: past it the plugin cannot be allowed. */
+const MAX_ENTRIES = 50_000;
+const MAX_CODE_FILES = 5_000;
+const MAX_CODE_BYTES = 64 * 1024 * 1024;
+
+/** The digests of the code files read last, by plugin folder and file: one with the same size and times is not read again. */
+const digests = new Map<string, Map<string, { stamp: string; digest: string }>>();
+
+/** The code files of a plugin's folder, by their path in it, in a fixed order; a link is followed. Throws when the folder holds too much. */
+async function codeFiles(dir: string): Promise<{ rel: string; file: string; stat: fs.Stats }[]> {
+  const found: { rel: string; file: string; stat: fs.Stats }[] = [];
+  const seen = new Set<string>();
+  const folders = [''];
+  let entries = 0;
+  let bytes = 0;
+  const tooMuch = (): Error => new Error(`${dir} holds more than a plugin's code: over ${MAX_CODE_FILES} code files, ${MAX_CODE_BYTES / 1024 / 1024} MB of them or ${MAX_ENTRIES} files`);
+  for (let rel = folders.pop(); rel !== undefined; rel = folders.pop()) {
+    // By its real path, once: a link can lead to a folder above it.
+    const real = await fs.promises.realpath(path.join(dir, rel));
+    if (seen.has(real)) continue;
+    seen.add(real);
+    const listed = (await fs.promises.readdir(real, { withFileTypes: true })).filter((e) => !NOT_CODE.has(e.name)).sort((x, y) => (x.name < y.name ? -1 : 1));
+    entries += listed.length;
+    if (entries > MAX_ENTRIES) throw tooMuch();
+    const code = (name: string): boolean => CODE_FILE.test(name) || PACKAGE_FILES.has(name);
+    // A link to nothing has nothing to run.
+    const stats = await Promise.all(listed.map((e) => (e.isSymbolicLink() || (e.isFile() && code(e.name)) ? fs.promises.stat(path.join(real, e.name)).catch(() => null) : null)));
+    for (const [i, e] of listed.entries()) {
+      const stat = stats[i];
+      const at = path.join(rel, e.name);
+      if (e.isDirectory() || stat?.isDirectory()) folders.push(at);
+      else if (stat?.isFile() && code(e.name)) {
+        found.push({ rel: at, file: path.join(real, e.name), stat });
+        bytes += stat.size;
+      }
+    }
+    if (found.length > MAX_CODE_FILES || bytes > MAX_CODE_BYTES) throw tooMuch();
+  }
+  return found;
+}
 
 /**
  * The script a backend runs, as it is on disk now: its real path, refused when a link leads it out of the plugin's
- * folder, and a digest of it and of its folder's package files. A change to any of them is a program you have not seen.
+ * folder, and a digest of it and of every code file it could load from that folder, its package files among them. A
+ * change to any of them is a program you have not seen; what a plugin keeps there as data is not.
  */
 export async function backendFingerprint(spec: BackendSpec): Promise<{ script: string; digest: string }> {
   const outside = (from: string, to: string): boolean => path.relative(from, to).startsWith('..') || path.isAbsolute(path.relative(from, to));
@@ -44,13 +92,20 @@ export async function backendFingerprint(spec: BackendSpec): Promise<{ script: s
   const dir = await fs.promises.realpath(path.dirname(spec.file));
   const script = await fs.promises.realpath(path.resolve(dir, spec.script));
   if (outside(dir, script)) throw new Error(`${spec.plugin}: its backend ${spec.script} leads outside its folder`);
-  const rel = path.relative(dir, script);
-  const hash = crypto.createHash('sha256').update(approvalKey(spec)).update('\0').update(rel).update('\0').update(await fs.promises.readFile(script));
-  for (const name of PACKAGE_FILES) {
-    const text = await fs.promises.readFile(path.join(dir, name)).catch(() => null);
-    if (text) hash.update(`\0${name}\0`).update(text);
+  const sha = (text: string | Buffer): string => crypto.createHash('sha256').update(text).digest('hex');
+  const known = digests.get(dir);
+  const now = new Map<string, { stamp: string; digest: string }>();
+  const lines = [approvalKey(spec), path.relative(dir, script), sha(await fs.promises.readFile(script))];
+  for (const { rel, file, stat } of await codeFiles(dir)) {
+    const stamp = [stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(':');
+    const before = known?.get(rel);
+    const digest = before?.stamp === stamp ? before.digest : sha(await fs.promises.readFile(file));
+    // One written a moment ago may change again within the same tick of the file system's clock.
+    if (Date.now() - stat.ctimeMs > 2_000) now.set(rel, { stamp, digest });
+    lines.push(rel, digest);
   }
-  return { script, digest: hash.digest('hex') };
+  digests.set(dir, now);
+  return { script, digest: sha(lines.join('\0')) };
 }
 
 /**
@@ -76,7 +131,7 @@ export function fileApprovals(file: string): BackendApprovals {
     allow: (s) => {
       const next = queue.then(async () => {
         const digest = await digestOf(s);
-        if (digest === null) throw new Error(`${s.plugin}: its backend ${s.script} is not there, or leads outside its folder`);
+        if (digest === null) throw new Error(`${s.plugin}: its backend ${s.script} is not there or leads outside its folder, or the folder holds more than a plugin's code`);
         const all = { ...(await read()), [s.file]: digest };
         await fs.promises.mkdir(path.dirname(file), { recursive: true });
         await writeReplacing(file, `${JSON.stringify(all, null, 2)}\n`, { mode: 0o600 });

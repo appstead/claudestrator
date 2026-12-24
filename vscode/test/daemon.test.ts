@@ -101,6 +101,33 @@ test('daemon: an engine that finds the folder taken says so in its log, with the
   assert.match(fs.readFileSync(paths.log, 'utf8'), new RegExp(`not started \\(pid \\d+\\): the engine of process ${process.pid} holds this folder`));
 });
 
+test('daemon: one that exits leaves the socket of the engine that took the folder after it', { skip: process.platform === 'win32' && 'a named pipe; checked by hand' }, async () => {
+  const home = tmp('cs-daemon-next-');
+  const ws = workspace();
+  const version = `next-${process.pid}`;
+  const child = spawn(process.execPath, [MAIN, '--workspace', ws, '--host', 'vscode', '--version', version, '--extension-dir', path.join(__dirname, '..', '..', '..')], { env: { ...process.env, HOME: home }, stdio: 'ignore' });
+  const exited = new Promise<number | null>((resolve) => child.on('exit', resolve));
+  const paths = daemonPaths({ home, workspace: ws, host: 'vscode', version });
+  const next = net.createServer();
+  try {
+    const info = await until(() => readInfo(paths), 20000);
+    const window = connect(info.socket);
+    window.send({ type: 'hello', token: (await readToken(paths))!, protocol: DAEMON_PROTOCOL, client: 'cli' });
+    assert.ok((await window.call('tasks')).ok, 'its orchestrator runs: stopping it takes a moment');
+    child.kill('SIGTERM');
+    // No timer between the look and the listening: the old engine is still stopping then.
+    const deadline = Date.now() + 20000;
+    while (fs.existsSync(paths.lock)) assert.ok(Date.now() < deadline, 'it lets go of the folder');
+    next.listen(paths.socket);
+    assert.equal(await exited, 0);
+    assert.ok(fs.existsSync(paths.socket), 'the next engine can be reached');
+    window.end();
+  } finally {
+    next.close();
+    child.kill('SIGKILL');
+  }
+});
+
 test('daemon: it runs a task a window hands it to its first question, tells the window, and exits once drained', { skip: process.platform === 'win32' && 'a named pipe; checked by hand' }, async () => {
   const home = tmp('cs-daemon-home-');
   const state = tmp('cs-daemon-fake-');

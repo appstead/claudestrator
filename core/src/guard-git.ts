@@ -19,12 +19,14 @@ const DECLARES = new Set(['export', 'declare', 'typeset', 'readonly', 'local']);
 
 interface GitEnvRefusalArgs {
   cmd: string;
+  /** Whether the command runs git or passes its environment on to commands it is given (a shell, `npm exec`), or there is none (`GIT_DIR=x` alone sets it for the shell's later ones). */
+  runsGit: boolean;
   env: string[];
   args: string[];
 }
 
-function gitEnvRefusal({ cmd, env, args }: GitEnvRefusalArgs): Verdict | null {
-  const set = cmd === 'git' ? env : DECLARES.has(cmd) ? args.filter((a) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(a)) : [];
+function gitEnvRefusal({ cmd, runsGit, env, args }: GitEnvRefusalArgs): Verdict | null {
+  const set = runsGit ? env : DECLARES.has(cmd) ? args.filter((a) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(a)) : [];
   const bad = set.find((v) => GIT_ENV.test(v) && !GIT_ENV_OK.test(v));
   return bad ? deny(`agents do not set git's environment (${bad.split('=')[0]}); Claudestrator owns git`) : null;
 }
@@ -40,6 +42,12 @@ const GIT_COMMANDS = new Set<string>([
   'sparse-checkout', 'stash', 'status', 'submodule', 'switch', 'symbolic-ref', 'tag', 'update-index', 'update-ref', 'var',
   'verify-commit', 'verify-tag', 'version', 'whatchanged', 'worktree', 'write-tree', 'lfs',
 ]);
+
+/** The subcommand a command is when it is one of git's own programs (`git-push`, `/usr/libexec/git-core/git-push`), else null. */
+function gitProgram(cmd: string): string | null {
+  const sub = cmd.startsWith('git-') ? cmd.slice(4) : '';
+  return GIT_COMMANDS.has(sub) ? sub : null;
+}
 
 /** `git config` actions that only read; `get` and `list` are the newer syntax's, as its first word. */
 const GIT_CONFIG_READS = new Set<string>(['--get', '--get-all', '--get-regexp', '--get-urlmatch', '--get-color', '--get-colorbool', '--list', '-l']);
@@ -64,6 +72,18 @@ function gitConfigReads(args: string[]): boolean {
 const GIT_BRANCH_WRITES = new Set<string>(['-d', '-D', '--delete', '-m', '-M', '--move', '-c', '-C', '--copy', '-f', '--force', '-u', '--set-upstream-to', '--unset-upstream', '--edit-description', '-t', '--track', '--no-track', '--create-reflog', '--recurse-submodules']);
 /** Options that make `git branch` list, its words then being patterns (`--list 'feat/*'`, `--merged main`). */
 const GIT_BRANCH_LISTS = ['-l', '--list', '-a', '--all', '-r', '--remotes', '--contains', '--no-contains', '--merged', '--no-merged', '--points-at'];
+
+/** Options that make `git tag` list, its words then being patterns (`-l 'v*'`), and those that only say how it lists. */
+const GIT_TAG_LISTS = /^(-l|-n\d*|--list|--contains|--no-contains|--merged|--no-merged|--points-at)$/;
+const GIT_TAG_SHOWS = /^(-i|--ignore-case|--sort|--format|--column|--no-column|--color|--omit-empty)$/;
+
+/** Whether `git tag` only lists: with no name, or with an option that makes it list. An option of neither list may write one. */
+function gitTagLists(args: string[]): boolean {
+  // The value of an option is none (`--format -l v1` makes a tag).
+  const options = args.filter((a, i) => a.startsWith('-') && !/^--(sort|format)$/.test(args[i - 1] ?? '')).map((a) => a.split('=')[0]!);
+  if (!options.every((o) => GIT_TAG_LISTS.test(o) || GIT_TAG_SHOWS.test(o))) return false;
+  return options.some((o) => GIT_TAG_LISTS.test(o)) || !plainWords(args, ['--sort', '--format']).length;
+}
 
 /** `git fetch` options that take a value. */
 const GIT_FETCH_VALUED = ['--depth', '--deepen', '--shallow-since', '--shallow-exclude', '--negotiation-tip', '-o', '--server-option', '-j', '--jobs', '--filter', '--refmap', '--recurse-submodules-default'];
@@ -154,15 +174,27 @@ async function checkGit({ all, cwd, ctx, writes: checkWrites }: { all: string[];
     return deny('git fetch into a local branch (a refspec with :) is not allowed: fetch without one; Claudestrator owns git');
   }
   // Commits, branches, pushes and what discards work (reset, clean, checkout .) are Claudestrator's, never an agent's.
+  if (sub === 'tag' && gitTagLists(args)) return allow;
   if (sub && AGENT_GIT_WRITES.has(sub) && !(AGENT_GIT_READ_ONLY[sub] || []).includes(args[0] ?? '')) return deny(`agents do not run git ${sub}; Claudestrator owns git (commits, branches, pushes)`);
   return allow;
+}
+
+/** The first two words of a gh or glab command, its group and action, past the repository it names (`gh -R o/r pr view 5`). */
+function groupAndAction(all: string[]): string[] {
+  const words: string[] = [];
+  for (let i = 0; i < all.length && words.length < 2; i++) {
+    const a = all[i]!;
+    if (a === '-R' || a === '--repo') i++;
+    else if (!/^(-R|--repo=)/.test(a)) words.push(a);
+  }
+  return words;
 }
 
 /** gh actions an agent may use, for reading only. */
 const AGENT_GH_READ = new Set<string>(['view', 'list', 'diff', 'checks', 'status']);
 
 function checkGh(all: string[]): Verdict {
-  const [group, action] = all;
+  const [group, action] = groupAndAction(all);
   // `gh auth status --show-token` and `gh auth token` print the token: no gh auth at all, whatever reads.
   if (group === 'auth' || all.some((a) => a.startsWith('--show-token'))) return deny('agents do not use gh auth: it can print your GitHub token');
   if (group !== 'api' && !AGENT_GH_READ.has(action ?? '')) return deny(`agents only read with gh (view, list, diff, checks, status); gh ${group} ${action ?? ''} is the orchestrator's`);
@@ -179,7 +211,7 @@ const AGENT_GLAB_READ = new Set<string>(['view', 'list', 'diff', 'status', 'trac
  * holds the token), and do not merge through its API.
  */
 function checkGlab(all: string[]): Verdict {
-  const [group, action] = all;
+  const [group, action] = groupAndAction(all);
   if (group === 'auth' || group === 'config' || group === 'token') return deny(`agents do not use glab ${group}: it can print your GitLab token`);
   if (group !== 'api' && !AGENT_GLAB_READ.has(action ?? '')) return deny(`agents only read with glab (view, list, diff, status); glab ${group ?? ''} ${action ?? ''} is the orchestrator's`);
   if (group === 'api' && ghApiWrites(all)) return deny('agents only read with glab api (GET)');
@@ -234,4 +266,4 @@ function ghApiWrites(all: string[]): boolean {
 
 const AI_CREDIT = /co-authored-by:[^\n]*(claude|anthropic|copilot|cursor|openai|codex|gemini)|generated (with|by)[^\n]*(claude|\bai\b)|claude\.com\/claude-code|🤖/i;
 
-export { AI_CREDIT, checkGh, checkGit, checkGlab, gitEnvRefusal };
+export { AI_CREDIT, checkGh, checkGit, checkGlab, gitEnvRefusal, gitProgram };

@@ -57,7 +57,8 @@ export const USAGE = `claudestrator: start, follow, answer and stop Claudestrato
   --workspace <dir>  the folder with .claudestrator/; else the nearest one up from here
   --once  for a hook: a pull request's review is not started when one of that scenario still runs on it, or reviewed its commit
   A wait with no --until ends at any of them; with no --timeout it waits as long as it takes.
-  An answer that pushes, opens PRs or posts to Jira needs --yes: without it, it prints what would go out.
+  An answer that pushes, opens PRs or posts to Jira needs --yes, and so does applying an agent's changes to the repos' settings:
+  without it, it prints what would go out, or be written.
   Exit codes: 0 done, 1 failed or timed out (why on stderr), 2 a mistake in the arguments.`;
 
 /** Options that take a value. */

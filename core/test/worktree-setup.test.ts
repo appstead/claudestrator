@@ -10,7 +10,8 @@ import * as config from '../src/config';
 import { validateConfigLayer } from '../src/protocol';
 import { setUpWorktree } from '../src/worktree-setup';
 import { branchName } from '../src/machine';
-import { git, harness, runTask, workspace } from './helpers/e2e';
+import { workspaceLayout } from '../src/state';
+import { git, harness, runTask, waitFor, workspace } from './helpers/e2e';
 
 const IGNORED = '.env.test\nnode_modules/\nmade.txt\nlink.txt\n';
 
@@ -54,6 +55,69 @@ test('worktree setup: runs its commands there, keeps what git ignores, drops the
   assert.match(notes[0]!, /`echo broke >&2; exit 3` failed \(exit 3\)[\s\S]*broke/);
   assert.match(notes[1]!, /dropped so it is not committed: .*`README\.md`.*`junk\.txt`|dropped so it is not committed: .*`junk\.txt`.*`README\.md`/);
   assert.equal(git(dir, 'status', '--porcelain'), '');
+});
+
+test('worktree setup: a crashed one sets aside what it left when it runs again, and what you changed there before one that was stopped stays', async () => {
+  const { api, dir } = repoWithWorktree();
+  const mark = path.join(git(dir, 'rev-parse', '--path-format=absolute', '--git-dir'), 'claudestrator-setup');
+  // The process died while `npm ci` had half its files written.
+  fs.writeFileSync(mark, 'begun\n');
+  fs.writeFileSync(path.join(dir, 'half.txt'), 'half\n');
+  fs.writeFileSync(path.join(dir, 'README.md'), 'half\n');
+  const notes = await setUpWorktree({ setup: { setup: ['echo made > made.txt'] }, checkout: api, dir });
+  assert.match(notes.join('\n'), /was cut off and runs again; .* git stash .*`half\.txt`/);
+  assert.equal(git(dir, 'status', '--porcelain'), '', 'none of it is left for the commit');
+  assert.match(git(dir, 'show', '--name-only', '--format=', 'stash@{0}^3'), /half\.txt/, 'nor lost');
+  assert.equal(fs.readFileSync(mark, 'utf8'), 'done\n');
+
+  const stop = new AbortController();
+  const running = setUpWorktree({ setup: { setup: ['echo junk > junk.txt; sleep 30'] }, checkout: api, dir, signal: stop.signal });
+  const failed = assert.rejects(running, (e: { code?: string }) => e.code === 'stopped');
+  while (!fs.existsSync(path.join(dir, 'junk.txt'))) await new Promise((r) => setTimeout(r, 20));
+  stop.abort();
+  await failed;
+  assert.equal(git(dir, 'status', '--porcelain'), '', 'what the stopped one left is dropped at once');
+  fs.writeFileSync(path.join(dir, 'mine.txt'), 'mine\n');
+  assert.deepEqual(await setUpWorktree({ setup: { setup: ['echo made > made.txt'] }, checkout: api, dir }), []);
+  assert.equal(fs.readFileSync(path.join(dir, 'mine.txt'), 'utf8'), 'mine\n', 'so what is there after it is yours');
+});
+
+test("worktree setup: one that Stop ended runs again on Resume, before the task's first step; one that went through does not", { skip: process.platform === 'win32' }, async () => {
+  const ws = workspace(['api'], 'repos:\n  api:\n    worktree:\n      setup: ["echo x >> ../runs.txt; echo junk > junk.txt; test -f ../go || sleep 30; echo made > made.txt"]\ngit: { mode: worktree }\npipeline: [planner, developer]\n');
+  const api = path.join(ws, 'api');
+  fs.writeFileSync(path.join(api, '.gitignore'), IGNORED);
+  git(api, 'add', '.');
+  git(api, 'commit', '-q', '-m', 'ignore');
+  const h = await harness(ws, { FAKE_REPOS: 'api' });
+  try {
+    const { taskId } = await h.engine.start({ text: 'Do a thing', auto: true });
+    const dir = workspaceLayout(ws).worktree(taskId, 'api');
+    const runs = (): number => (fs.existsSync(path.join(dir, '..', 'runs.txt')) ? fs.readFileSync(path.join(dir, '..', 'runs.txt'), 'utf8').trim().split('\n').length : 0);
+    h.engine.launch(taskId);
+    await waitFor(() => fs.existsSync(path.join(dir, 'junk.txt')));
+    await h.engine.stop(taskId);
+    await waitFor(() => !h.engine.isRunning(taskId));
+    assert.equal(h.engine.lastError(taskId), null, 'a Stop is no failure');
+    const started = async (): Promise<string[]> => (await h.engine.svc.events(taskId)).flatMap((e) => (e.type === 'stage_started' ? [e.agent] : []));
+    assert.deepEqual(await started(), ['planner'], 'no step in a worktree half set up');
+
+    fs.writeFileSync(path.join(dir, '..', 'go'), '');
+    await h.engine.resume(taskId);
+    let s = await waitFor(async () => (h.engine.isRunning(taskId) ? null : await h.engine.svc.state(taskId)));
+    assert.equal(s.checkpoint?.id, 'confirm-push', JSON.stringify(h.engine.lastError(taskId)));
+    assert.equal(runs(), 2);
+    assert.ok(fs.existsSync(path.join(dir, 'made.txt')), 'it has what the checks need');
+    assert.ok(!git(api, 'ls-tree', '-r', '--name-only', branchName(s)!).includes('junk.txt'));
+
+    // A worktree of before setups were recorded: a step has worked in it, so its setup went through.
+    fs.rmSync(path.join(git(dir, 'rev-parse', '--path-format=absolute', '--git-dir'), 'claudestrator-setup'));
+    await h.engine.answer({ taskId, checkpointId: 'confirm-push', option: 'change', args: { feedback: 'Rename it' } });
+    s = await waitFor(async () => (h.engine.isRunning(taskId) ? null : await h.engine.svc.state(taskId)));
+    assert.ok((await started()).filter((a) => a === 'developer').length > 1, 'the developer worked again');
+    assert.equal(runs(), 2, 'without setting the worktree up again');
+  } finally {
+    h.hooks.dispose();
+  }
 });
 
 test('worktree setup: config.yaml names files of the repo and commands', () => {

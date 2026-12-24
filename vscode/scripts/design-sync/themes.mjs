@@ -8,8 +8,6 @@ const T = {
 };
 const HUES = { '--vscode-charts-blue': '#7fb2ff', '--vscode-testing-iconPassed': '#6fcf8e', '--vscode-editorWarning-foreground': '#e6b84f', '--vscode-errorForeground': '#f58378', '--vscode-charts-red': '#f58378', '--vscode-charts-green': '#6fcf8e', '--vscode-charts-yellow': '#e6b84f', '--vscode-charts-purple': '#c49bf0', '--vscode-charts-orange': '#ec9574' };
 
-export const THEME_NAMES = Object.keys(T);
-
 /** JS for the page: the palette after the page's own variables, the fonts, and VS Code's body class. */
 export function applyTheme(name) {
   const t = T[name];

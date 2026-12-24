@@ -101,7 +101,8 @@ class Publisher {
           // would get it instead.
           const current = await r.git.branch();
           if (current !== branch) throw new EngineError('wrong_branch', `${r.name} is on ${current || 'a detached HEAD'}, not the task branch ${branch}; switch back (git switch ${branch}) and try again`);
-          await r.git.addAll();
+          const staged = await r.git.addAll();
+          if (staged.code !== 0) throw new EngineError('git_failed', `${r.name}: the changes could not be staged, so nothing was committed (git add, exit ${staged.code}):\n${staged.stderr.trim().slice(-8000)}`);
           // The repo's commit hooks run here, and they are code the agents could change (`.husky/pre-commit`, a
           // package.json script): in the sandbox, which lets git write its objects and refs, not its config or hooks.
           // Unsigned here: signing needs your keys (~/.gnupg, ~/.ssh), which the sandbox never lets anything read. The

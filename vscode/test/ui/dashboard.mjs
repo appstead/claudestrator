@@ -577,6 +577,84 @@ test('integrations: Bitbucket is set up with an email and a token, which the pag
   assert.equal(await b.eval(`!!document.querySelector('[data-action="bb-test"]')`), false);
 });
 
+test('integrations: what you type stays in its field, with the caret, while the page is drawn anew; it is in no markup, and leaving forgets it', async () => {
+  await b.eval(`window.CS.go({ name: 'mcp', section: 'atlassian' }); true`);
+  await until(`!!document.querySelector('#at-token')`, 'the Jira form');
+  const type = async (sel, text) => {
+    await b.eval(`document.querySelector(${JSON.stringify(sel)}).focus(); true`);
+    await b.send('Input.insertText', { text });
+  };
+  const redraw = (said) => b.eval(`(() => { const v = window.CS.views.mcp; v.m = { ...v.m, error: ${JSON.stringify(said)} }; v.render(); return document.querySelector('.mcp-page').innerText.includes(${JSON.stringify(said)}); })()`);
+  const at = () => b.eval(`(() => { const a = document.activeElement; return [a.id || a.dataset.draft, a.value, a.selectionStart]; })()`);
+
+  await type('#at-site', 'acme.atlassian.net');
+  await type('#at-token', 'sekret-token');
+  await b.eval(`document.activeElement.setSelectionRange(3, 3); true`);
+  assert.equal(await redraw('first'), true, 'the page was drawn anew');
+  assert.deepEqual(await at(), ['at-token', 'sekret-token', 3]);
+  assert.equal(await b.eval(`document.querySelector('#at-site').value`), 'acme.atlassian.net');
+  assert.equal(await b.eval(`document.documentElement.outerHTML.includes('sekret-token') || JSON.stringify([window.CS.S, { ...localStorage }, { ...sessionStorage }]).includes('sekret-token')`), false);
+
+  // A field saved on leaving it: not by a redraw halfway, and once you leave it though the browser saw no change since.
+  const projects = '[data-draft="mcp:atlassian:projects"]';
+  await answering({ setValue: null }, async (asked) => {
+    await type(projects, 'CP, O');
+    await redraw('second');
+    assert.deepEqual(await at(), ['mcp:atlassian:projects', 'CP, O', 5]);
+    assert.deepEqual(await asked(), [], 'nothing is saved halfway');
+    await b.eval(`document.activeElement.blur(); true`);
+    assert.deepEqual(await asked(), [['setValue', { keyPath: ['jira', 'allowedProjects'], value: ['CP', 'O'] }]]);
+  });
+
+  await b.eval(`(async () => { await window.CS.go({ name: 'home' }); await window.CS.go({ name: 'mcp', section: 'atlassian' }); return true; })()`);
+  await until(`!!document.querySelector('#at-token')`, 'the Jira form again');
+  assert.deepEqual(await b.eval(`[document.querySelector('#at-token').value, document.querySelector('#at-site').value]`), ['', '']);
+});
+
+test('permissions: a reason to deny stays, with the caret, when another request arrives, and goes with its answer', async () => {
+  const request = (requestId) => ({ requestId, taskId: 'T-9', agent: 'developer', repo: requestId, tool: 'Bash', input: { command: 'make' } });
+  const ask = (...ids) => b.eval(`(async () => { window.__overview.permissions = ${JSON.stringify(ids.map(request))}; await window.CS.loadOverview(); return document.querySelectorAll('.perm-card').length; })()`);
+  try {
+    await b.eval(`window.CS.go({ name: 'home' }).then(() => true)`);
+    assert.equal(await ask('api'), 1);
+    await press('[data-action="perm-why"][data-id="api"]');
+    await b.send('Input.insertText', { text: 'use npm ci' });
+    await b.eval(`document.activeElement.setSelectionRange(4, 4); true`);
+    assert.equal(await ask('api', 'web'), 2);
+    assert.deepEqual(await b.eval(`[document.activeElement.dataset.draft, document.activeElement.value, document.activeElement.selectionStart]`), ['why:api', 'use npm ci', 4]);
+    assert.equal(await b.eval(`document.querySelectorAll('.perm-why').length`), 1);
+    await answering({ permission: null }, async (asked) => {
+      await press('[data-action="perm-why-send"]');
+      assert.deepEqual(await asked(), [['permission', { requestId: 'api', allow: false, message: 'use npm ci' }]]);
+    });
+    await b.sleep(100);
+    await ask('web', 'api');
+    assert.equal(await b.eval(`document.querySelectorAll('.perm-why').length`), 0);
+  } finally {
+    await b.eval(`(async () => { delete window.__overview.permissions; await window.CS.loadOverview(); return true; })()`);
+  }
+});
+
+test('a file over a screen that takes none is refused, so no browser opens it in the place of the page', async () => {
+  await b.eval(`(async () => { await window.CS.go({ name: 'agents' }); return true; })()`);
+  const over = (what) => b.eval(`(() => { const d = new DataTransfer(); ${what}; return document.querySelector('#app').dispatchEvent(new DragEvent('dragover', { dataTransfer: d, bubbles: true, cancelable: true })); })()`);
+  assert.equal(await over(`d.items.add(new File(['x'], 'x.html'))`), false);
+  assert.equal(await over(`d.setData('text/plain', 'x')`), true, 'text over a field is left to the browser');
+});
+
+test('keyboard: every link of every screen is in reach of Tab, inside no button, and Enter does what a click does', async () => {
+  for (const name of ['home', 'tasks', 'agents', 'scenarios', 'repos', 'plugins', 'mcp', 'phone', 'settings', 'newtask', 'setup']) {
+    await b.eval(`(async () => { await window.CS.go({ name: ${JSON.stringify(name)} }); return true; })()`);
+    await b.sleep(200);
+    assert.deepEqual(await b.eval(`[...document.querySelectorAll('a[data-action], a[data-href]')].filter((a) => a.tabIndex < 0 || a.parentElement.closest('button, a, [role="button"], summary')).map((a) => a.outerHTML)`), [], name);
+  }
+  await b.eval(`(async () => { await window.CS.go({ name: 'agents' }); return true; })()`);
+  await until(`!!document.querySelector('a[data-action="nav"][data-name="scenarios"]')`, 'the link to the scenarios');
+  await b.eval(`document.querySelector('a[data-action="nav"][data-name="scenarios"]').focus(); true`);
+  await b.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
+  await until(`window.CS.S.route.name.startsWith('scenario')`, 'the scenarios');
+});
+
 test('integrations: Jira & Confluence and Bitbucket are folded to their status until you open one; a link to a card opens it', async () => {
   const opened = (id) => `document.querySelector('#sec-${id} [data-action="integ-fold"]').getAttribute('aria-expanded') === 'true'`;
   await b.eval(`window.CS.S.ui.integrationsOpen = {}; window.CS.go({ name: 'mcp' }); true`);

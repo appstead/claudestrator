@@ -21,6 +21,7 @@ type OwnErrorCode =
   | 'empty_pipeline'
   | 'fetch_failed'
   | 'forge_host_unknown'
+  | 'git_failed'
   | 'guard_unavailable'
   | 'invalid_event'
   | 'issue_ambiguous'

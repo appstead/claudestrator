@@ -117,7 +117,8 @@ test('store: a long transcript is read from its end, whole lines only, also wher
 
 test('store: a task another live process runs is not run here, and a lease nobody holds any more is taken over', async () => {
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-lease-'));
-  const svc = new TaskService({ layout: workspaceLayout(ws) });
+  const freed: string[] = [];
+  const svc = new TaskService({ layout: workspaceLayout(ws), leaseRenewMs: 150, onFreed: (id) => void freed.push(id) });
   fs.mkdirSync(svc.dir('T-1'), { recursive: true });
   const lease = path.join(svc.dir('T-1'), 'run.lease');
 
@@ -138,13 +139,30 @@ test('store: a task another live process runs is not run here, and a lease nobod
   const slept = new Date(Date.now() - 60000);
   fs.utimesSync(lease, slept, slept);
   assert.equal(await svc.runsElsewhere('T-1'), process.ppid);
-  // That window stopped renewing it for minutes (hung, or its pid went to another program).
+  // The laptop slept for long, and that window's timer has not fired since: it gets the time to renew.
   const old = new Date(Date.now() - 11 * 60000);
   fs.utimesSync(lease, old, old);
+  assert.equal(await svc.runsElsewhere('T-1'), process.ppid, 'not free the moment it is looked at');
+  const early = svc.takeLease('T-1');
+  await new Promise((r) => setTimeout(r, 60));
+  fs.utimesSync(lease, new Date(), new Date());
+  assert.deepEqual(await early, { ok: false, pid: process.ppid }, 'it renewed: its run goes on');
+  // That window stopped renewing it for minutes and still does not (hung, or its pid went to another program).
+  const older = new Date(old.getTime() - 1000);
+  fs.utimesSync(lease, older, older);
+  freed.length = 0;
+  assert.equal(await svc.runsElsewhere('T-1'), process.ppid);
+  await until(() => freed.length > 0);
+  assert.deepEqual(freed, ['T-1'], 'the host hears that it may be free, to draw it so');
   assert.equal(await svc.runsElsewhere('T-1'), null);
   const taken = await svc.takeLease('T-1');
   assert.ok(taken.ok, 'an unrenewed lease is taken over');
   await taken.release();
+  fs.writeFileSync(lease, `${process.ppid}\n`);
+  fs.utimesSync(lease, old.getTime() / 1000 - 2, old.getTime() / 1000 - 2);
+  const waited = await svc.takeLease('T-1');
+  assert.ok(waited.ok, 'one taken without a look before waits the grace out itself');
+  await waited.release();
 
   // A window that crashed holding it.
   const dead = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' });

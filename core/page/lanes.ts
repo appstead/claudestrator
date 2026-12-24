@@ -1,7 +1,7 @@
 // The agents' cards on the task screen, side by side: each with its transcript, read from the host once and followed as
 // the agent writes. Exposes window.lanes.
 (function () {
-  const { allowed, call, esc, md, icon, $, $$, patch } = window.CS;
+  const { call, esc, md, icon, $, $$, drawable, patch } = window.CS;
   const { transcripts } = window;
 
   interface Lane {
@@ -69,6 +69,10 @@
     let items: TranscriptItem[];
     try {
       items = await call('transcript', { taskId, key });
+    } catch (e) {
+      // Not read: the next drawing of its card asks again.
+      if (lanes.get(key) === lane) lanes.delete(key);
+      throw e;
     } finally {
       // What was pushed meanwhile waited: it may be in the transcript too, and would otherwise show twice, or be wiped.
       lane.loading = false;
@@ -78,7 +82,7 @@
     lane.edge = window.loadedEdge(items);
     const { html, open: waiting } = transcripts.itemsHtml(items, cwd);
     lane.open = waiting;
-    el.innerHTML = items.length ? allowed(html) : empty;
+    el.innerHTML = items.length ? drawable(html) : empty;
     // The message its agent is writing, from its start (pieces are not in the transcript).
     if (live.writing(key) !== undefined) drawLive(lane, el, true);
     const held = lane.held;
@@ -111,10 +115,10 @@
       row.classList.remove('t-pending');
       row.classList.add(item.isError ? 't-error' : 't-ok');
       $('.tool-state', row)!.innerHTML = use ? transcripts.stateHtml(use, item) : '';
-      $('.tool-result', row)!.innerHTML = allowed(transcripts.resultHtml(item));
+      $('.tool-result', row)!.innerHTML = drawable(transcripts.resultHtml(item));
     } else {
       if (item.type === 'tool_use') lane.open.set(item.id, item);
-      el.insertAdjacentHTML('beforeend', allowed(transcripts.nextHtml(item, lane.cwd)));
+      el.insertAdjacentHTML('beforeend', drawable(transcripts.nextHtml(item, lane.cwd)));
       while (el.childElementCount > MAX_ITEMS) el.firstElementChild!.remove();
     }
     settleLive(lane, el);

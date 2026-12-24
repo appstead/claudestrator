@@ -85,9 +85,17 @@ test("daemon discovery: a record is believed while its process lives and its soc
   fs.utimesSync(p.lock, long, long);
   assert.equal(await takeLock(p, other), true, 'long ago, with no engine up: the process is another program, the lock is taken over');
   assert.equal(await lockHolder(p), other);
+
+  // The lock of the Telegram bot's hub: its holder has no record, but renews it and listens.
+  const hub = { lock: p.lock, hub: p.socket };
   fs.writeFileSync(p.lock, String(stranger));
+  assert.equal(await takeLock(hub, other), false, 'renewed a moment ago: the hub, starting or with no socket');
   fs.utimesSync(p.lock, long, long);
-  assert.equal(await takeLock({ lock: p.lock }, other), false, 'a lock that is not an engine\'s is held while its process lives');
+  const listening = net.createServer().listen(p.socket);
+  await new Promise((r) => listening.once('listening', r));
+  assert.equal(await takeLock(hub, other), false, 'silent for long, but it listens');
+  await new Promise((r) => listening.close(r));
+  assert.equal(await takeLock(hub, other), true, 'silent, and nothing listens: the process is another program');
   fs.rmSync(p.lock);
 
   // Two that find the same lock of a process gone, at once: one of them holds it.

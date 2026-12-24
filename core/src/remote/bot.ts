@@ -3,13 +3,16 @@
 // so nothing on this computer listens to the internet.
 //
 // What it says is the least a decision needs: the task's title, the question, the agent, and for a tool the agent asks
-// to use, what it would do (its command or file, cut short): Allow without it would be blind. The plan and diffs stay
-// on this computer: what the bot sends passes through Telegram's servers.
+// to use, what it would do (its command or file): Allow without it would be blind, so one not shown whole is allowed on
+// the dashboard only. The plan and diffs stay on this computer, and what looks like a credential is put out: what the
+// bot sends passes through Telegram's servers.
 //
 // It speaks for every folder Claudestrator has open (hub.ts): each event comes with its folder, each button names the
 // folder it acts in, and with more than one folder each message says which.
+import * as crypto from 'node:crypto';
 import { CHECKPOINT_TITLE } from '../describe';
-import { publishes } from '../protocol';
+import { appliesChanges, needsYes } from '../protocol';
+import { redact } from '../secrets';
 import type { BridgeOps, TaskReport } from '../bridge';
 import type { EngineEvent, PhoneNews } from '../wire';
 import { TelegramError, parseSent, parseUpdate, type TelegramApi, type Update } from './telegram';
@@ -64,6 +67,12 @@ type Action = { ws: string } & (
   | { kind: 'new-in'; text: string }
   | { kind: 'new'; text: string; scenario: string }
 );
+
+/** An action with the message its button is on: null until Telegram has said that message's id. */
+interface Remembered {
+  action: Action;
+  messageId: number | null;
+}
 
 /** A button: what it does here, or the Mini App it opens (at a task, with `task`). */
 type Button = { text: string; action: Action } | { text: string; app: string };
@@ -148,26 +157,42 @@ const COMMANDS = [
 /** The most of a tool's input a message shows. */
 const MAX_INPUT = 800;
 
+/** Text of an agent's or a tool's as one plain line: line breaks, control and invisible characters go. */
+const plain = (text: string): string => text.replace(/[\p{Cc}\p{Cf}]+/gu, ' ');
+
 /**
  * What a tool would do, as one short plain line (a message has no markup, so nothing in it can be read as one): the
- * command, the file, the address or the pattern; else its input as JSON. Control characters and runs of space go.
+ * command, the file, the address or the pattern; else its input as JSON. `whole`: the line says all of it, bar runs of
+ * spaces. One that is cut, spans lines, hides characters or holds a credential (put out here) does not.
  */
-function describeInput(input: unknown): string {
+function describeInput(input: unknown): { text: string; whole: boolean } {
   let text: string;
   if (typeof input === 'object' && input !== null && !Array.isArray(input)) {
     const fields = input as Record<string, unknown>;
     const key = ['command', 'file_path', 'path', 'url', 'pattern', 'query'].find((k) => typeof fields[k] === 'string');
     text = key ? String(fields[key]) : JSON.stringify(input);
   } else text = typeof input === 'string' ? input : JSON.stringify(input) ?? '';
-  // eslint-disable-next-line no-control-regex
-  const line = text.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/ {2,}/g, ' ').trim();
-  return line === '{}' ? '' : cut(line, MAX_INPUT);
+  const flat = plain(text);
+  // Before it is cut: half a token would no longer look like one.
+  const safe = redact(flat, []);
+  const line = safe.replace(/ {2,}/g, ' ').trim();
+  return { text: line === '{}' ? '' : cut(line, MAX_INPUT), whole: flat === text && safe === flat && line.length <= MAX_INPUT };
 }
 
 const label = (option: string): string => OPTION_LABEL[option] ?? option;
 const cut = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 /** When a window starts again, on this computer's clock: the weekly one is days away, so with the day. */
 const resetTime = (ms: number): string => new Date(ms).toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+
+/**
+ * The question about an agent's changes to the repos' settings, with the files it changed. "Apply" only when the
+ * message names all of them: else it would take a change you were not told of, so the dashboard asks.
+ */
+function namingChanges<T extends Pick<ShownCheckpoint, 'text' | 'options'>>(cp: T, files: readonly string[]): T {
+  const text = `${cp.text}\n${files.map(plain).join('\n')}`;
+  if (files.length && text.length <= MAX_TEXT) return { ...cp, text };
+  return { ...cp, text: `${cp.text}\nRead and apply them on the dashboard.`, options: cp.options.filter((o) => o !== 'apply') };
+}
 
 const icon = (state: string): string => STATE_ICON[state] ?? '•';
 const questionOf = (id: string): string => CHECKPOINT_TITLE[id] ?? id;
@@ -246,7 +271,12 @@ class TelegramBot {
   readonly #a: BotArgs;
   readonly #clock: BotClock;
   readonly #abort = new AbortController();
-  readonly #actions = new Map<string, Action>();
+  readonly #actions = new Map<string, Remembered>();
+  /**
+   * What the keys of this bot's buttons begin with. The messages outlive the process: a button of the bot before it
+   * must be unknown here, not the action this one gave the same number.
+   */
+  readonly #run = crypto.randomBytes(6).toString('base64url');
   #seq = 0;
   /** The latest question shown per task (keyOf). */
   readonly #checkpoints = new Map<string, ShownCheckpoint>();
@@ -393,33 +423,39 @@ class TelegramBot {
     }
   }
 
-  #keyboard(rows: readonly (readonly Button[])[]): Keyboard {
-    return { inline_keyboard: rows.filter((row) => row.length).map((row) => row.map((b) => ('app' in b ? { text: b.text, web_app: { url: b.app } } : { text: b.text, callback_data: this.#remember(b.action) }))) };
+  #keyboard(rows: readonly (readonly Button[])[], messageId: number | null): Keyboard {
+    return { inline_keyboard: rows.filter((row) => row.length).map((row) => row.map((b) => ('app' in b ? { text: b.text, web_app: { url: b.app } } : { text: b.text, callback_data: this.#remember({ action: b.action, messageId }) }))) };
   }
 
   /** The buttons of a message, if it has any. */
-  #markup(rows: readonly (readonly Button[])[] | undefined): { reply_markup?: Keyboard } {
-    return rows && rows.some((row) => row.length) ? { reply_markup: this.#keyboard(rows) } : {};
+  #markup(rows: readonly (readonly Button[])[] | undefined, messageId: number | null): { reply_markup?: Keyboard } {
+    return rows && rows.some((row) => row.length) ? { reply_markup: this.#keyboard(rows, messageId) } : {};
   }
 
-  #remember(action: Action): string {
-    const key = (++this.#seq).toString(36);
-    this.#actions.set(key, action);
+  #remember(button: Remembered): string {
+    const key = `${this.#run}${(++this.#seq).toString(36)}`;
+    this.#actions.set(key, button);
     if (this.#actions.size > MAX_ACTIONS) this.#actions.delete(this.#actions.keys().next().value!);
     return key;
   }
 
   async #send({ chatId, text, rows }: SendArgs): Promise<number> {
-    return parseSent(await this.#call('sendMessage', { chat_id: chatId, text: cut(text, MAX_TEXT), ...this.#markup(rows) }));
+    const markup = this.#markup(rows, null);
+    const messageId = parseSent(await this.#call('sendMessage', { chat_id: chatId, text: cut(text, MAX_TEXT), ...markup }));
+    for (const b of markup.reply_markup?.inline_keyboard.flat() ?? []) {
+      const button = 'callback_data' in b ? this.#actions.get(b.callback_data) : undefined;
+      if (button) button.messageId = messageId;
+    }
+    return messageId;
   }
 
   /** The message's text again, its buttons replaced (none: gone). */
   async #edit({ chatId, messageId, text, rows }: EditArgs): Promise<void> {
-    await this.#call('editMessageText', { chat_id: chatId, message_id: messageId, text: cut(text, MAX_TEXT), ...this.#markup(rows) });
+    await this.#call('editMessageText', { chat_id: chatId, message_id: messageId, text: cut(text, MAX_TEXT), ...this.#markup(rows, messageId) });
   }
 
   async #buttons({ chatId, messageId, rows }: ButtonsArgs): Promise<void> {
-    await this.#call('editMessageReplyMarkup', { chat_id: chatId, message_id: messageId, reply_markup: this.#keyboard(rows) });
+    await this.#call('editMessageReplyMarkup', { chat_id: chatId, message_id: messageId, reply_markup: this.#keyboard(rows, messageId) });
   }
 
   /** The spinner on a pressed button stops; `text` shows for a moment (an alert, for what went wrong). */
@@ -439,9 +475,9 @@ class TelegramBot {
     switch (e.name) {
       case 'permission': {
         const r = e.data;
-        const what = describeInput(r.input);
-        const text = `${this.#where(w)}🔐 ${r.taskId}: ${r.agent}${r.repo ? ` @ ${r.repo}` : ''} asks to use ${r.tool}${what ? `:\n${what}` : '.'}\nUnanswered, it is denied.`;
-        const id = await this.#send({ chatId: chat, text, rows: [[{ text: 'Allow', action: { ws, kind: 'permission', requestId: r.requestId, allow: true } }, { text: 'Deny', action: { ws, kind: 'permission', requestId: r.requestId, allow: false } }], this.#open(ws, r.taskId)] });
+        const { text: what, whole } = describeInput(r.input);
+        const text = `${this.#where(w)}🔐 ${r.taskId}: ${r.agent}${r.repo ? ` @ ${r.repo}` : ''} asks to use ${r.tool}${what ? `:\n${what}` : '.'}${whole ? '' : '\nThis is not all of it: read and allow it on the dashboard.'}\nUnanswered, it is denied.`;
+        const id = await this.#send({ chatId: chat, text, rows: [[...(whole ? [{ text: 'Allow', action: { ws, kind: 'permission', requestId: r.requestId, allow: true } } as const] : []), { text: 'Deny', action: { ws, kind: 'permission', requestId: r.requestId, allow: false } }], this.#open(ws, r.taskId)] });
         this.#permissions.set(keyOf(ws, r.requestId), id);
         return;
       }
@@ -455,7 +491,8 @@ class TelegramBot {
       }
       case 'checkpoint': {
         const { taskId, checkpoint: cp, title } = e.data;
-        await this.#showCheckpoint(chat, { ws, taskId, id: cp.id, at: cp.at, options: cp.options, text: `${this.#where(w)}⏸ ${title}\n${questionOf(cp.id)} · ${taskId}` });
+        const asked = cp.id === 'protected-changes' ? (await this.#provider(ws).engine.ops.task(taskId).catch(() => null))?.checkpoint : null;
+        await this.#showCheckpoint(chat, { ...(asked?.at === cp.at && { files: asked.files }), ws, taskId, id: cp.id, at: cp.at, options: cp.options, text: `${this.#where(w)}⏸ ${title}\n${questionOf(cp.id)} · ${taskId}` });
         return;
       }
       case 'finished': {
@@ -479,7 +516,8 @@ class TelegramBot {
   }
 
   /** Shows a task's question with its answers; the one shown before for the task loses its buttons. */
-  async #showCheckpoint(chat: number, cp: Omit<ShownCheckpoint, 'messageId'>): Promise<void> {
+  async #showCheckpoint(chat: number, { files, ...asked }: Omit<ShownCheckpoint, 'messageId'> & { files?: string[] | undefined }): Promise<void> {
+    const cp = asked.id === 'protected-changes' ? namingChanges(asked, files ?? []) : asked;
     await this.#retire({ chat, ws: cp.ws, taskId: cp.taskId });
     const messageId = await this.#send({ chatId: chat, text: cp.text, rows: this.#answerRows(cp) });
     this.#checkpoints.set(keyOf(cp.ws, cp.taskId), { ...cp, messageId });
@@ -505,7 +543,7 @@ class TelegramBot {
 
   #reportText(r: TaskReport): string {
     const prs = Object.entries(r.prs).map(([repo, url]) => `${repo}: ${url}`);
-    return [`${icon(r.state)} ${r.title}`, `${r.status} · ${r.taskId} · ${r.scenario}`, ...(r.checkpoint ? [`Waits for: ${questionOf(r.checkpoint.id)}`] : []), ...(r.error ? [`Error: ${cut(r.error, 300)}`] : []), ...prs].join('\n');
+    return [`${icon(r.state)} ${r.title}`, `${r.status} · ${r.taskId} · ${r.scenario}`, ...(r.checkpoint ? [`Waits for: ${questionOf(r.checkpoint.id)}`] : []), ...(r.error ? [`Error: ${cut(redact(r.error, []), 300)}`] : []), ...prs].join('\n');
   }
 
   // ---------- what the person does ----------
@@ -597,8 +635,10 @@ class TelegramBot {
   }
 
   async #press({ chat, callbackId, messageId, data }: PressArgs): Promise<void> {
-    const action = this.#actions.get(data);
-    if (!action) return this.#ack({ callbackId, text: 'This button is out of date: see /tasks', alert: true });
+    const button = this.#actions.get(data);
+    // One pressed before Telegram's answer to its sending came has no message yet: its key alone says it is this bot's.
+    if (!button || (button.messageId !== null && button.messageId !== messageId)) return this.#ack({ callbackId, text: 'This button is out of date: see /tasks', alert: true });
+    const { action } = button;
     try {
       switch (action.kind) {
         case 'permission': {
@@ -616,9 +656,9 @@ class TelegramBot {
             this.#prompts.set(parseSent(id), { ws: action.ws, taskId: action.taskId, at: action.at, option: action.option });
             return this.#ack({ callbackId });
           }
-          if (publishes(shown.id, action.option) && !action.confirmed) {
+          if (needsYes(shown.id, action.option) && !action.confirmed) {
             await this.#buttons({ chatId: chat, messageId, rows: [[{ text: `Yes: ${label(action.option)}`, action: { ...action, confirmed: true } }, { text: 'Back', action: { ws: action.ws, kind: 'cancel', taskId: action.taskId, at: action.at } }]] });
-            return this.#ack({ callbackId, text: `${label(action.option)} sends it out. Sure?` });
+            return this.#ack({ callbackId, text: appliesChanges(shown.id, action.option) ? 'It writes these files into the repos’ settings. Sure?' : `${label(action.option)} sends it out. Sure?` });
           }
           await this.#ack({ callbackId });
           return this.#answer(chat, action);
@@ -658,7 +698,7 @@ class TelegramBot {
     }
   }
 
-  /** `confirmed`: the person pressed Yes on what goes out (an answer that publishes is not done without it). */
+  /** `confirmed`: the person pressed Yes on what it does (an answer that needs it is not done without). */
   async #answer(chat: number, a: { ws: string; taskId: string; at: string; option: string; feedback?: string; confirmed?: boolean }): Promise<void> {
     try {
       await this.#provider(a.ws).engine.ops.answer({ taskId: a.taskId, option: a.option, at: a.at, ...(a.feedback && { feedback: a.feedback }), ...(a.confirmed && { confirmed: true }) });
@@ -706,7 +746,7 @@ class TelegramBot {
     const { r, p } = found;
     const id = p.workspace.id;
     const text = `${this.#where(p.workspace)}${this.#reportText(r)}`;
-    if (r.checkpoint) return this.#showCheckpoint(chat, { ws: id, taskId, id: r.checkpoint.id, at: r.checkpoint.at, options: r.checkpoint.options, text });
+    if (r.checkpoint) return this.#showCheckpoint(chat, { ws: id, taskId, id: r.checkpoint.id, at: r.checkpoint.at, options: r.checkpoint.options, files: r.checkpoint.files, text });
     const rows: Button[][] = [];
     if (RUNNING.has(r.state)) rows.push([{ text: 'Stop', action: { ws: id, kind: 'stop', taskId } }]);
     else if (RESUMABLE.has(r.state)) rows.push([{ text: 'Resume', action: { ws: id, kind: 'resume', taskId } }]);

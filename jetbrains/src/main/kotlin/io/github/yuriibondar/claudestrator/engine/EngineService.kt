@@ -101,6 +101,8 @@ class EngineService(private val project: Project) : Disposable {
     @Volatile private var lastNotified = 0L
     /** Whether the Tasks tool window shows; a restarted engine is told in [ready]. */
     @Volatile private var listShown = false
+    /** Whether the dashboard's tab is in view; one just opened is, and a restarted engine is told in [ready]. */
+    @Volatile private var dashboardInView = true
 
     // ---------- lifecycle ----------
 
@@ -333,8 +335,7 @@ class EngineService(private val project: Project) : Disposable {
             "req" -> {
                 val id = msg.int("id") ?: return
                 val method = msg.str("method") ?: return
-                // Each request on its own thread: a dialog waits for the user and must not hold up the next message.
-                AppExecutorUtil.getAppExecutorService().execute { hostRequests.handle(id, method, msg.get("params")) }
+                hostRequests.handle(id, method, msg.get("params"))
             }
         }
     }
@@ -352,7 +353,10 @@ class EngineService(private val project: Project) : Disposable {
         send(jsonOf("type" to "taskList", "shown" to listShown))
         when {
             asked != null -> send(jsonOf("type" to "dashboard", "route" to asked))
-            DashboardEditorProvider.hasOpenTab(project) -> send(jsonOf("type" to "dashboard", "reveal" to false))
+            DashboardEditorProvider.hasOpenTab(project) -> {
+                send(jsonOf("type" to "dashboard", "reveal" to false))
+                send(jsonOf("type" to "dashboardShown", "shown" to dashboardInView))
+            }
         }
     }
 
@@ -424,7 +428,17 @@ class EngineService(private val project: Project) : Disposable {
 
     private fun failed(id: Int, error: String) = jsonOf("type" to "res", "id" to id, "ok" to false, "error" to error).toString()
 
-    fun dashboardClosed() = send(jsonOf("type" to "dashboardClosed"))
+    fun dashboardClosed() {
+        dashboardInView = true
+        send(jsonOf("type" to "dashboardClosed"))
+    }
+
+    /** Whether the dashboard's tab is in view: behind another one, a task that finishes on its screen is not seen yet. */
+    fun dashboardShown(shown: Boolean) {
+        if (dashboardInView == shown) return
+        dashboardInView = shown
+        send(jsonOf("type" to "dashboardShown", "shown" to shown))
+    }
 
     /** Whether the Tasks tool window shows: hidden, the engine stops re-reading the task list every minute. */
     fun taskListShown(shown: Boolean) {

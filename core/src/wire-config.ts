@@ -331,7 +331,7 @@ export interface MachineTask {
   /** Its status's key: `waiting`, `running`, `done`, `stopped`… */
   state: string;
   updatedAt: string;
-  checkpoint: { id: string; options: string[]; text: string } | null;
+  checkpoint: { id: string; options: string[]; text: string; at: string } | null;
   /** Offered back to that machine, which takes it when it reaches this one; null when not. */
   offeredTo: string | null;
 }
@@ -631,6 +631,8 @@ export interface RepoStatus {
   isRepo: boolean;
   branch?: string | null;
   dirty?: number;
+  /** Why git could not say what is not committed; `dirty` is then not there. */
+  dirtyError?: string;
   last?: { hash: string | undefined; subject: string | undefined; when: string | undefined } | null;
   sync?: { ahead: number | undefined; behind: number | undefined } | null;
 }

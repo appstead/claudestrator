@@ -8,6 +8,7 @@ import { promises as fs } from 'node:fs';
 import * as crypto from 'node:crypto';
 import * as path from 'node:path';
 import { takeLock } from '../daemon/discovery';
+import { renew } from '../file-lock';
 import type { EngineEvent, RemoteState } from '../wire';
 import { TelegramBot } from './bot';
 import { HubServer, hubPaths, joinHub, type HubPaths, type PageFiles, type WorkspaceProvider } from './hub';
@@ -36,6 +37,8 @@ interface RemoteArgs {
 const RETRY_MS = 30_000;
 /** How soon a peer whose hub ended tries to be the hub: soon, but not all peers at once. */
 const REJOIN_MS = 300;
+/** How often the hub renews its lock: well within the minute after which a silent holder may have lost it (discovery.ts). */
+const RENEW_MS = 20_000;
 /** The locks this process holds: `takeLock` lets the same process take its own lock again. */
 const held = new Set<string>();
 
@@ -184,6 +187,7 @@ class TelegramRemote {
 
   async #beHub(botId: number): Promise<void> {
     held.add(this.#lock);
+    const stopRenewing = renew({ file: this.#lock, text: String(process.pid), everyMs: RENEW_MS });
     this.#state = 'polling';
     const pairing = new PairingFile(this.#a.home);
     const peers = new Map<string, WorkspaceProvider[]>();
@@ -214,9 +218,10 @@ class TelegramRemote {
     }
     hub.page = await this.#servePage(bot, async () => pairedWith(await pairing.read(), botId)?.userId ?? null);
     const end = await bot.run();
-    // The lock first: a peer that sees the hub end tries for it at once.
+    // The hub's socket and token first: the next hub puts its own there once it has the lock.
+    await server.close();
+    stopRenewing();
     await this.#release();
-    server.close();
     hub.page?.tunnel?.dispose();
     hub.page?.server.close();
     this.#hub = null;
@@ -266,7 +271,7 @@ class TelegramRemote {
 
   async #take(): Promise<boolean> {
     await fs.mkdir(path.dirname(this.#lock), { recursive: true, mode: 0o700 });
-    return takeLock({ lock: this.#lock });
+    return takeLock({ lock: this.#lock, hub: this.#paths.socket });
   }
 
   /** Lets go of the lock, if it is still this process's. */

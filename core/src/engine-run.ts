@@ -44,20 +44,28 @@ export interface RunsContext extends Logs, Emits {
   checkedBases: Repos['checkedBases'];
   withStartBase: Repos['withStartBase'];
   dispatch(taskId: string, body: EventBody): Promise<Extract<DispatchResult, { ok: true }>>;
+  /** Starts the task's run where the host has its tasks run: here, or in the background engine. */
+  launch(taskId: string): void;
   intake(s: TaskState): Promise<void>;
   runStep(s: TaskState, next: StepNext, opts?: RunStepOptions): Promise<void>;
   commit(s: TaskState): Promise<void>;
   publish(s: TaskState): Promise<void>;
   postPr(s: TaskState): Promise<void>;
-  cleanup(taskId: string, force?: boolean): Promise<unknown>;
+  /** Removes the worktree of a pull request's review that ended, unless there is work in it. */
+  dropPrWorktree(s: TaskState): Promise<void>;
 }
 
 /** How often the queue looks whether what holds its tasks back ended in another window. */
 const QUEUE_LOOK_MS = 10_000;
 
+/** How long a Resume waits for the stopped run to end, how much of that its caller waits, and how often another process's run is looked at. */
+const RUN_END_MS = 30_000;
+const RESUME_REPLY_MS = 5_000;
+const RUN_END_LOOK_MS = 200;
+
+const takenOver = (taskId: string): EngineError => new EngineError('running_elsewhere', `${taskId} is run by another process now (it took the lease over); this run ends`);
+
 export class Runs {
-  /** The tasks whose run lost its lease to another process: the run ends instead of working beside it. */
-  readonly #leaseLost = new Set<string>();
   /**
    * Tasks being let in: running, but not yet weighed against the others (their checkouts, the cap). They are not what
    * another is weighed against, or two started together would each see the other and both be refused.
@@ -71,13 +79,53 @@ export class Runs {
   readonly #queued = new Map<string, string>();
   /** Looks at the queue now and then while it is not empty: a task another window runs ends with no event here. */
   #queueTimer: ReturnType<typeof setInterval> | null = null;
+  /** The resumes that wait for the task's stopped run to end; a Stop or a delete meanwhile takes one out. */
+  readonly #resuming = new Map<string, Promise<void>>();
   /** One look at the queue at a time. */
   #draining: Promise<void> | null = null;
 
   constructor(
     private readonly ctx: RunsContext,
-    private readonly stops: Pick<Stops, 'abortRun'>
+    private readonly stops: Pick<Stops, 'abortRun' | 'settled'>
   ) {}
+
+  /**
+   * Has the task go on from where it is. A run that was stopped may still be ending, here or in another process (an agent
+   * gets seconds to end): told to go on now, it would take its interrupted step for one that failed. The task goes on
+   * once that run has ended; the caller waits for it only a moment, and what goes wrong after that is in the task's log.
+   */
+  async resume(taskId: string): Promise<void> {
+    // Kept from the first moment: a Stop right after it finds it.
+    let resuming = this.#resuming.get(taskId);
+    if (!resuming) {
+      const mine: Promise<void> = this.#resumeOnceEnded(taskId, () => this.#resuming.get(taskId) === mine).finally(() => {
+        if (this.#resuming.get(taskId) === mine) this.#resuming.delete(taskId);
+      });
+      this.#resuming.set(taskId, (resuming = mine));
+    }
+    let timer: NodeJS.Timeout | undefined;
+    const later = new Promise<'later'>((resolve) => (timer = setTimeout(() => resolve('later'), RESUME_REPLY_MS)));
+    const first = await Promise.race([resuming, later]).finally(() => clearTimeout(timer));
+    if (first === 'later') resuming.catch((e: Error) => this.runFailed(taskId, e));
+  }
+
+  /** The resume that waits for the task's run to end is not wanted any more. */
+  dropResume(taskId: string): void {
+    this.#resuming.delete(taskId);
+  }
+
+  async #resumeOnceEnded(taskId: string, wanted: () => boolean): Promise<void> {
+    if ((await this.ctx.svc.state(taskId)).status !== 'stopped') return this.ctx.launch(taskId);
+    const until = Date.now() + RUN_END_MS;
+    await this.stops.settled(taskId, RUN_END_MS);
+    while (this.ctx.running.has(taskId) || (await this.ctx.svc.runsElsewhere(taskId)) !== null) {
+      if (Date.now() >= until) throw new EngineError('busy', `${taskId} was stopped, and its step has not ended yet: resume it in a moment`);
+      await new Promise((r) => setTimeout(r, RUN_END_LOOK_MS));
+    }
+    if (!wanted()) return;
+    if ((await this.ctx.svc.state(taskId)).status === 'stopped') await this.ctx.dispatch(taskId, { type: 'resumed' });
+    this.ctx.launch(taskId);
+  }
 
   /** Runs in this process, in the background, and reports failures as events instead of throwing. */
   runHere(taskId: string): void {
@@ -299,7 +347,6 @@ export class Runs {
     let lease: Awaited<ReturnType<TaskService['takeLease']>>;
     try {
       lease = await this.ctx.svc.takeLease(taskId, () => {
-        this.#leaseLost.add(taskId);
         this.ctx.log('error', `${taskId}: another process took the run lease over, so this run ends instead of working beside it`, taskId);
         void this.stops.abortRun(taskId, 'another process took over the task');
       });
@@ -338,13 +385,13 @@ export class Runs {
     this.ctx.emit('changed', taskId);
     try {
       for (;;) {
-        if (this.#leaseLost.has(taskId)) throw new EngineError('running_elsewhere', `${taskId} is run by another process now (it took the lease over); this run ends`);
+        if (this.ctx.svc.runLost(taskId)) throw takenOver(taskId);
         const s = await this.ctx.svc.state(taskId);
         const next = nextAction(s);
         switch (next.kind) {
           case 'done':
-            // A reviewed pull request's worktree has done its job: its code is the forge's.
-            if (s.source.kind === 'pr') await this.ctx.cleanup(taskId, true).catch((e: Error) => this.ctx.log('warn', `the review's worktree stays: ${e.message}`, taskId));
+            // A reviewed pull request's worktree has done its job: its code is the forge's. One with work in it stays.
+            if (s.source.kind === 'pr') await this.ctx.dropPrWorktree(s).catch((e: Error) => this.ctx.log('warn', `the review's worktree stays: ${e.message}`, taskId));
             this.ctx.emit('finished', { taskId, state: s });
             return s;
           case 'stopped':
@@ -377,6 +424,9 @@ export class Runs {
           }
         }
       }
+    } catch (e) {
+      // Whatever broke as the run was cut short is no failure of the task: it goes on with its new holder.
+      throw this.ctx.svc.runLost(taskId) ? takenOver(taskId) : e;
     } finally {
       try {
         await lease.release();
@@ -391,7 +441,6 @@ export class Runs {
         // as the run's promise settles, right after this).
         this.ctx.running.delete(taskId);
         this.ctx.runEnds.delete(taskId);
-        this.#leaseLost.delete(taskId);
         this.ctx.prepared.delete(taskId);
         this.ctx.tracker.set(taskId, null);
         ended();

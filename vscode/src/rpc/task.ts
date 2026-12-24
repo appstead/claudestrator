@@ -10,7 +10,7 @@ import { outline } from '../../../core/src/pipeline';
 import { flowOf } from '../../../core/src/flow';
 import { taskRepos, taskDiff } from '../../../core/src/git';
 import { latestPlan } from '../../../core/src/machine';
-import { publishes } from '../../../core/src/protocol';
+import { appliesChanges, needsYes } from '../../../core/src/protocol';
 import { openable } from '../../../core/src/requests';
 import { fixProblem } from '../../../core/src/fix';
 import { readIntent } from '../../../core/src/handoff-intent';
@@ -108,12 +108,16 @@ function taskRpc(ctx: RpcContext) {
     async $machineAnswer({ machine, taskId, option }: Rpc['machineAnswer']['params']) {
       const m = machines();
       const task = m.list().find((x) => x.name === machine)?.tasks.find((t) => t.taskId === taskId);
-      // A push, its PRs, a review on a PR or a Jira comment goes out from that machine: said first, as the command line does.
-      if (task && task.checkpoint && publishes(task.checkpoint.id, option)) {
-        const go = await vscode.window.showWarningMessage(`${option} on ${machine}: ${taskId} sends this out.`, { modal: true, detail: task.checkpoint.text.slice(0, 2000) }, 'Send');
-        if (go !== 'Send') throw Object.assign(new Error('cancelled'), { code: 'cancelled' });
+      // A push, its PRs, a review on a PR or a Jira comment goes out from that machine, or an agent's changes go into the
+      // repos' settings there: said first, as the command line does.
+      const asked = task && task.checkpoint && needsYes(task.checkpoint.id, option) ? task.checkpoint : null;
+      if (asked) {
+        const applies = appliesChanges(asked.id, option);
+        const yes = applies ? 'Apply' : 'Send';
+        const go = await vscode.window.showWarningMessage(`${option} on ${machine}: ${taskId} ${applies ? "writes an agent's changes into the repos' settings there" : 'sends this out'}.`, { modal: true, detail: asked.text.slice(0, 2000) }, yes);
+        if (go !== yes) throw Object.assign(new Error('cancelled'), { code: 'cancelled' });
       }
-      await m.answer({ machine, taskId, option });
+      await m.answer({ machine, taskId, option, ...(asked && { at: asked.at, confirmed: true }) });
     },
 
     async $machineStop({ machine, taskId }: Rpc['machineStop']['params']) {
@@ -314,7 +318,8 @@ function taskRpc(ctx: RpcContext) {
  */
 async function deleteTask({ engine, taskId, confirm = askModal }: { engine: Engine; taskId: string; confirm?: (q: Question) => Promise<boolean> }): Promise<{ deleted: boolean }> {
   const state = await engine.svc.state(taskId);
-  const worktrees = state.gitMode === 'worktree' && state.repos.length;
+  // A pull request is reviewed in a worktree of the task's own in any git mode.
+  const worktrees = (state.gitMode === 'worktree' || state.source.kind === 'pr') && state.repos.length;
   const yes = await confirm({
     message: `Delete task ${taskId}?`,
     detail: `This removes ${engine.svc.dir(taskId)} (its log, plan, reports and transcripts). Branches and commits in your repos stay.${worktrees ? ' Its worktrees are removed too, if they have no uncommitted work.' : ''}`,

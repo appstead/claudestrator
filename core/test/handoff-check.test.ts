@@ -4,7 +4,7 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'fs';
 import * as path from 'path';
 
-import { checkDestination, checkSource, destinationRequest, type DestinationHere } from '../src/handoff-check';
+import { checkDestination, checkSource, type DestinationHere } from '../src/handoff-check';
 import { git, workspace } from './helpers/e2e';
 import { AWS_KEY, BRANCH, commit, onBranch, reposOf, task } from './helpers/handoff';
 import type { TaskState } from '../src/types';
@@ -48,6 +48,16 @@ test('handoff check: work not committed yet is listed, to go as a commit of its 
   assert.deepEqual(r.repos[0]!.unsaved, ['bets.txt', 'notes.txt']);
 });
 
+test('handoff check: a repo whose changes git cannot list is held up, not handed over as if it had none', async () => {
+  const { ws, dir } = onBranch();
+  fs.writeFileSync(path.join(dir, 'notes.txt'), 'wip\n');
+  fs.writeFileSync(path.join(dir, '.git', 'index'), 'broken');
+  const state = task();
+  const r = await checkSource({ state, repos: reposOf(ws, state) });
+  assert.deepEqual([r.blocks.map((b) => [b.code, b.repo]), r.repos], [[['git_failed', 'api']], []]);
+  assert.match(r.blocks[0]!.message, /^api: git could not say what is not committed/);
+});
+
 test('handoff check: a credential in the work not committed stops it, said by file and kind and never by value', async () => {
   const { ws, dir } = onBranch();
   fs.writeFileSync(path.join(dir, 'deploy.sh'), `export AWS_ACCESS_KEY_ID=${AWS_KEY}\n`);
@@ -84,13 +94,6 @@ test('handoff check: a repo the task has not started on has nothing to take; a c
 
   const worktrees = task({ gitMode: 'worktree' });
   assert.deepEqual(await checkSource({ state: worktrees, repos: reposOf(ws, worktrees) }), { blocks: [], repos: [] }, 'a worktree not made yet holds nothing');
-});
-
-test('handoff check: what the receiving machine is asked is the agents of the pipeline once each and where each branch starts', async () => {
-  const { ws } = onBranch();
-  const state = task();
-  const source = await checkSource({ state, repos: reposOf(ws, state) });
-  assert.deepEqual(destinationRequest({ state, source }), { taskId: 'T-1', agents: ['planner', 'developer'], repos: [{ name: 'api', baseCommit: source.repos[0]!.baseCommit }] });
 });
 
 /** A receiving machine with `api` cloned, the agents `planner` and `developer`, Claude Code found. */

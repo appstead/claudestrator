@@ -10,7 +10,7 @@ import type { Config, TaskState } from './types';
 
 /** Every reason a handoff is held up: also what a machine that answers over ssh may say, which is checked against this list. */
 export const HANDOFF_BLOCK_CODES = [
-  'task_done', 'not_stopped', 'handed_off', 'not_repo', 'no_base', 'secrets',
+  'task_done', 'not_stopped', 'handed_off', 'not_repo', 'git_failed', 'no_base', 'secrets',
   'task_exists', 'agent_missing', 'claude_missing', 'claude_signed_out', 'base_missing',
   'bad_archive', 'branch_checked_out', 'branch_diverged', 'journal_differs', 'cancelled',
 ] as const;
@@ -70,7 +70,12 @@ async function checkRepo({ repo, branch, received }: { repo: TaskRepo; branch: s
 
   const blocks: HandoffBlock[] = [];
   // On another branch, what is changed in the checkout is yours, not the task's: it stays and is not looked at.
-  const unsaved = (await git.branch()) === branch ? (await git.dirty()).map((entry) => entry.slice(3)) : [];
+  let unsaved: string[];
+  try {
+    unsaved = (await git.branch()) === branch ? (await git.dirty()).map((entry) => entry.slice(3)) : [];
+  } catch (e) {
+    return { blocks: [{ code: 'git_failed', repo: name, message: `${name}: ${(e as Error).message}` }] };
+  }
   if (unsaved.length) {
     for (const f of scanDiff(await git.unsaved()).secrets) blocks.push({ code: 'secrets', repo: name, message: `${name}: ${f.file}${f.line ? `:${f.line}` : ''} looks like ${f.what}; take it out, or commit it yourself if it is not` });
   }
@@ -101,14 +106,6 @@ export interface DestinationRequest {
   /** The agents the task's pipeline runs. */
   agents: string[];
   repos: { name: string; baseCommit: string }[];
-}
-
-export function destinationRequest({ state, source }: { state: TaskState; source: SourceCheck }): DestinationRequest {
-  return {
-    taskId: state.taskId,
-    agents: [...new Set(state.pipeline.stages.map((s) => s.agent))],
-    repos: source.repos.map((r) => ({ name: r.repo, baseCommit: r.baseCommit })),
-  };
 }
 
 /** What the machine that takes the task knows of itself. */

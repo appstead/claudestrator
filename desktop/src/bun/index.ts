@@ -100,7 +100,7 @@ let focused = false;
 
 function dashboardRpc() {
   return BrowserView.defineRPC<DashboardRPC>({
-    handlers: { requests: {}, messages: { page: (msg: PageMessage) => toEngine({ type: 'page', msg }) } },
+    handlers: { requests: {}, messages: { page: (msg: PageMessage) => toEngine({ type: 'page', msg }), shown: ({ visible }) => toEngine({ type: 'dashboardShown', visible }) } },
   });
 }
 

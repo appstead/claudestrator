@@ -14,7 +14,7 @@ import { type ReviewPost } from './review';
 import type { BitbucketClient } from './bitbucket';
 import { TaskService, type DispatchResult } from './store';
 import { exec, getChildEnv, removeWorktrees, taskRepos } from './git';
-import { setUpWorktree } from './worktree-setup';
+import { setupDue, setUpWorktree, type TaskWorktree } from './worktree-setup';
 import type { StateLayout } from './state';
 import { legacyState, moveLegacyState, type MoveResult } from './state-move';
 import { Services, ServiceApprovals, processRunner, type ServiceRunner, type ServiceStatus } from './services';
@@ -82,6 +82,8 @@ interface EngineOptions {
   now?: (() => Date) | undefined;
   /** How long an agent may show no sign of work before it is stopped. */
   stallMs?: number | undefined;
+  /** How often a running task's lease is renewed (LEASE_RENEW_MS); tests renew faster. */
+  leaseRenewMs?: number | undefined;
   /** Files of the extension's own that agents never read (the MCP config it writes for them, with the servers' tokens). */
   secretFiles?: (() => string[]) | undefined;
   /** How a command starts in the sandbox (srt); tests pass one that records the policy. */
@@ -258,7 +260,7 @@ class Engine extends EventEmitter {
     this.permissions = new Map();
     this.tracker = new LiveTracker((taskId, live) => this.emit('live', { taskId, live }));
     // A task folder gone under a write: deleted, or another window's Move took the tasks. The host looks again (`gone`).
-    this.svc = new TaskService({ layout: this.layout, now: opts.now, onAppend: (taskId) => this.emit('changed', taskId), onGone: (taskId) => this.emit('gone', taskId), log: (level, message, taskId) => this.log(level, message, taskId) });
+    this.svc = new TaskService({ layout: this.layout, now: opts.now, onAppend: (taskId) => this.emit('changed', taskId), onGone: (taskId) => this.emit('gone', taskId), onFreed: (taskId) => this.emit('changed', taskId), leaseRenewMs: opts.leaseRenewMs, log: (level, message, taskId) => this.log(level, message, taskId) });
     this.stallMs = opts.stallMs ?? STALL_MS;
     this.seen = opts.seen ?? new SeenTasks(memorySeen(), opts.now);
     this.services = new Services({
@@ -616,17 +618,26 @@ class Engine extends EventEmitter {
     return this.#review.prWorktree(s, config);
   }
 
+  async dropPrWorktree(s: TaskState): Promise<void> {
+    await this.#review.dropWorktree(s, await this.config());
+  }
+
   /**
-   * Gives a task's new worktree of a repo what its checks need that git does not hold: `repos.<name>.worktree`'s files
-   * from your checkout, and its commands, run as the checks are (in the sandbox, without credentials). What went wrong
-   * is a note on the task.
+   * Gives a task's worktree of a repo what its checks need that git does not hold, until it has it: `repos.<name>.worktree`'s
+   * files from your checkout, and its commands, run as the checks are (in the sandbox, without credentials). What went
+   * wrong is a note on the task. `made`: the worktree is new.
    */
-  async setUpWorktree(s: TaskState, config: Config, name: string): Promise<void> {
+  async setUpWorktree({ state: s, config, repo: name, made }: TaskWorktree): Promise<void> {
     const setup = config.repos[name] && config.repos[name].worktree;
     if (!setup) return;
     const r = taskRepos({ workspace: this.workspace, layout: this.layout, state: s, config, names: [name] })[0]!;
+    // Every reviewer of a pull request that is fixed reads it in its worktree, before any step works on it.
+    const worked = async (): Promise<boolean> => (s.source.kind === 'pr' ? (await this.svc.events(s.taskId)).some((e) => e.type === 'stage_started') : this.workedOnRepos(s));
+    if (!(await setupDue({ dir: r.dir, made, worked }))) return;
     const stop = this.stoppable(s.taskId);
     try {
+      // A Stop just before found nothing to end.
+      if (await this.stopped(s.taskId)) throw new EngineError('stopped', `${s.taskId} was stopped`);
       const notes = await setUpWorktree({ setup, checkout: r.checkout, dir: r.dir, signal: stop.signal, launch: this.sandboxFor(config, [r.dir], { runsOutside: await this.runsOutside([r.dir]) }), keepEnv: config.policy.checkEnv });
       for (const n of notes) await this.svc.record(s.taskId, { type: 'note', message: `${name}: ${n}` });
     } finally {
@@ -809,10 +820,9 @@ class Engine extends EventEmitter {
     return { warnings: pipeline.warnings.map((w) => w.message) };
   }
 
-  async resume(taskId: string): Promise<void> {
-    const s = await this.svc.state(taskId);
-    if (s.status === 'stopped') await this.dispatch(taskId, { type: 'resumed' });
-    this.launch(taskId);
+  /** Has the task go on from where it is; one just stopped, once its run has ended (engine-run.ts). */
+  resume(taskId: string): Promise<void> {
+    return this.#runs.resume(taskId);
   }
 
   keepProposals(args: KeepProposalsArgs): Promise<ProtectedChange[]> {
@@ -843,8 +853,9 @@ class Engine extends EventEmitter {
 
   /** Stops the running agent (if any) and the task; resuming later re-runs the same step. */
   stop(taskId: string, reason?: string): Promise<void> {
-    // A queued run does not start once what held it ends.
+    // A queued run does not start once what held it ends, nor a resume that waits for the run before it.
     this.#runs.unqueue(taskId);
+    this.#runs.dropResume(taskId);
     return this.#stops.stop(taskId, reason);
   }
 
@@ -888,9 +899,13 @@ class Engine extends EventEmitter {
     return this.#stops.settled(taskId, timeoutMs);
   }
 
-  remove(taskId: string): Promise<void> {
+  async remove(taskId: string): Promise<void> {
     this.#runs.unqueue(taskId);
-    return this.#stops.remove(taskId);
+    this.#runs.dropResume(taskId);
+    const s = await this.svc.current(taskId).catch(() => null);
+    await this.#stops.remove(taskId);
+    // Its branch stays, and is no task's: the pull request's next review gets this task's id again.
+    if (s?.spec?.pr) await this.config().then((c) => this.#review.disownBranch(s, c)).catch((e: Error) => this.log('warn', `the branch of ${taskId} still names it: ${e.message}`));
   }
 
   /** Runs one repo's gates on its current changes, outside any task. */

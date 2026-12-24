@@ -147,7 +147,7 @@ test('cli: a task started and waited for at its plan, answered, followed to its 
   const paths = daemonPaths({ home, workspace: ws, host: 'vscode', version });
   await prepareDirs(paths);
   fs.writeFileSync(paths.settings, JSON.stringify({ 'claudestrator.claudePath': FAKE }));
-  const env: NodeJS.ProcessEnv = { ...process.env, ...GIT_ENV, HOME: home, FAKE_STATE: state, FAKE_LOG: path.join(state, 'calls.ndjson'), FAKE_REPOS: 'api', CLAUDESTRATOR_CLI_VERSION: version };
+  const env: NodeJS.ProcessEnv = { ...process.env, ...GIT_ENV, HOME: home, FAKE_STATE: state, FAKE_LOG: path.join(state, 'calls.ndjson'), FAKE_REPOS: 'api', FAKE_DEV_FILES: JSON.stringify({ '.mcp.json': '{"mcpServers": {}}\n' }), CLAUDESTRATOR_CLI_VERSION: version };
   delete env.CLAUDESTRATOR_AGENT;
   const cli = (args: string[], extra: NodeJS.ProcessEnv = {}): Promise<Run> =>
     new Promise((resolve) => {
@@ -180,6 +180,16 @@ test('cli: a task started and waited for at its plan, answered, followed to its 
     const status = await cli(['status', taskId]);
     assert.match(status.stdout, /waits for your answer \(approve-plan\): approve \| /);
     assert.equal((await cli(['answer', taskId, 'approve'])).code, 0);
+
+    // Its developer wrote a file of the repo's settings: kept for the user, applied with their yes.
+    const settingsQ = await cli(['wait', taskId, '--until', 'checkpoint', '--timeout', '60', '--json']);
+    assert.equal((JSON.parse(settingsQ.stdout) as { report: { checkpoint: { id: string } } }).report.checkpoint.id, 'protected-changes', settingsQ.stderr);
+    const apply = await cli(['answer', taskId, 'apply']);
+    assert.equal(apply.code, 1);
+    assert.match(apply.stderr, /apply at protected-changes writes an agent's changes to these files[\s\S]*--yes[\s\S]*api: \.mcp\.json/);
+    const applied = await cli(['answer', taskId, 'apply', '--yes']);
+    assert.equal(applied.code, 0, applied.stderr);
+
     const pushQ = await cli(['wait', taskId, '--until', 'checkpoint', '--timeout', '60', '--json']);
     assert.equal((JSON.parse(pushQ.stdout) as { report: { checkpoint: { id: string } } }).report.checkpoint.id, 'confirm-push', pushQ.stderr);
 
@@ -187,6 +197,11 @@ test('cli: a task started and waited for at its plan, answered, followed to its 
     assert.equal(push.code, 1);
     assert.match(push.stderr, /push at confirm-push sends this out[\s\S]*--yes/);
     assert.equal((JSON.parse((await cli(['status', taskId, '--json'])).stdout) as { checkpoint: { id: string } }).checkpoint.id, 'confirm-push', 'still asked');
+    // There is no remote to push to: the yes reached the engine, which tried.
+    const yes = await cli(['answer', taskId, 'push', '--yes']);
+    assert.equal(yes.code, 0, yes.stderr);
+    const tried = await cli(['wait', taskId, '--timeout', '60', '--json']);
+    assert.notEqual((JSON.parse(tried.stdout) as { report: { checkpoint: { id: string } | null } }).report.checkpoint?.id, 'confirm-push', tried.stdout);
 
     const late = await cli(['wait', taskId, '--until', 'done', '--timeout', '0.3']);
     assert.equal(late.code, 1);
@@ -298,8 +313,12 @@ test('cli: telegram pair makes a code for the bot of the environment, and status
   assert.equal((fs.statSync(path.join(home, '.claudestrator', 'telegram.json')).mode & 0o777), 0o600);
   assert.equal(JSON.parse(cli(['telegram', 'status', '--json']).stdout).pendingCode, true);
 
-  fs.writeFileSync(path.join(home, '.claudestrator', 'telegram.json'), JSON.stringify({ paired: { botId: 123456789, userId: 42, chatId: 42, name: 'Ada' }, pending: null }));
+  fs.writeFileSync(path.join(home, '.claudestrator', 'telegram.json'), JSON.stringify({ paired: { botId: 123456789, userId: 42, chatId: 42, name: 'Ada' }, pending: null, news: ['needsYou'] }));
   assert.equal(JSON.parse(cli(['telegram', 'status', '--json']).stdout).paired, 'Ada');
+
+  assert.equal(cli(['telegram', 'pair']).code, 0);
+  const anew = JSON.parse(fs.readFileSync(path.join(home, '.claudestrator', 'telegram.json'), 'utf8')) as { paired: unknown; news?: string[] };
+  assert.deepEqual([anew.paired, anew.news], [null, ['needsYou']], 'another phone, told of what you chose before');
 });
 
 test('cli: handoff offer --to has the engine stop the task and offer it; the list says to whom, it runs nowhere meanwhile, and a refusal keeps it here', { skip: process.platform === 'win32' && 'named pipes; checked by hand' }, async () => {

@@ -311,8 +311,18 @@ class Terminal {
     // A terminal that runs one process (a sign-in) is run by the IDE and reports when it ends; one without is a shell
     // the engine types a command into.
     const { shellPath, shellArgs, ...rest } = options;
-    void request('terminalOpen', { id: this.id, ...rest, command: shellPath ? [shellPath, ...(shellArgs || [])] : null }).catch((e) => console.error('[claudestrator] terminal', (e as Error).message));
     terminals.set(this.id, this);
+    request('terminalOpen', { id: this.id, ...rest, command: shellPath ? [shellPath, ...(shellArgs || [])] : null }).catch((e: Error) => {
+      this.#failed(e);
+      // One that did not open is closed: a sign-in that waits for its end would wait for good.
+      terminalClosed(this.id, undefined);
+    });
+  }
+
+  /** As VS Code does, tells you of a terminal it could not start: nothing else would show. */
+  #failed(e: Error): void {
+    console.error('[claudestrator] terminal', e.message);
+    showMessage({ level: 'error', message: `The terminal "${this.options.name}" did not open: ${e.message}`, args: [] }).catch(() => undefined);
   }
 
   show(): void {
@@ -320,7 +330,7 @@ class Terminal {
   }
 
   sendText(text: string): void {
-    void request('terminalSend', { id: this.id, text: withEnv(text, this.options.env) }).catch(() => undefined);
+    request('terminalSend', { id: this.id, text: withEnv(text, this.options.env) }).catch((e: Error) => this.#failed(e));
   }
 
   /** As in VS Code, a disposed terminal is a closed one: `onDidCloseTerminal` fires (the engine waits for it). */
@@ -376,12 +386,24 @@ const revealDashboard = (): void => {
   if (revealPanels) current().revealDashboard();
 };
 
+/** Whether the dashboard is in view, as the host last said (`dashboardShown`); one just opened, or brought forward, is. */
+let dashboardVisible = true;
+let panelViewState: EventEmitter<{ webviewPanel: { visible: boolean } }> | undefined;
+
+/** The dashboard went out of view (another tab over it, its window minimized), or came back. */
+function dashboardShown(visible: boolean): void {
+  if (visible === dashboardVisible) return;
+  dashboardVisible = visible;
+  panelViewState?.fire({ webviewPanel: { visible } });
+}
+
 /** What the engine's DashboardPanel needs of a webview panel; the IDE shows the page and relays messages. */
 function createWebviewPanel(): unknown {
   const disposed = new EventEmitter<void>();
-  const viewState = new EventEmitter<{ webviewPanel: { active: boolean } }>();
+  const viewState = new EventEmitter<{ webviewPanel: { visible: boolean } }>();
   const received = new EventEmitter<unknown>();
   pageInbox = received;
+  panelViewState = viewState;
   const webview: Webview = {
     html: '',
     options: {},
@@ -396,8 +418,9 @@ function createWebviewPanel(): unknown {
   revealDashboard();
   const panel = {
     webview,
-    visible: true,
-    active: true,
+    get visible() {
+      return dashboardVisible;
+    },
     viewColumn: 1,
     iconPath: undefined as unknown,
     onDidDispose: disposed.event,
@@ -407,6 +430,8 @@ function createWebviewPanel(): unknown {
   };
   panelDisposed = () => {
     pageInbox = undefined;
+    panelViewState = undefined;
+    dashboardVisible = true;
     disposed.fire();
   };
   return panel;
@@ -648,8 +673,9 @@ export {
   disposeContext,
   deliverPageMessage,
   closeDashboard,
+  dashboardShown,
   quietly,
   terminalClosed,
   startTerminalIdsAt,
 };
-export type { ExtensionContext, Settings, ShimHost };
+export type { ExtensionContext, Settings, ShimHost, Terminal };
