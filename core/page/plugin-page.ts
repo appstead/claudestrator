@@ -11,7 +11,7 @@
    * The tokens a plugin's page is told, so that it looks like the dashboard: sent as it loads and again when the
    * editor's theme or the dashboard's colours change, with the theme's kind.
    */
-  const THEME_TOKENS = ['bg-app', 'bg-surface', 'bg-raised', 'bg-hover', 'bg-selected', 'code-bg', 'text-primary', 'text-secondary', 'text-tertiary', 'text-link', 'text-on-accent', 'border-default', 'border-strong', 'border-focus', 'accent-default', 'accent-hover', 'button-secondary-bg', 'button-secondary-fg', 'button-secondary-hover', 'input-bg', 'input-fg', 'input-border', 'menu-bg', 'menu-fg', 'menu-selected-bg', 'menu-selected-fg', 'you', 'you-on', 'hue-run', 'hue-ok', 'hue-warn', 'hue-err', 'hue-blue', 'hue-green', 'hue-purple', 'hue-orange'];
+  const THEME_TOKENS = ['bg-app', 'bg-surface', 'bg-raised', 'bg-hover', 'bg-selected', 'code-bg', 'text-primary', 'text-secondary', 'text-tertiary', 'text-link', 'text-on-accent', 'border-default', 'border-strong', 'border-focus', 'accent-default', 'accent-hover', 'button-secondary-bg', 'button-secondary-fg', 'button-secondary-hover', 'input-bg', 'input-fg', 'input-border', 'menu-bg', 'menu-fg', 'menu-selected-bg', 'menu-selected-fg', 'you', 'you-on', 'hue-run', 'hue-ok', 'hue-warn', 'hue-err', 'hue-blue', 'hue-green', 'hue-purple', 'hue-pink', 'hue-orange'];
 
   /**
    * A token's colour as every plugin's page takes one: a hex or rgb(a). A mix (`color-mix(…)`) is worked out here, by
