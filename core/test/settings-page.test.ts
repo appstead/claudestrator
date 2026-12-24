@@ -41,7 +41,9 @@ async function settingsPage({ state, desktop = false, answers = {}, policy, limi
     save: async ({ method, params }: { method: string; params: unknown }) => (await (known.attempt as (m: string, p: unknown) => Promise<unknown>)(method, params)) !== undefined,
     toast: (text: string, tone: string) => void toasts.push([text, tone]),
     loadOverview: async () => void overviews++,
+    S: withBlanks({ overview: settings }),
     LOOK: DEFAULT_LOOK,
+    PALETTE_BUTTONS: { midnight: '#57ff97' },
     // As app.js reads what is typed (palette.test.ts has it whole).
     hexOf: (text: string) => (/^#[0-9a-f]{6}$/i.test(text) ? text.toLowerCase() : text === '20, 60, 160' ? '#143ca0' : null),
     setColors: (l: object) => void drawn.push({ ...l }),
@@ -116,17 +118,19 @@ const appearance = (html: string) => /<section class="st-section" id="sec-look">
 const typed = (html: string) => [...html.matchAll(/class="input mono" aria-label="[^"]*" data-change="set-color" data-key="(\w+)" value="([^"]*)"/g)].map((m) => m.slice(1));
 
 test('settings page: Look has the palettes, a colour of your own for the page and one for the buttons, as RGB', async () => {
-  const own = appearance((await settingsPage({ state: IN_WORKDIR })).html);
-  assert.deepEqual([...own.matchAll(/<option value="(\w+)" (selected)?/g)].map((m) => [m[1], m[2]]), [['custom', 'selected'], ['graphite', undefined], ['slate', undefined], ['warm', undefined], ['editor', undefined]]);
+  const plum = appearance((await settingsPage({ state: IN_WORKDIR })).html);
+  assert.deepEqual([...plum.matchAll(/<option value="(\w+)" (selected)?/g)].map((m) => [m[1], m[2]]), [['plum', 'selected'], ...['midnight', 'graphite', 'slate', 'warm', 'custom', 'editor'].map((c) => [c, undefined])]);
+  assert.deepEqual(typed(plum), [['buttonColor', '']], "a palette has no colour to pick; the buttons are the palette's");
+  assert.doesNotMatch(plum, /reset-color/, 'the defaults have nothing to reset');
+  assert.match(plum, /High contrast always comes from your editor\./);
+
+  const own = appearance((await settingsPage({ state: IN_WORKDIR, look: { colors: 'custom', buttonColor: '#57ff97' } })).html);
   assert.deepEqual(typed(own), [['themeColor', '73, 98, 156'], ['buttonColor', '87, 255, 151']]);
   assert.match(own, /<input type="color"[^>]*data-key="themeColor" value="#49629c">/);
-  assert.doesNotMatch(own, /reset-color/, 'the defaults have nothing to reset');
-  assert.match(own, /High contrast always comes from your editor\./);
+  assert.match(own, /data-action="reset-color" data-key="buttonColor"/);
 
-  const slate = appearance((await settingsPage({ state: IN_WORKDIR, look: { colors: 'slate', buttonColor: '' } })).html);
-  assert.deepEqual(typed(slate), [['buttonColor', '']], "a palette has no colour to pick; the buttons are the palette's");
-  assert.match(slate, /<input type="color"[^>]*data-key="buttonColor" value="#57ff97">/, 'the picker opens at the default');
-  assert.match(slate, /data-action="reset-color" data-key="buttonColor"/);
+  const midnight = appearance((await settingsPage({ state: IN_WORKDIR, look: { colors: 'midnight' } })).html);
+  assert.match(midnight, /<input type="color"[^>]*data-key="buttonColor" value="#57ff97">/, "the picker opens at the palette's");
 
   const desktop = appearance((await settingsPage({ state: IN_WORKDIR, desktop: true })).html);
   assert.doesNotMatch(desktop, /value="editor"/, 'the desktop app has no editor to follow');
@@ -177,7 +181,18 @@ test('settings page: a colour typed or picked is saved as hex; emptied, the butt
   assert.deepEqual(attempts, [], 'the page is always made of some colour');
   assert.deepEqual(toasts.map(([text, tone]) => [text.slice(0, 12), tone]), [['Not a colour', 'warn'], ['Not a colour', 'warn']]);
   for (const key of ['themeColor', 'buttonColor']) await view.actions['reset-color']!({ dataset: { key } });
-  assert.deepEqual(JSON.parse(JSON.stringify(attempts)), [['updateSetting', { key: 'themeColor', value: '#49629c' }], ['updateSetting', { key: 'buttonColor', value: '#57ff97' }]]);
+  assert.deepEqual(JSON.parse(JSON.stringify(attempts)), [['updateSetting', { key: 'themeColor', value: '#49629c' }], ['updateSetting', { key: 'buttonColor', value: '' }]]);
+});
+
+test('settings page: a palette picked brings its own buttons; one made of your colour keeps yours', async () => {
+  const picked = async (value: string, buttonColor: string) => {
+    const { view, attempts } = await settingsPage({ state: IN_WORKDIR, look: { colors: 'custom', buttonColor } });
+    await view.changes['pick-colors']!({ value });
+    return (JSON.parse(JSON.stringify(attempts)) as [string, { key: string; value: string }][]).map(([, p]) => [p.key, p.value]);
+  };
+  assert.deepEqual(await picked('plum', '#57ff97'), [['colors', 'plum'], ['buttonColor', '']]);
+  assert.deepEqual(await picked('midnight', ''), [['colors', 'midnight']]);
+  assert.deepEqual(await picked('custom', '#57ff97'), [['colors', 'custom']]);
 });
 
 test('settings page: while a picker is open the page shows the colour and saves nothing', async () => {

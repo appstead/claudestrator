@@ -3,11 +3,12 @@
 // page/app.css.
 
 /**
- * `graphite`: neutral greys. `slate`: cool ones. `warm`: warm ones. `editor`: the editor's own theme.
+ * `plum`: greys with a touch of violet, the design's own. `midnight`: deep blue with green buttons. `graphite`: neutral
+ * greys. `slate`: cool ones. `warm`: warm ones. `editor`: the editor's own theme.
  * `custom`: greys made of a colour you pick (`claudestrator.themeColor`).
  */
-type PageColors = 'graphite' | 'slate' | 'warm' | 'editor' | 'custom';
-const PAGE_COLORS: readonly PageColors[] = ['graphite', 'slate', 'warm', 'editor', 'custom'];
+type PageColors = 'plum' | 'midnight' | 'graphite' | 'slate' | 'warm' | 'editor' | 'custom';
+const PAGE_COLORS: readonly PageColors[] = ['plum', 'midnight', 'graphite', 'slate', 'warm', 'editor', 'custom'];
 
 /**
  * Dark or light: `auto`, as the editor's theme is (the system's, in the desktop app); `system`, the system's under any
@@ -18,7 +19,7 @@ const PAGE_THEMES: readonly PageTheme[] = ['auto', 'system', 'dark', 'light'];
 const pageTheme = (v: unknown): PageTheme => PAGE_THEMES.find((t) => t === v) ?? DEFAULT_LOOK.theme;
 
 /** How the page looks until you choose: the defaults of the four settings (vscode/package.json; LOOK in page/app.ts). */
-const DEFAULT_LOOK = { colors: 'custom', themeColor: '#49629c', buttonColor: '#57ff97', theme: 'auto' } as const;
+const DEFAULT_LOOK = { colors: 'plum', themeColor: '#49629c', buttonColor: '', theme: 'auto' } as const;
 
 /** The setting as stored, as one of its values; anything else is the default. */
 const pageColors = (v: unknown): PageColors => PAGE_COLORS.find((c) => c === v) ?? DEFAULT_LOOK.colors;

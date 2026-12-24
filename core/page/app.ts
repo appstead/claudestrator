@@ -626,15 +626,21 @@ interface HealthItemArgs {
     setRailWidth(S.ui.railWidth);
     // As they were last, until the overview says: no flash of another palette on a reload.
     const look = S.ui.look ?? LOOK;
-    setColors(look);
-    setButtons(look.buttonColor);
+    wearLook(look);
     drawTheme();
     $('.shell', app)!.classList.toggle('in-setup', Boolean(setupSection(S.route)));
     renderNav();
   }
 
   /** How the page looks until you choose (DEFAULT_LOOK in src/colors.ts): drawn before the overview says, and what Reset brings back. */
-  const LOOK: PageLook = { colors: 'custom', themeColor: '#49629c', buttonColor: '#57ff97', theme: 'auto' };
+  const LOOK: PageLook = { colors: 'plum', themeColor: '#49629c', buttonColor: '', theme: 'auto' };
+  /** The palettes whose buttons have a colour, until you pick one of your own. */
+  const PALETTE_BUTTONS: Partial<Record<PageLook['colors'], string>> = { midnight: '#57ff97' };
+  /** Draws the page's palette and its buttons. */
+  function wearLook(look: PageLook) {
+    setColors(look);
+    setButtons(look.buttonColor || (PALETTE_BUTTONS[look.colors] ?? ''));
+  }
   /** The page's palette (app.css). The desktop app has no editor theme to follow; its own grey stands in. */
   function setColors({ colors, themeColor }: Pick<PageLook, 'colors' | 'themeColor'>) {
     const { style, dataset } = document.documentElement;
@@ -1299,8 +1305,7 @@ interface HealthItemArgs {
     const started = startedSince(S.overview, o);
     S.overview = o;
     const look: PageLook = { colors: o.colors, themeColor: o.themeColor, buttonColor: o.buttonColor, theme: o.theme };
-    setColors(look);
-    setButtons(look.buttonColor);
+    wearLook(look);
     if (JSON.stringify(S.ui.look) !== JSON.stringify(look)) {
       S.ui.look = look;
       persist();
@@ -2610,7 +2615,7 @@ interface HealthItemArgs {
   // Live durations ("2m 13s") tick without re-rendering anything else.
   setInterval(() => tick(), 1000);
 
-  window.CS = { LOOK, hexOf, setColors, setButtons, closeTab, vscode, LOGO, PHONE, phoneMay, allowed, accountKey, call, attempt, save, errorsHtml, toast, icon, esc, md, $, $$, ago, clock, dur, tilde, money, fmtTokens, resetIn, meter, level, EFFORT_LABEL, EFFORT_HINT, ALL_EFFORTS, effortTag, size, plural, warnTip, stepName, OUTPUT_INFO, SCENARIO_INFO, scInfo, modelChoices, scenarioChip, groupChip, sevCounts, loopLimits, agentColor, agentAv, OUTPUT_ICON, S, views, pipeRowHtml, libraryMove, pipeEditors, pipeDragging: (id?: string) => pipeDrag !== null && (id === undefined || pipeDrag.id === id), go, patch, debounce, persist, statusBadge, miniSteps, sourceChip, outlineHtml, permissionCard, servicesWaitHtml, loadOverview, machineTasks: () => '', installPlugin: async () => false, pluginIcon: () => '', menuMark, newsBadge, accountFoot, drawPhone: () => {}, newsMenu: () => '', SETUP, SECTION_LOOK, taskActions, taskMenu, autosize, shake, refreshSoon, awakeMenu, awakePick, awakeHours, closeMenus, drawDraft, pickRepo, dropScreen, emptyDraft, actions, changes, inputs,
+  window.CS = { LOOK, PALETTE_BUTTONS, hexOf, setColors, setButtons, closeTab, vscode, LOGO, PHONE, phoneMay, allowed, accountKey, call, attempt, save, errorsHtml, toast, icon, esc, md, $, $$, ago, clock, dur, tilde, money, fmtTokens, resetIn, meter, level, EFFORT_LABEL, EFFORT_HINT, ALL_EFFORTS, effortTag, size, plural, warnTip, stepName, OUTPUT_INFO, SCENARIO_INFO, scInfo, modelChoices, scenarioChip, groupChip, sevCounts, loopLimits, agentColor, agentAv, OUTPUT_ICON, S, views, pipeRowHtml, libraryMove, pipeEditors, pipeDragging: (id?: string) => pipeDrag !== null && (id === undefined || pipeDrag.id === id), go, patch, debounce, persist, statusBadge, miniSteps, sourceChip, outlineHtml, permissionCard, servicesWaitHtml, loadOverview, machineTasks: () => '', installPlugin: async () => false, pluginIcon: () => '', menuMark, newsBadge, accountFoot, drawPhone: () => {}, newsMenu: () => '', SETUP, SECTION_LOOK, taskActions, taskMenu, autosize, shake, refreshSoon, awakeMenu, awakePick, awakeHours, closeMenus, drawDraft, pickRepo, dropScreen, emptyDraft, actions, changes, inputs,
     EFFORT_LEVELS, GROUP_TYPES, okConfig, statusMark, newDot, homeHealth, scRefresh,
     onScreen: (v: View) => current === v,
     // Called by the last script to load (config.js) once every view is registered.

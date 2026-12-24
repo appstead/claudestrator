@@ -796,7 +796,7 @@ test("panel: the page's colours come with the overview and Settings as set, the 
   const keys = ['colors', 'themeColor', 'buttonColor'];
   try {
     for (const k of keys) settingValues.delete(k);
-    assert.deepEqual(await look(), ['custom', '#49629c', '#57ff97']);
+    assert.deepEqual(await look(), ['plum', '#49629c', '']);
     for (const [key, value] of [['colors', 'slate'], ['themeColor', '#143ca0'], ['buttonColor', '']]) await p.rpc.$updateSetting({ key: key!, value });
     assert.deepEqual(await look(), ['slate', '#143ca0', '']);
     for (const [key, value] of [['colors', 'violet'], ['themeColor', ''], ['buttonColor', 'red; x']]) await assert.rejects(p.rpc.$updateSetting({ key: key!, value }), /invalid setting/, key);
@@ -804,7 +804,7 @@ test("panel: the page's colours come with the overview and Settings as set, the 
     assert.equal(asked.length, 0, 'a colour lets nobody do anything');
     // Written by hand into settings.json.
     for (const k of keys) settingValues.set(k, 'url(https://x)');
-    assert.deepEqual(await look(), ['custom', '#49629c', '#57ff97']);
+    assert.deepEqual(await look(), ['plum', '#49629c', '']);
   } finally {
     for (const k of keys) settingValues.delete(k);
   }

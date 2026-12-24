@@ -998,11 +998,13 @@ interface ConnectionArgs {
     key: 'themeColor' | 'buttonColor';
     name: string;
     value: string;
+    /** What the picker opens at while there is none. */
+    start: string;
   }
   /** A colour setting: picked from the palette, or typed as RGB or hex. */
-  const colourRow = ({ key, name, value }: ColourRowArgs) => `<div class="input-row colour-row">
-    <input type="color" aria-label="Pick ${esc(name)}" title="Pick a colour" data-input="try-color" data-change="set-color" data-key="${key}" value="${esc(value || window.CS.LOOK[key])}">
-    <input class="input mono" aria-label="${esc(name[0]!.toUpperCase() + name.slice(1))}, as RGB or hex" data-change="set-color" data-key="${key}" value="${esc(value ? rgbText(value) : '')}" placeholder="As in the colours above">
+  const colourRow = ({ key, name, value, start }: ColourRowArgs) => `<div class="input-row colour-row">
+    <input type="color" aria-label="Pick ${esc(name)}" title="Pick a colour" data-input="try-color" data-change="set-color" data-key="${key}" value="${esc(value || start)}">
+    <input class="input mono" aria-label="${esc(name[0]!.toUpperCase() + name.slice(1))}, as RGB or hex" data-change="set-color" data-key="${key}" value="${esc(value ? rgbText(value) : '')}" placeholder="As above">
     ${value !== window.CS.LOOK[key] ? `<button class="btn ghost" data-action="reset-color" data-key="${key}">Reset</button>` : ''}
   </div>`;
   const rgbText = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(', ');
@@ -1175,9 +1177,9 @@ interface ConnectionArgs {
         ${warningsHtml(c.warnings)}
         <section class="st-section" id="sec-look"><h2>Look</h2>
           ${themePicker(s)}
-          ${setRow({ title: 'Colours', sub: 'The greys of the page', control: choice('data-change="set-setting" data-key="colors"', [['custom', 'Your own colour'], ['graphite', 'Graphite'], ['slate', 'Slate'], ['warm', 'Warm'], ...(DESKTOP ? [] : [['editor', "The editor's own"] as const])], s.colors) })}
-          ${s.colors === 'custom' ? setRow({ title: 'Your colour', sub: 'The page is drawn in shades of it, as dark or light as text needs to stay readable', control: colourRow({ key: 'themeColor', name: "the page's colour", value: s.themeColor }), group: true }) : ''}
-          ${setRow({ title: 'Buttons', sub: 'RGB (61, 126, 255) or hex (#3d7eff). Empty: as in the colours above. What deletes or warns keeps its own colour', control: `${colourRow({ key: 'buttonColor', name: "the buttons' colour", value: s.buttonColor })}<span class="button-sample" aria-hidden="true"><span class="btn sm primary">Start</span><span class="btn sm primary you">Approve</span><span class="btn sm">Edit</span></span>`, group: true })}
+          ${setRow({ title: 'Colours', sub: 'The page and its buttons', control: choice('data-change="pick-colors" data-key="colors"', [['plum', 'Plum'], ['midnight', 'Midnight'], ['graphite', 'Graphite'], ['slate', 'Slate'], ['warm', 'Warm'], ['custom', 'Your own colour'], ...(DESKTOP ? [] : [['editor', "The editor's own"] as const])], s.colors) })}
+          ${s.colors === 'custom' ? setRow({ title: 'Your colour', sub: 'The page is drawn in shades of it, as dark or light as text needs to stay readable', control: colourRow({ key: 'themeColor', name: "the page's colour", value: s.themeColor, start: window.CS.LOOK.themeColor }), group: true }) : ''}
+          ${setRow({ title: 'Buttons', sub: 'RGB (61, 126, 255) or hex (#3d7eff). Empty: as in the colours above. What deletes or warns keeps its own colour', control: `${colourRow({ key: 'buttonColor', name: "the buttons' colour", value: s.buttonColor, start: window.CS.PALETTE_BUTTONS[s.colors] ?? '#f2eff6' })}<span class="button-sample" aria-hidden="true"><span class="btn sm primary">Start</span><span class="btn sm primary you">Approve</span><span class="btn sm">Edit</span></span>`, group: true })}
         </section>
 
         <section class="st-section" id="sec-general"><h2>How agents work</h2>
@@ -1320,6 +1322,13 @@ interface ConnectionArgs {
       'set-setting': async (el) => {
         const value = el.type === 'checkbox' ? el.checked : el.value.trim();
         if (await save({ method: 'updateSetting', params: { key: el.dataset.key, value } })) views.settings.load();
+      },
+      // A palette comes with its own buttons: a colour picked for the last one's would hide them.
+      'pick-colors': async (el) => {
+        const own = el.value !== 'custom' && (S.overview?.buttonColor ?? '') !== '';
+        if (!(await save({ method: 'updateSetting', params: { key: 'colors', value: el.value } }))) return;
+        if (own) await save({ method: 'updateSetting', params: { key: 'buttonColor', value: '' } });
+        views.settings.load();
       },
       'set-color': async (el) => {
         // Emptied, the buttons have the palette's colour again.

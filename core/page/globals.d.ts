@@ -415,6 +415,7 @@ interface CSApi {
   /** A plugin's picture, or its initial. */
   pluginIcon(p: { name: string; icon: string | null }, size?: 'md' | 'lg'): string;
   LOOK: PageLook;
+  PALETTE_BUTTONS: Partial<Record<PageLook['colors'], string>>;
   hexOf(text: string): string | null;
   setColors(look: Pick<PageLook, 'colors' | 'themeColor'>): void;
   setButtons(hex: string): void;

@@ -914,12 +914,14 @@ test("settings: the page's colours are picked under Look and change at once, for
   await until(`!!document.querySelector('[data-key="colors"]')`, 'the setting');
   const pick = (v) => b.eval(`(() => { const el = document.querySelector('[data-key="colors"]'); el.value = '${v}'; el.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
   const before = await ground();
-  assert.equal(before[0], 'custom');
+  assert.equal(before[0], 'plum');
   await pick('slate');
   await until(`document.documentElement.dataset.colors === 'slate'`, 'slate');
   assert.notEqual((await ground())[1], before[1]);
-  await pick('custom');
-  await until(`document.documentElement.dataset.colors === 'custom'`, 'your own again');
+  await pick('midnight');
+  await until(`document.documentElement.dataset.colors === 'midnight' && document.documentElement.dataset.buttons === '#57ff97'`, 'midnight, with its green buttons');
+  await pick('plum');
+  await until(`document.documentElement.dataset.colors === 'plum' && !document.documentElement.dataset.buttons`, 'the default again');
   assert.deepEqual(await ground(), before);
   await b.eval(`(async () => { await window.CS.go({ name: 'home' }); return true; })()`);
 });
@@ -948,7 +950,7 @@ test("settings: dark or light is yours to pick over the editor's; high contrast 
   const colors = (v) => b.eval(`(() => { const el = document.querySelector('[data-key="colors"]'); el.value = '${v}'; el.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
   await colors('editor');
   await until(`document.body.classList.contains('vscode-dark') && document.querySelector('[data-value="light"][data-action="pick-theme"]').disabled`, "the editor's own");
-  await colors('custom');
+  await colors('plum');
   await until(`document.body.classList.contains('vscode-light')`, 'yours');
 
   await b.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
@@ -985,9 +987,11 @@ test('settings: the page takes a colour of your own: picked, it is drawn in its 
   const ground = () => b.eval(`getComputedStyle(document.querySelector('#rail')).backgroundColor`);
   await b.eval(`(async () => { await window.CS.go({ name: 'settings' }); return true; })()`);
   await until(`!!document.querySelector('select[data-key="colors"]')`, 'the setting');
-  const own = await ground();
+  const plum = await ground();
   const set = (sel, value, type) => b.eval(`(() => { const el = document.querySelector('${sel}'); el.value = '${value}'; el.dispatchEvent(new Event('${type}', { bubbles: true })); return true; })()`);
-  assert.equal(await b.eval(`document.querySelector('.input[data-key="themeColor"]').value`), '73, 98, 156', 'the default');
+  await set('select[data-key="colors"]', 'custom', 'change');
+  await until(`document.querySelector('.input[data-key="themeColor"]')?.value === '73, 98, 156'`, 'the default');
+  const own = await ground();
   await set('[type=color][data-key="themeColor"]', '#ff0000', 'input');
   const red = await ground();
   assert.match(red, /^rgb\((\d+), (\d+), \2\)$/, 'shown while the picker is open');
@@ -1002,6 +1006,9 @@ test('settings: the page takes a colour of your own: picked, it is drawn in its 
   await b.eval(`document.querySelector('[data-action="reset-color"][data-key="themeColor"]').click(); true`);
   await until(`document.querySelector('.input[data-key="themeColor"]')?.value === '73, 98, 156'`, 'reset');
   assert.equal(await ground(), own);
+  await set('select[data-key="colors"]', 'plum', 'change');
+  await until(`document.documentElement.dataset.colors === 'plum'`, 'the default again');
+  assert.equal(await ground(), plum);
   await b.eval(`(async () => { await window.CS.go({ name: 'home' }); return true; })()`);
 });
 
@@ -1023,13 +1030,13 @@ test('settings: the buttons take a colour of your own, picked or typed as RGB, w
   assert.equal(await b.eval(`document.documentElement.dataset.buttons`), '#143ca0', 'what is no colour changes nothing');
 
   await b.eval(`document.querySelector('[data-action="reset-color"]').click(); true`);
-  await until(`document.documentElement.dataset.buttons === '#57ff97' && !document.querySelector('[data-action="reset-color"]')`, 'reset');
+  await until(`!document.documentElement.dataset.buttons && !document.querySelector('[data-action="reset-color"]')`, "reset: the palette's");
   await b.sleep(300);
   assert.deepEqual([await look('.primary'), await look('.you')], own);
+  await set('.input', '20, 60, 160', 'change');
+  await until(`document.documentElement.dataset.buttons === '#143ca0'`, 'yours again');
   await set('.input', '', 'change');
-  await until(`!document.documentElement.dataset.buttons`, "emptied: the palette's");
-  await b.eval(`document.querySelector('[data-action="reset-color"]').click(); true`);
-  await until(`document.documentElement.dataset.buttons === '#57ff97'`, 'the default again');
+  await until(`!document.documentElement.dataset.buttons`, "emptied: the palette's too");
   await b.eval(`(async () => { await window.CS.go({ name: 'home' }); return true; })()`);
 });
 
@@ -1074,7 +1081,8 @@ const FAINT = `(() => {
 test('colours: every button, tab, chip and item of the rail reads on what is under it, in each palette, dark and light', async () => {
   const taskId = await b.eval(`(async () => (await window.CS.call('start', { text: 'Read me in every colour' })).taskId)()`);
   const looks = [
-    { colors: 'custom', themeColor: '#49629c', buttonColor: '#57ff97' },
+    { colors: 'plum', buttonColor: '' },
+    { colors: 'midnight', buttonColor: '' },
     { colors: 'custom', themeColor: '#ffe000', buttonColor: '#808080' },
     { colors: 'graphite', buttonColor: '' },
     { colors: 'slate', buttonColor: '#143ca0' },
@@ -1137,8 +1145,8 @@ test('colours: a page loaded again is drawn as it was before the host has said a
   await b.send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
   assert.deepEqual(await b.eval('window.__first'), ['warm', '#143ca0', false]);
   await setHealth({});
-  await b.eval(`(async () => { await window.CS.call('updateSetting', { key: 'colors', value: 'custom' }); await window.CS.call('updateSetting', { key: 'buttonColor', value: '#57ff97' }); return true; })()`);
-  await until(`document.documentElement.dataset.colors === 'custom' && document.documentElement.dataset.buttons === '#57ff97'`, 'the defaults again');
+  await b.eval(`(async () => { await window.CS.call('updateSetting', { key: 'colors', value: 'plum' }); await window.CS.call('updateSetting', { key: 'buttonColor', value: '' }); return true; })()`);
+  await until(`document.documentElement.dataset.colors === 'plum' && !document.documentElement.dataset.buttons`, 'the defaults again');
 });
 
 test("plugins in the rail: one item each, open with its pages under it and in its header; a page's frame gets the colours, plain, and again as they change", async () => {
@@ -1189,7 +1197,7 @@ test("plugins in the rail: one item each, open with its pages under it and in it
     // The form every plugin takes a colour in: a hex or rgb(a). Anything else it leaves out.
     const COLOUR = /^(#[0-9a-f]{3,8}|rgba?\([\d\s.,%/+-]+\))$/i;
     for (const [name, value] of Object.entries(first.tokens)) assert.match(value, COLOUR, name);
-    assert.deepEqual([first.tokens['accent-default'], first.tokens['text-on-accent']], ['#57ff97', '#000000'], "the button's colour, with what reads on it");
+    assert.deepEqual([first.tokens['accent-default'], first.tokens['text-on-accent']], ['#f2eff6', '#1b1920'], "the palette's button, with what reads on it");
 
     const told = await b.eval('window.__told.length');
     await wear({ colors: 'slate', buttonColor: '#143ca0' });

@@ -524,6 +524,8 @@
         "claudestrator.colors": {
           "type": "string",
           "enum": [
+            "plum",
+            "midnight",
             "graphite",
             "slate",
             "warm",
@@ -531,13 +533,15 @@
             "custom"
           ],
           "enumDescriptions": [
+            "Greys with a touch of violet",
+            "Deep blue with green buttons",
             "Neutral greys",
             "Cool greys with a touch of blue",
             "Warm greys",
             "The colours of your editor's theme",
             "Shades of a colour you pick (claudestrator.themeColor)"
           ],
-          "default": "custom",
+          "default": "plum",
           "description": "The colours of the dashboard. Dark or light: claudestrator.theme."
         },
         "claudestrator.theme": {
@@ -566,7 +570,7 @@
         },
         "claudestrator.buttonColor": {
           "type": "string",
-          "default": "#57ff97",
+          "default": "",
           "pattern": "^(#[0-9a-fA-F]{6})?$",
           "patternErrorMessage": "A colour as #rrggbb, or empty",
           "description": "The colour of the dashboard's buttons, as #rrggbb. Empty: the colours above decide. The text on them turns dark or light to stay readable."

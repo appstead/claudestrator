@@ -242,7 +242,56 @@ html:not([data-colors="editor"]) body.vscode-light {
   --cs-shadow: 0 12px 40px rgba(50, 40, 70, 0.18);
   --cs-scrim: rgba(31, 27, 39, 0.35);
 }
-/* The other greys: the same colours on them. */
+/* The other greys: the same colours on them. Plum is the default; midnight has green buttons besides (PALETTE_BUTTONS in
+   app.ts). */
+html[data-colors="plum"] body:not(.vscode-high-contrast) {
+  --cs-bg-frame: #131117;
+  --cs-bg-app: #1b1920;
+  --cs-bg-surface: #23202a;
+  --cs-bg-raised: #2d2935;
+  --cs-button-secondary-hover: #383342;
+  --cs-text-primary: #f2eff6;
+  --cs-text-secondary: #b3acbf;
+  --cs-text-tertiary: #9890a7;
+  --cs-border-default: #312d3a;
+  --cs-border-strong: #4a4456;
+}
+html[data-colors="plum"] body.vscode-light {
+  --cs-bg-frame: #e7e3ee;
+  --cs-bg-app: #ffffff;
+  --cs-bg-surface: #f6f4fa;
+  --cs-bg-raised: #eae6f2;
+  --cs-button-secondary-hover: #ddd7e8;
+  --cs-text-primary: #1f1b27;
+  --cs-text-secondary: #564f64;
+  --cs-text-tertiary: #645c73;
+  --cs-border-default: #e4e0ec;
+  --cs-border-strong: #bfb7cd;
+}
+html[data-colors="midnight"] body:not(.vscode-high-contrast) {
+  --cs-bg-frame: #0b0f18;
+  --cs-bg-app: #111724;
+  --cs-bg-surface: #161d2f;
+  --cs-bg-raised: #1d263d;
+  --cs-button-secondary-hover: #232f4b;
+  --cs-text-primary: #f1f2f4;
+  --cs-text-secondary: #afb4c1;
+  --cs-text-tertiary: #989faf;
+  --cs-border-default: #212c45;
+  --cs-border-strong: #34466f;
+}
+html[data-colors="midnight"] body.vscode-light {
+  --cs-bg-frame: #e0e5f0;
+  --cs-bg-app: #ffffff;
+  --cs-bg-surface: #f5f6fa;
+  --cs-bg-raised: #e7ebf4;
+  --cs-button-secondary-hover: #d2d9ea;
+  --cs-text-primary: #1b1d22;
+  --cs-text-secondary: #474d5c;
+  --cs-text-tertiary: #525a6a;
+  --cs-border-default: #d9dfed;
+  --cs-border-strong: #a5b3d5;
+}
 html[data-colors="slate"] body:not(.vscode-high-contrast) {
   --cs-bg-frame: #0e1217;
   --cs-bg-app: #151a21;
@@ -1723,7 +1772,7 @@ label.st-row { cursor: pointer; }
 .st-theme[aria-checked="true"] .st-thumb { box-shadow: 0 0 0 2px var(--cs-text-primary); }
 .st-thumb i { position: relative; display: block; height: 100%; border-radius: 9px 9px 0 0; background: var(--app); }
 .st-thumb i::before { content: ''; position: absolute; top: 12px; left: 12px; width: 55%; height: 7px; border-radius: 4px; background: var(--text); }
-.st-thumb i::after { content: ''; position: absolute; top: 31px; left: 12px; width: 36px; height: 14px; border-radius: 5px; background: var(--cs-accent-default); }
+.st-thumb i::after { content: ''; position: absolute; top: 31px; left: 12px; width: 36px; height: 14px; border-radius: 5px; background: var(--cs-button, var(--text)); }
 .st-thumb.dark { --frame: var(--cs-thumb-dark-frame); --app: var(--cs-thumb-dark-app); --text: var(--cs-thumb-dark-text); }
 .st-thumb.light { --frame: var(--cs-thumb-light-frame); --app: var(--cs-thumb-light-app); --text: var(--cs-thumb-light-text); }
 .st-thumb.host { --frame: var(--cs-thumb-host-frame); --app: var(--cs-thumb-host-app); --text: var(--cs-thumb-host-text); }
