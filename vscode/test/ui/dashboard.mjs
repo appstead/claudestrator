@@ -916,10 +916,16 @@ test('rail: its edge moves with the arrow keys too, leaves the page its room, an
   const press = async (key, times = 1) => {
     for (let i = 0; i < times; i++) for (const type of ['keyDown', 'keyUp']) await b.send('Input.dispatchKeyEvent', { type, key, code: key });
   };
-  const size = (w) => b.send('Emulation.setDeviceMetricsOverride', { width: w, height: 800, deviceScaleFactor: 1, mobile: false });
+  // The new size reaches the page a moment after the command returns.
+  const size = async (w) => {
+    await b.send('Emulation.setDeviceMetricsOverride', { width: w, height: 800, deviceScaleFactor: 1, mobile: false });
+    await until(`innerWidth === ${w}`, `a window ${w} px wide`);
+    await b.eval('new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))');
+  };
   try {
     await b.eval(`document.querySelector('.rail-grip').focus(); true`);
     const own = await width();
+    const wide = await b.eval('innerWidth');
     await press('ArrowRight', 2);
     assert.equal(await width(), own + 32);
     await press('ArrowLeft');
@@ -934,7 +940,7 @@ test('rail: its edge moves with the arrow keys too, leaves the page its room, an
     assert.equal(await width(), 420, 'the page beside it keeps 480 px');
     await size(700);
     assert.equal(await shown(), false, 'a narrow panel opens the rail as a sheet');
-    await b.send('Emulation.clearDeviceMetricsOverride');
+    await size(wide);
     assert.equal(await width(), 520, 'and it is as wide as before in a wide one');
     await b.eval(`document.querySelector('.rail-fold').click(); true`);
     assert.equal(await width(), 60);
