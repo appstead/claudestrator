@@ -151,6 +151,16 @@ test('config edits: saving a repo changes only its fields that changed; comments
   assert.equal(r.config.repos.backend!.path, './api');
 });
 
+test('config edits: a repo or a scenario renamed onto one that is there is refused, and nothing is written', async () => {
+  const text = 'repos:\n  api: { role: Backend }\n  web: { role: Web app, path: ./site }\nscenarios:\n  quick: { label: Quick, agents: [developer] }\n  slow: { label: Slow, agents: [developer] }\n';
+  const ws = workspace(text);
+  await assert.rejects(() => config.setRepo({ workspace: ws, name: 'web', layer: { role: 'Backend' }, oldName: 'api' }), /repos\.web is there already/);
+  // One your own config brings, renamed here, is no entry of this file: the name is taken all the same.
+  await assert.rejects(() => config.setRepo({ workspace: ws, name: 'web', layer: { role: 'Docs' }, oldName: 'docs' }), /repos\.web is there already/);
+  await assert.rejects(() => config.setCustomScenario({ workspace: ws, id: 'slow', def: { label: 'Quick', agents: [{ name: 'developer' }] }, oldId: 'quick' }), /scenarios\.slow is there already/);
+  assert.equal(projectText(ws), text);
+});
+
 const TEAM = `agents:
   developer: { model: sonnet, mcp: true }   # MCP for the Jira reads
   reviewer:

@@ -337,16 +337,16 @@ interface RenameInArgs {
 }
 
 /**
- * Renames the entry `from` of the map at `at` to `to` where it stands, with the comments on it. When `to` is taken,
- * `from` goes and what is written next goes into `to`.
+ * Renames the entry `from` of the map at `at` to `to` where it stands, with the comments on it. A name that is taken is
+ * refused: what is written next would replace the entry that has it.
  */
 function renameIn({ doc, at, from, to }: RenameInArgs): void {
   const map = doc.getIn(at, true);
   if (!YAML.isMap(map)) return;
+  if (map.items.some((p) => keyOf(p) === to)) throw new Error(`${[...at, to].join('.')} is there already, so ${from} cannot take its name; pick another one`);
   const pair = map.items.find((p) => keyOf(p) === from);
   if (!pair) return;
-  if (map.items.some((p) => keyOf(p) === to)) map.items = map.items.filter((p) => p !== pair);
-  else if (YAML.isScalar(pair.key)) pair.key.value = to;
+  if (YAML.isScalar(pair.key)) pair.key.value = to;
   else pair.key = doc.createNode(to);
 }
 

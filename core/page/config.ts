@@ -752,6 +752,7 @@ interface ConnectionArgs {
         const d = v.drafts[old];
         const x = v.r?.repos.find((y) => y.name === old);
         if (!d || !x) return;
+        if (d.name !== old && v.r?.repos.some((y) => y.name === d.name)) return toast(`There is a repository named ${d.name} already: pick another name`, 'warn');
         if (await save({ method: 'saveRepo', params: { name: d.name, oldName: old, layer: layerOfDraft(d, x) } })) {
           delete v.drafts[old];
           v.editing = null;
