@@ -116,7 +116,7 @@ type Attempted<R> = (R extends void ? true : R) | undefined;
 type DataKey =
   | 'name' | 'id' | 'repo' | 'path' | 'i' | 'j' | 'field' | 'file' | 'preview' | 'tab' | 'url' | 'pipe' | 'tool' | 'since'
   | 'sev' | 'scenario' | 'level' | 'kind' | 'dir' | 'allow' | 'text' | 'seq' | 'runs' | 'option' | 'cmd' | 'key' | 'action'
-  | 'change' | 'input' | 'href' | 'q' | 'news';
+  | 'change' | 'input' | 'href' | 'q' | 'news' | 'lane' | 'lanes';
 interface WithData {
   readonly dataset: Readonly<Record<DataKey, string>>;
 }
@@ -214,7 +214,6 @@ interface UiState {
   treeFilter?: string;
   /** The tasks with a tab over the screen, in the order they got one. */
   taskTabs?: string[];
-  taskTab?: string;
   pipeEdit?: boolean;
   /** The task screen says why the task is where it is (the header's Why?). */
   whyOpen?: boolean;
@@ -464,6 +463,48 @@ interface LiveTexts {
   writing(key: string): string | null | undefined;
 }
 
+/** A plan in its parts (plan.ts), each as Markdown. */
+interface PlanParts {
+  summary: string;
+  /** What changes in each repo, in the plan's order: what it says before its list, its steps, and what comes after. */
+  repos: { name: string; intro: string; steps: string[]; after: string }[];
+  /** Its other sections, headings and all: contracts, the test plan, what is out of scope. */
+  rest: string;
+}
+
+/** An agent's transcript as HTML (transcript.ts). */
+interface Transcripts {
+  /** A transcript as it was read, and the calls in it that still wait for their result. `cwd`: the folder its files are named from. */
+  itemsHtml(items: TranscriptItem[], cwd: string | undefined): { html: string; open: Map<string, Extract<TranscriptItem, { type: 'tool_use' }>> };
+  /** One more item, under what is shown already. */
+  nextHtml(item: TranscriptItem, cwd: string | undefined): string;
+  /** What came of a tool call, at the end of its line. */
+  stateHtml(use: Extract<TranscriptItem, { type: 'tool_use' }>, result: Extract<TranscriptItem, { type: 'tool_result' }>): string;
+  resultHtml(result: Extract<TranscriptItem, { type: 'tool_result' }>): string;
+}
+
+/** One card: whose it is, and the transcript in it. */
+interface LaneSpec {
+  /** The transcript's key, or for a step that has not run what else tells its card apart. */
+  id: string;
+  key?: string | undefined;
+  cwd: string | undefined;
+  head: string;
+  foot: string;
+  /** What stands in place of a transcript with nothing in it. */
+  empty: string;
+}
+
+/** The agents' cards on the task screen (lanes.ts). */
+interface Lanes {
+  /** Another task's screen: the cards of the one before are forgotten. */
+  open(taskId: string): void;
+  draw(specs: LaneSpec[]): Promise<void>;
+  /** An item pushed for a step: on its card, when it has one (whether it does). */
+  take(key: string, item: TranscriptItem): boolean;
+  waiting(text: string): string;
+}
+
 /** What a task's way is drawn from (score.ts). */
 interface ScoreArgs {
   steps: StepItem[];
@@ -540,6 +581,9 @@ interface Window {
   escapeHtml: (s: unknown) => string;
   renderMarkdown: (text: string, images?: readonly string[]) => string;
   stripJsonBlock: (text: string) => string;
+  planParts: (text: string, repos: readonly string[]) => PlanParts | null;
+  transcripts: Transcripts;
+  lanes: Lanes;
   liveTexts: () => LiveTexts;
   loadedEdge: (items: TranscriptItem[]) => LoadedEdge;
   scoreOf: (args: ScoreArgs) => Score;

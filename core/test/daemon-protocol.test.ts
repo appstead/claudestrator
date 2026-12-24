@@ -30,6 +30,9 @@ test('daemon protocol: garbage, an unknown method and wrong params are refused w
   assert.deepEqual(parseToDaemon(req('awake', { taskId: 'T-1', minutes: -5 })), { ok: false, error: 'awake: minutes is not a number of minutes or null' });
   assert.deepEqual(parseToDaemon(req('launch', { taskId: 'T-1', extra: 1 })), { ok: true, msg: { type: 'req', id: 1, method: 'launch', params: { taskId: 'T-1' } } }, 'only what the method takes');
   assert.deepEqual(parseToDaemon(req('permissionReply', { requestId: 'r', allow: false, message: 'no' })), { ok: true, msg: { type: 'req', id: 1, method: 'permissionReply', params: { requestId: 'r', allow: false, message: 'no' } } });
+  assert.deepEqual(parseToDaemon(req('message', { taskId: 'T-1', text: 'hi', key: '0006-api' })), { ok: true, msg: { type: 'req', id: 1, method: 'message', params: { taskId: 'T-1', text: 'hi', key: '0006-api' } } }, 'to one agent');
+  assert.deepEqual(parseToDaemon(req('message', { taskId: 'T-1', text: 'hi' })), { ok: true, msg: { type: 'req', id: 1, method: 'message', params: { taskId: 'T-1', text: 'hi' } } }, 'to all of them');
+  assert.equal(parseToDaemon(req('message', { taskId: 'T-1', text: 'hi', key: 5 })).ok, false);
   assert.equal(parseToDaemon(`"${'x'.repeat(MAX_LINE)}"`).ok, false, 'too long to read');
   assert.deepEqual(parseToDaemon(req('start', { text: 'Fix the login --repos api', scenario: 'hotfix', auto: true })), { ok: true, msg: { type: 'req', id: 1, method: 'start', params: { text: 'Fix the login --repos api', scenario: 'hotfix' } } }, 'no auto: a plan waits for your approval');
   assert.deepEqual(parseToDaemon(req('start', { text: 'https://github.com/acme/api/pull/12', once: true })), { ok: true, msg: { type: 'req', id: 1, method: 'start', params: { text: 'https://github.com/acme/api/pull/12', once: true } } });

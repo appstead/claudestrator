@@ -24,7 +24,7 @@ import { projectConfigFile, loadConfig, type ResolveResult } from '../../core/sr
 import * as view from '../../core/src/view';
 import type { TaskEntry } from '../../core/src/view';
 import type { Diagnostic } from '../../core/src/types';
-import type { Account, EngineEvent, StoredLimits, PermissionRequest } from '../../core/src/wire';
+import type { Account, AgentMessage, EngineEvent, StoredLimits, PermissionRequest } from '../../core/src/wire';
 import { resolveLayout, type StateLayout } from '../../core/src/state';
 
 /** How long one reading of the tasks serves the task list, the dashboard and the quick pick that refresh together. */
@@ -336,10 +336,10 @@ class Orchestrator {
   }
 
   /** A message for a task's agent: here, or in the background engine that runs it. */
-  async sendMessage(taskId: string, text: string): Promise<void> {
+  async sendMessage(taskId: string, message: AgentMessage): Promise<void> {
     const here = this.engines().find((e) => e.running.has(taskId));
-    if (here || !this.background.client) return (here ?? this.engine!).sendMessage(taskId, text);
-    await this.background.send(taskId, text);
+    if (here || !this.background.client) return (here ?? this.engine!).sendMessage(taskId, message);
+    await this.background.send(taskId, message);
   }
 
   /** Keeps the computer awake while the task runs (null: none), here and in the background engine. */

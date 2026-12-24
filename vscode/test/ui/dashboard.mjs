@@ -452,8 +452,8 @@ test("plan approval: the plan's questions are answered with the mouse and the ke
     assert.ok((await buttons()).includes('change*'));
     assert.match(await textOf(`${checkpoint}.querySelector('[data-option="change"]')`), /Revise the plan with your answers/);
 
-    // Typing an answer of your own picks it, and the field keeps what is typed while the question is drawn again.
-    await mouse(`document.querySelector('#q-own-1')`);
+    // Write an answer opens a field to type in, and the field keeps what is typed while the question is drawn again.
+    await mouse(`[...document.querySelectorAll('[name="q-1"]')].find((r) => r.value === 'own').closest('label')`);
     await b.send('Input.insertText', { text: 'тільки рядок у лог' });
     await b.sleep(100);
     assert.equal(await checked(1), 'own');
@@ -712,7 +712,7 @@ test('task tabs: a task that starts gets one, over its screen and beside its own
   // A real one, on its own screen: its tab is over the screen, and the screen keeps its own tabs.
   const taskId = await b.eval(`(async () => (await window.CS.call('start', { text: 'Give the round a cap' })).taskId)()`);
   await b.eval(`(async () => { await window.CS.loadOverview(); await window.CS.go({ name: 'task', taskId: ${JSON.stringify(taskId)} }); return true; })()`);
-  await until(`document.querySelectorAll('.task-main .tabs button').length > 3`, "the screen's own tabs");
+  await until(`document.querySelectorAll('.task-head .tabs button').length > 3`, "the screen's own tabs");
   await until(`!!document.querySelector('.task-tabs .task-tab[data-id=${JSON.stringify(taskId)}]')`, 'the tab of the task that started');
   assert.equal(await b.eval(`document.querySelector('.task-tabs').getBoundingClientRect().bottom <= document.querySelector('.task-page').getBoundingClientRect().top + 1`), true);
   if (process.env.TABS_SHOT) {
@@ -1338,7 +1338,7 @@ test('new task: "…" on Home opens every option of the same draft and counts th
   await b.eval(`(async () => { await window.CS.call('deleteTask', { taskId: '${made.taskId}' }).catch(() => null); return true; })()`);
 });
 
-test("task screen: its way is a row over the page, and segments with a list behind a button in a narrow panel", async () => {
+test("task screen: its way is a row over the page, and a card of what is done, now and next in a narrow panel, with every step behind a button", async () => {
   const taskId = await b.eval(`(async () => (await window.CS.call('start', { text: 'Show the way of a task' })).taskId)()`);
   await b.eval(`(async () => { await window.CS.loadOverview(); await window.CS.go({ name: 'task', taskId: ${JSON.stringify(taskId)} }); return true; })()`);
   try {
@@ -1349,7 +1349,7 @@ test("task screen: its way is a row over the page, and segments with a list behi
     assert.equal(new Set(tops).size, 1, 'one row');
     assert.deepEqual(await over(), [], 'nothing runs over the page');
     await b.send('Emulation.setDeviceMetricsOverride', { width: 400, height: 800, deviceScaleFactor: 1, mobile: false });
-    await until(`!!document.querySelector('.way-narrow') && !document.querySelector('.score')`, 'the segments');
+    await until(`!!document.querySelector('.way-card .way-row') && !document.querySelector('.score')`, 'the card');
     await b.eval(`document.querySelector('[data-action="toggle-steps"]').click(); true`);
     await until(`!!document.querySelector('.score.tall')`, 'the list');
     assert.deepEqual(await over(), [], 'nothing runs over a narrow panel');
@@ -1387,7 +1387,7 @@ test('task screen: the button turns its way into a column beside the work, kept 
     await until(`!!document.querySelector('.way-down .score.tall')`, 'the column after a reload');
 
     await b.send('Emulation.setDeviceMetricsOverride', { width: 400, height: 800, deviceScaleFactor: 1, mobile: false });
-    await until(`!!document.querySelector('.way-narrow') && !document.querySelector('.way-down')`, 'the segments, with no room for a column');
+    await until(`!!document.querySelector('.way-card') && !document.querySelector('.way-down')`, 'the card, with no room for a column');
     await b.send('Emulation.clearDeviceMetricsOverride');
     await until(`!!document.querySelector('.way-down .score.tall')`, 'the column once there is room');
     await turn();

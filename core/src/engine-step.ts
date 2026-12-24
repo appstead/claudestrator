@@ -191,8 +191,9 @@ export class Steps {
       this.ctx.dropSession(taskId, session);
       ss.end();
       this.ctx.denyPermissions(taskId, 'the agent session ended', step);
+      const files = this.ctx.tracker.files(taskId)[key];
       this.ctx.tracker.sessionEnded(taskId, key);
-      await this.ctx.recordStopped({ taskId, agent: step.agent, session, t: ss.t, cwd, transcript: key });
+      await this.ctx.recordStopped({ taskId, agent: step.agent, session, t: ss.t, cwd, transcript: key, ...(files && { files }) });
     }
   }
 

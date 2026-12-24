@@ -897,6 +897,9 @@ function sessionTotals(events: readonly OrchEvent[]): SessionTotals[] {
 }
 const spentOf = (events: readonly OrchEvent[]): number => sessionTotals(events).reduce((n, x) => n + x.costUsd, 0);
 
+/** The plan the task goes by now: the last one its planner wrote, by its path in the task's folder. */
+const latestPlan = (s: TaskState): string | undefined => s.artifacts.filter((a) => a.output === 'plan').pop()?.path;
+
 const TASK_FILES = { events: 'events.ndjson', ticket: 'ticket.md', ticketJson: 'ticket.json', report: 'report.md' };
 
 /** The repos a step works in: its own, or for a `repos` stage every repo of the pass (a fix round: the ones sent back). */
@@ -1054,4 +1057,4 @@ function branchName(s: TaskState): string | null {
 }
 
 export type { NextAction, RunAction, SessionTotals };
-export { bugFixSteps, MAX_EMPTY_ROUNDS, fixesPushed, reviewedVerdicts, waitsForFindings, groupSteps, groupPending, blockingQuestions, onlyHumanFindings, sessionTotals, spentOf, transition, replay, canPush, passSteps, editableFrom, stepRepos, nextAction, runOf, artifactPath, branchName, startsText, sharedBranch, sameStep, unknownRepos, TASK_FILES };
+export { latestPlan, bugFixSteps, MAX_EMPTY_ROUNDS, fixesPushed, reviewedVerdicts, waitsForFindings, groupSteps, groupPending, blockingQuestions, onlyHumanFindings, sessionTotals, spentOf, transition, replay, canPush, passSteps, editableFrom, stepRepos, nextAction, runOf, artifactPath, branchName, startsText, sharedBranch, sameStep, unknownRepos, TASK_FILES };

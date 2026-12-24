@@ -1038,8 +1038,8 @@ test('engine: a message to the agent is taken while it works, not while its chec
       const live = h.engine.live(taskId);
       return live && live.phase === 'gates';
     }, 60000);
-    assert.throws(() => h.engine.sendMessage(taskId, 'also rename X'), /not working right now/);
-    assert.equal((await view.detail(h.engine, taskId)).canMessage, false, 'the box says so too');
+    assert.throws(() => h.engine.sendMessage(taskId, { text: 'also rename X' }), /not working right now/);
+    assert.deepEqual((await view.detail(h.engine, taskId)).messageTo, [], 'the box says so too');
     const s = await run;
     assert.equal(s.checkpoint && s.checkpoint.id, 'confirm-push');
   } finally {

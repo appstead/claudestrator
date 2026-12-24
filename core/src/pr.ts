@@ -2,7 +2,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { AI_CREDIT } from './guard';
-import { sharedBranch } from './machine';
+import { latestPlan, sharedBranch } from './machine';
 import type { TaskGroup, TaskState } from './types';
 
 interface PrLabels {
@@ -22,11 +22,10 @@ const EN: PrLabels = { what: 'What', why: 'Why', repos: 'Merge order', related: 
 
 /** The first section of the plan's Markdown (its summary, every line of it), for the PR body. */
 async function planSummary(taskDir: string, state: TaskState): Promise<string> {
-  const plans = state.artifacts.filter((a) => a.output === 'plan');
-  const plan = plans[plans.length - 1];
+  const plan = latestPlan(state);
   if (!plan) return '';
   try {
-    const text = await fs.promises.readFile(path.join(taskDir, plan.path), 'utf8');
+    const text = await fs.promises.readFile(path.join(taskDir, plan), 'utf8');
     const m = text.match(/(?:^|\n)##\s+[^\n]+\n+([\s\S]*?)(?=\n##\s|\n```json|$)/);
     return ((m && m[1]) || '').trim();
   } catch {

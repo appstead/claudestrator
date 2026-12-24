@@ -23,8 +23,8 @@ function options(html: string, change: string): { values: string[]; selected: st
 test('fix page: a failure the task waits at gets Fix in chat next to its answers, with a model and an effort to pick', async () => {
   const { regions } = await taskScreen(hookFailure);
   const cp = regions['task-checkpoint']!;
-  const actions = cp.match(/<div class="cp-actions">([\s\S]*?)<span class="muted small kbd-hint">/)![1]!;
-  assert.match(actions, /data-option="retry"[\s\S]*data-option="stop"[\s\S]*data-action="fix-in-chat"/, 'after the answers, as one of the actions');
+  const actions = cp.match(/<div class="cp-actions">([\s\S]*)<\/section>/)![1]!;
+  assert.match(actions, /data-action="fix-in-chat"[\s\S]*data-option="retry"/, 'before the answers, as one of the actions');
   assert.match(actions, /<button class="btn" data-action="fix-in-chat"[^>]*>[\s\S]*?Fix in chat<span class="fix-pick muted"><\/span><\/button>/, 'the size of the answers next to it, and nothing picked yet');
   assert.match(actions, /class="btn split-caret" data-action="eff-menu"/, 'the caret opens the menu as every menu of the page does');
   assert.deepEqual(options(cp, 'fix-model'), { values: ['inherit', 'opus', 'sonnet', 'haiku'], selected: 'inherit' });

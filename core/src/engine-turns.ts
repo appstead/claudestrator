@@ -7,7 +7,7 @@ import type { HelperSession } from './jira-comment';
 import type { LiveTracker } from './live';
 import type { TaskService } from './store';
 import { EngineError } from './errors';
-import type { PermissionRequest, TranscriptItem } from './wire';
+import type { AgentMessage, PermissionRequest, TranscriptItem } from './wire';
 import type { AgentStoppedPayload, Config } from './types';
 import type { AgentSettingsArgs } from './engine-sandbox';
 import type { Emits, Logs, TurnWatch } from './engine-shared';
@@ -34,6 +34,8 @@ export interface RecordStoppedArgs {
   t: TurnResult;
   cwd: string;
   transcript: string;
+  /** How many files it wrote. */
+  files?: number;
 }
 
 /** What the sessions read of the engine. */
@@ -96,7 +98,7 @@ export class Turns {
    * it) and its cost after each turn. A session that never ends (VS Code closed, the host crashed) still counts against
    * the budget, and can still be resumed.
    */
-  progress(taskId: string, { agent, transcript, cwd, onOutput }: ProgressArgs): Pick<SessionRequest, 'onOutput' | 'onSession'> {
+  progress(taskId: string, { agent, transcript, cwd, onOutput }: ProgressArgs): Pick<SessionRequest, 'transcript' | 'onOutput' | 'onSession'> {
     let sessionId: string | undefined;
     let configDir: string | undefined;
     const record = (payload: AgentStoppedPayload): void =>
@@ -104,6 +106,7 @@ export class Turns {
         .record(taskId, { type: 'agent_progress', agent, payload: { ...payload, cwd, transcript, ...(configDir && { configDir }) } })
         .catch((e: Error) => this.ctx.log('warn', `${agent}: its progress could not be recorded (${e.message})`, taskId));
     return {
+      transcript,
       onSession: (id, _model, dir) => {
         sessionId = id;
         configDir = dir;
@@ -123,11 +126,11 @@ export class Turns {
    */
   async turnOf({ taskId, session, by }: TurnOfArgs): Promise<TurnResult> {
     this.ctx.tracker.touch({ taskId, key: by.key });
-    this.ctx.tracker.turnStarted(taskId);
+    this.ctx.tracker.turnStarted(taskId, by.key);
     try {
       return await this.watchTurn({ taskId, session, by });
     } finally {
-      this.ctx.tracker.turnEnded(taskId);
+      this.ctx.tracker.turnEnded(taskId, by.key);
     }
   }
 
@@ -186,7 +189,7 @@ export class Turns {
   }
 
   /** Records how an agent's session ended (its cost, turns, where to resume it, what it ran with), once its transcript is written. */
-  async recordStopped({ taskId, agent, session, t, cwd, transcript }: RecordStoppedArgs): Promise<void> {
+  async recordStopped({ taskId, agent, session, t, cwd, transcript, files }: RecordStoppedArgs): Promise<void> {
     const u: SessionUsage = session.usage ? session.usage() : {};
     await this.ctx.svc.record(taskId, {
       type: 'agent_stopped',
@@ -202,6 +205,7 @@ export class Turns {
         ...(u.effort && { effort: u.effort }),
         ...(u.ctxPct !== undefined && { ctxPct: u.ctxPct }),
         ...(u.tokens && { tokens: u.tokens }),
+        ...(files && { files }),
       },
     });
     await this.ctx.svc.flushTranscripts();
@@ -217,12 +221,13 @@ export class Turns {
     else this.ctx.sessions.delete(taskId);
   }
 
-  sendMessage(taskId: string, text: string): void {
+  /** A message for the agent whose transcript is `key`; without one, for every agent of the task working now. */
+  sendMessage(taskId: string, { text, key }: AgentMessage): void {
     const sessions = this.ctx.sessions.get(taskId) ?? [];
     if (!sessions.length) throw new EngineError('no_agent', 'No agent is running for this task right now');
-    if (sessions.length > 1) throw new EngineError('agents_parallel', 'Several agents of this task work at once; a message would reach only one of them. Send it when the group is through, or stop the task and say it in its retry');
-    const session = sessions[0]!;
-    if (!this.ctx.tracker.inTurn(taskId)) throw new EngineError('agent_busy', 'The agent is not working right now (its checks run, or its report is read); send it once it works again');
-    session.send(text);
+    const working = this.ctx.tracker.inTurn(taskId).filter((k) => key === undefined || k === key);
+    const to = sessions.filter((s) => working.includes(s.req.transcript ?? ''));
+    if (!to.length) throw new EngineError('agent_busy', 'The agent is not working right now (its checks run, or its report is read); send it once it works again');
+    for (const session of to) session.send(text);
   }
 }

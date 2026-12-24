@@ -187,6 +187,8 @@ export interface StepItem {
   effort?: string;
   ctxPct?: number;
   tokens?: number;
+  /** How many files it wrote so far. */
+  files?: number;
 }
 
 type ReportSummary = { agent: string; text: string; artifact: string };
@@ -237,6 +239,18 @@ export interface FeedEvent {
   artifact?: string;
 }
 
+/**
+ * What became of a review's finding: a fix round took it up (`fixed`; `again`: a later review found it still there),
+ * works on it now (`fixing`), did what it could until the review reads it again (`made`) or has it ahead (`next`); it is
+ * `left` as it is (the Loop fixes no finding of its severity), yours to settle (`yours`), or `open`: no round took it up.
+ */
+export type FindingState = 'fixed' | 'again' | 'fixing' | 'made' | 'next' | 'left' | 'yours' | 'open';
+
+export interface ReviewRound {
+  round: number;
+  findings: (Finding & { agents: string[]; state: FindingState })[];
+}
+
 /** Everything the task screen shows, before the checkpoint and ticket the panel adds. */
 export type TaskDetail = Omit<Card, 'result'> & {
   /** Why it is where it is: what it waits for, what holds it back, what a Resume would run into. Main reason first. */
@@ -257,6 +271,8 @@ export type TaskDetail = Omit<Card, 'result'> & {
   plan: PlanMeta | null;
   spec: { title: string; acceptanceCriteria: string[]; links: SpecLink[] } | null;
   openFindings: Finding[];
+  /** What each review round found, and what became of it: oldest first. */
+  reviews: ReviewRound[];
   result: Result | null;
   comments: TaskComment[];
   answers: Answer[];
@@ -265,9 +281,17 @@ export type TaskDetail = Omit<Card, 'result'> & {
   files: { path: string; size: number; mtime: number }[];
   taskDir: string;
   permissions: PermissionRequest[];
-  canMessage: boolean;
-  liveUsage: (UsageItem & { key: string }) | null;
+  /** The agents a message reaches now, by their transcripts' keys: those working on a turn. */
+  messageTo: string[];
+  /** The context, tokens and cost of each session that runs now, by its transcript's key. */
+  liveUsage: Record<string, UsageItem>;
 };
+
+/** A message for a task's agents: for the one whose transcript is `key`; without it, for every one working now. */
+export interface AgentMessage {
+  text: string;
+  key?: string | undefined;
+}
 
 /** A finding of a pull request's review, as the question before it is posted lists it. */
 export interface ReviewItemView {
@@ -349,6 +373,8 @@ export type TaskScreen = TaskDetail & {
   /** Where the screen shows a failure Claude Code can be asked to fix ("Fix in chat"), or null. */
   fix: FixSource | null;
   ticket: string;
+  /** The plan as its planner wrote it last; empty until there is one. */
+  planText: string;
   pipelineEdit: PipelineEdit | null;
   /** The pipeline as its diagram draws it: where each step is, the branch taken, the round of the loop. */
   flow: FlowItem[];

@@ -28,3 +28,20 @@ test("live: members of a group show together, and one's line is its own", () => 
   assert.equal(t.get('T-1')!.text, 'b');
   assert.equal(t.hasMember('T-1', 'reviewer'), false);
 });
+
+test("live: the files a session writes are counted once each, by its transcript, until it ends", () => {
+  const t = new LiveTracker(() => {});
+  const wrote = (key: string, name: string, input: unknown) => t.output({ taskId: 'T-1', key, item: { type: 'tool_use', id: 'x', name, input }, at: 1 });
+  wrote('api', 'Edit', { file_path: '/w/api/a.ts' });
+  wrote('api', 'Write', { file_path: '/w/api/a.ts' });
+  wrote('api', 'NotebookEdit', { notebook_path: '/w/api/b.ipynb' });
+  wrote('api', 'Read', { file_path: '/w/api/c.ts' });
+  wrote('api', 'Edit', 'not an object');
+  wrote('web', 'MultiEdit', { file_path: '/w/web/a.ts' });
+  assert.deepEqual(t.files('T-1'), { api: 2, web: 1 });
+  t.sessionEnded('T-1', 'api');
+  assert.deepEqual(t.files('T-1'), { web: 1 }, "the other one's stays");
+  t.sessionEnded('T-1', 'web');
+  assert.deepEqual(t.files('T-1'), {});
+  assert.equal(t.holds('T-1'), false);
+});

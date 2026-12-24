@@ -3,7 +3,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { publishes } from './protocol';
-import { branchName, onlyHumanFindings, reviewedVerdicts } from './machine';
+import { branchName, latestPlan, onlyHumanFindings, reviewedVerdicts } from './machine';
 import { isInstructionsOnly } from './protected';
 import { AS_TEXT, pushBase, taskRepos } from './git';
 import { inGitMetadata } from './guard';
@@ -98,9 +98,8 @@ export class Checkpoints {
         return { format: 'markdown', text: `${ask ? `**${ask}**\n\n` : ''}${texts.join('\n\n---\n\n')}`, ...(last && { file: last.path }) };
       }
       case 'approve-plan': {
-        const plans = s.artifacts.filter((a) => a.output === 'plan');
-        const last = plans[plans.length - 1];
-        return { format: 'markdown', text: await read(last && last.path), file: last && last.path };
+        const plan = latestPlan(s);
+        return { format: 'markdown', text: await read(plan), file: plan };
       }
       case 'review-limit': {
         const yours = onlyHumanFindings(s.review.verdicts, s.pipeline.reviewLoop);

@@ -474,7 +474,7 @@ test('panel: the task screen says where its failure has a Fix in chat', async ()
   viewModule.detail = async () => shown;
   let checkpoint: { id: string; at: string } | null = { id: 'gate-failure', at: 'now' };
   const engine = {
-    svc: { exists: async () => true, state: async () => ({ checkpoint, pipeline: { stages: [], reviewLoop: null } }), readArtifact: async () => '' },
+    svc: { exists: async () => true, state: async () => ({ checkpoint, artifacts: [], pipeline: { stages: [], reviewLoop: null } }), readArtifact: async () => '' },
     checkpointContext: async () => ({ format: 'log', text: 'lint: 1 error' }),
   };
   const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { engine, health: { keepAwake: { of: (id: string) => (id === 'T-1' ? { until: null } : null) } }, terminals: { list: () => [] }, pendingPermissions: () => [] }, pipelineEdit: async () => null });
@@ -498,7 +498,7 @@ test('panel: a finished task whose screen is in view is no longer new; a hidden 
   viewModule.detail = async () => ({ status: { key: 'done' }, error: null, unseen: true });
   const seen: [string, string][] = [];
   const engine = {
-    svc: { exists: async () => true, state: async () => ({ status: 'done', updatedAt: '2026-11-30T10:00:00.000Z', checkpoint: null, pipeline: { stages: [], reviewLoop: null } }), readArtifact: async () => '' },
+    svc: { exists: async () => true, state: async () => ({ status: 'done', updatedAt: '2026-11-30T10:00:00.000Z', checkpoint: null, artifacts: [], pipeline: { stages: [], reviewLoop: null } }), readArtifact: async () => '' },
     seen: { see: (taskId: string, at: string) => void seen.push([taskId, at]) },
   };
   const view = { visible: false };

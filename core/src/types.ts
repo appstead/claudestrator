@@ -797,6 +797,8 @@ export interface AgentStoppedPayload {
   effort?: string | undefined;
   ctxPct?: number | undefined;
   tokens?: number | undefined;
+  /** How many files it wrote. */
+  files?: number | undefined;
   transcript?: string;
   [key: string]: unknown;
 }

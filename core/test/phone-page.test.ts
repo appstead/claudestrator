@@ -68,7 +68,7 @@ test('phone page: a review that asks whether to post it keeps its answers on the
   assert.match(card, /fix-review-terminal/);
   const phone = gate('telegram', [...REMOTE_METHODS]).allowed(card);
   assert.doesNotMatch(phone, /fix-review-terminal/);
-  assert.match(phone, /data-option="post"[\s\S]*data-option="skip"/);
+  assert.match(phone, /data-option="skip"[\s\S]*data-option="post"/);
 });
 
 test("phone page: Settings' Open and Move of the tasks' folder are the computer's, not drawn on the phone", () => {

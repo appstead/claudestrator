@@ -9,6 +9,7 @@ import { exists } from '../../../core/src/files';
 import { outline } from '../../../core/src/pipeline';
 import { flowOf } from '../../../core/src/flow';
 import { taskRepos, taskDiff } from '../../../core/src/git';
+import { latestPlan } from '../../../core/src/machine';
 import { publishes } from '../../../core/src/protocol';
 import { openable } from '../../../core/src/requests';
 import { fixProblem } from '../../../core/src/fix';
@@ -163,6 +164,7 @@ function taskRpc(ctx: RpcContext) {
       if (!(await engine.svc.exists(taskId))) throw Object.assign(new Error(`${taskId} was deleted`), { code: 'no_task' });
       const state = await engine.svc.state(taskId);
       const detail = await view.detail(engine, taskId);
+      const planFile = latestPlan(state);
       const context = state.checkpoint ? await engine.checkpointContext(state, state.checkpoint) : null;
       const problem = fixProblem({ status: detail.status.key, error: detail.error, checkpoint: state.checkpoint, checkpointText: context ? context.text : '' });
       // Its screen in view: a finished task's result is no longer new (the page reads this again as the task changes).
@@ -173,6 +175,7 @@ function taskRpc(ctx: RpcContext) {
         ...(state.checkpoint && context && { checkpointContext: context, checkpointFull: state.checkpoint }),
         fix: problem ? problem.source : null,
         ticket: await engine.svc.readArtifact(taskId, 'ticket.md'),
+        planText: planFile ? await engine.svc.readArtifact(taskId, planFile) : '',
         pipelineEdit: await ctx.pipelineEdit(state),
         flow: flowOf(state),
         awake: ctx.orch.health.keepAwake.of(taskId),
@@ -227,8 +230,8 @@ function taskRpc(ctx: RpcContext) {
       return ctx.engine.retryComment(taskId, seq);
     },
 
-    async $message({ taskId, text }: { taskId: string; text: string }) {
-      await ctx.orch.sendMessage(taskId, text);
+    async $message({ taskId, text, key }: Rpc['message']['params']) {
+      await ctx.orch.sendMessage(taskId, { text, ...(key !== undefined && { key }) });
     },
 
     async $permission({ requestId, allow, message }: Rpc['permission']['params']) {

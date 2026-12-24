@@ -3,7 +3,6 @@
 
 interface TaskView extends View {
   load(first?: boolean): Promise<void>;
-  loadTranscript(): Promise<void>;
   render(): void;
   refresh(): Promise<void>;
 }
@@ -17,26 +16,20 @@ interface Views {
 interface ChoiceArgs {
   value: string;
   label: string;
-  extra?: string | undefined;
 }
 
 interface TabArgs {
   id: string;
   label: string;
-  ic: string;
   count?: number | undefined;
+  /** It waits for your answer. */
+  asks?: boolean;
 }
 
 interface FlowArmArgs {
   nodes: FlowNode[];
   label: string;
   taken: boolean;
-}
-
-interface SideArgs {
-  text: unknown;
-  cls: string;
-  mark: string;
 }
 
 interface FixReviewTextArgs {
@@ -46,15 +39,16 @@ interface FixReviewTextArgs {
 }
 
 (function () {
-  const { allowed, call, attempt, toast, icon, esc, md, $, $$, ago, clock, dur, money, size, plural, stepName, agentColor, OUTPUT_ICON, S, views, go, patch, persist, statusBadge, sourceChip, permissionCard, servicesWaitHtml, autosize, shake, fmtTokens, meter, level, effortTag, scenarioChip, groupChip, sevCounts, loopLimits, SCENARIO_INFO, pipeRowHtml, pipeEditors, pipeDragging, modelChoices, EFFORT_LABEL, awakeMenu, awakePick, awakeHours, closeMenus, PHONE } = window.CS;
+  const { call, attempt, toast, icon, esc, md, $, $$, ago, clock, dur, money, size, plural, stepName, agentColor, OUTPUT_ICON, S, views, go, patch, persist, statusBadge, sourceChip, permissionCard, servicesWaitHtml, autosize, shake, fmtTokens, meter, level, scenarioChip, groupChip, sevCounts, loopLimits, SCENARIO_INFO, pipeRowHtml, pipeEditors, pipeDragging, modelChoices, EFFORT_LABEL, awakeMenu, awakePick, awakeHours, closeMenus, PHONE } = window.CS;
+  const { lanes } = window;
 
   type ReadinessResult = Extract<TaskResult, { kind: 'readiness' }>;
   type AuditResult = Extract<TaskResult, { kind: 'audit' }>;
-  type ToolResult = Extract<TranscriptItem, { type: 'tool_result' }>;
 
   interface CpOption {
     label: string;
-    kind: 'primary' | 'secondary' | 'ghost' | 'warn';
+    /** `menu`: under the question's "…". */
+    kind: 'primary' | 'secondary' | 'ghost' | 'warn' | 'menu';
     icon: string;
     feedback?: 'required' | 'optional';
     hint?: string;
@@ -78,15 +72,15 @@ interface FixReviewTextArgs {
       placeholder: 'What the step should do differently, e.g. "also cover the refund endpoint"',
     },
     'approve-plan': {
-      title: 'Review the plan',
-      lead: 'Nothing has changed in your repos yet. Approve the plan to start development, or tell the planner what to change.',
+      title: 'The plan',
+      lead: '',
       options: {
-        approve: { label: 'Approve plan', kind: 'primary', icon: 'check' },
-        'approve-post': { label: 'Approve & post to Jira', kind: 'secondary', icon: 'jira' },
-        change: { label: 'Request changes', kind: 'secondary', icon: 'edit', feedback: 'required' },
+        approve: { label: 'Approve and build', kind: 'primary', icon: 'check' },
+        'approve-post': { label: 'Approve and post it to Jira', kind: 'menu', icon: 'jira' },
+        change: { label: 'Send back', kind: 'ghost', icon: 'back', feedback: 'required' },
         stop: { label: 'Stop task', kind: 'ghost', icon: 'stop' },
       },
-      placeholder: 'What should the planner change? e.g. "Keep the API backwards compatible; add the field as optional"',
+      placeholder: 'Tell the planner what to change',
     },
     'gate-failure': {
       title: 'Checks are still red',
@@ -163,18 +157,22 @@ interface FixReviewTextArgs {
   const T: {
     taskId: string;
     d: TaskScreen | null;
+    /** The tab you picked; empty: what the task asks or came to when there is something, else its agents. */
     tab: string;
+    /** The run on screen, by its transcript's key. */
     viewKey: string | null;
     follow: boolean;
-    /** What the transcript as loaded holds of the items pushed around its read. */
-    edge: LoadedEdge | null;
-    /** Transcript loads started: only the latest one's reply is shown. */
-    loads: number;
-    /** Whether a transcript is on its way; pushed items wait for it in `held`. */
-    loading: boolean;
-    held: TranscriptItem[];
-    /** The message each step of the task is writing, followed from the screen's start, the step on screen or not. */
-    live: LiveTexts;
+    /** One of several agents at work has the whole width. */
+    solo: boolean;
+    /** The review round whose findings are listed; none: the last one. */
+    round: number | null;
+    /** In a narrow panel: the box for what to change in the plan is open. */
+    saying: boolean;
+    /** Of many repos, only those worked in now. */
+    working: boolean;
+    /** What you write to the agents, and to which: a transcript's key, or empty for all. */
+    msg: string;
+    msgTo: string;
     cpKey: string | null;
     feedback: string;
     /** Audit findings shown: 'all' or one severity. */
@@ -195,14 +193,15 @@ interface FixReviewTextArgs {
   } = {
     taskId: '',
     d: null,
-    tab: 'output',
+    tab: '',
     viewKey: null,
     follow: true,
-    edge: null,
-    loads: 0,
-    loading: false,
-    held: [],
-    live: window.liveTexts(),
+    solo: false,
+    round: null,
+    saying: false,
+    working: false,
+    msg: '',
+    msgTo: '',
     cpKey: null,
     feedback: '',
     sev: 'all',
@@ -225,10 +224,6 @@ interface FixReviewTextArgs {
   const COMMENT_WHAT: Record<string, string> = { plan: 'the plan', prs: 'the PR links', report: 'the report' };
   /** The built-in scenario that reviews a pull request (config-builtin.ts). */
   const PR_REVIEW = 'pr-review';
-
-  /** A field of untyped JSON, such as the input of a tool call. */
-  const field = (v: unknown, key: string): unknown => (typeof v === 'object' && v !== null ? (v as Record<string, unknown>)[key] : undefined);
-  const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 
   /** What the retry after approved services tells the agent: nothing of its work was wrong. */
   const SERVICES_APPROVED = 'Nothing of your work was wrong: the checks could not run, because a service they need waited for the user to let it run outside the sandbox, and the user has now. Change nothing for this; hand in your report as it was, and the checks run again.';
@@ -325,16 +320,25 @@ interface FixReviewTextArgs {
     const ta = $<HTMLTextAreaElement>('#msg-text')!;
     const text = ta.value.trim();
     if (!text) return shake(ta);
-    const r = await attempt('message', { taskId: T.taskId, text });
-    if (r !== undefined) {
-      ta.value = '';
-      autosize(ta);
-    }
+    const key = T.d && T.d.messageTo.includes(T.msgTo) ? T.msgTo : undefined;
+    if ((await attempt('message', { taskId: T.taskId, text, ...(key && { key }) })) === undefined) return;
+    T.msg = '';
+    ta.value = '';
+    autosize(ta);
+  };
+
+  /** Shows a run's output: followed while it is the one at work. */
+  const showRun = (key: string) => {
+    T.viewKey = key;
+    T.follow = Boolean(T.d!.live && T.d!.live.key === key);
+    T.solo = false;
+    T.tab = 'output';
+    views.task.render();
   };
 
   views.task = {
     async enter(route) {
-      Object.assign(T, { taskId: route.taskId ?? '', d: null, viewKey: null, follow: true, edge: null, loading: false, held: [], live: window.liveTexts(), cpKey: null, sev: 'all', tab: S.ui.taskTab || 'output', prPick: {}, reviewing: false, starts: null, bases: {} });
+      Object.assign(T, { taskId: route.taskId ?? '', d: null, viewKey: null, follow: true, solo: false, round: null, saying: false, working: false, msg: '', msgTo: '', cpKey: null, sev: 'all', tab: '', prPick: {}, reviewing: false, starts: null, bases: {} });
       $('#view')!.innerHTML = `
         <div class="page task-page">
           <button class="back" data-action="go-home">${icon('back')}All tasks</button>
@@ -342,34 +346,41 @@ interface FixReviewTextArgs {
           <nav class="task-way" aria-label="The task's steps" data-region="task-way"></nav>
           <div data-region="task-alerts"></div>
           <div data-region="task-perms"></div>
+          <div data-region="task-pipeline"></div>
           <div class="task-layout">
             <div class="task-work">
-              <div data-region="task-checkpoint"></div>
-              <div data-region="task-result"></div>
-              <div data-region="task-pipeline"></div>
-              <div class="task-main">
-                <div class="tabs" data-region="task-tabs"></div>
-                <div class="tab-body" data-tab="output">
-                  <div class="transcript-head" data-region="transcript-head"></div>
-                  <div class="transcript" id="transcript"></div>
-                  <div data-region="message-box"></div>
-                </div>
-                <div class="tab-body" data-tab="activity" data-region="tab-activity"></div>
-                <div class="tab-body" data-tab="files" data-region="tab-files"></div>
-                <div class="tab-body" data-tab="ticket" data-region="tab-ticket"></div>
-                <div class="tab-body" data-tab="flow" data-region="tab-flow"></div>
+              <div class="task-head" data-region="task-head"></div>
+              <div class="tab-body" data-tab="now">
+                <div data-region="task-checkpoint"></div>
+                <div data-region="task-result"></div>
               </div>
+              <div class="tab-body" data-tab="output">
+                <div class="crew">
+                  <div class="crew-list" data-region="crew-list"></div>
+                  <div class="crew-work">
+                    <div class="lanes" data-region="lanes"></div>
+                    <div data-region="message-box"></div>
+                  </div>
+                </div>
+              </div>
+              <div class="tab-body" data-tab="activity" data-region="tab-activity"></div>
+              <div class="tab-body" data-tab="files" data-region="tab-files"></div>
+              <div class="tab-body" data-tab="plan" data-region="tab-plan"></div>
+              <div class="tab-body" data-tab="ticket" data-region="tab-ticket"></div>
+              <div class="tab-body" data-tab="flow" data-region="tab-flow"></div>
+              <div class="tab-body task-details" data-tab="details" data-region="tab-details"></div>
             </div>
-            <aside class="task-aside" data-region="task-aside"></aside>
+            <aside class="task-aside task-details" data-region="task-aside"></aside>
           </div>
         </div>`;
+      lanes.open(T.taskId);
       T.width = $('.task-page')?.clientWidth ?? T.width;
       // The way is laid out by the room it has: a window resized, the rail folded.
       T.resized = new ResizeObserver(([e]) => {
         const width = Math.round(e!.contentRect.width);
         if (!width || width === T.width) return;
         T.width = width;
-        if (T.d) drawWay(T.d);
+        if (T.d) views.task.render();
       });
       T.resized.observe($('.task-page')!);
       if (!S.overview) await window.CS.loadOverview();
@@ -413,43 +424,13 @@ interface FixReviewTextArgs {
       const liveKey = d.live && d.live.key;
       const agentSteps = d.steps.filter((s) => s.key);
       let want = T.viewKey;
-      if (T.follow && liveKey) want = liveKey;
+      // Of several at work, the one you look at stays while it works.
+      if (T.follow && liveKey && !agentSteps.some((s) => s.key === want && s.status === 'running')) want = liveKey;
       if (!want || !agentSteps.some((s) => s.key === want)) want = (agentSteps.find((s) => s.status === 'running') ?? agentSteps[agentSteps.length - 1])?.key ?? null;
-      const switched = want !== T.viewKey;
       T.viewKey = want;
       this.render();
       if (!d.canUseWorktree) Object.assign(T, { starts: null, bases: {} });
       else if (!T.starts) void loadStarts();
-      if (switched || first) await this.loadTranscript();
-    },
-    async loadTranscript() {
-      const key = T.viewKey;
-      const n = ++T.loads;
-      T.held = [];
-      if (!key) {
-        T.loading = false;
-        T.edge = null;
-        $('#transcript')!.innerHTML = emptyTranscript(T.d!);
-        return;
-      }
-      // What is pushed meanwhile waits: it may be in the transcript too, and would otherwise show twice, or be wiped.
-      T.loading = true;
-      let items: TranscriptItem[];
-      try {
-        items = await call('transcript', { taskId: T.taskId, key });
-      } finally {
-        if (n === T.loads) T.loading = false;
-      }
-      if (key !== T.viewKey || n !== T.loads) return;
-      T.edge = window.loadedEdge(items);
-      const el = $('#transcript')!;
-      el.innerHTML = items.length ? allowed(renderItems(items)) : `<div class="t-empty">${icon('clock')}Waiting for the agent's first words…</div>`;
-      // The message its agent is writing, from its start (pieces are not in the transcript).
-      if (T.live.writing(key) !== undefined) drawLive(el, true);
-      const held = T.held;
-      T.held = [];
-      for (const item of held) appendItem(item);
-      scrollTranscript(true);
     },
     render() {
       const d = T.d!;
@@ -459,6 +440,8 @@ interface FixReviewTextArgs {
       patch('task-perms', d.permissions.length ? `<div class="perm-strip">${d.permissions.map(permissionCard).join('')}</div>` : '');
       const cpKey = d.checkpointFull ? `${d.checkpointFull.id}@${d.checkpointFull.at}:${d.status.key}` : null;
       if (cpKey !== T.cpKey) {
+        // A new question is what the screen opens on, whatever tab you were at.
+        if (cpKey && T.cpKey !== null) T.tab = '';
         T.cpKey = cpKey;
         T.feedback = '';
         patch('task-checkpoint', d.checkpointFull ? checkpointHtml(d) : '');
@@ -466,33 +449,35 @@ interface FixReviewTextArgs {
       patch('task-result', outcomeHtml(d));
       // A re-render would drop the chip being dragged.
       if (!pipeDragging()) patch('task-pipeline', pipelineHtml(d));
-      patch('task-tabs', tabsHtml(d));
-      for (const el of $$('.tab-body')) el.classList.toggle('active', el.dataset.tab === T.tab);
-      patch('transcript-head', transcriptHead(d));
-      patch('message-box', messageBox(d));
-      if (T.tab === 'activity') patch('tab-activity', activityHtml(d));
-      if (T.tab === 'files') patch('tab-files', filesHtml(d));
-      if (T.tab === 'ticket') patch('tab-ticket', ticketHtml(d));
-      if (T.tab === 'flow') patch('tab-flow', flowHtml(d));
-      patch('task-aside', asideHtml(d));
+      const tab = tabOf(d);
+      const side = hasSide(d);
+      $('.task-layout')?.classList.toggle('with-side', side);
+      patch('task-head', headHtml(d));
+      for (const el of $$('.tab-body')) el.classList.toggle('active', el.dataset.tab === tab);
+      if (tab === 'output') drawCrew(d);
+      if (tab === 'activity') patch('tab-activity', activityHtml(d));
+      if (tab === 'files') patch('tab-files', filesHtml(d));
+      if (tab === 'plan') patch('tab-plan', planHtml(d));
+      if (tab === 'ticket') patch('tab-ticket', ticketHtml(d));
+      if (tab === 'flow') patch('tab-flow', flowHtml(d));
+      patch('tab-details', side ? '' : asideHtml(d));
+      patch('task-aside', side ? asideHtml(d) : '');
     },
     onPush(msg) {
       if (msg.taskId !== T.taskId) return;
       if (msg.type === 'output') {
         if (msg.item.type === 'usage') {
           if (T.d) {
-            T.d.liveUsage = { ...msg.item, key: msg.key };
-            patch('transcript-head', transcriptHead(T.d));
+            T.d.liveUsage[msg.key] = msg.item;
+            if (tabOf(T.d) === 'output') drawCrew(T.d);
           }
           return;
         }
-        T.live.take(msg.key, msg.item);
-        if (msg.key === T.viewKey) showItem(msg.item);
-        else if (T.follow && T.d && (!T.d.live || T.d.live.key !== msg.key)) this.load(false);
+        if (!lanes.take(msg.key, msg.item) && T.follow && T.d && (!T.d.live || T.d.live.key !== msg.key)) this.load(false);
       } else if (msg.type === 'live') {
         if (T.d) {
           T.d.live = msg.live;
-          patch('transcript-head', transcriptHead(T.d));
+          if (tabOf(T.d) === 'output') drawCrew(T.d);
           patch('task-header', headerHtml(T.d));
         }
         if (msg.live && msg.live.key && T.follow && msg.live.key !== T.viewKey) this.load(false);
@@ -521,24 +506,28 @@ interface FixReviewTextArgs {
         if (await attempt('setAwake', { taskId: T.taskId, awake: awakePick(el.dataset.minutes) })) await views.task.load(false);
       },
       'select-step': (el) => {
-        const key = el.dataset.key;
-        if (!key) return;
-        T.viewKey = key;
-        T.follow = Boolean(T.d!.live && T.d!.live.key === key);
-        T.tab = 'output';
-        S.ui.taskTab = 'output';
-        persist();
-        views.task.render();
-        views.task.loadTranscript();
+        if (el.dataset.key) showRun(el.dataset.key);
       },
       follow: () => {
         T.follow = true;
-        views.task.load(false).then(() => views.task.loadTranscript());
+        T.viewKey = T.d!.live?.key ?? T.viewKey;
+        views.task.render();
+      },
+      'lane-solo': (el) => {
+        T.viewKey = el.dataset.key;
+        T.solo = !T.solo;
+        views.task.render();
+      },
+      'crew-working': (el) => {
+        T.working = el.dataset.id === 'working';
+        views.task.render();
+      },
+      'crew-round': (el) => {
+        T.round = Number(el.dataset.id);
+        views.task.render();
       },
       tab: (el) => {
         T.tab = el.dataset.tab;
-        S.ui.taskTab = T.tab;
-        persist();
         views.task.render();
       },
       answer: async (el) => {
@@ -644,7 +633,11 @@ interface FixReviewTextArgs {
         persist();
         views.task.render();
       },
-      'to-checkpoint': () => $('.checkpoint')?.scrollIntoView({ behavior: 'smooth', block: 'start' }),
+      'to-checkpoint': () => {
+        T.tab = '';
+        views.task.render();
+        $('.checkpoint')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      },
       'turn-way': async () => {
         const o = S.overview!;
         const was = o.taskWay;
@@ -653,6 +646,11 @@ interface FixReviewTextArgs {
         if ((await attempt('updateSetting', { key: 'taskWay', value: o.taskWay })) !== undefined) return;
         o.taskWay = was;
         views.task.render();
+      },
+      'say-change': () => {
+        T.saying = !T.saying;
+        redrawCheckpoint();
+        if (T.saying) $<HTMLTextAreaElement>('#cp-feedback')?.focus();
       },
       'toggle-steps': () => {
         S.ui.stepsOpen = !S.ui.stepsOpen;
@@ -757,6 +755,10 @@ interface FixReviewTextArgs {
       },
     },
     changes: {
+      'msg-to': (el) => {
+        T.msgTo = el.value;
+        views.task.render();
+      },
       'worktree-base': (el) => {
         const repo = el.dataset.repo!;
         const { [repo]: _, ...others } = T.bases;
@@ -795,13 +797,13 @@ interface FixReviewTextArgs {
         T.answers.byQ[i] = { pick: 'own', text: el.value };
         if (!was || was.pick !== 'own' || before !== Boolean(el.value.trim())) redrawCheckpoint();
       },
+      msg: (el) => {
+        T.msg = el.value;
+      },
       'cp-feedback': (el) => {
         T.feedback = el.value;
-        const hint = $('#cp-kbd');
         const cp = T.d && T.d.checkpointFull;
-        const ui = cp ? cpUi(cp) : undefined;
-        const option = cp && ui ? submitOption(cp, ui) : undefined;
-        if (hint && ui) hint.textContent = (option !== undefined && ui.options[option]?.label) || '';
+        if (cp) el.title = sendsHint(submitOption(cp, cpUi(cp)), cpUi(cp).options);
       },
     },
   };
@@ -879,6 +881,7 @@ interface FixReviewTextArgs {
         ${d.status.group !== 'done' ? awakeMenu({ scope: 'task', choice: d.awake && { minutes: d.awake.until === null ? null : Math.max(1, Math.round((d.awake.until - Date.now()) / 60000)) }, until: d.awake ? d.awake.until : null }) : ''}
         ${canResume ? `<button class="btn primary" data-action="run">${icon('play')}${k === 'failed' ? 'Retry' : k === 'ready' && d.phase === 'intake' ? 'Start' : 'Resume'}</button>` : ''}
         ${k === 'running' || k === 'queued' ? `<button class="btn" data-action="stop">${icon('stop')}Stop</button>` : ''}
+        ${k === 'waiting' && d.checkpointFull?.options.includes('stop') ? `<button class="btn ghost" data-action="answer" data-option="stop" title="Stops the task here: the question waits until you resume it">${icon('stop')}Stop</button>` : ''}
         ${Object.keys(d.prs || {}).length ? Object.entries(d.prs).map(([r, u]) => `<button class="btn" data-action="open-url" data-url="${esc(u)}">${icon('pr')}${esc(r)} PR</button>`).join('') : ''}
         ${handoffHtml(d)}
         <div class="menu-wrap">
@@ -1023,50 +1026,74 @@ interface FixReviewTextArgs {
       const effort = ran?.effort ?? d.effort[name] ?? own?.actual.effort ?? '';
       return `<div class="who ${agentColor(own?.color)}"><span class="score-av">${icon(OUTPUT_ICON[outputOf(d, name)] ?? 'bot')}</span><div><b>${esc(name)}</b><div class="muted small">${esc([model && prettyModel(model), effort].filter(Boolean).join(' · '))}</div></div></div>`;
     };
-    return `<div class="card aside-card"><h4>Who is on it</h4>${names.map(agent).join('')}${d.pipelineEdit && !S.ui.pipeEdit ? `<button class="btn ghost sm" data-action="pipe-toggle" title="Add, remove or reorder the agents still to come in this task">${icon('edit')}Edit this task’s steps</button>` : ''}</div>`;
+    return `<section class="aside-card"><h3>Who is on it</h3>${names.map(agent).join('')}${d.pipelineEdit && !S.ui.pipeEdit ? `<button class="btn ghost sm" data-action="pipe-toggle" title="Add, remove or reorder the agents still to come in this task">${icon('edit')}Edit this task’s steps</button>` : ''}</section>`;
   }
 
   function asideHtml(d: TaskScreen) {
     const row = (label: string, value: string) => (value ? `<div class="kv"><span>${label}</span><div>${value}</div></div>` : '');
     const answers = d.answers.slice(-6).reverse();
     const deliver = !d.scenario || d.scenario === 'deliver';
-    return `<div class="card aside-card">
-      <h4>Details</h4>
+    const budget = S.overview?.config?.ok ? S.overview.config.budgetUsd : 0;
+    const more = (title: string, html: string) => (html ? `<section class="aside-card"><h3>${title}</h3>${html}</section>` : '');
+    return `<section class="aside-card">
+      <h3>Details</h3>
       ${row('Status', statusBadge(d.status, null))}
-      ${deliver ? `${row('Branch', d.branch ? `<code>${esc(d.branch)}</code>` : '<span class="muted">after the plan</span>')}
-      ${row('Repos', d.repos.length ? d.repos.map((r) => `<button class="chip" data-action="open-repo" data-repo="${esc(r)}" title="Reveal in Explorer">${icon('repo')}${esc(r)}</button>`).join(' ') : '<span class="muted">from the plan</span>')}
-      ${row('Git', d.gitMode === 'worktree' ? 'separate worktrees' : 'branch in your checkout')}
-      ${row('Plan approval', d.auto ? 'skipped (auto)' : 'by you')}
-      ${d.scenarioLabel ? row('Scenario', esc(d.scenarioLabel)) : ''}` : `${row('Scenario', `${esc(d.scenarioLabel || SCENARIO_INFO[d.scenario]!.label)}<div class="muted small">read-only: nothing in your repos changes</div>`)}`}
-      ${Object.keys(d.model || {}).length ? row('Model', `${Object.entries(d.model).map(([a, m]) => `<span class="eff-pair">${esc(a)} <code>${esc(m)}</code></span>`).join(' ')}<div class="muted small">for this task, over the agents' settings</div>`) : ''}
-      ${Object.keys(d.effort || {}).length ? row('Effort', `${Object.entries(d.effort).map(([a, l]) => `<span class="eff-pair">${esc(a)} ${effortTag(l)}</span>`).join(' ')}<div class="muted small">for this task, over the agents' settings</div>`) : ''}
-      ${d.group ? row('Group', `${esc(d.group.label)}<div class="muted small">${esc(d.group.type)}${d.group.jira ? ` · Jira ${esc(d.group.jira)}` : ''}</div>${d.group.instructions ? `<div class="muted small pre-wrap">${esc(d.group.instructions)}</div>` : ''}`) : ''}
-      ${d.instructions.length ? row('Instructions', `${d.instructions.map((x) => `<details class="kv-more"><summary>${esc(x.label)}</summary><div class="muted small pre-wrap">${esc(x.text)}</div></details>`).join('')}`) : ''}
-      ${d.attached.length ? row('Attached', d.attached.map((f) => `<button class="chip" data-action="open-artifact" data-file="${esc(f)}" title="Open">${icon('clip')}${esc(f.replace('files/', ''))}</button>`).join(' ')) : ''}
-      ${deliver ? row('Review', `round ${d.round} of ${d.maxRounds}`) : ''}
-      ${row('Cost', money(d.cost))}
+      ${deliver ? `${row('Repositories', d.repos.length ? d.repos.map((r) => `<button class="link" data-action="open-repo" data-repo="${esc(r)}" title="Reveal in Explorer">${esc(r)}</button>`).join(', ') : '<span class="muted">from the plan</span>')}
+      ${row('Branch', d.branch ? `<span class="mono small">${esc(d.branch)}</span>` : '<span class="muted">after the plan</span>')}
+      ${row('Git', d.gitMode === 'worktree' ? 'own worktree' : 'branch in your checkout')}
+      ${row('Plan', d.auto ? 'goes on without you' : answers.some((a) => a.id === 'approve-plan' && a.option !== 'change') ? 'approved by you' : 'waits for your approval')}
+      ${d.scenarioLabel ? row('Scenario', esc(d.scenarioLabel)) : ''}` : `${row('Scenario', esc(d.scenarioLabel || SCENARIO_INFO[d.scenario]!.label))}${row('Changes', 'nothing in your repos')}`}
+      ${deliver ? row('Review', d.round > 1 ? `round ${d.round} of ${d.maxRounds}` : `up to ${plural(d.maxRounds, 'round')}`) : ''}
+      ${budget ? row('Budget', `${money(d.cost)} of $${budget}`) : row('Cost', money(d.cost))}
       ${row('Started', `<span title="${esc(d.createdAt)}">${ago(d.createdAt)}</span>`)}
       ${row('Updated', `<span title="${esc(d.updatedAt)}">${ago(d.updatedAt)}</span>`)}
-    </div>
+      ${d.group ? row('Group', `<span title="${esc(d.group.type)}">${esc(d.group.label)}${d.group.jira ? ` · ${esc(d.group.jira)}` : ''}</span>`) : ''}
+      ${d.attached.length ? row('Attached', d.attached.map((f) => `<button class="chip" data-action="open-artifact" data-file="${esc(f)}" title="Open">${icon('clip')}${esc(f.replace('files/', ''))}</button>`).join(' ')) : ''}
+    </section>
     ${whoHtml(d)}
-    ${d.openFindings.length ? `<div class="card aside-card"><h4>Open findings <span class="muted">(go into the PR)</span></h4>${d.openFindings.map((f) => `<div class="finding sev-${f.severity}"><span class="sev">${f.severity}</span>${f.file ? `<code>${esc(f.file)}${f.line ? `:${f.line}` : ''}</code> ` : ''}${esc(f.problem)}</div>`).join('')}</div>` : ''}
-    ${d.comments.length ? `<div class="card aside-card"><h4>Jira comments</h4>${d.comments.slice(-6).reverse().map((c) => `<div class="answer">${c.ok ? icon('check') : icon('x')}<b>${esc(COMMENT_WHAT[c.what] || 'comment')}</b> <span class="muted small">${esc(c.key)} · ${ago(c.at)}${c.via && c.via !== 'api' ? ` · ${esc(c.via.replace(/^mcp:/, 'via '))}` : ''}</span>${c.ok ? '' : `<div class="quote">${esc(c.error || 'failed')}</div>`}</div>`).join('')}</div>` : ''}
-    ${answers.length ? `<div class="card aside-card"><h4>Your decisions</h4>${answers.map((a) => `<div class="answer"><b>${esc(CP_UI[a.id]?.options[a.option]?.label ?? a.option)}</b> <span class="muted small">${esc(CP_UI[a.id]?.title || a.id)} · ${ago(a.at)}</span>${a.feedback ? `<div class="quote">${esc(a.feedback)}</div>` : ''}</div>`).join('')}</div>` : ''}`;
+    ${more('The agents are told', [...(d.group?.instructions ? [{ label: d.group.label, text: d.group.instructions }] : []), ...d.instructions].map((x) => `<details class="kv-more"><summary>${esc(x.label)}</summary><div class="muted small pre-wrap">${esc(x.text)}</div></details>`).join(''))}
+    ${more('Open findings <span class="muted">go into the PR</span>', d.openFindings.map((f) => `<div class="finding sev-${f.severity}"><span class="sev">${f.severity}</span>${f.file ? `<code>${esc(f.file)}${f.line ? `:${f.line}` : ''}</code> ` : ''}${esc(f.problem)}</div>`).join(''))}
+    ${more('Jira comments', d.comments.slice(-6).reverse().map((c) => `<div class="answer">${c.ok ? icon('check') : icon('x')}<b>${esc(COMMENT_WHAT[c.what] || 'comment')}</b> <span class="muted small">${esc(c.key)} · ${ago(c.at)}${c.via && c.via !== 'api' ? ` · ${esc(c.via.replace(/^mcp:/, 'via '))}` : ''}</span>${c.ok ? '' : `<div class="quote">${esc(c.error || 'failed')}</div>`}</div>`).join(''))}
+    ${more('Your decisions', answers.map((a) => `<div class="answer"><b>${esc(CP_UI[a.id]?.options[a.option]?.label ?? a.option)}</b> <span class="muted small">${esc(CP_UI[a.id]?.title || a.id)} · ${ago(a.at)}</span>${a.feedback ? `<div class="quote">${esc(a.feedback)}</div>` : ''}</div>`).join(''))}`;
   }
 
   // ---------- checkpoint ----------
+
+  /** The answers in the question's bar, the one it suggests last, where the hand goes. */
+  const BAR = ['ghost', 'warn', 'secondary', 'primary'];
+
+  /** What ⌘↵ in the question's box does, as the box says when hovered. */
+  const sendsHint = (option: string | undefined, options: Record<string, CpOption>): string => (option !== undefined && options[option] ? `⌘↵ ${options[option].label}` : '');
+
+  /** A plan with a question only you can answer. */
+  const planWaits = (d: TaskScreen): boolean => Boolean(d.plan && d.plan.openQuestions.some((q) => q.blocking === true));
+
+  /** The plan as its planner wrote it: its summary, a card per repo with its steps, the rest under them. */
+  function planHtml(d: TaskScreen): string {
+    const text = stripJsonBlock(d.planText);
+    const repos = d.plan ? d.plan.repos : [];
+    const parts = window.planParts(text, repos.map((r) => r.name));
+    if (!parts) return `<div class="plan-doc markdown">${md(text)}</div>`;
+    let n = 0;
+    const cards = parts.repos.map((r) => {
+      const repo = repos.find((x) => x.name === r.name)!;
+      const says = [repo.mode === 'tests_only' ? 'tests only' : '', repo.baseBranch ? `from ${repo.baseBranch}` : ''].filter(Boolean).join(' · ');
+      const steps = r.steps.map((step) => `<li><span class="plan-n">${++n}</span><div class="markdown">${md(step)}</div></li>`).join('');
+      return `<section class="plan-repo"><h3>${icon('repo')}${esc(r.name)}${says ? `<span class="muted small"${repo.baseBranch ? ` title="The task's branch starts from ${esc(repo.baseBranch)}, and its PR goes into it"` : ''}>${esc(says)}</span>` : ''}</h3>${r.intro ? `<div class="markdown">${md(r.intro)}</div>` : ''}${steps ? `<ol>${steps}</ol>` : ''}${r.after ? `<div class="markdown">${md(r.after)}</div>` : ''}</section>`;
+    });
+    return `<div class="plan-summary markdown">${md(parts.summary)}</div><div class="plan-repos">${cards.join('')}</div>${parts.rest ? `<div class="plan-doc markdown">${md(parts.rest)}</div>` : ''}`;
+  }
 
   function checkpointHtml(d: TaskScreen) {
     const cp = d.checkpointFull;
     if (!cp) return '';
     // A plan with a question only you can answer is not approved as it is: your answer goes to the planner.
-    const waits = cp.id === 'approve-plan' && Boolean(d.plan && d.plan.openQuestions.some((q) => q.blocking === true));
+    const waits = cp.id === 'approve-plan' && planWaits(d);
     const base = cpUi(cp);
     const single = cp.id === 'post-review' && Boolean(d.checkpointContext && d.checkpointContext.review && d.checkpointContext.review.single);
     const ui: CpUi = waits
       ? {
           ...base,
-          title: 'The plan needs your answer',
           lead: 'The planner left a question only you can answer, and without it no agent should change code. Answer it below: the planner revises the plan with your answer, and you approve that one.',
           options: { ...base.options, change: { label: 'Answer and revise the plan', kind: 'primary', icon: 'edit', feedback: 'required' } },
           placeholder: 'Anything else the planner should know (optional)',
@@ -1081,13 +1108,9 @@ interface FixReviewTextArgs {
     const answers = cp.id === 'approve-plan' ? planAnswers(d) : null;
     let body = '';
     if (cp.id === 'approve-plan') {
-      const plan = d.plan;
-      const questions = plan ? plan.openQuestions : [];
-      body = `
-        ${plan ? `<div class="plan-meta"><span class="chip">${esc(plan.type)}</span><span class="chip mono">${icon('branch')}${esc(d.branch ?? '')}</span>${plan.repos.map((r) => `<span class="chip" ${r.baseBranch ? `title="The task's branch starts from ${esc(r.baseBranch)}, and its PR goes into it"` : ''}>${icon('repo')}${esc(r.name)}${r.mode === 'tests_only' ? ' · tests only' : ''}${r.baseBranch ? ` · from ${esc(r.baseBranch)}` : ''}</span>`).join('')}</div>` : ''}
-        ${questions.length ? `<div class="questions"><h4>${icon('info')}Open questions</h4><p class="muted small q-lead">${answers && answers.changed ? 'Your answers go to the planner, which revises the plan; you approve that one.' : waits ? 'The planner proposes an answer to each: pick one or write yours, and it revises the plan with them.' : "The planner's answers are picked: Approve plan goes with them. Pick another or write yours, and it revises the plan first."}</p>${questions.map(questionHtml).join('')}</div>` : ''}
-        <div class="doc-frame"><div class="markdown">${md(stripJsonBlock(ctx.text || ''))}</div></div>
-        ${ctx.file ? `<button class="link small" data-action="open-artifact" data-file="${esc(ctx.file)}" data-preview="1">${icon('ext')}Open the plan in an editor</button>` : ''}`;
+      const questions = d.plan ? d.plan.openQuestions : [];
+      const says = answers && answers.changed ? 'Your answers go to the planner, which revises the plan; you approve that one.' : waits ? 'The planner proposes an answer to each: pick one or write yours, and it revises the plan with them.' : "The planner's answers are picked: Approve and build goes with them. Pick another or write yours, and it revises the plan first.";
+      body = `${planHtml(d)}${questions.length ? `<div class="questions">${questions.map(questionHtml).join('')}<p class="muted small q-lead">${says}</p></div>` : ''}`;
     } else if (cp.id === 'review-limit') {
       const yours = ctx.humanFiles || [];
       body = `${yours.length ? `<div class="banner warn">${icon('user')}<div class="grow"><b>These findings are yours to settle.</b> They are about the repo's Claude Code or VS Code settings, which no agent changes, so another fix round would not touch them. Make the change yourself, then choose "One more fix round" for another review, or accept and continue.<ul>${yours.map((f) => `<li><code>${esc(f)}</code></li>`).join('')}</ul></div></div>` : ''}<div class="doc-frame"><div class="markdown">${md(stripJsonBlock(ctx.text || ''))}</div></div>`;
@@ -1161,32 +1184,28 @@ interface FixReviewTextArgs {
       const spec = specOf(o);
       return `<button class="btn ${spec.kind === 'primary' ? 'primary you' : spec.kind === 'warn' ? 'warn' : spec.kind === 'ghost' ? 'ghost' : ''}" data-action="answer" data-option="${o}" data-kind="${spec.kind}" title="${esc(spec.hint || '')}">${icon(spec.icon || 'chevron')}${esc(spec.label)}</button>`;
     };
-    // A plan's other ways on wait in a menu, with talking it over in a terminal: Approve plan and Stop task stay in sight.
     const plan = cp.id === 'approve-plan';
-    const inMenu = (o: string): boolean => plan && specOf(o).kind === 'secondary';
-    const lead = shown.filter((o) => !inMenu(o) && specOf(o).kind !== 'ghost');
-    const ghosts = shown.filter((o) => !inMenu(o) && specOf(o).kind === 'ghost');
+    // Stop is in the task's header, as while it runs.
+    const seen = shown.filter((o) => o !== 'stop');
+    const inMenu = seen.filter((o) => specOf(o).kind === 'menu');
+    const inBar = seen.filter((o) => specOf(o).kind !== 'menu').sort((a, b) => BAR.indexOf(specOf(a).kind) - BAR.indexOf(specOf(b).kind));
+    // A plan's other ways on wait in a menu, with talking it over in a terminal.
     const more = plan
-      ? `<span class="menu-wrap cp-more"><button class="btn" data-action="eff-menu" aria-haspopup="menu" title="Other ways on with the plan">${icon('dots')}More ▾</button>
-          <div class="menu" role="menu">${shown
-            .filter(inMenu)
+      ? `<span class="menu-wrap cp-more"><button class="icon-btn" data-action="eff-menu" aria-haspopup="menu" aria-label="Other ways on with the plan" title="Other ways on with the plan">${icon('dots')}</button>
+          <div class="menu" role="menu">${inMenu
             .map((o) => {
               const spec = specOf(o);
               return `<button data-action="answer" data-option="${o}" data-kind="${spec.kind}" title="${esc(spec.hint || '')}">${icon(spec.icon || 'chevron')}${esc(spec.label)}</button>`;
             })
             .join('')}<button data-action="refine-plan" title="Claude Code in a terminal, to talk the plan over with you and change it where you ask. Approve it here after.">${icon('terminal')}Refine in terminal</button></div></span>`
       : '';
-    const buttons = lead.map(button).join('') + more + ghosts.map(button).join('');
+    const fixes = `${cp.id === 'post-review' && ctx.review && ctx.review.items.length ? `${fixButton({ size: '', kind: 'review', title: REVIEW_FIX_NOW })}<button class="btn" data-action="fix-review" title="A delivery task prefilled with the ticked findings, starting from the pull request's branch ${esc(ctx.review.head)}: its PR goes into that branch. This review still waits here: post it or finish it after.">${icon('play')}Fix in new task</button>` : ''}${d.fix === 'checkpoint' ? fixButton({ size: '' }) : ''}`;
     const keyed = submitOption(cp, { ...ui, options });
-    return `<section class="checkpoint card cp-${cp.id}">
-      <div class="cp-head">
-        <div class="cp-icon">${icon(cp.id === 'confirm-push' || cp.id === 'post-review' ? 'pr' : cp.id === 'approve-plan' ? 'eye' : 'alert')}</div>
-        <div><h2>${esc(ui.title)}</h2><p>${esc(ui.lead)}</p>${stopped ? '<p class="muted small">The task is paused here; answering continues it.</p>' : ''}</div>
-      </div>
-      ${cp.step ? `<div class="muted small cp-step">At ${esc(stepName(cp.step))}</div>` : ''}
+    return `<section class="checkpoint cp-${cp.id}">
+      ${ui.lead || stopped || cp.step ? `<p class="cp-lead">${esc(ui.lead)}${cp.step && !plan ? ` <span class="muted">At ${esc(stepName(cp.step))}.</span>` : ''}${stopped ? ' <span class="muted">The task is paused here; answering continues it.</span>' : ''}</p>` : ''}
       <div class="cp-body">${body}</div>
-      <div class="cp-foot">${needsFeedback ? `<textarea id="cp-feedback" class="input autosize" rows="1" data-input="cp-feedback" placeholder="${esc(ui.placeholder || 'Feedback (optional)')}">${esc(T.feedback)}</textarea>` : ''}
-      <div class="cp-actions">${buttons}${cp.id === 'post-review' && ctx.review && ctx.review.items.length ? `${fixButton({ size: '', kind: 'review', title: REVIEW_FIX_NOW })}<button class="btn" data-action="fix-review" title="A delivery task prefilled with the ticked findings, starting from the pull request's branch ${esc(ctx.review.head)}: its PR goes into that branch. This review still waits here: post it or finish it after.">${icon('play')}Fix in new task</button>` : ''}${d.fix === 'checkpoint' ? fixButton({ size: '' }) : ''}<span class="muted small kbd-hint"><kbd>⌘↵</kbd> <span id="cp-kbd">${esc((keyed !== undefined && ui.options[keyed]?.label) || '')}</span></span></div></div>
+      <div class="cp-foot ${T.saying ? 'saying' : ''}">${needsFeedback ? `<textarea id="cp-feedback" class="input autosize" rows="1" data-input="cp-feedback" placeholder="${esc(ui.placeholder || 'Feedback (optional)')}" title="${esc(sendsHint(keyed, options))}">${esc(T.feedback)}</textarea>` : ''}
+      <div class="cp-actions">${plan ? `<button class="btn cp-say" data-action="say-change" aria-expanded="${T.saying}">${icon('message')}Change it</button>` : ''}${more}${fixes}${inBar.map(button).join('')}</div></div>
     </section>`;
   }
 
@@ -1218,18 +1237,19 @@ interface FixReviewTextArgs {
   function questionHtml(q: PlanQuestion, i: number): string {
     const a = T.answers.byQ[i];
     const pick = a ? a.pick : 'default';
-    const choice = ({ value, label, extra = '' }: ChoiceArgs) =>
-      `<label class="q-choice ${pick === value ? 'on' : ''}"><input type="radio" name="q-${i}" value="${value}" data-change="q-pick" data-q="${i}" ${pick === value ? 'checked' : ''}><span class="q-label">${label}</span>${extra}</label>`;
-    return `<div class="q">
-      ${q.blocking ? `<span class="chip warn">${icon('user')}needs your answer</span>` : ''}
+    const choice = ({ value, label }: ChoiceArgs) =>
+      `<label class="q-choice ${pick === value ? 'on' : ''}"><input type="radio" name="q-${i}" value="${value}" data-change="q-pick" data-q="${i}" ${pick === value ? 'checked' : ''}><span class="q-label">${label}</span></label>`;
+    return `<div class="q">${icon('help')}<div class="q-body">
       <div class="q-text">${esc(q.question)}</div>
-      <div class="q-choices" role="radiogroup">
+      ${q.blocking ? '<div class="q-needs">Needs your answer: no agent changes code without it.</div>' : ''}
+      <div class="q-choices" role="radiogroup" aria-label="${esc(q.question)}">
         ${choice({ value: 'default', label: `${esc(q.default)} <span class="muted small">${q.blocking ? "the planner's proposal" : "the planner's answer"}</span>` })}
         ${(q.options || []).map((o, k) => choice({ value: `o${k}`, label: esc(o) })).join('')}
-        ${choice({ value: 'own', label: 'Your answer', extra: `<input class="input sm q-own" id="q-own-${i}" data-input="q-own" data-q="${i}" value="${esc((a && a.text) || '')}" placeholder="In your words" aria-label="Your answer">` })}
+        ${choice({ value: 'own', label: 'Write an answer' })}
+        ${pick === 'own' ? `<input class="input sm q-own" id="q-own-${i}" data-input="q-own" data-q="${i}" value="${esc((a && a.text) || '')}" placeholder="In your words" aria-label="Your answer">` : ''}
       </div>
-      ${q.followUp ? `<div class="q-follow">${icon('info')}<span class="muted small grow">Left for a task of its own: ${esc(q.followUp)}</span><button class="btn sm" data-action="q-new-task" data-q="${i}" title="A delivery task prefilled with this work">${icon('plus')}New task</button></div>` : ''}
-    </div>`;
+      ${q.followUp ? `<div class="q-follow"><span class="muted small grow">Left for a task of its own: ${esc(q.followUp)}</span><button class="btn sm" data-action="q-new-task" data-q="${i}" title="A delivery task prefilled with this work">${icon('plus')}New task</button></div>` : ''}
+    </div></div>`;
   }
 
   /**
@@ -1278,8 +1298,16 @@ interface FixReviewTextArgs {
 
   /** The room a card of the way takes, with the wire after it. */
   const CARD = 138;
-  /** Narrower than this the way is a list, top to bottom, behind a toggle. */
+  /** What the way takes top to bottom, with the gap after it (`.way-down`). */
+  const WAY_WIDTH = 268;
+  /** From this width the details stand beside the work. */
+  const SIDE_FROM = 900;
+  /** Agents side by side get at least this much each. */
+  const LANE_WIDTH = 380;
+  /** Narrower than this the way is a card of three lines, with every step behind a toggle. */
   const NARROW = 700;
+  /** The agents that fix what a review found. */
+  const FIXES = new Set(['code', 'tests']);
   /** More lanes than this go into one card, which lists them. */
   const LANES = 3;
   const isOver = (s: StepItem) => s.status === 'done' || s.status === 'skipped';
@@ -1295,12 +1323,16 @@ interface FixReviewTextArgs {
     if (s.kind === 'intake') return { title: esc(d.source && d.source.kind !== 'text' ? d.source.label : 'Description'), line: s.status === 'done' ? 'read' : s.status === 'running' ? 'being read' : '' };
     if (s.kind === 'human') {
       const [open, done, what] = s.id === 'approve-plan' ? ['Approve', 'Approved', 'the plan'] : s.id === 'confirm-push' ? ['Confirm', 'Confirmed', 'the push'] : s.id === 'approve-step' ? ['Approve', 'Approved', 'the result'] : [s.label ?? 'Decide', s.label ?? 'Decided', s.status === 'waiting' ? 'waits for you' : ''];
-      return { title: esc(s.status === 'done' ? done : open), line: esc(s.status === 'done' && s.endedAt ? new Date(s.endedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : what) };
+      return { title: esc(s.status === 'done' ? done : open), line: esc(s.status === 'done' && s.endedAt ? `${s.id === 'approve-plan' ? 'by you, ' : ''}${new Date(s.endedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}` : what) };
     }
+    // What the way ends in: a PR per repo.
+    if (s.id === 'publish' && d.outcome !== 'local' && d.repos.length && !(d.source && d.source.kind === 'pr')) return { title: plural(d.repos.length, 'PR'), line: s.status === 'pending' ? 'to open' : s.status === 'done' ? 'opened' : esc(s.status) };
     if (s.kind === 'finish') return { title: esc(s.label), line: s.status === 'pending' ? '' : esc(s.status) };
     const title = esc(s.repo || s.agent);
     const says = (line: string) => ({ title, line });
-    if (s.status === 'running') return says(s.startedAt ? `<span data-since="${Date.parse(s.startedAt)}"></span>` : 'working');
+    const fixing = (s.round ?? 1) > 1 && FIXES.has(outputOf(d, s.agent)) ? (d.reviews.find((r) => r.round === s.round! - 1)?.findings.filter((f) => f.state === 'fixing' || f.state === 'next').length ?? 0) : 0;
+    if (s.status === 'running' && fixing) return says(`fixing ${fixing}`);
+    if (s.status === 'running') return says(s.startedAt ? `${s.files ? `${plural(s.files, 'file')}, ` : ''}<span data-since="${Date.parse(s.startedAt)}"></span>` : 'working');
     if (s.status === 'pending' || s.status === 'next') return says(esc(s.round && s.round > 1 ? 'again' : s.repo ? s.agent : s.perRepo ? 'per repo' : s.allRepos ? 'all repos' : outputOf(d, s.agent) === 'verdict' && d.maxRounds ? plural(d.maxRounds, 'round') : ''));
     if (s.status !== 'done') return says(esc(s.status));
     const checks = s.gateRuns?.[s.gateRuns.length - 1];
@@ -1333,10 +1365,13 @@ interface FixReviewTextArgs {
   function foldedCard({ d, nodes, title, line, extra = '', cls }: FoldedCardArgs): string {
     const row = ({ step: s }: ScoreNode) => {
       const text = cardText(d, s);
-      const agent = s.kind === 'agent' && s.repo ? `<span class="muted"> ${esc(s.agent)}</span>` : '';
-      return `<button class="score-row s-${s.status} ${colorClass(s)}" ${s.key ? `data-action="select-step" data-key="${esc(s.key)}"` : 'disabled'} title="${esc(stepTitle(s))}">${markOf(d, s)}<span class="grow">${text.title}${agent}</span><span class="muted small">${text.line}</span></button>`;
+      const time = took(s);
+      // The line says how long it took when nothing else tells more: the time has a column of its own here.
+      const said = text.line === esc(time) ? '' : text.line;
+      const agent = s.kind === 'agent' && s.repo ? `<span class="muted">, ${esc(s.agent)}</span>` : '';
+      return `<button class="score-row s-${s.status} ${colorClass(s)}" ${s.key ? `data-action="select-step" data-key="${esc(s.key)}"` : 'disabled'} title="${esc(stepTitle(s))}"><span class="score-mark">${markOf(d, s)}</span><span class="grow"><span class="score-name">${text.title}${agent}</span>${said ? `<span class="score-line">${said}</span>` : ''}</span><span class="muted small">${esc(time)}</span><span class="muted small">${s.costUsd ? money(s.costUsd) : ''}</span></button>`;
     };
-    return `<span class="menu-wrap score-fold"><button class="score-card ${cls}" data-action="eff-menu" aria-haspopup="menu"><span class="score-text"><span class="score-name">${esc(title)}</span><span class="score-line">${esc(line)}</span></span>${extra}${icon('chevron', 'score-chev')}</button><div class="menu">${nodes.map(row).join('')}</div></span>`;
+    return `<span class="menu-wrap score-fold"><button class="score-card ${cls}" data-action="eff-menu" aria-haspopup="menu"><span class="score-text"><span class="score-name">${esc(title)}</span><span class="score-line">${esc(line)}</span></span>${extra}${icon('chevron', 'score-chev')}</button><div class="menu"><div class="score-fold-head"><b>${esc(title)}</b><span class="muted small">${esc(line)}</span></div>${nodes.map(row).join('')}</div></span>`;
   }
 
   function scoreCol(d: TaskScreen, c: ScoreCol): string {
@@ -1352,7 +1387,7 @@ interface FixReviewTextArgs {
   /**
    * The task's way: what is done, what runs (a lane per repo), what waits for you, what is to come. Left to right over
    * the page, or top to bottom in a column beside the work, as its button says. A fix round shows in a frame around
-   * the steps it repeats. A narrow panel shows it as segments, with the way top to bottom behind a toggle.
+   * the steps it repeats. A narrow panel shows it in short, with all of it top to bottom behind a toggle.
    */
   function wayHtml(d: TaskScreen): string {
     if (!d.steps.length) return '';
@@ -1380,29 +1415,51 @@ interface FixReviewTextArgs {
       const turn = down ? 'Show the steps left to right' : 'Show the steps top to bottom';
       return `${html}${PHONE ? '' : `<button class="icon-btn way-turn" data-action="turn-way" aria-label="${turn}" title="${turn}">${icon(down ? 'way-across' : 'way-down')}</button>`}`;
     }
-    const now = d.steps.find((s) => !isOver(s) && s.status !== 'pending');
     const open = Boolean(S.ui.stepsOpen);
-    return `<div class="way-narrow">
-        <div class="segments" aria-hidden="true">${scoreFor(d, Infinity).cols.map((c) => `<span class="seg s-${(c.nodes.find((n) => !isOver(n.step)) ?? c.nodes[0]!).step.status}"></span>`).join('')}</div>
-        <button class="btn ghost sm" data-action="toggle-steps" aria-expanded="${open}">${now ? `${esc(stepName(now))} · ` : ''}${open ? 'Hide steps' : 'Show steps'}</button>
-      </div>${open ? html : ''}`;
+    return `<section class="way-card">${open ? html : wayInShort(d, score.cols)}<button class="icon-btn way-more" data-action="toggle-steps" aria-expanded="${open}" aria-label="${open ? 'Fewer steps' : 'Every step'}" title="${open ? 'Fewer steps' : 'Every step'}">${icon('chevron')}</button></section>`;
+  }
+
+  /** The way in three lines, for a narrow panel: what is done, what it is at, what comes after. */
+  function wayInShort(d: TaskScreen, cols: ScoreCol[]): string {
+    const over = (c: ScoreCol) => c.nodes.every((n) => isOver(n.step));
+    const done = cols.filter(over);
+    const left = cols.filter((c) => !over(c));
+    const at = left[0];
+    const names = (of: ScoreCol[]) => {
+      const heads = [...new Set(of.map((c) => (c.head === 'You' ? '' : c.head === 'Done' ? 'push' : c.head.split(',')[0]!.toLowerCase())).filter(Boolean))];
+      const text = heads.length > 1 ? `${heads.slice(0, -1).join(', ')} and ${heads[heads.length - 1]}` : (heads[0] ?? '');
+      return text && text[0]!.toUpperCase() + text.slice(1);
+    };
+    const ms = done.flatMap((c) => c.nodes).reduce((n, { step: s }) => n + (s.kind === 'agent' && s.startedAt && s.endedAt ? Date.parse(s.endedAt) - Date.parse(s.startedAt) : 0), 0);
+    const row = ({ cls, mark, title, line, time }: { cls: string; mark: string; title: string; line: string; time: string }) => `<div class="way-row ${cls}"><span class="way-mark">${mark}</span><div class="grow"><b>${title}</b>${line ? `<span class="muted small">${line}</span>` : ''}</div><span class="muted small">${time}</span></div>`;
+    const now = at?.nodes.find((n) => !isOver(n.step))?.step;
+    const text = now && at ? (at.nodes.length > 1 ? { title: esc(at.head.split(',')[0]), line: at.nodes.map((n) => esc(whoOf(n.step))).join(', ') } : cardText(d, now)) : null;
+    const asks = now?.kind === 'human';
+    return [
+      done.length ? row({ cls: 's-done', mark: icon('check'), title: esc(names(done)), line: '', time: ms ? esc(dur(ms)) : '' }) : '',
+      now && text ? row({ cls: `s-${now.status} ${colorClass(now)}`, mark: now.kind === 'agent' ? icon(OUTPUT_ICON[outputOf(d, now.agent)] ?? 'bot') : markOf(d, now), title: asks ? `${text.title} ${text.line}` : text.title, line: asks ? '' : text.line, time: '' }) : '',
+      left.length > 1 ? `<div class="way-row way-then"><span class="muted small">Then ${esc(names(left.slice(1)).toLowerCase() || 'your answer')}</span></div>` : '',
+    ].join('');
   }
 
   /** Whether the way stands in a column beside the work: as you chose, where there is room for one. */
   const goesDown = () => S.overview?.taskWay === 'down' && T.width >= NARROW;
+  /** How wide the screen is under the way, or beside it. */
+  const room = () => T.width - (goesDown() ? WAY_WIDTH : 0);
 
   function drawWay(d: TaskScreen) {
-    $('.task-page')?.classList.toggle('way-down', goesDown() && d.steps.length > 0);
+    const page = $('.task-page');
+    page?.classList.toggle('way-down', goesDown() && d.steps.length > 0);
+    page?.classList.toggle('narrow', T.width < NARROW);
     patch('task-way', wayHtml(d));
   }
 
-  /** The runs of the step on screen, one per round or try, to switch between: none when it ran once. */
-  function runsHtml(d: TaskScreen): string {
-    const node = scoreFor(d, Infinity).cols.flatMap((c) => c.nodes).find((n) => [n.step, ...n.past].some((s) => s.key === T.viewKey));
-    const runs = node ? [...node.past, node.step].filter((s) => s.key) : [];
+  /** The runs of a step, one per round or try, to switch between: none when it ran once. */
+  function runsHtml(node: ScoreNode, shown: StepItem): string {
+    const runs = [...node.past, node.step].filter((s) => s.key);
     if (runs.length < 2) return '';
     const byRound = new Set(runs.map((s) => s.round ?? 1)).size === runs.length;
-    return `<div class="tabs runs" role="group" aria-label="Runs of this step">${runs.map((s, i) => `<button class="tab ${s.key === T.viewKey ? 'active' : ''}" data-action="select-step" data-key="${esc(s.key)}">${byRound ? `Round ${s.round ?? 1}` : `Run ${i + 1}`}${s.status === 'running' ? ' <span class="run-now">now</span>' : ''}</button>`).join('')}</div>`;
+    return `<div class="tabs runs" role="group" aria-label="Runs of this step">${runs.map((s, i) => `<button class="tab ${s === shown ? 'active' : ''}" data-action="select-step" data-key="${esc(s.key)}">${byRound ? `Round ${s.round ?? 1}` : `Run ${i + 1}`}${s.status === 'running' ? ' <span class="run-now">now</span>' : ''}</button>`).join('')}</div>`;
   }
 
   // ---------- pipeline editor ----------
@@ -1435,9 +1492,63 @@ interface FixReviewTextArgs {
     </section>`;
   }
 
-  function tabsHtml(d: TaskScreen) {
-    const tab = ({ id, label, ic, count }: TabArgs) => `<button class="tab ${T.tab === id ? 'active' : ''}" data-action="tab" data-tab="${id}">${icon(ic)}${label}${count ? `<span class="count">${count}</span>` : ''}</button>`;
-    return `${tab({ id: 'output', label: 'Agents', ic: 'bot' })}${tab({ id: 'activity', label: 'Activity', ic: 'activity', count: d.events.length })}${tab({ id: 'files', label: 'Files', ic: 'file', count: d.files.length })}${tab({ id: 'ticket', label: 'Ticket & plan', ic: 'doc' })}${d.flow.length ? tab({ id: 'flow', label: 'Flow', ic: 'branch' }) : ''}`;
+  // ---------- the screen's tabs ----------
+
+  /** The tab of what the task asks you, by its question. */
+  const ASK_TAB: Record<string, string> = { 'approve-plan': 'Plan', 'approve-step': 'Result', 'gate-failure': 'Checks', 'agent-failure': 'What happened', 'review-limit': 'Review', 'protected-changes': 'Settings', 'hook-failure': 'Hook', 'confirm-push': 'Changes', 'post-review': 'Findings', split: 'Sub-tasks' };
+
+  /** The details have a column beside the work, unless the agents take the whole width, or there is none to spare. */
+  const hasSide = (d: TaskScreen): boolean => room() >= SIDE_FROM && (!d.live || crewOf(d).mode === 'one');
+
+  /** The screen's tabs: what the task asks or came to first, when there is something. */
+  function tabsOf(d: TaskScreen): TabArgs[] {
+    const cp = d.checkpointFull;
+    const result = d.status.key !== 'running' && outcomeHtml(d) !== '';
+    return [
+      ...(cp ? [{ id: 'now', label: ASK_TAB[cp.id] ?? 'Question', asks: true }] : result ? [{ id: 'now', label: d.result ? 'Report' : 'Result' }] : []),
+      { id: 'output', label: 'Agents' },
+      { id: 'files', label: 'Files', count: d.files.length },
+      ...(d.planText && cp?.id !== 'approve-plan' ? [{ id: 'plan', label: 'Plan' }] : []),
+      { id: 'ticket', label: 'Ticket' },
+      { id: 'activity', label: 'Activity' },
+      ...(d.flow.length ? [{ id: 'flow', label: 'Flow' }] : []),
+      ...(hasSide(d) ? [] : [{ id: 'details', label: 'Details' }]),
+    ];
+  }
+
+  /** The tab on screen: the one you picked while there is one, else the first. */
+  const tabOf = (d: TaskScreen): string => {
+    const tabs = tabsOf(d);
+    return (tabs.find((t) => t.id === T.tab) ?? tabs[0]!).id;
+  };
+
+  /** What the tab shows, as its heading. */
+  function titleOf(d: TaskScreen, tab: string): string {
+    const cp = d.checkpointFull;
+    switch (tab) {
+      case 'now':
+        return cp ? (cp.id === 'approve-plan' && planWaits(d) ? 'The plan needs your answer' : cpUi(cp).title) : d.result ? 'What the check found' : 'What came of it';
+      case 'output':
+        return crewTitle(d);
+      case 'plan':
+        return 'The plan';
+      case 'ticket':
+        return 'The ticket';
+      case 'flow':
+        return d.scenarioLabel || 'The flow';
+      default:
+        return tabsOf(d).find((t) => t.id === tab)!.label;
+    }
+  }
+
+  function headHtml(d: TaskScreen): string {
+    const on = tabOf(d);
+    const plan = d.files.filter((f) => f.path.startsWith('plan/')).pop();
+    const file = on === 'plan' || (on === 'now' && d.checkpointFull?.id === 'approve-plan') ? plan?.path : on === 'ticket' && d.ticket ? 'ticket.md' : undefined;
+    const tab = ({ id, label, count, asks }: TabArgs) => `<button class="tab ${on === id ? 'active' : ''}" data-action="tab" data-tab="${id}">${asks && on !== id ? '<span class="tab-asks" title="It waits for your answer"></span>' : ''}${label}${count ? `<span class="count">${count}</span>` : ''}</button>`;
+    const crew = on === 'output' ? crewOf(d) : NO_CREW;
+    const apart = crew.mode === 'lanes' && crew.nodes.every((n) => n.step.repo) ? `<span class="head-note">Read-only outside each lane’s repository${icon('shield')}</span>` : '';
+    return `<h2>${esc(titleOf(d, on))}</h2><div class="task-head-side">${apart}${file ? `<button class="btn ghost sm" data-action="open-artifact" data-file="${esc(file)}" data-preview="1">${icon('ext')}Open in editor</button>` : ''}<div class="tabs">${tabsOf(d).map(tab).join('')}</div></div>`;
   }
 
   // ---------- the pipeline as a diagram ----------
@@ -1496,7 +1607,92 @@ interface FixReviewTextArgs {
     </div></div>`;
   }
 
-  // ---------- transcript ----------
+  // ---------- the agents at work ----------
+
+  const COUNTS = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine'];
+  /** What an agent does while it works, by what it hands over. */
+  const DOING: Record<string, string> = { plan: 'planning', code: 'writing code', tests: 'testing', verdict: 'reading', readiness: 'checking', audit: 'looking' };
+
+  /**
+   * The agents on screen: `one`, with its whole transcript; `lanes`, a few side by side; `repos`, more than fit, a list
+   * of them beside the one you picked; `rounds`, what a review found beside the agent that fixes it.
+   */
+  interface Crew {
+    mode: 'one' | 'lanes' | 'repos' | 'rounds';
+    /** The steps of the column on screen. */
+    nodes: ScoreNode[];
+    /** The one you picked, and its run on screen. */
+    node: ScoreNode;
+    run: StepItem;
+  }
+  const NO_CREW: Crew = { mode: 'one', nodes: [], node: { step: { kind: 'agent', status: 'pending' }, past: [] }, run: { kind: 'agent', status: 'pending' } };
+
+  function crewOf(d: TaskScreen): Crew {
+    for (const c of scoreFor(d, Infinity).cols) {
+      for (const node of c.nodes) {
+        const run = [node.step, ...node.past].find((s) => s.key && s.key === T.viewKey);
+        if (!run) continue;
+        const found = d.reviews.some((r) => r.findings.length) && (c.loop || Boolean(run.verdict?.findings));
+        const mode = found ? 'rounds' : c.nodes.length > LANES ? 'repos' : c.nodes.length > 1 && !T.solo && room() >= c.nodes.length * LANE_WIDTH ? 'lanes' : 'one';
+        return { mode, nodes: c.nodes, node, run };
+      }
+    }
+    return NO_CREW;
+  }
+
+  function crewTitle(d: TaskScreen): string {
+    const { mode, nodes, run } = crewOf(d);
+    if (mode === 'rounds') return `${d.status.key === 'running' && roundShown(d)!.round === d.round - 1 ? 'Fixing what' : 'What'} round ${roundShown(d)!.round} found`;
+    if (mode === 'repos') return nodes.every((n) => n.step.repo) ? `${nodes.length} repositories` : plural(nodes.length, 'agent');
+    const doing = DOING[outputOf(d, run.agent)] ?? 'working';
+    const working = nodes.filter((n) => n.step.status === 'running');
+    if (mode === 'lanes' && working.length > 1) return `${COUNTS[working.length] ?? working.length} ${working.every((n) => n.step.agent === run.agent) ? `${run.agent}s` : 'agents'} are ${doing}`;
+    if (!run.agent) return 'Agents';
+    const now = mode === 'lanes' ? working[0]?.step : run.status === 'running' ? run : undefined;
+    return now ? `The ${now.agent} is ${doing}${now.repo ? ` in ${now.repo}` : ''}` : `What the ${run.agent} did`;
+  }
+
+  const whoOf = (s: StepItem): string => s.repo ?? s.agent ?? '';
+
+  /** One agent's card: who it is and at what, its transcript, what it has used. */
+  function laneOf(d: TaskScreen, { nodes, mode }: Crew, { node, run: s }: Pick<Crew, 'node' | 'run'>): LaneSpec {
+    const own = S.overview?.config?.ok ? S.overview.config.agents.find((a) => a.name === s.agent) : undefined;
+    const live = d.live && s.status === 'running' ? d.live : null;
+    const used = (s.key && d.liveUsage[s.key]) || s;
+    const model = used.model || s.model || own?.actual.modelName;
+    const effort = used.effort || s.effort || own?.actual.effort;
+    const cost = used.costUsd || s.costUsd;
+    const sub = [s.repo && s.agent, model && prettyModel(model), effort, (s.round ?? 1) > 1 && `round ${s.round}`].filter(Boolean).join(' · ');
+    const button = (action: string, ic: string, title: string, data: string) => `<button class="icon-btn" data-action="${action}" ${data} title="${esc(title)}" aria-label="${esc(title)}">${icon(ic)}</button>`;
+    const tools = [
+      s.artifact ? button('open-artifact', 'doc', 'Open its report', `data-file="${esc(s.artifact)}" data-preview="1"`) : '',
+      s.sessionId && !live && !PHONE ? button('resume-terminal', 'terminal', `Go on with it in a terminal (claude --resume ${s.sessionId})`, `data-key="${esc(s.key)}"`) : '',
+      s.key && nodes.length > 1 && nodes.length <= LANES && mode !== 'rounds' ? button('lane-solo', T.solo ? 'shrink' : 'expand', T.solo ? 'Beside the others' : 'The whole width', `data-key="${esc(s.key)}"`) : '',
+    ].join('');
+    const behind = d.live?.key && !live && !nodes.some((n) => n.step.key === d.live!.key);
+    const before = nodes[nodes.indexOf(node) - 1]?.step;
+    return {
+      id: s.key ?? `wait-${s.agent}-${s.repo ?? ''}`,
+      key: s.key,
+      cwd: s.cwd,
+      head: `${`<span class="score-av big ${colorClass(s)}">${icon(OUTPUT_ICON[outputOf(d, s.agent)] ?? 'bot')}</span>`}<div class="lane-who"><b>${esc(whoOf(s))}</b><span class="muted small">${esc(sub)}</span></div>${live || !s.key ? '' : statusBadge({ key: s.status, tone: s.status === 'done' ? 'ok' : s.status === 'failed' ? 'error' : 'muted', label: s.status }, null)}${runsHtml(node, s)}<span class="grow"></span>${behind ? `<button class="btn sm" data-action="follow">${icon('activity')}Follow live</button>` : ''}${tools}`,
+      foot: s.key
+        ? `${used.ctxPct != null ? `<span title="Context window used">Context</span>${meter(used.ctxPct)}<span class="${level(used.ctxPct)}">${used.ctxPct}%</span>` : ''}<span class="grow"></span>${s.files ? `<span>${plural(s.files, 'file')}</span>` : ''}${s.turns ? `<span>${plural(s.turns, 'turn')}</span>` : ''}${used.tokens ? `<span title="Input, output and cache">${fmtTokens(used.tokens)} tokens</span>` : ''}${cost ? `<span>${money(cost)}</span>` : ''}`
+        : '',
+      empty: lanes.waiting(s.key ? "Waiting for the agent's first words…" : before ? `Starts once ${whoOf(before)} is done` : 'Has not started yet'),
+    };
+  }
+
+  function drawCrew(d: TaskScreen): void {
+    const crew = crewOf(d);
+    const { mode, nodes, node, run } = crew;
+    const el = $('.crew');
+    if (el) el.dataset.crew = mode;
+    patch('crew-list', mode === 'rounds' ? roundsHtml(d) : mode === 'repos' ? reposHtml(d, crew) : '');
+    const specs = !nodes.length ? [] : mode === 'lanes' ? nodes.map((n) => laneOf(d, crew, { node: n, run: n === node ? run : n.step.key ? n.step : (n.past[n.past.length - 1] ?? n.step) })) : [laneOf(d, crew, crew)];
+    lanes.draw(specs.length ? specs : [{ id: 'none', cwd: undefined, head: '', foot: '', empty: emptyTranscript(d) }]).catch((e: Error) => toast(e.message, 'error'));
+    patch('message-box', messageBox(d));
+  }
 
   function emptyTranscript(d: TaskScreen) {
     if (d.status.key === 'running') return `<div class="t-empty"><span class="spinner"></span>${esc((d.live && d.live.text) || 'Starting…')}</div>`;
@@ -1504,30 +1700,49 @@ interface FixReviewTextArgs {
     return `<div class="t-empty">${icon('bot')}No agent has run yet.</div>`;
   }
 
-  function transcriptHead(d: TaskScreen) {
-    const step = d.steps.find((s) => s.key && s.key === T.viewKey);
-    if (!step) return '';
-    const live = d.live && d.live.key === step.key ? d.live : null;
-    const actions: string[] = [];
-    if (step.artifact) actions.push(`<button class="btn ghost sm" data-action="open-artifact" data-file="${esc(step.artifact)}" data-preview="1">${icon('doc')}Report</button>`);
-    if (step.sessionId && !live) actions.push(`<button class="btn ghost sm" data-action="resume-terminal" data-key="${step.key}" title="claude --resume ${esc(step.sessionId)}">${icon('terminal')}Continue in terminal</button>`);
-    if (d.live && d.live.key && !live) actions.push(`<button class="btn sm" data-action="follow">${icon('activity')}Follow live</button>`);
-    const u = live && d.liveUsage && d.liveUsage.key === step.key ? d.liveUsage : step;
-    const cfgAgent = ((S.overview && S.overview.config && S.overview.config.ok && S.overview.config.agents) || []).find((a) => a.name === step.agent);
-    const model = u.model || (cfgAgent && cfgAgent.model !== 'inherit' ? cfgAgent.model : '');
-    const effort = u.effort || (live ? cfgAgent?.effort : undefined);
-    const cost = u.costUsd || step.costUsd;
-    const bar = `<div class="statusline">
-      ${model ? `<span class="sl-model">${esc(prettyModel(model))}</span>` : ''}${effortTag(effort)}
-      ${u.ctxPct != null ? `<span class="sl" title="Context window used">ctx ${meter(u.ctxPct)}<b class="${level(u.ctxPct)}">${u.ctxPct}%</b></span>` : ''}
-      ${u.tokens ? `<span class="sl" title="Tokens this session (input, output, cache)">tok <b>${fmtTokens(u.tokens)}</b></span>` : ''}
-      ${cost ? `<span class="sl" title="Cost of this step">${money(cost)}</span>` : ''}
-      ${step.turns ? `<span class="sl muted">${plural(step.turns, 'turn')}</span>` : ''}
-    </div>`;
-    return `<div class="th-step ${agentColor(colors()[step.agent ?? ''])}"><span class="adot"></span><b>${esc(stepName(step))}</b>
-      <span class="muted small">${step.mode && step.mode !== 'initial' ? `${esc(step.mode)} · ` : ''}round ${step.round || 1}</span>${runsHtml(d)}
-      ${live ? `<span class="badge tone-accent"><span class="pulse"></span>${esc(live.text)}</span>` : statusBadge({ key: step.status, tone: step.status === 'done' ? 'ok' : step.status === 'failed' ? 'error' : 'muted', label: step.status }, null)}
-      <span class="grow"></span>${actions.join('')}${bar}</div>`;
+  // ---------- what a review found ----------
+
+  const FATE: Record<TaskScreen['reviews'][number]['findings'][number]['state'], { icon: string; tone: string; label: string }> = {
+    fixed: { icon: 'circle-check', tone: 'ok', label: 'Fixed' },
+    again: { icon: 'alert', tone: 'error', label: 'Found again' },
+    fixing: { icon: 'loader', tone: 'info', label: 'Fixing now' },
+    made: { icon: 'check', tone: 'info', label: 'Fix made, to be read' },
+    next: { icon: 'circle-dashed', tone: 'muted', label: 'Next' },
+    left: { icon: 'circle-pause', tone: 'muted', label: 'Left as it is' },
+    yours: { icon: 'hand', tone: 'you', label: 'Yours to settle' },
+    open: { icon: 'circle-alert', tone: 'warn', label: 'Open' },
+  };
+
+  /** The review round whose findings are listed: the one you picked, else the last that found something. */
+  const roundShown = (d: TaskScreen) => {
+    const found = d.reviews.filter((r) => r.findings.length);
+    return found.find((r) => r.round === T.round) ?? found[found.length - 1];
+  };
+
+  function roundsHtml(d: TaskScreen): string {
+    const shown = roundShown(d)!;
+    const pick = d.reviews.length > 1 ? `<div class="segmented crew-pick">${d.reviews.filter((r) => r.findings.length).map((r) => `<button data-action="crew-round" data-id="${r.round}" aria-pressed="${r === shown}">Round ${r.round}</button>`).join('')}</div>` : '';
+    const row = (f: (typeof shown.findings)[number]) => {
+      const fate = FATE[f.state];
+      return `<details class="found tone-${fate.tone}" data-key="${esc(`${f.file ?? ''}:${f.line ?? ''}:${f.problem}`)}"><summary><span class="found-mark">${icon(fate.icon, f.state === 'fixing' ? 'turning' : '')}</span><span class="grow"><b>${esc(f.problem)}</b><span class="muted small">${f.file ? `<span class="mono">${esc(f.file)}${f.line ? `:${f.line}` : ''}</span>` : ''}<span>${esc(f.agents.join(', '))}</span></span></span><span class="found-state">${f.state === 'left' ? `${esc(f.severity[0]!.toUpperCase() + f.severity.slice(1))}, left as it is` : fate.label}</span></summary>${f.fix ? `<div class="markdown">${md(f.fix)}</div>` : ''}</details>`;
+    };
+    const ends = d.status.group === 'done' || d.round > d.maxRounds ? '' : `<p class="crew-note">${icon('info')}If round ${d.maxRounds} still ends with a blocker, you decide what to do next.</p>`;
+    return `${pick}${shown.findings.map(row).join('')}${ends}`;
+  }
+
+  // ---------- many repos ----------
+
+  function reposHtml(d: TaskScreen, { nodes, run }: Crew): string {
+    const working = nodes.filter((n) => n.step.status === 'running');
+    const shown = T.working ? working : nodes;
+    const row = ({ step: s, past }: ScoreNode) => {
+      const key = s.key ?? past[past.length - 1]?.key;
+      const checks = s.gateRuns?.[s.gateRuns.length - 1]?.status;
+      const says = s.status === 'running' ? (d.live && d.live.key === s.key ? d.live.text : 'Working') : s.status === 'done' ? (checks === 'pass' ? 'Checks pass' : checks === 'fail' ? 'Checks are red' : 'Done') : s.status === 'pending' || s.status === 'next' ? 'Waits for its turn' : (s.error ?? s.status);
+      const mark = s.status === 'running' ? ['info', 'loader'] : s.status === 'done' ? [checks === 'fail' ? 'error' : 'ok', checks === 'fail' ? 'circle-x' : 'circle-check'] : s.status === 'failed' ? ['error', 'circle-x'] : ['muted', 'circle-dashed'];
+      return `<button class="repo-row tone-${mark[0]} ${s === run || past.includes(run) ? 'on' : ''}" ${key ? `data-action="select-step" data-key="${esc(key)}"` : 'disabled'}><span class="found-mark">${icon(mark[1]!, s.status === 'running' ? 'turning' : '')}</span><span class="grow"><b>${esc(whoOf(s))}</b><span class="small repo-says">${esc(says)}</span></span><span class="small muted">${s.files ? plural(s.files, 'file') : ''}</span><span class="small muted">${s.status === 'running' && s.startedAt ? `<span data-since="${Date.parse(s.startedAt)}"></span>` : esc(took(s))}</span><span class="small muted">${s.costUsd ? money(s.costUsd) : ''}</span></button>`;
+    };
+    return `<div class="segmented crew-pick"><button data-action="crew-working" data-id="all" aria-pressed="${!T.working}">All ${nodes.length}</button><button data-action="crew-working" data-id="working" aria-pressed="${T.working}">Working ${working.length}</button></div>${shown.map(row).join('') || '<p class="muted">None is worked in right now.</p>'}`;
   }
 
   /** `claude-opus-5-5` → `Opus 5.5`; aliases and display names pass through. */
@@ -1540,97 +1755,20 @@ interface FixReviewTextArgs {
     return /^[a-z]+$/.test(m) ? `${m[0]!.toUpperCase()}${m.slice(1)}` : m;
   }
 
+  /** The box that talks to the agents at work: to one of them, or to all at once. */
   function messageBox(d: TaskScreen) {
-    const isLive = d.canMessage && d.live && d.live.key === T.viewKey;
-    if (!isLive) return '';
-    const step = d.steps.find((s) => s.key === T.viewKey);
+    const to = d.messageTo.flatMap((key) => d.steps.filter((s) => s.key === key));
+    if (!to.length) return '';
+    const one = to.length === 1 ? to[0] : to.find((s) => s.key === T.msgTo);
+    const label = one ? `Tell the ${one.agent}${one.repo ? ` in ${one.repo}` : ''} something` : `Tell ${to.length === 2 ? 'both agents' : `all ${to.length} agents`} something, or pick one`;
+    const pick = to.length > 1 ? `<select class="input sm" data-change="msg-to" aria-label="Who gets it"><option value="">${to.length === 2 ? 'Both' : `All ${to.length}`}</option>${to.map((s) => `<option value="${esc(s.key)}" ${s === one ? 'selected' : ''}>${esc(whoOf(s))}</option>`).join('')}</select>` : '';
     return `<div class="msg-box">
-      <textarea id="msg-text" class="input autosize" rows="1" placeholder="Message ${esc(step ? stepName(step) : '')} while it works, e.g. “reuse formatDate from utils/date.ts”"></textarea>
-      <button class="btn primary" data-action="send-message" title="Send (⌘↵)">${icon('send')}</button>
+      <textarea id="msg-text" class="input autosize" rows="1" data-input="msg" placeholder="${esc(label)}" aria-label="${esc(label)}">${esc(T.msg)}</textarea>${pick}
+      <button class="btn primary" data-action="send-message" title="Send (⌘↵)" aria-label="Send">${icon('arrow-up')}</button>
     </div>`;
   }
 
-  const base = (p: unknown) => String(p || '').split('/').pop();
-  const dir = (p: unknown) => String(p || '').split('/').slice(0, -1).join('/');
-  const pathLink = (p: unknown) => (p ? `<a class="path" data-action="open-path" data-path="${esc(p)}" title="${esc(p)}">${esc(base(p))}</a><span class="muted path-dir">${esc(dir(p).split('/').slice(-3).join('/'))}</span>` : '');
-
-  function toolSummary(name: string, input: unknown) {
-    switch (name) {
-      case 'Read':
-        return { ic: 'file', title: 'Read', detail: pathLink(field(input, 'file_path')) };
-      case 'Edit':
-      case 'MultiEdit':
-        return { ic: 'edit', title: 'Edit', detail: pathLink(field(input, 'file_path')) };
-      case 'Write':
-        return { ic: 'edit', title: 'Write', detail: pathLink(field(input, 'file_path')) };
-      case 'NotebookEdit':
-        return { ic: 'edit', title: 'Edit notebook', detail: pathLink(field(input, 'notebook_path')) };
-      case 'Bash':
-        return { ic: 'terminal', title: field(input, 'description') ? esc(field(input, 'description')) : 'Run', detail: `<code class="cmd">$ ${esc(String(field(input, 'command') || '').split('\n')[0]!.slice(0, 200))}</code>` };
-      case 'Grep':
-        return { ic: 'search', title: 'Search', detail: `<code>${esc(field(input, 'pattern') || '')}</code>${field(input, 'path') ? ` <span class="muted">in ${esc(base(field(input, 'path')))}</span>` : ''}` };
-      case 'Glob':
-        return { ic: 'search', title: 'Find files', detail: `<code>${esc(field(input, 'pattern') || '')}</code>` };
-      case 'WebFetch':
-        return { ic: 'link', title: 'Fetch', detail: `<span class="muted">${esc(field(input, 'url') || '')}</span>` };
-      case 'WebSearch':
-        return { ic: 'search', title: 'Web search', detail: esc(field(input, 'query') || '') };
-      case 'Task':
-      case 'Agent':
-        return { ic: 'bot', title: 'Subagent', detail: esc(field(input, 'description') || '') };
-      case 'TodoWrite':
-        return { ic: 'list', title: 'Updated its to-do list', detail: '' };
-      case 'StructuredOutput':
-        return { ic: 'check', title: "Handed over its report's data", detail: '' };
-      default:
-        return { ic: 'zap', title: esc(name), detail: '' };
-    }
-  }
-
-  function toolBody(name: string, input: unknown) {
-    if (name === 'Edit') return diffHtml(field(input, 'old_string'), field(input, 'new_string'));
-    if (name === 'MultiEdit') return list(field(input, 'edits')).map((e) => diffHtml(field(e, 'old_string'), field(e, 'new_string'))).join('');
-    if (name === 'Write') return `<pre class="code-pre">${esc(String(field(input, 'content') || '').split('\n').slice(0, 60).join('\n'))}${String(field(input, 'content') || '').split('\n').length > 60 ? '\n…' : ''}</pre>`;
-    if (name === 'Bash') return `<pre class="code-pre">$ ${esc(field(input, 'command') || '')}</pre>`;
-    if (name === 'TodoWrite') return `<ul class="todos">${list(field(input, 'todos')).map(todoHtml).join('')}</ul>`;
-    return `<pre class="code-pre">${esc(JSON.stringify(input, null, 2).slice(0, 3000))}</pre>`;
-  }
-
-  /** One to-do of the agent's list. Its status is the agent's text: only a known one becomes a class, so it cannot add attributes. */
-  function todoHtml(t: unknown) {
-    const raw = field(t, 'status');
-    const status = raw === 'completed' || raw === 'in_progress' ? raw : 'pending';
-    const mark = status === 'completed' ? icon('check') : status === 'in_progress' ? '<span class="spinner xs"></span>' : '<span class="st-dot"></span>';
-    return `<li class="todo ${status}">${mark}${esc(field(t, 'content') || field(t, 'activeForm') || '')}</li>`;
-  }
-
-  /** Lines of an edit shown per side, as of a Write: the rest is in the file. */
-  const DIFF_LINES = 60;
-  function diffHtml(a: unknown, b: unknown) {
-    const side = ({ text, cls, mark }: SideArgs) => {
-      const lines = String(text || '').split('\n');
-      const shown = lines.slice(0, DIFF_LINES).map((l) => `<div class="dl ${cls}">${mark} ${esc(l)}</div>`).join('');
-      return lines.length > DIFF_LINES ? `${shown}<div class="dl muted">… ${lines.length - DIFF_LINES} more lines</div>` : shown;
-    };
-    return `<div class="diff">${side({ text: a, cls: 'del', mark: '-' })}${side({ text: b, cls: 'add', mark: '+' })}</div>`;
-  }
-
-  function toolHtml(item: Extract<TranscriptItem, { type: 'tool_use' }>, result: ToolResult | undefined) {
-    const s = toolSummary(item.name, item.input);
-    const state = !result ? 'pending' : result.isError ? 'error' : 'ok';
-    const open = item.name === 'TodoWrite' ? 'open' : '';
-    return `<div class="tool ${open} t-${state}" data-tool="${esc(item.id)}">
-      <button class="tool-head" data-action="toggle-tool">
-        <span class="tool-ic">${icon(s.ic)}</span><span class="tool-title">${s.title}</span><span class="tool-detail">${s.detail}</span>
-        <span class="tool-state">${state === 'pending' ? '<span class="spinner xs"></span>' : state === 'error' ? icon('x') : icon('check')}</span>
-      </button>
-      <div class="tool-body">${toolBody(item.name, item.input)}<div class="tool-result">${result ? resultHtml(result) : ''}</div></div>
-    </div>`;
-  }
-
-  const resultHtml = (r: ToolResult) => `<pre class="code-pre ${r.isError ? 'error' : 'muted'}">${esc(r.text.slice(0, 4000))}</pre>`;
-
-  /** The tool results of a transcript, to show each under its call, and the calls that have one. */
+  /** Several steps drawn as one card. */
   interface FoldedCardArgs {
     d: TaskScreen;
     nodes: ScoreNode[];
@@ -1640,123 +1778,6 @@ interface FixReviewTextArgs {
     extra?: string;
     /** Its state, as a class. */
     cls: string;
-  }
-
-  interface ItemContext {
-    results: Map<string, ToolResult>;
-    called: Set<string>;
-  }
-
-  function itemHtml(item: TranscriptItem, ctx: ItemContext | null) {
-    switch (item.type) {
-      case 'prompt':
-        return `<details class="t-prompt"><summary>${icon('send')}Instructions Claudestrator sent to the agent</summary><pre class="code-pre">${esc(item.text)}</pre></details>`;
-      case 'text':
-        return `<div class="bubble agent"><div class="markdown">${md(item.text)}</div></div>`;
-      case 'tool_use':
-        return toolHtml(item, ctx?.results.get(item.id));
-      case 'tool_result':
-        return ctx && ctx.called.has(item.id) ? '' : `<div class="tool t-${item.isError ? 'error' : 'ok'} open"><div class="tool-body">${resultHtml(item)}</div></div>`;
-      case 'blocked': {
-        const command = field(item.input, 'command');
-        return `<div class="t-blocked">${icon('shield')}<div><b>Claudestrator blocked ${esc(item.tool)}</b><div>${esc(item.reason)}</div>${command ? `<code class="cmd">$ ${esc(command)}</code>` : ''}</div></div>`;
-      }
-      case 'user':
-        return item.from === 'orchestrator'
-          ? `<div class="bubble orchestrator"><div class="b-who">${icon('sparkles')}Claudestrator</div><pre class="code-pre">${esc(item.text)}</pre></div>`
-          : `<div class="bubble you"><div class="b-who">${icon('user')}You</div><div class="markdown">${md(item.text)}</div></div>`;
-      case 'gates':
-        return `<div class="t-gates g-${item.status}"><div class="g-head">${icon('beaker')}<b>Checks ${item.status === 'pass' ? 'passed' : item.status === 'fail' ? 'failed' : 'skipped'}</b><span class="muted small">attempt ${item.attempt}</span>${(item.results || []).map((r) => `<span class="gate-chip ${r.status === 'pass' ? 'on' : r.status === 'fail' ? 'bad' : ''}">${icon(r.status === 'pass' ? 'check' : r.status === 'fail' ? 'x' : 'chevron')}${esc(r.gate)}${r.ms !== undefined && r.ms >= 1000 ? `<span class="muted">${dur(r.ms)}</span>` : ''}</span>`).join('')}</div>${item.status === 'fail' ? `<pre class="log error small">${esc(item.summary)}</pre>` : ''}</div>`;
-      case 'turn_end':
-        return `<div class="t-turn"><span>${item.ok ? 'turn finished' : 'turn failed'} · ${money(item.costUsd || 0)} so far</span></div>`;
-      default:
-        return '';
-    }
-  }
-
-  function renderItems(items: TranscriptItem[]) {
-    const results = new Map<string, ToolResult>();
-    const called = new Set<string>();
-    for (const i of items) {
-      if (i.type === 'tool_result') results.set(i.id, i);
-      else if (i.type === 'tool_use') called.add(i.id);
-    }
-    const ctx: ItemContext = { results, called };
-    return items.map((i) => itemHtml(i, ctx)).join('');
-  }
-
-  /** Items the live transcript keeps on screen, as a loaded one: the oldest go, the file keeps them. */
-  const MAX_ITEMS = 1500;
-  let liveTimer: ReturnType<typeof setTimeout> | null = null;
-  /** A pushed item of the step on screen: shown now, or once the transcript being loaded is. */
-  function showItem(item: TranscriptItem) {
-    if (T.loading) T.held.push(item);
-    else appendItem(item);
-  }
-  function appendItem(item: TranscriptItem) {
-    const el = $('#transcript');
-    if (!el) return;
-    // Written before the transcript was read (on its way while it loaded): it is on screen already.
-    if (T.edge && T.edge.has(item)) return;
-    const empty = $('.t-empty', el);
-    if (empty) empty.remove();
-    const near = el.scrollHeight - el.scrollTop - el.clientHeight < 120 || isPageBottom();
-    if (item.type === 'text_delta' || item.type === 'thinking') return drawLive(el, near);
-    const row = item.type === 'tool_result' ? el.querySelector(`[data-tool="${CSS.escape(item.id)}"]`) : null;
-    if (row && item.type === 'tool_result') {
-      row.classList.remove('t-pending');
-      row.classList.add(item.isError ? 't-error' : 't-ok');
-      $('.tool-state', row)!.innerHTML = item.isError ? icon('x') : icon('check');
-      $('.tool-result', row)!.innerHTML = allowed(resultHtml(item));
-    } else {
-      el.insertAdjacentHTML('beforeend', allowed(itemHtml(item, null)));
-      while (el.childElementCount > MAX_ITEMS) el.firstElementChild!.remove();
-    }
-    settleLive(el);
-    if (near) scrollTranscript();
-  }
-
-  /**
-   * After another item, the bubble of a message being written moves below it; with none being written (the item ended
-   * it, or ended the thinking that made the bubble) it goes. A "thinking…" bubble no longer stays above the tool calls
-   * that follow it, for the next turn's text to stream into.
-   */
-  function settleLive(el: HTMLElement) {
-    const live = $('.bubble.live', el);
-    if (!live) return;
-    if (T.viewKey && T.live.writing(T.viewKey) !== undefined) {
-      if (live !== el.lastElementChild) el.appendChild(live);
-    } else live.remove();
-  }
-
-  /**
-   * The bubble of the message the agent of the step on screen is writing: its text from the start, "thinking…" before
-   * its first words, "writing…" when the page came in after it started (its whole text follows).
-   */
-  function drawLive(el: HTMLElement, near: boolean) {
-    const live = $('.bubble.live', el);
-    if (!live) el.insertAdjacentHTML('beforeend', `<div class="bubble agent live"><div class="markdown"></div><span class="caret"></span></div>`);
-    else if (live !== el.lastElementChild) el.appendChild(live);
-    if (liveTimer) return;
-    const now = () => (T.viewKey ? T.live.writing(T.viewKey) : undefined);
-    // The whole message renders each time, so a long one renders less often: as much work per second at any length.
-    liveTimer = setTimeout(
-      () => {
-        liveTimer = null;
-        const l = $('.bubble.live .markdown', el);
-        const text = now();
-        if (l) l.innerHTML = text ? md(text) : `<span class="muted">${text === null ? 'writing…' : 'thinking…'}</span>`;
-        if (near) scrollTranscript();
-      },
-      Math.min(1000, Math.max(80, (now() || '').length / 20))
-    );
-  }
-
-  const isPageBottom = () => window.innerHeight + window.scrollY >= document.body.scrollHeight - 160;
-  function scrollTranscript(force?: boolean) {
-    const el = $('#transcript');
-    if (!el) return;
-    if (force || el.scrollHeight > el.clientHeight) el.scrollTop = el.scrollHeight;
   }
 
   // ---------- activity, files, ticket ----------
@@ -1928,12 +1949,8 @@ interface FixReviewTextArgs {
   }
 
   function ticketHtml(d: TaskScreen) {
-    const plan = d.plan;
-    const planFile = d.files.filter((f) => f.path.startsWith('plan/')).pop();
     return `<div class="ticket">
-      ${plan ? `<div class="card plan-card"><h4>Plan</h4><div class="plan-meta"><span class="chip">${esc(plan.type)}</span>${plan.title ? `<span>${esc(plan.title)}</span>` : ''}${plan.repos.map((r) => `<span class="chip" ${r.baseBranch ? `title="The task's branch starts from ${esc(r.baseBranch)}, and its PR goes into it"` : ''}>${icon('repo')}${esc(r.name)}${r.mode === 'tests_only' ? ' · tests only' : ''}${r.baseBranch ? ` · from ${esc(r.baseBranch)}` : ''}</span>`).join('')}</div>
-        ${planFile ? `<button class="link small" data-action="open-artifact" data-file="${esc(planFile.path)}" data-preview="1">${icon('ext')}Open the full plan</button>` : ''}</div>` : ''}
-      ${d.ticket ? `<div class="doc-frame"><div class="markdown">${md(d.ticket)}</div></div>` : `<div class="t-empty">The ticket is written when the task starts.</div>`}
+      ${d.ticket ? `<div class="plan-doc markdown">${md(d.ticket)}</div>` : `<div class="t-empty">The ticket is written when the task starts.</div>`}
       <details class="log-details"><summary>What you typed</summary><pre class="code-pre">${esc(d.input)}</pre></details>
     </div>`;
   }

@@ -30,7 +30,7 @@ test('background engine: a setup that failed is tried again on the next call, an
   });
   const disposed = t.mock.method(Orchestrator.prototype, 'dispose', () => undefined);
   const sent: string[] = [];
-  t.mock.method(Orchestrator.prototype, 'engineOf', () => ({ sendMessage: (taskId: string, text: string) => void sent.push(`${taskId}: ${text}`) }));
+  t.mock.method(Orchestrator.prototype, 'engineOf', () => ({ sendMessage: (taskId: string, { text }: { text: string }) => void sent.push(`${taskId}: ${text}`) }));
   const logged: string[] = [];
   const engine = new BackgroundEngine({ workspace, paths, host: 'vscode', version: '1.0.0', extensionDir: home, log: (_level, message) => void logged.push(message), notify: () => undefined, push: () => undefined, clients: () => 0, changed: () => undefined });
 

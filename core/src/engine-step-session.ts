@@ -60,7 +60,7 @@ export interface StepSessionsContext extends Logs, Emits {
   guardListening(): Promise<void>;
   addSession(taskId: string, session: ClaudeSession): void;
   turnOf(taskId: string, session: Pick<ClaudeSession, 'turn' | 'interrupt'>, by: { key: string; step: Step }): Promise<TurnResult>;
-  progress(taskId: string, args: ProgressArgs): Pick<SessionRequest, 'onOutput' | 'onSession'>;
+  progress(taskId: string, args: ProgressArgs): Pick<SessionRequest, 'transcript' | 'onOutput' | 'onSession'>;
   stopped(taskId: string): Promise<boolean>;
   pause(taskId: string, ms: number): Promise<boolean>;
   ensureSandbox(config: Config): Promise<void>;

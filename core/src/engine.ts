@@ -20,7 +20,7 @@ import { legacyState, moveLegacyState, type MoveResult } from './state-move';
 import { Services, ServiceApprovals, processRunner, type ServiceRunner, type ServiceStatus } from './services';
 import { type PromptRepo, type StageReport } from './prompt';
 import { renderReport, jiraText } from './report';
-import type { Live, PendingService, PermissionRequest, RepoStart, RepoStatus } from './wire';
+import type { AgentMessage, Live, PendingService, PermissionRequest, RepoStart, RepoStatus } from './wire';
 import type { ClaudeRunner, ClaudeSession, SessionRequest, TurnResult } from './runner';
 import { type HookServer, type Decision, type ToolCall } from './hookserver';
 import { GITHUB_TOKENS } from './settings';
@@ -532,7 +532,7 @@ class Engine extends EventEmitter {
     return this.#turns.emitter(taskId, key);
   }
 
-  progress(taskId: string, args: ProgressArgs): Pick<SessionRequest, 'onOutput' | 'onSession'> {
+  progress(taskId: string, args: ProgressArgs): Pick<SessionRequest, 'transcript' | 'onOutput' | 'onSession'> {
     return this.#turns.progress(taskId, args);
   }
 
@@ -832,8 +832,8 @@ class Engine extends EventEmitter {
     return this.#checkpoints.answer(taskId, checkpointId, option, args);
   }
 
-  sendMessage(taskId: string, text: string): void {
-    this.#turns.sendMessage(taskId, text);
+  sendMessage(taskId: string, message: AgentMessage): void {
+    this.#turns.sendMessage(taskId, message);
   }
 
   /** Stops the running agent (if any) and the task; resuming later re-runs the same step. */

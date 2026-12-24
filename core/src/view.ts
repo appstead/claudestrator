@@ -5,6 +5,7 @@ import { evaluate, stepRuns } from './conditions';
 import { describeEvent, checkpointTitle } from './describe';
 import { transcriptKey } from './engine';
 import { resultOf } from './report';
+import { reviewRounds } from './review-rounds';
 import { parseInvocation } from './intake';
 import { prPage } from './forge';
 import { explain, type Holds } from './explain';
@@ -30,8 +31,7 @@ interface ViewEngine {
   pendingPermissions(taskId: string): PermissionRequest[];
   live(taskId: string): Live | null;
   /** What the running agents cost so far, report of their context, and whether one works on a turn now. */
-  tracker: Pick<LiveTracker, 'cost' | 'usage' | 'inTurn'>;
-  sessions: Map<string, readonly unknown[]>;
+  tracker: Pick<LiveTracker, 'cost' | 'usage' | 'files' | 'inTurn'>;
   /** What holds the task back beside its state: what `why` says. */
   holds(taskId: string): Promise<Holds>;
   /** Which finished tasks you have opened since: a card says whether its result is new to you. */
@@ -161,6 +161,7 @@ function stepsOf(events: OrchEvent[], state: TaskState, { running }: { running: 
           if (p.model) st.model = p.model;
           if (p.effort) st.effort = p.effort;
           if (p.ctxPct !== undefined) st.ctxPct = p.ctxPct;
+          if (p.files) st.files = p.files;
         }
         break;
       }
@@ -405,6 +406,8 @@ async function detail(engine: ViewEngine, taskId: string): Promise<TaskDetail> {
     // What holds it is read only where it can matter: a finished task, or one waiting for your answer, has none.
     holds: ['running', 'stopped', 'failed', 'interrupted', 'ready'].includes(card.status.key) ? await engine.holds(taskId) : null,
   });
+  const { steps } = await derive({ engine, taskId, state, running });
+  const written = engine.tracker.files(taskId);
   return {
     ...card,
     why,
@@ -421,10 +424,11 @@ async function detail(engine: ViewEngine, taskId: string): Promise<TaskDetail> {
     plan: state.plan || null,
     spec: state.spec ? { title: state.spec.title, acceptanceCriteria: state.spec.acceptanceCriteria, links: state.spec.links } : null,
     openFindings: state.review.openFindings,
+    reviews: reviewRounds({ events, state, steps }),
     result: resultOf(state),
     comments: events.filter((e) => e.type === 'jira_comment').map((e) => ({ seq: e.seq, at: e.at, key: e.key, what: e.what, ok: e.ok, via: e.via, ...(e.error && { error: e.error }) })),
     answers: state.answers,
-    steps: (await derive({ engine, taskId, state, running })).steps,
+    steps: steps.map((s) => (s.key && written[s.key] ? { ...s, files: written[s.key]! } : s)),
     events: events.flatMap((e): FeedEvent[] => {
       const d = describeEvent(e);
       return d && d.text ? [{ seq: e.seq, at: e.at, type: e.type, ...d }] : [];
@@ -432,8 +436,7 @@ async function detail(engine: ViewEngine, taskId: string): Promise<TaskDetail> {
     files: await engine.svc.files(taskId),
     taskDir: engine.svc.dir(taskId),
     permissions,
-    // A message reaches one session: not the members of a parallel group, which work at once.
-    canMessage: engine.sessions.get(taskId)?.length === 1 && engine.tracker.inTurn(taskId),
+    messageTo: engine.tracker.inTurn(taskId),
     liveUsage: engine.tracker.usage(taskId),
   };
 }

@@ -114,7 +114,7 @@ const PARAMS: { [M in keyof Rpc]: Check } = {
   answer: obj({ taskId: id, checkpointId: id, option: id, 'feedback?': T.str(), 'at?': T.str(1), 'omit?': T.arr(T.str(1)), 'confirmed?': T.bool() }),
   postReport: task,
   retryComment: obj({ taskId: id, seq: T.int(1) }),
-  message: obj({ taskId: id, text: T.str(1) }),
+  message: obj({ taskId: id, text: T.str(1), 'key?': id }),
   permission: obj({ requestId: id, allow: T.bool(), 'message?': T.str() }),
   openDiff: task,
   openRepo: obj({ taskId: id, repo: id }),

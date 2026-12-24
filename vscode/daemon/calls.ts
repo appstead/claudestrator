@@ -48,9 +48,9 @@ export function engineCalls(a: CallsArgs): <M extends DaemonMethod>(method: M, p
         return null;
       }
       case 'message': {
-        const { taskId, text } = params as DaemonCalls['message']['params'];
+        const { taskId, ...message } = params as DaemonCalls['message']['params'];
         const orch = await a.orchestrator();
-        (orch.engineOf(taskId) ?? orch.engine!).sendMessage(taskId, text);
+        (orch.engineOf(taskId) ?? orch.engine!).sendMessage(taskId, message);
         return null;
       }
       case 'permissions':

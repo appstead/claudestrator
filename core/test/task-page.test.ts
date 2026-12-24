@@ -18,10 +18,10 @@ const planScreen = (taskId: string, source: Record<string, unknown> | null) => (
   plan: { type: 'feat', slug: 'validate-signup', title: 'validate signup', repos: [{ name: 'api', mode: 'full' }], openQuestions: [] },
 });
 
-/** The branch chip of the plan's checkpoint. */
+/** The branch among the task's details. */
 const branchChip = (html: string): string => {
-  const m = html.match(/<span class="chip mono"><i data-icon="branch"><\/i>([^<]*)<\/span>/);
-  assert.ok(m, 'a branch chip');
+  const m = html.match(/<span>Branch<\/span><div><span class="mono small">([^<]*)</);
+  assert.ok(m, 'a branch among the details');
   return m[1]!;
 };
 
@@ -37,7 +37,7 @@ test('task page: a task from an issue shows the branch with its id, as the engin
   ];
   for (const [taskId, source, branch] of cases) {
     const { regions } = await taskScreen(planScreen(taskId, source));
-    assert.equal(branchChip(regions['task-checkpoint']!), branch, `${source ? String(source.kind) : 'no source'}`);
+    assert.equal(branchChip(regions['task-aside']!), branch, `${source ? String(source.kind) : 'no source'}`);
   }
 });
 
@@ -64,13 +64,12 @@ const POST_REVIEW = {
 test('task page: a reviewed pull request asks before its review is posted, and shows what would be', async () => {
   const { regions } = await taskScreen(POST_REVIEW);
   const cp = regions['task-checkpoint']!;
-  assert.match(cp, /<h2>Post the review to the pull request\?<\/h2>/);
+  assert.match(regions['task-head']!, /<h2>Post the review to the pull request\?<\/h2>/);
   assert.match(cp, /<h4>Comments on the changed lines<\/h4><div class="rv-list"><label class="rv-item sev-major"><input type="checkbox" class="rv-pick" data-id="0\.0" checked><span class="sev">major<\/span><span class="grow"><code>src\/cap\.js:2<\/code> bet\(\) never checks &lt;CAP&gt;<span class="muted"> → refuse x &gt; CAP<\/span><\/span><span class="muted small">reviewer<\/span><\/label><\/div>/, 'escaped, ticked');
   assert.match(cp, /<h4>In the summary comment<\/h4><div class="rv-list"><label class="rv-item sev-minor"><input type="checkbox" class="rv-pick" data-id="1\.0" checked>/);
   assert.match(cp, /<details class="log-details"><summary>As it would be posted<\/summary><div class="doc-frame"><div class="markdown"><p>Posted to [^<]* as you choose, not before\.<\/p>/);
   assert.match(cp, /data-option="post" data-kind="primary"[^>]*>[\s\S]*?Post the review<\/button>/);
   assert.match(cp, /data-option="skip"[^>]*>[\s\S]*?Finish without posting<\/button>/);
-  assert.match(cp, /<div class="cp-icon"><i data-icon="pr"><\/i><\/div>/);
 
   assert.match(cp, /data-action="fix-review" title="[^"]*from the pull request's branch feat\/cap[^"]*">[\s\S]*?Fix in new task<\/button>/);
 
@@ -129,10 +128,10 @@ test('task page: a ticket with sub-tasks lists them as Jira names them, and asks
     checkpointContext: { format: 'markdown', text: '', subtasks: [{ key: 'CP-1164', summary: '[BE] seeds <per round>', type: 'Sub-task' }] },
   });
   const cp = regions['task-checkpoint']!;
-  assert.match(cp, /<h2>The ticket has sub-tasks<\/h2>/);
+  assert.match(regions['task-head']!, /<h2>The ticket has sub-tasks<\/h2>/);
   assert.match(cp, /<div class="split-list"><div class="split-row">[\s\S]*?<b>CP-1164<\/b><span class="tt-title">\[BE\] seeds &lt;per round&gt;<\/span><span class="muted small">Sub-task<\/span><\/div><\/div>/, 'not a task yet: nothing to open');
-  const order = ['Only this ticket', 'This ticket and its sub-tasks', 'Only its sub-tasks'].map((l) => cp.indexOf(l));
-  assert.ok(order.every((i, k) => i > 0 && (k === 0 || i > order[k - 1]!)), `its three answers, in order: ${order.join(', ')}`);
+  const order = ['This ticket and its sub-tasks', 'Only its sub-tasks', 'Only this ticket'].map((l) => cp.indexOf(l));
+  assert.ok(order.every((i, k) => i > 0 && (k === 0 || i > order[k - 1]!)), `its three answers, the suggested one last: ${order.join(', ')}`);
 });
 
 test('task page: a ticket that split as it was read (an older task) lists its sub-tasks, each opening its task', async () => {
@@ -273,7 +272,8 @@ test("task page: a plan's questions are answered in place, the planner's answer 
   const cp = regions['task-checkpoint']!;
   assert.match(cp, /<input type="radio" name="q-0" value="default" data-change="q-pick" data-q="0" checked><span class="q-label">exact match <span class="muted small">the planner's answer<\/span><\/span>/);
   assert.match(cp, /name="q-0" value="o0" data-change="q-pick" data-q="0" ><span class="q-label">a \/24 network<\/span>/);
-  assert.match(cp, /name="q-0" value="own"[^>]*>[\s\S]*?<input class="input sm q-own" id="q-own-0" data-input="q-own" data-q="0"/);
+  assert.match(cp, /name="q-0" value="own"[^>]*><span class="q-label">Write an answer<\/span>/);
+  assert.doesNotMatch(cp, /id="q-own-0"/, 'the box for your own words opens once you pick it');
   assert.match(cp, /Exact match or a \/24 &lt;network&gt;\?/, 'escaped');
   assert.match(cp, /Left for a task of its own: A back-office setting per operator<\/span><button class="btn sm" data-action="q-new-task" data-q="0"/);
   assert.doesNotMatch(cp, /data-action="q-new-task" data-q="1"/, 'only where the default leaves one');
@@ -290,7 +290,7 @@ test('task page: another answer, or one in your words, revises the plan with all
   assert.match(cp, /data-option="change" data-kind="primary"[^>]*>[\s\S]*?Revise the plan with your answers<\/button>/);
   view.inputs['q-own']!({ dataset: { q: '1' }, value: 'no, only a log line' });
   cp = regions['task-checkpoint']!;
-  assert.match(cp, /name="q-1" value="own"[^>]*checked/, 'writing picks your own answer');
+  assert.match(cp, /name="q-1" value="own"[^>]*checked[\s\S]*?<input class="input sm q-own" id="q-own-1" data-input="q-own" data-q="1"/, 'writing picks your own answer');
   await view.actions.answer!({ dataset: { option: 'change' }, classList: { add() {}, remove() {} } });
   assert.deepEqual(sent(calls), [['answer', {
     taskId: 'CP-514',
@@ -309,7 +309,7 @@ test('task page: another answer, or one in your words, revises the plan with all
 test('task page: a question that waits for you sends the answers, the proposed ones too, with the revision', async () => {
   const { regions, view, calls } = await taskScreen(questionScreen(true));
   const cp = regions['task-checkpoint']!;
-  assert.match(cp, /<h2>The plan needs your answer<\/h2>/);
+  assert.match(regions['task-head']!, /<h2>The plan needs your answer<\/h2>/);
   assert.match(cp, /exact match <span class="muted small">the planner's proposal<\/span>/);
   assert.match(cp, /data-option="change" data-kind="primary"[^>]*>[\s\S]*?Answer and revise the plan<\/button>/);
   await view.actions.answer!({ dataset: { option: 'change' }, classList: { add() {}, remove() {} } });
@@ -319,20 +319,20 @@ test('task page: a question that waits for you sends the answers, the proposed o
 
 /** The menu of the plan's other ways on, and what is drawn before and after it. */
 const planActions = (html: string) => {
-  const m = html.match(/<div class="cp-actions">([\s\S]*?)<span class="menu-wrap cp-more">([\s\S]*?)<\/div><\/span>([\s\S]*?)<span class="muted small kbd-hint">/);
-  assert.ok(m, 'the plan has a More menu among its actions');
+  const m = html.match(/<div class="cp-actions"><button class="btn cp-say"[^>]*>.*?<\/button><span class="menu-wrap cp-more">([\s\S]*?)<\/div><\/span>([\s\S]*?)<\/div>/);
+  assert.ok(m, 'the plan has a menu of its other ways on before its answers');
   const opts = (s: string) => [...s.matchAll(/data-(?:option|action)="([^"]+)"/g)].map((x) => x[1]).filter((o) => o !== 'answer' && o !== 'eff-menu');
-  return { before: opts(m[1]!), menu: opts(m[2]!), after: opts(m[3]!) };
+  return { menu: opts(m[1]!), bar: opts(m[2]!) };
 };
 
-test('task page: a plan shows Approve plan and Stop task; posting to Jira, Request changes and Refine in terminal wait in More', async () => {
+test('task page: a plan is sent back or approved in its bar, posting to Jira and Refine in terminal wait in the menu, Stop is in the header', async () => {
   const jira = { ...planScreen('CP-514', { kind: 'jira', label: 'CP-514' }), checkpointFull: { id: 'approve-plan' as const, options: ['approve', 'approve-post', 'change', 'stop'], at: 'now' } };
   const { regions } = await taskScreen(jira);
-  assert.deepEqual(planActions(regions['task-checkpoint']!), { before: ['approve'], menu: ['approve-post', 'change', 'refine-plan'], after: ['stop'] });
+  assert.deepEqual(planActions(regions['task-checkpoint']!), { menu: ['approve-post', 'refine-plan'], bar: ['change', 'approve'] });
+  assert.match(regions['task-header']!, /data-action="answer" data-option="stop"/);
   assert.match(regions['task-checkpoint']!, /<button data-action="refine-plan"[^>]*><i data-icon="terminal"><\/i>Refine in terminal<\/button>/);
-  // Without Jira, Request changes and Refine in terminal; Request changes still takes the words in the box.
   const plain = await taskScreen(planScreen('T-9', null));
-  assert.deepEqual(planActions(plain.regions['task-checkpoint']!), { before: ['approve'], menu: ['change', 'refine-plan'], after: ['stop'] });
+  assert.deepEqual(planActions(plain.regions['task-checkpoint']!), { menu: ['refine-plan'], bar: ['change', 'approve'] });
   assert.match(plain.regions['task-checkpoint']!, /id="cp-feedback"/);
   // Another checkpoint keeps its buttons as they were.
   const step = await taskScreen({ ...planScreen('T-9', null), checkpointFull: { id: 'approve-step' as const, options: ['approve', 'retry', 'stop'], at: 'now', step: { stage: 1, agent: 'developer' } }, checkpointContext: { format: 'markdown' as const, text: 'Done.' } });
@@ -340,10 +340,10 @@ test('task page: a plan shows Approve plan and Stop task; posting to Jira, Reque
   assert.match(step.regions['task-checkpoint']!, /data-option="retry" data-kind="secondary"/);
 });
 
-test('task page: a revision with your answers is a button of its own, out of the menu', async () => {
+test('task page: a revision with your answers takes the place of approving', async () => {
   const { regions, view } = await taskScreen(questionScreen());
   view.changes['q-pick']!(radio(0, 'o0'));
-  assert.deepEqual(planActions(regions['task-checkpoint']!), { before: ['change'], menu: ['refine-plan'], after: ['stop'] });
+  assert.deepEqual(planActions(regions['task-checkpoint']!), { menu: ['refine-plan'], bar: ['change'] });
 });
 
 test('task page: Refine in terminal opens the terminal over the plan and says to approve it here after', async () => {
