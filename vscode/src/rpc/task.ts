@@ -318,7 +318,8 @@ function taskRpc(ctx: RpcContext) {
  */
 async function deleteTask({ engine, taskId, confirm = askModal }: { engine: Engine; taskId: string; confirm?: (q: Question) => Promise<boolean> }): Promise<{ deleted: boolean }> {
   const state = await engine.svc.state(taskId);
-  const worktrees = state.gitMode === 'worktree' && state.repos.length;
+  // A pull request is reviewed in a worktree of the task's own in any git mode.
+  const worktrees = (state.gitMode === 'worktree' || state.source.kind === 'pr') && state.repos.length;
   const yes = await confirm({
     message: `Delete task ${taskId}?`,
     detail: `This removes ${engine.svc.dir(taskId)} (its log, plan, reports and transcripts). Branches and commits in your repos stay.${worktrees ? ' Its worktrees are removed too, if they have no uncommitted work.' : ''}`,

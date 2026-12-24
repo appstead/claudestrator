@@ -583,6 +583,14 @@ test('panel: the sidebar deletes a task and opens config.yaml without a dashboar
   assert.deepEqual(await deleteTask({ engine, taskId: 'T-1' }), { deleted: true });
   assert.deepEqual(done, ['stop', 'settled', 'cleanup', 'remove'], 'stopped and settled before its worktrees go');
 
+  // A pull request's task has a worktree whatever the git mode.
+  done.length = 0;
+  Object.assign(engine.svc, { state: async () => ({ source: { kind: 'pr' }, gitMode: 'branch', repos: [{ name: 'api' }] }) });
+  vscodeStub.window.showWarningMessage = async (_m: string, o: { detail: string }) => ((detail = o.detail), 'Delete');
+  assert.deepEqual(await deleteTask({ engine, taskId: 'T-1' }), { deleted: true });
+  assert.match(detail, /Its worktrees are removed too, if they have no uncommitted work/);
+  assert.deepEqual(done, ['stop', 'settled', 'cleanup', 'remove']);
+
   // The phone asked in Telegram's dialog already: no modal on the computer.
   done.length = 0;
   vscodeStub.window.showWarningMessage = async () => assert.fail('no modal for the phone');
