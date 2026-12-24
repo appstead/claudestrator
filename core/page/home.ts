@@ -4,6 +4,8 @@
 interface HomeView extends View {
   /** The scenario the last preview detected in the words, or null. */
   detected: string | null;
+  /** Counts the previews asked for: the answer to an older one is not drawn over a newer one's. */
+  previews: number;
   /** Whether a start is on its way to the extension. */
   starting: boolean;
   render(): void;
@@ -14,6 +16,8 @@ interface HomeView extends View {
   firstDay(): string;
   renderComposer(): void;
   scenario(): string;
+  /** The scenario you picked, while it exists; null leaves it to the words. */
+  pickedScenario(): string | null;
   scenarioIds(): string[];
   scenarioAgents(sc: string): AgentSummary[];
   renderScenario(): void;
@@ -197,6 +201,7 @@ interface Views {
 
   views.home = {
     detected: null,
+    previews: 0,
     starting: false,
     async enter(route) {
       if (route.compose) Object.assign(S.draft, { text: route.compose, closes: route.closes ?? '' });
@@ -385,11 +390,12 @@ interface Views {
         this.renderFiles();
       }
     },
-    /** The scenario the task will run: your pick (while it exists), else what the words suggest (from the last preview). */
+    /** The scenario the composer shows: your pick, else what the words suggest (from the last preview). */
     scenario() {
-      const ids = this.scenarioIds();
-      const picked = S.draft.scenario && S.draft.scenario !== 'auto' && ids.includes(S.draft.scenario) ? S.draft.scenario : null;
-      return picked || (this.detected !== null && ids.includes(this.detected) ? this.detected : 'deliver');
+      return this.pickedScenario() || (this.detected !== null && this.scenarioIds().includes(this.detected) ? this.detected : 'deliver');
+    },
+    pickedScenario() {
+      return S.draft.scenario && S.draft.scenario !== 'auto' && this.scenarioIds().includes(S.draft.scenario) ? S.draft.scenario : null;
     },
     /** Every scenario the menu offers: Deliver, the built-in reports not removed, then your own. */
     scenarioIds() {
@@ -436,13 +442,16 @@ interface Views {
         const full = S.route.name === 'newtask';
         if (S.route.name !== 'home' && !full) return;
         const text = S.draft.text.trim();
+        const asked = ++this.previews;
         if (!text && !S.draft.key) return patch('detect', '');
         let p: Preview;
         try {
           p = await call('preview', { text: S.draft.text, auto: S.draft.auto, no: S.draft.no, key: S.draft.key || undefined, effort: S.draft.effort, scenario: S.draft.scenario, base: S.draft.base || undefined, ...this.limited() });
         } catch (e) {
+          if (asked !== this.previews) return;
           return patch('detect', `<span class="detect error">${icon('alert')}${esc(e instanceof Error ? e.message : String(e))}</span>`);
         }
+        if (asked !== this.previews) return;
         if (!p.ok) return patch('detect', `<span class="detect error">${icon('alert')}${esc(p.error)}</span>`);
         if (p.empty) {
           if (this.detected) {
@@ -522,8 +531,10 @@ interface Views {
       const instructions = S.draft.instructions.filter((id) => c && c.instructions.some((x) => x.id === id));
       let r: Awaited<ReturnType<typeof attempt<'start'>>>;
       try {
+        // Only your pick is sent: the last preview may be of other words, and the engine reads the ones it gets.
+        const scenario = this.pickedScenario() ?? undefined;
         const model = Object.fromEntries(Object.entries(S.draft.model).filter(([name]) => c && c.agents.some((a) => a.name === name)));
-        r = await attempt('start', { text: S.draft.text, auto: S.draft.auto, no: S.draft.no, key: S.draft.key || undefined, effort: S.draft.effort, scenario: this.scenario(), group, instructions, base: S.draft.base || undefined, model, ...this.limited(), ...(this.files.length && { files: this.files.map(({ name, data }) => ({ name, data })) }), ...(S.draft.awake && { awake: S.draft.awake }), ...(later && { later }) });
+        r = await attempt('start', { text: S.draft.text, auto: S.draft.auto, no: S.draft.no, key: S.draft.key || undefined, effort: S.draft.effort, scenario, group, instructions, base: S.draft.base || undefined, model, ...this.limited(), ...(this.files.length && { files: this.files.map(({ name, data }) => ({ name, data })) }), ...(S.draft.awake && { awake: S.draft.awake }), ...(later && { later }) });
       } finally {
         this.starting = false;
         btn.disabled = false;
