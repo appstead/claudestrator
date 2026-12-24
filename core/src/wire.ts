@@ -125,7 +125,7 @@ export interface Rpc {
   openConfig: { params: { which: string }; result: Void };
   openFile: { params: { taskId?: string; file: string; preview?: boolean }; result: unknown };
   repos: { params: void; result: ReposData };
-  saveRepo: { params: { name?: string; oldName?: string; layer: { role?: string; path?: string; baseBranch?: string; gates?: GateConfig[] } }; result: Void };
+  saveRepo: { params: { name?: string; oldName?: string; layer: { role?: string; path?: string; baseBranch?: string; gates?: GateConfig[]; /** None: they stay as the config has them. */ worktreeSetup?: string[] } }; result: Void };
   removeRepo: { params: { name: string }; result: Void };
   pickRepos: { params: { forSetup?: boolean } | undefined; result: PickedRepos | null };
   pickWorkspace: { params: void; result: string | null };

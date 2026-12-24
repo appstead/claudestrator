@@ -497,15 +497,18 @@ interface SetRepoArgs {
   oldName?: string | undefined;
 }
 
-/** Writes a repo's entry as the Repos page has it; `forge`, which the page does not edit, stays as written. */
+/** Writes a repo's entry as the Repos page has it; what the page does not edit (`forge`, the services, the worktree's `copy`) stays as written. */
 async function setRepo({ workspace, name, layer, oldName }: SetRepoArgs): Promise<string> {
   return editProjectConfig(workspace, (doc) => {
     const forge = doc.getIn(['repos', oldName || name, 'forge']);
     // What the Repos page does not edit stays as the file has it: the forge, and the services.
     const servicesNode = doc.getIn(['repos', oldName || name, 'services'], true);
+    const worktreeNode = doc.getIn(['repos', oldName || name, 'worktree'], true);
+    const worktree = { ...(YAML.isNode(worktreeNode) ? (worktreeNode.toJSON() as RepoLayer['worktree']) : undefined), ...layer?.worktree };
+    if (!worktree.setup?.length) delete worktree.setup;
     const services = YAML.isNode(servicesNode) ? (servicesNode.toJSON() as RepoLayer['services']) : undefined;
     if (oldName && oldName !== name) renameIn({ doc, at: ['repos'], from: oldName, to: name });
-    const kept = layer && { ...layer, ...(!layer.forge && (forge === 'github' || forge === 'gitlab') && { forge }), ...(!layer.services && services && { services }) };
+    const kept = layer && { ...layer, ...(!layer.forge && (forge === 'github' || forge === 'gitlab') && { forge }), ...(!layer.services && services && { services }), worktree: Object.keys(worktree).length ? worktree : undefined };
     writeIn({ doc, at: ['repos', name], value: kept });
   });
 }

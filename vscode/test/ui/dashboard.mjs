@@ -314,6 +314,46 @@ test('agents: with no room beside the list, the settings slide over it for the a
   }
 });
 
+test('repos: a card opens for its fields and checks; a check is turned off at once, an edit waits for Save, and the last run shows', async () => {
+  const click = (sel) => b.eval(`document.querySelector(${JSON.stringify(sel)}).click(); true`);
+  const gates = (repo) => b.eval(`window.CS.call('repos').then((r) => JSON.stringify(r.repos.find((x) => x.name === '${repo}').gates))`).then(JSON.parse);
+  const card = '.rp-card:first-child';
+  await b.eval(`window.CS.go({ name: 'repos' }).then(() => true)`);
+  try {
+    await until(`document.querySelectorAll('.rp-card').length === 2`, 'the repos');
+    assert.deepEqual(await b.eval(`[...document.querySelectorAll('.rp-card')].map((x) => x.classList.contains('open')).join()`), 'true,false', 'the first one is open');
+    await click('.rp-card:last-child .rp-head');
+    assert.equal(await b.eval(`document.querySelectorAll('.rp-card.open').length`), 2);
+    await click('.rp-card:last-child .rp-head');
+
+    await click(`${card} [data-change="gate-on"]`);
+    await until(`!!document.querySelector('${card} .rp-check.off')`, 'the check off');
+    assert.deepEqual(await gates('api'), [{ name: 'lint', cmd: 'true', enabled: false }], 'saved, its command kept');
+    assert.equal(await b.eval(`document.querySelector('${card} [data-action="repo-run"]').disabled`), true, 'nothing to run');
+    await click(`${card} [data-change="gate-on"]`);
+    await until(`!document.querySelector('${card} .rp-check.off')`, 'the check on');
+    assert.deepEqual(await gates('api'), [{ name: 'lint', cmd: 'true' }]);
+
+    await click(`${card} [data-action="repo-run"]`);
+    await until(`/last time/.test(document.querySelector('${card} .rp-last').textContent)`, 'its last run');
+
+    await click(`${card} [data-action="gate-edit"]`);
+    assert.equal(await b.eval(`document.activeElement.dataset.field`), 'cmd');
+    await b.eval(`(() => { const el = document.querySelector('${card} [data-field="when"]'); el.value = 'src/'; el.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+    await until(`!!document.querySelector('${card} [data-action="repo-save"]')`, 'Save');
+    assert.deepEqual(await gates('api'), [{ name: 'lint', cmd: 'true' }], 'not saved yet');
+    await click(`${card} [data-action="repo-save"]`);
+    await until(`/only if src\\/ changed/.test(document.querySelector('${card} .rp-last')?.textContent ?? '')`, 'the condition in its row');
+    assert.deepEqual(await gates('api'), [{ name: 'lint', cmd: 'true', when: 'src/' }]);
+    await click(`${card} [data-action="gate-add"]`);
+    assert.equal(await b.eval(`document.activeElement.dataset.field`), 'name', 'a new one is typed at once');
+    await click(`${card} [data-action="repo-cancel"]`);
+    assert.equal(await b.eval(`document.querySelectorAll('${card} .rp-check').length`), 1);
+  } finally {
+    await b.eval(`window.CS.call('saveRepo', { name: 'api', layer: { gates: [{ name: 'lint', cmd: 'true' }] } }).then(() => window.CS.go({ name: 'home' })).then(() => true)`);
+  }
+});
+
 test('scenarios: the list beside the one you pick, its diagram or its agents as you left it; a copy is edited, undone and left', async () => {
   const route = () => b.eval(`JSON.stringify(window.CS.S.route)`).then(JSON.parse);
   const head = () => b.eval(`document.querySelector('.sc-head h2')?.textContent`);

@@ -543,6 +543,7 @@ test('panel: the Repos page lists a repo’s services without their variables, a
   const waiting = [{ repo: 'api', name: 'db', run: 'docker compose up', inputs: [], reason: "the project's config names it", hash: 'h' }];
   const approved: string[] = [];
   const engine = {
+    layout: { gates: path.join(ws, 'gates') },
     repoStatus: async () => [],
     serviceStatus: () => [{ repo: 'api', name: 'db', state: 'ready', users: ['T-1'], log: '/x' }],
     serviceWaits: new Map([['checks:api', waiting]]),
@@ -1008,6 +1009,21 @@ test('panel: a check that is new or changed is saved only once you allow it; one
     vscodeStub.window.showWarningMessage = async () => 'Allow';
     await p.rpc.$saveRepo({ name: 'api', layer: { gates: [{ name: 'test', cmd: 'npm run ci' }] } });
     assert.match(fs.readFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'utf8'), /npm run ci/);
+  } finally {
+    delete vscodeStub.window.showWarningMessage;
+  }
+});
+
+test('panel: a check turned on and the commands of a worktree are asked about; one turned off is not, and the base of them all is not said again', async () => {
+  const { p, ws, asked } = confirmingPanel({ gates: { api: [{ name: 'test', cmd: 'npm test' }] }, answer: 'Allow' });
+  const text = () => fs.readFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'utf8');
+  try {
+    await p.rpc.$saveRepo({ name: 'api', layer: { gates: [{ name: 'test', cmd: 'npm test', enabled: false }, { name: 'e2e', cmd: 'npm run e2e', enabled: false }] } });
+    assert.equal(asked.length, 0, 'neither runs');
+    assert.match(text(), /enabled: false/);
+    await p.rpc.$saveRepo({ name: 'api', layer: { gates: [{ name: 'e2e', cmd: 'npm run e2e' }], worktreeSetup: ['npm ci'] } });
+    assert.deepEqual(asked.map((a) => a.detail.split('\n')[0]), ['npm run e2e', 'npm ci']);
+    assert.match(text(), /setup:\s+- npm ci/);
   } finally {
     delete vscodeStub.window.showWarningMessage;
   }

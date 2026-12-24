@@ -1355,37 +1355,55 @@ body.vscode-high-contrast .ag-row.on { box-shadow: inset 0 0 0 1px var(--cs-bord
 .sources { display: flex; flex-direction: column; gap: 3px; padding-top: 4px; word-break: break-all; }
 
 /* ---------- repos ---------- */
-.repo-card.editing { border-color: var(--cs-border-focus); }
-/* Repos & checks: one row per repo; its form opens under the row. */
-.repo-table { padding: 0; overflow: hidden; }
-.rt-row { display: grid; grid-template-columns: minmax(180px, 1.4fr) minmax(150px, 1fr) 90px minmax(160px, 1.4fr) 210px; gap: var(--cs-space-4); align-items: center; padding: var(--cs-space-3) var(--cs-space-4); }
-.rt-head { background: var(--cs-bg-raised); padding-top: var(--cs-space-2); padding-bottom: var(--cs-space-2); font-size: var(--cs-font-xs); font-weight: var(--cs-weight-strong); letter-spacing: 0.04em; text-transform: uppercase; color: var(--cs-text-secondary); }
-.rt-item { border-top: 1px solid var(--cs-border-default); }
-.rt-repo { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.rt-repo > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rt-state, .rt-checks { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; min-width: 0; }
-.rt-base { color: var(--cs-text-secondary); }
-.rt-label { display: none; font-family: var(--cs-font-ui); }
-.rt-actions { display: flex; gap: 4px; justify-content: flex-end; }
-.rt-item .repo-card { border: 0; border-top: 1px dashed var(--cs-border-default); border-radius: 0; box-shadow: none; margin: 0; background: var(--cs-bg-raised); }
-.rt-results { padding: 0 var(--cs-space-4) var(--cs-space-3); }
+/* Repos & checks: a card per repo, opened for its fields and its checks. */
+.rp-list { display: flex; flex-direction: column; gap: 12px; margin-top: 20px; }
+.rp-card { border-radius: var(--cs-radius-lg); background: var(--cs-bg-surface); }
+.rp-head { display: flex; align-items: center; gap: 14px; width: 100%; min-height: 64px; padding: 10px 20px; border: 0; border-radius: var(--cs-radius-lg); background: transparent; color: var(--cs-text-primary); font: inherit; text-align: left; cursor: pointer; }
+.rp-head:hover { background: var(--cs-bg-hover); }
+.rp-head > .ic { flex: none; color: var(--cs-text-secondary); }
+.rp-head > .ic:first-child { width: 20px; height: 20px; }
+.rp-head > .ic:last-child { transform: rotate(90deg); }
+.rp-head[aria-expanded="true"] > .ic:last-child { transform: rotate(-90deg); }
+.rp-name { display: flex; flex-direction: column; min-width: 0; }
+.rp-name b { font-weight: var(--cs-weight-strong); }
+.rp-name .mono { font-size: var(--cs-font-xs); color: var(--cs-text-secondary); overflow-wrap: anywhere; }
+.rp-tags { display: flex; flex: 1; flex-wrap: wrap; gap: 6px; margin-left: 8px; }
+.rp-count { flex: none; font-size: var(--cs-font-sm); color: var(--tone, var(--cs-text-secondary)); }
+.rp-body { padding: 4px 20px 16px; }
+.rp-fields { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0 16px; padding-bottom: 4px; }
+.rp-fields .field { flex: 0 1 200px; }
+.rp-fields .rp-role, .rp-fields .rp-path { flex: 1 1 280px; }
+.rp-fields .btn { margin-bottom: 14px; }
+.rp-check { display: flex; align-items: center; gap: 14px; min-height: 46px; border-top: 1px solid var(--cs-border-default); }
+.rp-check > b { flex: none; width: 92px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--cs-weight-medium); }
+.rp-check > code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0; background: transparent; color: var(--cs-text-secondary); font-size: var(--cs-font-sm); }
+.rp-check.off > :is(b, code) { opacity: 0.6; }
+.rp-last { flex: none; max-width: 45%; font-size: var(--cs-font-xs); color: var(--tone, var(--cs-text-secondary)); text-align: right; }
+.rp-check.editing { flex-wrap: wrap; align-items: flex-end; gap: 0 10px; padding: 10px 0; }
+.rp-check.editing .field { flex: 0 1 130px; margin-bottom: 0; }
+.rp-check.editing .rp-cmd { flex: 1 1 220px; }
+.rp-none { margin: 0; padding: 12px 0; border-top: 1px solid var(--cs-border-default); }
+.rp-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 50px; padding-top: 10px; border-top: 1px solid var(--cs-border-default); }
+.rp-actions > .btn.ghost:first-child { margin-left: -10px; }
+.rp-services { margin-top: 14px; }
+.rp-services > .muted { margin-left: 10px; }
+.rp-foot { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 28px 32px; margin-top: 28px; }
+.rp-foot p { margin: 0 0 12px; max-width: 460px; }
 @media (max-width: 760px) {
-  .rt-head { display: none; }
-  .rt-row { grid-template-columns: minmax(0, 1fr); gap: var(--cs-space-2); }
-  .rt-actions { justify-content: flex-start; }
-  .rt-label { display: inline; }
+  .rp-head { flex-wrap: wrap; gap: 8px 12px; padding: 12px 14px; }
+  .rp-name { flex: 1; }
+  .rp-tags { order: 1; flex: 1 0 100%; margin-left: 0; }
+  .rp-body { padding: 4px 14px 14px; }
+  .rp-fields .field { flex: 1 1 130px; }
+  .rp-check:not(.editing) { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 2px 12px; padding: 8px 0; }
+  .rp-check > b { width: auto; }
+  .rp-check > code { grid-area: 2 / 2 / 3 / 4; white-space: normal; overflow-wrap: anywhere; }
+  .rp-check > .icon-btn { grid-area: 1 / 3; }
+  .rp-last { grid-area: 3 / 2 / 4 / 4; max-width: none; text-align: left; }
+  .rp-last:empty { display: none; }
+  .rp-check.editing { gap: 8px 10px; }
 }
-.rc-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
-.rc-title { display: flex; align-items: center; gap: 6px; }
-.rc-title .ic { color: var(--cs-text-secondary); }
-.rc-status { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.gates { border-top: 1px solid var(--cs-border-default); padding-top: 10px; }
-.gates-head { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; margin-bottom: 8px; }
-.gate-table { display: flex; flex-direction: column; gap: 6px; }
-.gt-row { display: grid; grid-template-columns: 120px minmax(160px, 1fr) 120px 90px 28px; gap: 6px; align-items: center; }
-.gt-head { font-size: var(--cs-font-xs); color: var(--cs-text-secondary); text-transform: uppercase; letter-spacing: 0.04em; }
-@media (max-width: 720px) { .gt-row { grid-template-columns: 1fr 1fr; } .gt-head { display: none; } }
-.rc-actions { display: flex; gap: 8px; margin-top: 12px; align-items: center; }
+body.vscode-high-contrast .rp-card { box-shadow: inset 0 0 0 1px var(--cs-border-default); }
 .gate-results { margin-top: 10px; }
 .det-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 6px 0; border-top: 1px solid var(--cs-border-default); cursor: pointer; }
 .det-row:first-of-type { border-top: 0; }
@@ -1652,11 +1670,11 @@ b.err, .lim-pct.err { color: var(--cs-status-err-text); }
 .sev-n.sev-low { color: var(--cs-text-secondary); }
 
 .result-card { padding: 16px 18px; margin: 14px 0; }
-.rc-head { display: flex; gap: 12px; align-items: flex-start; flex-wrap: wrap; }
+.rc-head { display: flex; gap: 12px; align-items: flex-start; flex-wrap: wrap; justify-content: space-between; margin-bottom: 10px; }
 .rc-verdict { display: flex; gap: 12px; align-items: center; flex: 1; min-width: 240px; }
 .rc-verdict h2 { margin: 0; font-size: var(--cs-font-xl); color: var(--tone); }
 .rc-icon { display: inline-grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; color: var(--tone); background: color-mix(in srgb, var(--tone) 15%, transparent); flex: none; }
-.rc-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.rc-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
 .rc-summary { margin: 10px 0 4px; }
 .rc-summary .markdown > :first-child { margin-top: 0; }
 .rc-note, .rc-work { display: flex; gap: 6px; align-items: center; margin: 6px 0; flex-wrap: wrap; }
@@ -2111,7 +2129,7 @@ body.cs-phone .menu-wrap:not(:has(.menu [data-action])) { display: none; }
 /* What edits the config stays on the page for reading, and does nothing. */
 body.cs-phone :is(
   [data-change^="agent-"], [data-change^="set-"], [data-change="tg-tunnel"], [data-change="plugin-enabled"], [data-change="plugin-setting"],
-  [data-input="gate-field"], [data-input="repo-field"], [data-input="extra-field"], [data-change="extra-type"], .pipe-row[data-pipe^="scenario"]
+  [data-input="gate-field"], [data-input="repo-field"], [data-change="gate-on"], [data-input="extra-field"], [data-change="extra-type"], .pipe-row[data-pipe^="scenario"]
 ) { pointer-events: none; }
 /* A status that links to a page the phone does not have (Integrations, Settings) stays, but leads nowhere. */
 body.cs-phone :is(a, span):is([data-action="nav"]:is([data-name="repos"], [data-name="mcp"], [data-name="settings"]), [data-action="nav-settings"]) { pointer-events: none; cursor: default; text-decoration: none; }

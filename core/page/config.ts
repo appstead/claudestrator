@@ -23,6 +23,8 @@ interface RepoDraft {
   path: string;
   role: string;
   baseBranch: string;
+  /** The commands that ready a task's worktree, on one line. */
+  setup: string;
   gates: GateConfig[];
 }
 
@@ -31,13 +33,17 @@ interface ReposView extends View {
   drafts: Record<string, RepoDraft>;
   results: Record<string, RepoGates>;
   picked: PickedRepos | null;
-  /** Repos whose editor is open under their row (one with unsaved changes stays open). */
-  open: Record<string, boolean>;
+  /** Repos whose card is open (one with unsaved changes stays open); the first, until you open or close one. */
+  open: Record<string, boolean> | null;
+  /** The check whose command and conditions are being edited. */
+  editing: { repo: string; i: number } | null;
   load(): Promise<void>;
   draft(name: string): RepoDraft;
   render(): void;
-  repoRow(x: RepoView): string;
+  isOpen(name: string): boolean;
   repoCard(x: RepoView): string;
+  repoBody(x: RepoView): string;
+  checkRow(x: RepoView, g: GateConfig, i: number): string;
 }
 
 interface SettingsView extends View {
@@ -103,7 +109,7 @@ interface IntegrationHeadArgs {
 }
 
 (function () {
-  const { call, attempt, save, errorsHtml, toast, icon, esc, $, $$, plural, warnTip, OUTPUT_INFO, SCENARIO_INFO, agentColor, agentAv, phoneMay, okConfig, go, views, patch, dur, ago, EFFORT_LABEL, EFFORT_HINT, ALL_EFFORTS, modelChoices, libraryMove, S, persist, servicesWaitHtml } = window.CS;
+  const { call, attempt, save, errorsHtml, toast, icon, esc, $, $$, plural, warnTip, OUTPUT_INFO, SCENARIO_INFO, agentColor, agentAv, phoneMay, okConfig, go, views, patch, dur, fmtTokens, ago, EFFORT_LABEL, EFFORT_HINT, ALL_EFFORTS, modelChoices, libraryMove, S, persist, servicesWaitHtml } = window.CS;
   const REPORT_SCENARIOS = ['readiness', 'audit'];
   const ALL_OUTPUTS: Output[] = ['plan', 'code', 'tests', 'verdict', 'readiness', 'audit'];
   const asEffort = (v: string) => ALL_EFFORTS.find((e) => e === v);
@@ -522,20 +528,37 @@ interface IntegrationHeadArgs {
 
   // ---------- repos ----------
 
-  const isRepoField = (f: string): f is 'name' | 'path' | 'role' | 'baseBranch' => f === 'name' || f === 'path' || f === 'role' || f === 'baseBranch';
+  const isRepoField = (f: string): f is 'name' | 'path' | 'role' | 'baseBranch' | 'setup' => f === 'name' || f === 'path' || f === 'role' || f === 'baseBranch' || f === 'setup';
   const isGateField = (f: string): f is 'name' | 'cmd' | 'when' | 'dir' => f === 'name' || f === 'cmd' || f === 'when' || f === 'dir';
+
+  /** A path as you would write it: your home folder as `~`. */
+  const tilde = (dir: string) => dir.replace(/^(\/Users|\/home)\/[^/]+/, '~');
+
+  /** How long a check took, in words of its row. */
+  const took = (ms: number) => (ms < 1000 ? 'under 1 s' : ms < 60000 ? `${Math.round(ms / 1000)} s` : dur(ms));
+
+  /** What the config gets from a repo's form. The setup left as it was stays the list it is. */
+  const layerOfDraft = (d: RepoDraft, x: RepoView) => ({
+    path: d.path,
+    role: d.role,
+    baseBranch: d.baseBranch,
+    gates: d.gates,
+    worktreeSetup: d.setup === x.worktreeSetup.join(' && ') ? x.worktreeSetup : d.setup.trim() ? [d.setup.trim()] : [],
+  });
 
   views.repos = {
     r: null,
     drafts: {},
     results: {},
     picked: null,
-    open: {},
+    open: null,
+    editing: null,
     async enter() {
       $('#view')!.innerHTML = `<div class="page repos-page" data-region="repos"></div>`;
       this.drafts = {};
       this.results = {};
-      this.open = {};
+      this.open = null;
+      this.editing = null;
       await this.load();
     },
     async load() {
@@ -553,7 +576,7 @@ interface IntegrationHeadArgs {
       if (existing) return existing;
       const repo = this.r?.repos.find((x) => x.name === name);
       if (!repo) throw new Error(`No repo ${name}`);
-      const draft = { name: repo.name, path: repo.path, role: repo.role || '', baseBranch: repo.baseBranch, gates: repo.gates.map((g) => ({ ...g })) };
+      const draft = { name: repo.name, path: repo.path, role: repo.role || '', baseBranch: repo.baseBranch, setup: repo.worktreeSetup.join(' && '), gates: repo.gates.map((g) => ({ ...g })) };
       this.drafts[name] = draft;
       return draft;
     },
@@ -564,99 +587,118 @@ interface IntegrationHeadArgs {
         patch('repos', `<h1>${icon('repo')}Repos & checks</h1>${errorsHtml(r.errors)}`);
         return;
       }
+      const hasMap = r.context.some((f) => /workspace\.md$/.test(f.file));
       patch(
         'repos',
-        `<div class="page-head"><div><h1>${icon('repo')}Repos & checks</h1>
-          <p class="lead">The repositories agents may change, and the checks (gates) that must pass after an agent touches one. A red check goes back to the agent with its output, up to the attempt limit in Settings.</p></div>
-          <div class="row"><button class="btn" data-action="open-config">${icon('edit')}config.yaml</button><button class="btn" data-action="nav" data-name="sync" title="Pull the default branch into the repos you pick, then delete the branches it already holds">${icon('refresh')}Sync repos…</button><button class="btn primary" data-action="repo-pick">${icon('folder')}Add repository…</button></div></div>
+        `<div class="page-head"><div><h1>Repos & checks</h1>
+          <p class="lead">Agents may change these repositories and no others. After each change the checks run, and a red one goes back to the agent, up to the attempt limit in Settings.</p></div>
+          <div class="row"><button class="btn ghost" data-action="open-config">${icon('edit')}config.yaml</button><button class="btn primary" data-action="repo-pick" title="Pick a repository, several, or a folder of repositories, anywhere on disk">${icon('plus')}Add a repository</button></div></div>
         ${this.picked ? pickedCard(this.picked) : ''}
-        ${r.repos.length ? `<section class="card repo-table"><div class="rt-row rt-head" aria-hidden="true"><span>Repository</span><span>Checkout</span><span>Base</span><span>Checks</span><span></span></div>${r.repos.map((x) => this.repoRow(x)).join('')}</section>` : this.picked ? '' : `<div class="banner info">${icon('info')}<div class="grow">No repos configured yet. Without them, agents work in folders named by the plan, with no checks.</div><div class="banner-actions"><button class="btn sm primary" data-action="repo-pick">${icon('folder')}Add repository…</button></div></div>`}
-        ${r.detected.length ? `<section class="card detected"><h3>${icon('search')}Found in this workspace</h3>${r.detected.map((d, i) => `<label class="det-row"><input type="checkbox" class="det-check" data-i="${i}" checked><b>${esc(d.name)}</b><span class="muted mono small">${esc(d.path)}</span>${d.stack.map((s) => `<span class="chip small">${esc(s)}</span>`).join('')}<span class="muted small">${d.gates.length ? d.gates.map((g) => esc(g.name)).join(', ') : 'no checks found'}</span></label>`).join('')}<div class="row end"><button class="btn primary sm" data-action="repo-add-detected">${icon('plus')}Add selected</button></div></section>` : ''}
-        <section class="card context-card"><h3>${icon('doc')}What every agent reads first</h3>
-          <p class="muted small">A short workspace map (what each repo is, the contracts between them, the merge order) is the cheapest way to better plans.</p>
-          ${r.context.length ? r.context.map((f) => `<div class="ctx-row">${icon(f.exists ? 'doc' : 'alert')}<a class="path" data-action="ctx-open" data-path="${esc(f.file)}">${esc(f.rel)}</a>${f.exists ? '' : '<span class="badge tone-error">missing</span>'}<span class="grow"></span><button class="icon-btn" data-action="ctx-remove" data-file="${esc(f.file)}" title="Stop giving this to agents">${icon('x')}</button></div>`).join('') : '<div class="muted small">Nothing yet.</div>'}
-          <div class="row">${r.context.some((f) => /workspace\.md$/.test(f.file)) ? '' : `<button class="btn sm" data-action="ctx-map">${icon('wand')}Create workspace map</button>`}<button class="btn ghost sm" data-action="ctx-add">${icon('plus')}Add a file…</button></div>
-        </section>`
+        ${r.repos.length ? `<div class="rp-list">${r.repos.map((x) => this.repoCard(x)).join('')}</div>` : this.picked ? '' : `<div class="banner info">${icon('info')}<div>No repositories yet: add the first one, or pick from the ones found below. Agents have nothing to change until then.</div></div>`}
+        ${r.detected.length ? `<section class="card detected"><h3>${icon('search')}Found in this workspace</h3>${r.detected.map((d, i) => `<label class="det-row"><input type="checkbox" class="det-check" data-i="${i}" checked><b>${esc(d.name)}</b><span class="muted mono small">${esc(d.path)}</span>${d.stack.map((s) => `<span class="chip small">${esc(s)}</span>`).join('')}<span class="muted small">${d.gates.length ? `checks: ${d.gates.map((g) => esc(g.name)).join(', ')}` : 'no checks found'}</span></label>`).join('')}<div class="row end"><button class="btn primary sm" data-action="repo-add-detected">${icon('plus')}Add selected</button></div></section>` : ''}
+        <div class="rp-foot">
+          <section><h2>What every agent reads first</h2>
+            <p class="muted small">A short map of what each repository is and how they talk makes plans better and cheaper.</p>
+            ${r.context.map((f) => `<div class="ctx-row">${icon(f.exists ? 'doc' : 'alert')}<a class="path mono" data-action="ctx-open" data-path="${esc(f.file)}">${esc(f.rel)}</a>${f.exists ? '' : '<span class="badge tone-error">missing</span>'}<span class="grow"></span>${f.tokens === undefined ? '' : `<span class="muted small" title="About as many tokens each agent reads it as">${fmtTokens(f.tokens)} tokens</span>`}<button class="icon-btn" data-action="ctx-remove" data-file="${esc(f.ref)}" title="Stop including" aria-label="Stop including ${esc(f.rel)}">${icon('x')}</button></div>`).join('')}
+            <div class="row">${hasMap ? '' : `<button class="btn sm" data-action="ctx-map">${icon('wand')}Create workspace map</button>`}<button class="btn ghost sm" data-action="ctx-add">${icon('plus')}Add a file</button></div>
+          </section>
+          ${r.repos.length ? `<section><h2>Keep them in sync</h2>
+            <p class="muted small">Pull every base branch at once, then delete the branches it already holds. Repositories with uncommitted work are left alone.</p>
+            <button class="btn" data-action="nav" data-name="sync">${icon('refresh')}Sync ${plural(r.repos.length, 'repository', 'repositories')}</button>
+          </section>` : ''}
+        </div>`
       );
     },
-    /** A repo in the table: where it is, its checkout, its base, its checks and their last run; Edit opens its form under it. */
-    repoRow(x) {
-      const st = x.status;
-      const res = this.results[x.name];
-      const open = Boolean(this.open[x.name] || this.drafts[x.name]);
-      const state = !st?.exists ? '<span class="badge tone-error">folder missing</span>' : !st.isRepo ? '<span class="badge tone-error">not a git repo</span>' : `<span class="chip">${icon('branch')}${esc(st.branch || '?')}</span>${st.dirty ? `<span class="badge tone-warn">${plural(st.dirty, 'change')}</span>` : '<span class="badge tone-ok">clean</span>'}`;
-      const checks = x.gates.length
-        ? x.gates.map((g) => {
-            const r = res && res.results.find((y) => y.gate === g.name);
-            return `<span class="gate-chip ${r ? (r.status === 'pass' ? 'on' : r.status === 'fail' ? 'bad' : '') : ''}" title="${esc(g.cmd)}">${r ? icon(r.status === 'pass' ? 'check' : r.status === 'fail' ? 'x' : 'chevron') : ''}${esc(g.name)}</span>`;
-          }).join('')
-        : '<span class="muted small">no checks</span>';
-      return `<div class="rt-item ${open ? 'open' : ''}">
-        <div class="rt-row">
-          <div class="rt-repo"><b>${esc(x.name)}</b><span class="muted mono small">${esc(x.path)}</span>${x.role ? `<span class="muted small">${esc(x.role)}</span>` : ''}</div>
-          <div class="rt-state">${state}</div>
-          <div class="rt-base mono small"><span class="rt-label">base </span>${esc(x.baseBranch)}</div>
-          <div class="rt-checks">${checks}</div>
-          <div class="rt-actions">
-            <button class="btn ghost sm" data-action="repo-run" data-repo="${esc(x.name)}" ${x.gates.length && !this.drafts[x.name] ? '' : 'disabled'}>${icon('beaker')}Run checks</button>
-            <button class="btn ghost sm" data-action="repo-toggle" data-repo="${esc(x.name)}" aria-expanded="${open}">${icon('edit')}${open ? 'Close' : 'Edit'}</button>
-          </div>
-        </div>
-        ${open ? this.repoCard(x) : res && res.status !== 'pass' ? `<div class="rt-results">${gateResults(res)}</div>` : ''}
-      </div>`;
+    isOpen(name) {
+      return Boolean(this.drafts[name] || (this.open ? this.open[name] : this.r?.repos[0]?.name === name));
     },
+    /** A repo: what it is, its checkout and how its checks went; opened, its fields and its checks. */
     repoCard(x) {
-      const d = this.drafts[x.name];
-      const v = d || x;
       const st = x.status;
-      const dirty = Boolean(d);
+      const open = this.isOpen(x.name);
+      const on = x.gates.filter((g) => g.enabled !== false);
+      const red = on.filter((g) => x.lastRuns[g.name]?.status === 'fail').length;
+      const green = on.length > 0 && on.every((g) => x.lastRuns[g.name]?.status === 'pass');
+      const state = !st?.exists
+        ? '<span class="badge tone-error">folder missing</span>'
+        : !st.isRepo
+          ? '<span class="badge tone-error">not a git repo</span>'
+          : `<span class="chip small" title="${esc(st.last ? `Last commit: ${st.last}` : 'The branch checked out')}">${icon('branch')}${esc(st.branch || '?')}</span>${st.dirty ? `<span class="chip small tone-warn" title="In your checkout; a task's own worktree does not have them">${plural(st.dirty, 'uncommitted change')}</span>` : ''}${st.sync && st.sync.behind ? `<span class="chip small tone-warn" title="Against origin/${esc(x.baseBranch)}, as last fetched">${st.sync.behind} behind</span>` : ''}`;
+      const count = !on.length ? 'No checks' : red ? `${red} of ${plural(on.length, 'check')} red` : plural(on.length, 'check');
+      return `<section class="rp-card ${open ? 'open' : ''}">
+        <button class="rp-head" data-action="repo-toggle" data-repo="${esc(x.name)}" aria-expanded="${open}">
+          ${icon('repo')}<span class="rp-name"><b>${esc(x.name)}</b><span class="mono">${esc(tilde(st?.dir ?? x.path))}</span></span>
+          <span class="rp-tags">${x.stack.map((s) => `<span class="chip small">${esc(s)}</span>`).join('')}${state}</span>
+          <span class="rp-count ${red ? 'tone-error' : green ? 'tone-ok' : ''}" title="${red || green ? 'As they went the last time they ran' : ''}">${open && !red ? '' : count}</span>${icon('chevron')}
+        </button>
+        ${open ? this.repoBody(x) : ''}
+      </section>`;
+    },
+    repoBody(x) {
+      const d = this.drafts[x.name];
+      const v = d || { ...x, setup: x.worktreeSetup.join(' && ') };
+      const name = esc(x.name);
       const res = this.results[x.name];
+      const field = (f: 'name' | 'path' | 'role' | 'baseBranch' | 'setup', label: string, more = '') =>
+        `<label class="field rp-${f}"><span>${label}</span><input class="input ${f === 'role' || f === 'name' ? '' : 'mono'}" data-input="repo-field" data-repo="${name}" data-field="${f}" data-key="r-${f}-${name}" value="${esc(v[f] || '')}" spellcheck="${f === 'role'}" ${more}></label>`;
       const suggested = x.suggested.filter((g) => !v.gates.some((h) => h.name === g.name || h.cmd === g.cmd));
-      return `<article class="card repo-card ${dirty ? 'editing' : ''}">
-        <div class="rc-head">
-          <div class="rc-title">${icon('repo')}<input class="input inline lg" data-input="repo-field" data-repo="${esc(x.name)}" data-field="name" data-key="rn-${esc(x.name)}" value="${esc(v.name)}" spellcheck="false" aria-label="Repo name"></div>
-          <div class="rc-status">${!st?.exists ? '<span class="badge tone-error">folder missing</span>' : !st.isRepo ? '<span class="badge tone-error">not a git repo</span>' : `<span class="chip">${icon('branch')}${esc(st.branch || '?')}</span>${st.dirty ? `<span class="badge tone-warn">${plural(st.dirty, 'uncommitted change')}</span>` : '<span class="badge tone-ok">clean</span>'}${st.sync ? `<span class="muted small">↑${st.sync.ahead} ↓${st.sync.behind} vs origin/${esc(x.baseBranch)}</span>` : ''}${st.last ? `<span class="muted small" title="${esc(st.last.subject)}">${esc(st.last.hash)} · ${esc(st.last.when)}</span>` : ''}`}</div>
+      return `<div class="rp-body">
+        <div class="rp-fields">${field('role', 'Role', 'placeholder="What it is, for the planner: Public REST API"')}${field('baseBranch', 'Base branch')}${field('setup', 'Setup in a worktree', 'placeholder="npm ci" title="Runs in a task\'s new worktree before its first step"')}</div>
+        ${v.gates.map((g, i) => this.checkRow(x, g, i)).join('')}
+        ${v.gates.length ? '' : '<p class="rp-none muted small">No checks: agents get no automatic feedback in this repository.</p>'}
+        <div class="rp-actions">
+          <button class="btn ghost sm" data-action="gate-add" data-repo="${name}">${icon('plus')}Add a check</button>
+          ${suggested.map((g) => `<button class="gate-chip" data-action="gate-suggest" data-repo="${name}" data-name="${esc(g.name)}" data-cmd="${esc(g.cmd)}" title="Found in the repository: ${esc(g.cmd)}">${icon('plus')}${esc(g.name)}<code>${esc(g.cmd)}</code></button>`).join('')}
+          <span class="grow"></span>
+          ${d ? `<button class="btn ghost sm" data-action="repo-cancel" data-repo="${name}">Cancel</button><button class="btn primary sm" data-action="repo-save" data-repo="${name}">${icon('check')}Save</button>` : `<button class="btn sm" data-action="repo-run" data-repo="${name}" ${x.gates.some((g) => g.enabled !== false) ? '' : 'disabled'}>${icon('play')}Run them now</button>`}
         </div>
-        <div class="field-row three">
-          <label class="field"><span>Folder <span class="muted">(relative to the workspace, or an absolute path)</span></span><input class="input mono" data-input="repo-field" data-repo="${esc(x.name)}" data-field="path" data-key="rp-${esc(x.name)}" value="${esc(v.path)}"></label>
-          <label class="field"><span>Base branch</span><input class="input mono" data-input="repo-field" data-repo="${esc(x.name)}" data-field="baseBranch" data-key="rb-${esc(x.name)}" value="${esc(v.baseBranch)}"></label>
-          <label class="field"><span>Role <span class="muted">(helps the planner)</span></span><input class="input" data-input="repo-field" data-repo="${esc(x.name)}" data-field="role" data-key="rr-${esc(x.name)}" value="${esc(v.role || '')}" placeholder="e.g. Public REST API (NestJS)"></label>
-        </div>
-        <div class="gates">
-          <div class="gates-head"><b>Checks</b><span class="muted small">run in order after each code or tests step · <i>only if changed</i> skips a check unless a changed file starts with that prefix</span></div>
-          ${v.gates.length ? `<div class="gate-table"><div class="gt-row gt-head"><span>Name</span><span>Command</span><span>Only if changed</span><span>In folder</span><span></span></div>${v.gates
-            .map(
-              (g, i) => `<div class="gt-row">
-              <input class="input sm" data-input="gate-field" data-repo="${esc(x.name)}" data-i="${i}" data-field="name" data-key="g-${esc(x.name)}-${i}-n" value="${esc(g.name)}" placeholder="lint">
-              <input class="input sm mono" data-input="gate-field" data-repo="${esc(x.name)}" data-i="${i}" data-field="cmd" data-key="g-${esc(x.name)}-${i}-c" value="${esc(g.cmd)}" placeholder="npm run lint">
-              <input class="input sm mono" data-input="gate-field" data-repo="${esc(x.name)}" data-i="${i}" data-field="when" data-key="g-${esc(x.name)}-${i}-w" value="${esc(g.when || '')}" placeholder="src/">
-              <input class="input sm mono" data-input="gate-field" data-repo="${esc(x.name)}" data-i="${i}" data-field="dir" data-key="g-${esc(x.name)}-${i}-d" value="${esc(g.dir || '')}" placeholder=".">
-              <button class="icon-btn" data-action="gate-remove" data-repo="${esc(x.name)}" data-i="${i}" title="Remove">${icon('x')}</button>
-            </div>`
-            )
-            .join('')}</div>` : '<div class="muted small">No checks: agents get no automatic feedback in this repo.</div>'}
-          <div class="row">
-            <button class="btn ghost sm" data-action="gate-add" data-repo="${esc(x.name)}">${icon('plus')}Add check</button>
-            ${suggested.map((g) => `<button class="gate-chip" data-action="gate-suggest" data-repo="${esc(x.name)}" data-name="${esc(g.name)}" data-cmd="${esc(g.cmd)}" title="Add: ${esc(g.cmd)}">${icon('plus')}${esc(g.name)}<code>${esc(g.cmd)}</code></button>`).join('')}
-          </div>
-        </div>
-        ${x.services.length ? `<div class="gates svc-list">
-          <div class="gates-head"><b>Services</b><span class="muted small">start outside the sandbox before the checks and stop after them · named in config.yaml (repos.${esc(x.name)}.services)</span></div>
-          ${x.services.map((sv) => `<div class="svc-row"><code>${esc(sv.name)}</code><span class="mono small grow">${esc(sv.run)}</span><span class="chip small" title="${sv.from === 'user' ? 'Your own config: it runs as it is, unless the agents changed its files' : 'The project\'s config, which a commit can change: it runs once you let it'}">${sv.from === 'user' ? 'your config' : 'project config'}</span>${sv.state ? `<span class="badge tone-${sv.state === 'ready' ? 'ok' : sv.state === 'failed' ? 'error' : 'accent'}">${sv.state === 'ready' ? 'running' : sv.state}</span>` : ''}</div>`).join('')}
+        ${res && res.status !== 'pass' ? gateResults(res) : ''}
+        ${x.services.length ? `<div class="rp-services"><b>Services</b><span class="muted small">They start outside the sandbox before the checks and stop after them; config.yaml names them (repos.${name}.services).</span>
+          ${x.services.map((sv) => `<div class="svc-row"><code>${esc(sv.name)}</code><span class="mono small grow">${esc(sv.run)}</span><span class="chip small" title="${sv.from === 'user' ? 'Your own config: it runs as it is, unless the agents changed its files' : 'The project\'s config, which a commit can change: it runs once you approved it as it is'}">${sv.from === 'user' ? 'your config' : 'project config'}</span>${sv.state ? `<span class="badge ${sv.state === 'ready' ? 'tone-ok' : sv.state === 'failed' ? 'tone-error' : 'tone-warn'}">${sv.state}</span>` : ''}</div>`).join('')}
           ${x.servicesWaiting.length ? servicesWaitHtml(x.servicesWaiting, 'repo-approve-services', x.name) : ''}
         </div>` : ''}
-        ${res ? gateResults(res) : ''}
-        <div class="rc-actions">
-          ${dirty ? `<button class="btn primary sm" data-action="repo-save" data-repo="${esc(x.name)}">${icon('check')}Save</button><button class="btn ghost sm" data-action="repo-cancel" data-repo="${esc(x.name)}">Cancel</button>` : `<button class="btn sm" data-action="repo-run" data-repo="${esc(x.name)}" ${x.gates.length ? '' : 'disabled'}>${icon('beaker')}Run checks now</button>`}
-          <span class="grow"></span>
-          <button class="btn ghost sm danger" data-action="repo-remove" data-repo="${esc(x.name)}">${icon('trash')}Remove</button>
-        </div>
-      </article>`;
+        <details class="side-fold" data-key="repo-more-${name}"><summary>Its name and folder</summary>
+          <div class="rp-fields">${field('name', 'Name')}${field('path', 'Folder', 'title="From the workspace, or an absolute path"')}
+          <button class="btn ghost sm danger" data-action="repo-remove" data-repo="${name}">${icon('trash')}Remove it from the list</button></div>
+        </details>
+      </div>`;
+    },
+    /** A check: whether it runs, its command and its last run; edited, its fields. One without a name or a command is edited until it has both. */
+    checkRow(x, g, i) {
+      const at = `data-repo="${esc(x.name)}" data-i="${i}"`;
+      if ((this.editing && this.editing.repo === x.name && this.editing.i === i) || !g.name || !g.cmd) {
+        const input = (f: 'name' | 'cmd' | 'when' | 'dir', label: string, placeholder: string) =>
+          `<label class="field rp-${f}"><span>${label}</span><input class="input sm ${f === 'name' ? '' : 'mono'}" data-input="gate-field" ${at} data-field="${f}" data-key="g-${esc(x.name)}-${i}-${f}" value="${esc(g[f] || '')}" placeholder="${placeholder}" spellcheck="false"></label>`;
+        return `<div class="rp-check editing">${input('name', 'Name', 'lint')}${input('cmd', 'Command', 'npm run lint')}${input('when', 'Only if changed', 'src/')}${input('dir', 'In folder', '.')}<button class="icon-btn" data-action="gate-remove" ${at} title="Remove" aria-label="Remove the check ${esc(g.name)}">${icon('trash')}</button></div>`;
+      }
+      const on = g.enabled !== false;
+      const last = x.lastRuns[g.name];
+      const notes = [
+        ...(!on ? ['off'] : last ? [`${last.status === 'fail' ? 'red, ' : ''}${took(last.ms)} last time`] : []),
+        ...(g.when ? [`only if ${esc(g.when)} changed`] : []),
+        ...(g.dir ? [`in ${esc(g.dir)}`] : []),
+        ...(g.timeout ? [`${took(g.timeout * 1000)} at most`] : []),
+      ];
+      return `<div class="rp-check ${on ? '' : 'off'}">
+        <label class="switch"><input type="checkbox" data-change="gate-on" ${at} aria-label="Run ${esc(g.name)}" ${on ? 'checked' : ''}><span class="track"></span></label>
+        <b>${esc(g.name)}</b><code title="${esc(g.cmd)}">${esc(g.cmd)}</code>
+        <span class="rp-last ${on && last && last.status === 'fail' ? 'tone-error' : ''}" title="${last ? esc(`Ran ${ago(last.at)}`) : ''}">${notes.join(', ')}</span>
+        <button class="icon-btn" data-action="gate-edit" ${at} title="Edit" aria-label="Edit the check ${esc(g.name)}">${icon('edit')}</button>
+      </div>`;
     },
     actions: {
       'gate-add': (el) => {
-        views.repos.draft(el.dataset.repo).gates.push({ name: '', cmd: '' });
+        const v = views.repos;
+        const { gates } = v.draft(el.dataset.repo);
+        gates.push({ name: '', cmd: '' });
+        v.editing = { repo: el.dataset.repo, i: gates.length - 1 };
+        v.render();
+        $<HTMLInputElement>(`[data-key="g-${CSS.escape(el.dataset.repo)}-${gates.length - 1}-name"]`)?.focus();
+      },
+      'gate-edit': (el) => {
+        views.repos.editing = { repo: el.dataset.repo, i: +el.dataset.i };
         views.repos.render();
+        $<HTMLInputElement>(`[data-key="g-${CSS.escape(el.dataset.repo)}-${el.dataset.i}-cmd"]`)?.focus();
       },
       'gate-suggest': (el) => {
         views.repos.draft(el.dataset.repo).gates.push({ name: el.dataset.name, cmd: el.dataset.cmd });
@@ -664,10 +706,12 @@ interface IntegrationHeadArgs {
       },
       'gate-remove': (el) => {
         views.repos.draft(el.dataset.repo).gates.splice(+el.dataset.i, 1);
+        views.repos.editing = null;
         views.repos.render();
       },
       'repo-cancel': (el) => {
         delete views.repos.drafts[el.dataset.repo];
+        views.repos.editing = null;
         views.repos.render();
       },
       'repo-toggle': (el) => {
@@ -675,15 +719,23 @@ interface IntegrationHeadArgs {
         const name = el.dataset.repo;
         // A form with unsaved changes stays open: Cancel or Save closes it.
         if (v.drafts[name]) return;
-        v.open[name] = !v.open[name];
+        const open = v.isOpen(name);
+        v.open ??= Object.fromEntries((v.r?.repos ?? []).map((x) => [x.name, v.isOpen(x.name)]));
+        v.open[name] = !open;
+        if (v.editing?.repo === name) v.editing = null;
         v.render();
       },
       'repo-save': async (el) => {
         const v = views.repos;
-        const d = v.drafts[el.dataset.repo];
-        if (!d) return;
-        if (await save({ method: 'saveRepo', params: { name: d.name, oldName: el.dataset.repo, layer: d } })) {
-          delete v.drafts[el.dataset.repo];
+        const old = el.dataset.repo;
+        const d = v.drafts[old];
+        const x = v.r?.repos.find((y) => y.name === old);
+        if (!d || !x) return;
+        if (await save({ method: 'saveRepo', params: { name: d.name, oldName: old, layer: layerOfDraft(d, x) } })) {
+          delete v.drafts[old];
+          v.editing = null;
+          // Its card stays open under the name it has now.
+          v.open = { ...Object.fromEntries((v.r?.repos ?? []).map((y) => [y.name, v.isOpen(y.name)])), [d.name]: true };
           v.load();
         }
       },
@@ -703,9 +755,8 @@ interface IntegrationHeadArgs {
         el.disabled = false;
         el.innerHTML = label;
         if (r) views.repos.results[name] = r;
-        // Services that wait for your yes are read again with the repos, to show what they would run.
-        if (r && r.results.some((g) => g.gate === '(services)')) await views.repos.load();
-        else views.repos.render();
+        // How each went, and the services that wait for your yes, are read again with the repos.
+        if (r) await views.repos.load();
       },
       'repo-approve-services': async (el) => {
         const name = el.dataset.repo || '';
@@ -756,6 +807,29 @@ interface IntegrationHeadArgs {
         views.repos.load();
       },
     },
+    changes: {
+      'gate-on': async (el) => {
+        const v = views.repos;
+        const { repo: name } = el.dataset;
+        const x = v.r?.repos.find((y) => y.name === name);
+        if (!x) return;
+        const flip = (g: GateConfig): GateConfig => {
+          const { enabled: _, ...rest } = g;
+          return el.checked ? rest : { ...rest, enabled: false };
+        };
+        const draft = v.drafts[name];
+        // With other changes not saved yet, it waits for Save with them.
+        if (draft) {
+          draft.gates = draft.gates.map((g, i) => (i === +el.dataset.i ? flip(g) : g));
+          return v.render();
+        }
+        const d = v.draft(name);
+        delete v.drafts[name];
+        d.gates = d.gates.map((g, i) => (i === +el.dataset.i ? flip(g) : g));
+        if (await save({ method: 'saveRepo', params: { name, oldName: name, layer: layerOfDraft(d, x) }, ok: null })) await v.load();
+        else el.checked = !el.checked;
+      },
+    },
     inputs: {
       'repo-field': (el) => {
         const v = views.repos;
@@ -778,7 +852,7 @@ interface IntegrationHeadArgs {
   function pickedCard(p: PickedRepos) {
     return `<section class="card detected picked">
       <h3>${icon('folder')}Add ${plural(p.repos.length, 'repository', 'repositories')}</h3>
-      ${p.repos.map((d, i) => `<label class="det-row"><input type="checkbox" class="pick-check" data-i="${i}" checked><b>${esc(d.name)}</b><span class="muted mono small" title="${esc(d.dir)}">${esc(d.outside ? d.dir.replace(/^\/Users\/[^/]+/, '~') : d.path)}</span>${d.outside ? '<span class="chip small" title="Saved with its absolute path">outside the workspace</span>' : ''}${d.stack.map((s) => `<span class="chip small">${esc(s)}</span>`).join('')}<span class="muted small">${d.gates.length ? `checks: ${d.gates.map((g) => esc(g.name)).join(', ')}` : 'no checks found'}</span>${d.baseBranch ? `<span class="muted small">${icon('branch')}${esc(d.baseBranch)}</span>` : ''}</label>`).join('')}
+      ${p.repos.map((d, i) => `<label class="det-row"><input type="checkbox" class="pick-check" data-i="${i}" checked><b>${esc(d.name)}</b><span class="muted mono small" title="${esc(d.dir)}">${esc(d.outside ? tilde(d.dir) : d.path)}</span>${d.outside ? '<span class="chip small" title="Saved with its absolute path">outside the workspace</span>' : ''}${d.stack.map((s) => `<span class="chip small">${esc(s)}</span>`).join('')}<span class="muted small">${d.gates.length ? `checks: ${d.gates.map((g) => esc(g.name)).join(', ')}` : 'no checks found'}</span>${d.baseBranch ? `<span class="muted small">${icon('branch')}${esc(d.baseBranch)}</span>` : ''}</label>`).join('')}
       ${p.notRepos.length ? `<div class="muted small">${icon('info')}Not a git repository: ${p.notRepos.map(esc).join(', ')}</div>` : ''}
       <div class="row end"><button class="btn ghost sm" data-action="repo-pick-cancel">Cancel</button><button class="btn primary sm" data-action="repo-add-picked">${icon('plus')}Add selected</button></div>
     </section>`;

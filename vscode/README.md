@@ -291,6 +291,7 @@ repos:
       - { name: lint, cmd: npm run lint }
       - { name: test, cmd: npm run test:unit, when: src/ }
       - { name: e2e, cmd: npm run e2e, dir: packages/web, timeout: 2400 }   # seconds; default 15 minutes
+      - { name: mutation, cmd: npx stryker run, enabled: false }   # kept here, does not run
     worktree:                    # what a task's worktree of it needs that git does not hold
       copy: [.env.test]          # files git ignores, copied from your checkout
       setup: [npm ci]            # run in the worktree before its first step, as the checks are

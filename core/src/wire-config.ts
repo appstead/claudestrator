@@ -591,6 +591,8 @@ export interface RepoStatus {
 export interface GateConfig {
   name: string;
   cmd: string;
+  /** `false`: it stays in the config and does not run. */
+  enabled?: boolean;
   dir?: string;
   when?: string;
   /** Its own time limit, in seconds; none: the default of 15 minutes. */
@@ -607,6 +609,13 @@ export interface AddedRepo {
   gates?: GateConfig[] | undefined;
 }
 
+/** How a check went the last time it ran, in a task or by hand. */
+export interface LastCheck {
+  status: 'pass' | 'fail';
+  ms: number;
+  at: string;
+}
+
 export interface RepoView {
   name: string;
   role?: string;
@@ -615,6 +624,12 @@ export interface RepoView {
   gates: GateConfig[];
   status: RepoStatus | undefined;
   suggested: SuggestedGate[];
+  /** What it is made with, as its files say (Node.js, TypeScript). */
+  stack: string[];
+  /** The commands that ready a task's worktree of it, before the first step. */
+  worktreeSetup: string[];
+  /** By check: its last run. */
+  lastRuns: Record<string, LastCheck>;
   /** Its services as the config names them (without their variables, which may hold a password), and how each runs now. */
   services: { name: string; run: string; from: 'user' | 'project'; state: 'starting' | 'ready' | 'failed' | null }[];
   /** Those that Run checks now found waiting for your approval. */
@@ -625,6 +640,8 @@ export interface ContextFile {
   file: string;
   rel: string;
   exists: boolean;
+  /** About how many tokens each agent reads it as; none for a missing file. */
+  tokens?: number;
   ref: string;
 }
 

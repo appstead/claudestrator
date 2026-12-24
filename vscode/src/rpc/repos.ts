@@ -5,6 +5,7 @@ import * as path from 'path';
 import * as crypto from 'crypto';
 import * as os from 'os';
 import { exists } from '../../../core/src/files';
+import { activeGates, lastRuns } from '../../../core/src/gates';
 import * as cfg from '../../../core/src/config';
 import { findRepos, describeRepo, reposFromFolders, repoLayerOf, WORKSPACE_MAP, safeName } from '../../../core/src/setup';
 import { conflictPrompt, deleteMerged, syncRepo } from '../../../core/src/sync';
@@ -25,6 +26,12 @@ interface PickedRepo {
   role?: string | undefined;
   baseBranch?: string | undefined;
   gates?: Gate[] | undefined;
+}
+
+/** A context file: whether it is there, and about how many tokens it costs every agent (four characters each). */
+async function tokensOf(file: string): Promise<{ exists: boolean; tokens?: number }> {
+  const stat = await fs.promises.stat(file).catch(() => null);
+  return stat ? { exists: true, ...(stat.isFile() && { tokens: Math.ceil(stat.size / 4) }) } : { exists: false };
 }
 
 function reposRpc(ctx: RpcContext) {
@@ -66,16 +73,22 @@ function reposRpc(ctx: RpcContext) {
         ok: r.ok,
         errors: r.ok ? [] : r.errors.map((e) => e.message),
         repos: await Promise.all(
-          Object.values(configured).map(async ({ services, ...x }) => ({
-            ...x,
-            status: status.find((s) => s.name === x.name),
-            suggested: (await describeRepo(path.resolve(ctx.root, x.path))).gates,
-            services: services.map((s) => ({ name: s.name, run: s.run, from: s.from, state: running.find((y) => y.repo === x.name && y.name === s.name)?.state ?? null })),
-            servicesWaiting: ctx.engine.serviceWaits.get(`checks:${x.name}`) ?? [],
-          }))
+          Object.values(configured).map(async ({ services, worktree, ...x }) => {
+            const [found, ran] = await Promise.all([describeRepo(path.resolve(ctx.root, x.path)), lastRuns(ctx.engine.layout.gates, x.name)]);
+            return {
+              ...x,
+              status: status.find((s) => s.name === x.name),
+              suggested: found.gates,
+              stack: found.stack,
+              worktreeSetup: worktree?.setup ?? [],
+              lastRuns: ran,
+              services: services.map((s) => ({ name: s.name, run: s.run, from: s.from, state: running.find((y) => y.repo === x.name && y.name === s.name)?.state ?? null })),
+              servicesWaiting: ctx.engine.serviceWaits.get(`checks:${x.name}`) ?? [],
+            };
+          })
         ),
         detected,
-        context: r.ok ? await Promise.all(r.config.context.map(async (f) => ({ file: f, rel: path.relative(ctx.root, f), exists: await exists(f), ref: path.relative(ctxDir, f) }))) : [],
+        context: r.ok ? await Promise.all(r.config.context.map(async (f) => ({ file: f, rel: path.relative(ctx.root, f), ...(await tokensOf(f)), ref: path.relative(ctxDir, f) }))) : [],
         baseBranch: r.ok ? r.config.baseBranch : 'main',
         repoSets: r.ok ? r.config.repoSets : {},
       };
@@ -124,19 +137,28 @@ function reposRpc(ctx: RpcContext) {
       });
     },
 
-    async $saveRepo({ name, oldName, layer }: { name?: string; oldName?: string; layer: RepoLayer }) {
+    async $saveRepo({ name, oldName, layer }: { name?: string; oldName?: string; layer: RepoLayer & { worktreeSetup?: string[] } }) {
       if (!name || !/^[A-Za-z0-9._-]+$/.test(name)) throw new Error('Repo names use letters, digits, dots, dashes and underscores');
+      const before = await ctx.orch.config();
+      const named = (await cfg.readProjectLayer(ctx.root)).layer?.repos?.[oldName || name]?.baseBranch !== undefined;
       const clean: RepoLayer = {
         ...(layer.role && { role: layer.role }),
         ...(layer.path && layer.path !== name && { path: layer.path }),
-        ...(layer.baseBranch && { baseBranch: layer.baseBranch }),
-        gates: (layer.gates || []).filter((g) => g.name && g.cmd).map((g) => ({ name: g.name, cmd: g.cmd, ...(g.dir && { dir: g.dir }), ...(g.when && { when: g.when }), ...(g.timeout !== undefined && { timeout: g.timeout }) })),
+        // The workspace's own base is said once, for all of them, unless this repo's entry already says it.
+        ...(layer.baseBranch && (named || !before.ok || layer.baseBranch !== before.config.baseBranch) && { baseBranch: layer.baseBranch }),
+        ...(layer.worktreeSetup && { worktree: { setup: layer.worktreeSetup } }),
+        gates: (layer.gates || []).filter((g) => g.name && g.cmd).map((g) => ({ name: g.name, cmd: g.cmd, ...(g.enabled === false && { enabled: false }), ...(g.dir && { dir: g.dir }), ...(g.when && { when: g.when }), ...(g.timeout !== undefined && { timeout: g.timeout }) })),
       };
       if (!clean.gates!.length) delete clean.gates;
-      const before = await ctx.orch.config();
-      const added = newCommands({ before: before.ok ? before.config.repos[oldName || name]?.gates ?? [] : [], after: clean.gates ?? [] });
+      const was = before.ok ? before.config.repos[oldName || name] : undefined;
+      // A check turned off runs nothing, so one turned on is asked about like a new one.
+      const added = newCommands({ before: was ? activeGates(was) : [], after: (clean.gates ?? []).filter((g) => g.enabled !== false) });
+      const setup = (layer.worktreeSetup ?? []).filter((cmd) => !was?.worktree?.setup?.includes(cmd));
       if (added.length) {
         await ctx.confirmRun({ message: `Run ${added.length === 1 ? 'this check' : 'these checks'} in ${name}?`, detail: `${added.join('\n')}\n\nThe checks run on your machine when an agent finishes.` });
+      }
+      if (setup.length) {
+        await ctx.confirmRun({ message: `Run this in every task's worktree of ${name}?`, detail: `${setup.join('\n')}\n\nIt runs on your machine before the task's first step.` });
       }
       await cfg.setRepo({ workspace: ctx.root, name, layer: clean, oldName });
     },

@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { contentAfter, isProtectedFile, refusedSettings } from './protected';
 import { inside } from './guard';
+import { activeGates } from './gates';
 import { atStart, taskRepos } from './git';
 import { memoryLeftBehind } from './memory';
 import { runOf, sameStep } from './machine';
@@ -182,7 +183,7 @@ export class StepSessions {
     // The folders the agent's own config names come on top of the stage's repos: a report agent writes only there.
     const allowWrite = [...writeRoots, ...(agent.writable ?? [])];
     const sandboxed = config.policy.sandbox && agent.sandbox !== false;
-    const gated = (stage.scope === 'repo' ? [step.repo] : workRepos.map((r) => r.name)).some((n) => n && config.repos[n] && config.repos[n]!.gates.length);
+    const gated = (stage.scope === 'repo' ? [step.repo] : workRepos.map((r) => r.name)).some((n) => n && config.repos[n] && activeGates(config.repos[n]!).length);
     // An agent in a sandbox that cannot start has every command refused, and plans or codes blind: it fails here first.
     if (gated || sandboxed) await this.ctx.ensureSandbox(config);
     const runsOutside = await this.ctx.runsOutside(writeRoots);

@@ -398,7 +398,7 @@ const SERVICE = T.obj({
 });
 const SERVICE_NAME = T.re(/^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/, 'a service name is letters, digits, ".", "_" and "-", e.g. db');
 
-const GATE = T.obj({ name: T.str(1), cmd: T.str(1), 'dir?': T.re(/^(?![\\/~]|[A-Za-z]:)(?!(?:.*[\\/])?\.\.(?:[\\/]|$)).+$/, 'dir is a folder of the repo, from its root (packages/web), never an absolute path, ~ or ..'), 'when?': T.re(/^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[^*?[\]{}]+$/, 'when is a folder or file of the repo, from its root (src/ or package.json), without patterns'), 'timeout?': T.int(1, 24 * 60 * 60) });
+const GATE = T.obj({ name: T.str(1), cmd: T.str(1), 'enabled?': T.bool(), 'dir?': T.re(/^(?![\\/~]|[A-Za-z]:)(?!(?:.*[\\/])?\.\.(?:[\\/]|$)).+$/, 'dir is a folder of the repo, from its root (packages/web), never an absolute path, ~ or ..'), 'when?': T.re(/^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[^*?[\]{}]+$/, 'when is a folder or file of the repo, from its root (src/ or package.json), without patterns'), 'timeout?': T.int(1, 24 * 60 * 60) });
 /** A task's worktree of a repo: files of the repo copied from your checkout, and the commands that make the rest. */
 const WORKTREE = T.obj({
   'copy?': T.arr(T.re(/^(?![\\/~]|[A-Za-z]:)(?!(?:.*[\\/])?\.\.(?:[\\/]|$)).+$/, 'copy names files or folders of the repo, from its root (.env.test), never an absolute path, ~ or ..')),

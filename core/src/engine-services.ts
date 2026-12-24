@@ -2,7 +2,7 @@
 // waited for until ready, shared by the tasks that need them.
 import * as fs from 'fs';
 import * as path from 'path';
-import { runGates } from './gates';
+import { rememberRuns, runGates } from './gates';
 import { GitRepo } from './git';
 import { Services, ServiceApprovals, approvalHash, approvalNeeded, type ServiceStatus } from './services';
 import { EngineError } from './errors';
@@ -56,7 +56,9 @@ export class RepoChecks {
     try {
       const services = await this.prepareServices({ taskId: user, repo, dir });
       if ('problem' in services) return { repo: repoName, status: 'fail' as const, results: [{ repo: repoName, gate: '(services)', status: 'fail' as const, unfixable: services.problem }], summary: `FAIL ${repoName} services: ${services.problem}` };
-      return await runGates({ repo, dir, logDir: this.ctx.layout.gates, force, launch: this.ctx.sandboxFor(config, [dir], { runsOutside: await this.ctx.runsOutside([dir]) }), keepEnv: config.policy.checkEnv, env: services.env });
+      const run = await runGates({ repo, dir, logDir: this.ctx.layout.gates, force, launch: this.ctx.sandboxFor(config, [dir], { runsOutside: await this.ctx.runsOutside([dir]) }), keepEnv: config.policy.checkEnv, env: services.env });
+      await rememberRuns(this.ctx.layout.gates, run);
+      return run;
     } finally {
       await this.ctx.services.release(user);
     }

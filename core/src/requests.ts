@@ -23,7 +23,7 @@ const stepBlocks = { 'parallel?': T.int(1), 'when?': obj({ on: T.str(1), if: CON
 const named = obj({ name: id });
 const byId = obj({ id });
 const task = obj({ taskId: id });
-const gate = obj({ name: T.str(1), cmd: T.str(1), 'dir?': T.str(), 'when?': T.str(), 'timeout?': T.int(1, 24 * 60 * 60) });
+const gate = obj({ name: T.str(1), cmd: T.str(1), 'enabled?': T.bool(), 'dir?': T.str(), 'when?': T.str(), 'timeout?': T.int(1, 24 * 60 * 60) });
 const addedRepo = obj({ name: T.str(1), path: T.str(1), 'role?': T.str(), 'baseBranch?': T.str(), 'stack?': T.arr(T.str()), 'gates?': T.arr(gate) });
 const composerShape = {
   'text?': T.str(),
@@ -69,7 +69,7 @@ const PARAMS: { [M in keyof Rpc]: Check } = {
   openConfig: obj({ which: id }),
   openFile: obj({ 'taskId?': id, file: T.str(1), 'preview?': T.bool() }),
   repos: none,
-  saveRepo: obj({ 'name?': T.str(), 'oldName?': T.str(), layer: obj({ 'role?': T.str(), 'path?': T.str(), 'baseBranch?': T.str(), 'gates?': T.arr(gate) }) }),
+  saveRepo: obj({ 'name?': T.str(), 'oldName?': T.str(), layer: obj({ 'role?': T.str(), 'path?': T.str(), 'baseBranch?': T.str(), 'gates?': T.arr(gate), 'worktreeSetup?': T.arr(T.str(1)) }) }),
   removeRepo: named,
   pickRepos: (v, p) => (v === undefined ? [] : obj({ 'forSetup?': T.bool() })(v, p)),
   pickWorkspace: none,

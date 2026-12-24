@@ -286,6 +286,8 @@ export type ParseResult<T> = { ok: true; value: T } | { ok: false; issues: strin
 export interface Gate {
   name: string;
   cmd: string;
+  /** `false`: it stays in the config and does not run. */
+  enabled?: boolean;
   dir?: string;
   when?: string;
   /** Seconds the check may run before it is stopped (1 to 86400); unset: the default of 15 minutes. */

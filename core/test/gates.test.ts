@@ -6,7 +6,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { execFileSync } from 'child_process';
 
-import { runGates, runShell, sandboxNote, tailOf } from '../src/gates';
+import { lastRuns, rememberRuns, runGates, runShell, sandboxNote, tailOf } from '../src/gates';
 import { plainLauncher } from '../src/sandbox';
 import { setChildEnv } from '../src/git';
 import { workspace, harness, waitFor } from './helpers/e2e';
@@ -215,4 +215,24 @@ test('gates: Docker the sandbox refuses goes to you with how to give the test it
   // Outside the sandbox the same words are the code's (Docker not running).
   const [plain] = (await runGates({ repo, dir, logDir: path.join(ws, 'logs'), force: true })).results;
   assert.equal(plain!.unfixable, undefined);
+});
+
+test('gates: a check turned off does not run, and how each went is kept by name for the Repos page', async () => {
+  const dir = changedRepo();
+  const logDir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-last-')), 'gates');
+  const repo = (gates: RepoConfig['gates']) => ({ name: 'api', baseBranch: 'main', gates }) as unknown as RepoConfig;
+  const e2e = { name: 'e2e', cmd: 'exit 1', enabled: false };
+  assert.deepEqual(await lastRuns(logDir, 'api'), {}, 'nothing ran yet');
+
+  const first = await runGates({ repo: repo([{ name: 'lint', cmd: 'true' }, { name: 'test', cmd: 'exit 1' }, e2e]), dir, logDir });
+  assert.deepEqual(first.results.map((r) => [r.gate, r.status]), [['lint', 'pass'], ['test', 'fail']]);
+  await rememberRuns(logDir, first);
+  const second = await runGates({ repo: repo([{ name: 'lint', cmd: 'true', when: 'nowhere/' }, { name: 'test', cmd: 'true' }]), dir, logDir });
+  await rememberRuns(logDir, second);
+  const kept = await lastRuns(logDir, 'api');
+  assert.deepEqual(Object.entries(kept).map(([name, x]) => [name, x.status, typeof x.ms]), [['lint', 'pass', 'number'], ['test', 'pass', 'number']], 'one skipped keeps its last run');
+
+  assert.equal((await runGates({ repo: repo([e2e]), dir, logDir })).status, 'skipped', 'all of them off');
+  fs.writeFileSync(path.join(logDir, 'api.last.json'), '{"lint":{"status":"green"},"test"');
+  assert.deepEqual(await lastRuns(logDir, 'api'), {}, 'a broken file is as none');
 });
