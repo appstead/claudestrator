@@ -2431,7 +2431,10 @@ interface HealthItemArgs {
     void views.home.attach(files);
   });
   document.addEventListener('dragover', (e) => {
-    if (composing() && e.dataTransfer?.types.includes('Files')) e.preventDefault();
+    if (!e.dataTransfer?.types.includes('Files')) return;
+    e.preventDefault();
+    // Any other screen takes none: the browser of a host that lets it would open the file in the page's place.
+    if (!composing()) e.dataTransfer.dropEffect = 'none';
   });
   document.addEventListener('drop', (e) => {
     const files = e.dataTransfer?.files;
