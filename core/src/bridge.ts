@@ -117,8 +117,10 @@ function engineOps(engineOf: () => Engine | null): BridgeOps {
             updatedAt: c.updatedAt,
             ...(c.branch && { branch: c.branch, repos: c.repos }),
             ...((c.source?.kind === 'jira' || c.source?.kind === 'linear') && { issue: c.source.label }),
+            ...(c.source?.kind === 'pr' && c.source.url && { reviews: c.source.url, rounds: c.maxRounds }),
             ...(Object.keys(c.prs).length > 0 && { prs: c.prs }),
-            steps: c.mini.map((s) => ({ kind: s.kind, status: s.status, ...(s.agent && { agent: s.agent }), ...(s.repo && { repo: s.repo }) })),
+            createdAt: c.createdAt,
+            steps: c.mini.map(({ label: _, agent, repo, ...s }) => ({ ...s, ...(agent && { agent }), ...(repo && { repo }) })),
             ...(offer && { offeredTo: offer.to }),
           };
         })

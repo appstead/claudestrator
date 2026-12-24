@@ -382,7 +382,7 @@ async function summary(engine: ViewEngine, entry: TaskEntry): Promise<Card> {
     createdAt: state.createdAt,
     updatedAt: state.updatedAt,
     progress: { done: agentSteps.filter((s) => ['done', 'skipped'].includes(s.status)).length, total: agentSteps.length },
-    mini: steps.map((s) => ({ kind: s.kind, agent: s.agent, repo: s.repo, label: s.label, status: s.status })),
+    mini: steps.map((s) => ({ kind: s.kind, agent: s.agent, repo: s.repo, label: s.label, status: s.status, ...(s.round !== undefined && { round: s.round }), ...(s.verdict && { findings: s.verdict.findings }), ...(s.startedAt && { startedAt: s.startedAt }) })),
   };
 }
 

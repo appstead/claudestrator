@@ -7,6 +7,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
+import { engineOps } from '../src/bridge';
 import * as view from '../src/view';
 import { workspaceLayout } from '../src/state';
 import { git, harness, previewOf, runTask, waitFor } from './helpers/e2e';
@@ -79,6 +80,9 @@ test('PR fix: the first round reviews, a fix round fixes on its own branch, the 
     assert.equal(comments.length, 1);
     assert.match(comments[0]!.body, /^<!-- claudestrator:review -->\n\n## Review\n\n\*\*0 blocker · 0 major · 0 minor\*\* open, after 2 rounds/);
     assert.equal((await view.detail(h.engine, taskId)).status.label, 'Fixes pushed, review posted');
+    const [line] = await engineOps(() => h.engine).tasks();
+    assert.deepEqual([line!.reviews, line!.rounds], [PR, 3], 'the list names the pull request it reviewed');
+    assert.deepEqual(line!.steps!.flatMap((x) => (x.kind === 'agent' ? [[x.agent, x.round, x.findings ?? null]] : [])), [['reviewer', 1, 1], ['developer', 2, null], ['reviewer', 2, 0]], 'and what each round found: a plugin draws its way');
     assert.ok(!fs.existsSync(dir), 'the worktree is gone once it is done');
   } finally {
     h.hooks.dispose();

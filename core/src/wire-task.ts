@@ -124,7 +124,7 @@ export interface Card {
   createdAt: string;
   updatedAt: string;
   progress: { done: number; total: number };
-  mini: { kind: string; agent: string | undefined; repo: string | undefined; label: string | undefined; status: string }[];
+  mini: { kind: string; agent: string | undefined; repo: string | undefined; label: string | undefined; status: string; round?: number; findings?: number; startedAt?: string }[];
 }
 
 // ---------- one task ----------
