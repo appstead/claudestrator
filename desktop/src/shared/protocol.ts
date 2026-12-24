@@ -15,6 +15,8 @@ export type ToEngine =
   /** Opens the dashboard (or brings it forward) on a route. `reveal: false` re-attaches a page already on screen. */
   | { type: 'dashboard'; route?: Route; reveal: boolean }
   | { type: 'dashboardClosed' }
+  /** The dashboard's window went out of view, or came back. */
+  | { type: 'dashboardShown'; visible: boolean }
   | { type: 'command'; command: Command }
   | { type: 'res'; id: number; ok: boolean; data?: unknown; error?: string }
   | { type: 'shutdown' };

@@ -173,6 +173,8 @@ async function handle(s: Started, msg: Exclude<ToEngine, { type: 'init' | 'res' 
       return;
     case 'dashboardClosed':
       return shim.closeDashboard();
+    case 'dashboardShown':
+      return shim.dashboardShown(msg.visible);
     case 'command':
       return command(s, msg.command).catch((e: Error) => post({ type: 'toast', kind: 'error', text: e.message }));
     case 'shutdown':

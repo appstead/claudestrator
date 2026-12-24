@@ -25,6 +25,8 @@ new Electroview({ rpc });
 
 window.__csHost = 'desktop';
 
+document.addEventListener('visibilitychange', () => rpc.send.shown({ visible: document.visibilityState === 'visible' }));
+
 const isMessage = (m: unknown): m is PageMessage => typeof m === 'object' && m !== null && !Array.isArray(m);
 
 /** The page's state (route, drafts) survives a reload (View → Reload), as VS Code keeps a webview's. */

@@ -6,7 +6,8 @@ import type { RPCSchema } from 'electrobun/bun';
 export type PageMessage = Record<string, unknown>;
 
 export type DashboardRPC = {
-  bun: RPCSchema<{ requests: Record<never, never>; messages: { page: PageMessage } }>;
+  /** `shown`: the page went out of view (its window minimized, hidden or covered), or came back. */
+  bun: RPCSchema<{ requests: Record<never, never>; messages: { page: PageMessage; shown: { visible: boolean } } }>;
   /** What the engine posted in one turn of its loop, in order. */
   webview: RPCSchema<{ requests: Record<never, never>; messages: { host: unknown[] } }>;
 };
