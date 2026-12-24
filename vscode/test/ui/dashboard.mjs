@@ -1283,19 +1283,59 @@ test('rail: Setup takes the rail with its sections, and its back button returns 
   assert.deepEqual(await items(), work);
 });
 
-test('composer: the rest of the options is behind a button, which counts what is set while they are out of sight', async () => {
-  await b.eval(`(async () => { delete window.CS.S.ui.composerMore; await window.CS.go({ name: 'home' }); return true; })()`);
-  const visible = (sel) => b.eval(`(() => { const e = document.querySelector('${sel}'); return !!e && e.getClientRects().length > 0; })()`);
-  const more = `document.querySelector('[data-action="composer-more"]')`;
+test('new task: "…" on Home opens every option of the same draft and counts the ones set; who plays, where and what runs with it reach the task', async () => {
+  await b.eval(`(async () => { window.CS.S.draft = window.CS.emptyDraft(); window.CS.S.ui.screenTabs = undefined; await window.CS.go({ name: 'home' }); return true; })()`);
+  const more = `document.querySelector('.composer [data-name="newtask"]')`;
   await until(`!!${more}`, 'the button');
-  assert.equal(await visible('#composer-auto + .track'), false);
-  await b.eval(`${more}.click(); true`);
-  await until(`document.querySelector('#composer-auto + .track').getClientRects().length > 0`, 'the options');
-  await b.eval(`document.querySelector('#composer-auto').click(); true`);
-  await b.eval(`${more}.click(); true`);
-  await until(`${more}.getAttribute('aria-expanded') === 'false' && /1/.test(${more}.innerText)`, 'folded, one option set');
-  await b.eval(`${more}.click(); document.querySelector('#composer-auto').click(); ${more}.click(); true`);
   assert.equal(await textOf(more), '');
+  await b.eval(`(() => { const t = document.querySelector('#composer-text'); t.value = 'Pay with a gift card'; t.dispatchEvent(new Event('input', { bubbles: true })); ${more}.click(); return true; })()`);
+  await until(`window.CS.S.route.name === 'newtask' && !!document.querySelector('.nt-agent')`, 'the screen');
+  assert.equal(await b.eval(`document.querySelector('#composer-text').value`), 'Pay with a gift card', 'the words came along');
+  assert.match(await textOf(`document.querySelector('.screen-tab.active')`), /New task/);
+  await until(`/→/.test(document.querySelector('[data-region="detect"]').innerText)`, 'what the words are');
+
+  // An agent's menu stays open from its model to its effort; the switch sits another out.
+  const agent = (name) => `document.querySelector('.nt-agent:has([data-agent="${name}"])')`;
+  await b.eval(`${agent('developer')}.querySelector('.nt-select').click(); ${agent('developer')}.querySelector('[data-action="set-model"][data-level="haiku"]').click(); true`);
+  assert.equal(await b.eval(`${agent('developer')}.querySelector('.menu-wrap').classList.contains('open')`), true);
+  await b.eval(`${agent('developer')}.querySelector('[data-action="set-effort"][data-level="low"]').click(); true`);
+  assert.match(await b.eval(`${agent('developer')}.querySelector('.nt-select').innerText`), /haiku.*, low/i);
+  await b.eval(`document.querySelector('.nt h1').click(); ${agent('tester')}.querySelector('.switch input').click(); true`);
+  assert.equal(await b.eval(`${agent('tester')}.classList.contains('off')`), true);
+
+  // Its repos: one out, and the last one stays.
+  const repos = await b.eval(`[...document.querySelectorAll('[data-change="draft-repo"]')].map((x) => x.dataset.name)`);
+  if (repos.length > 1) {
+    await b.eval(`document.querySelector('[data-change="draft-repo"]').click(); true`);
+    assert.deepEqual(await b.eval(`window.CS.S.draft.repos`), repos.slice(1));
+    for (const name of repos.slice(1)) await b.eval(`document.querySelector('[data-change="draft-repo"][data-name="${name}"]').click(); true`);
+    assert.deepEqual(await b.eval(`window.CS.S.draft.repos`), repos.slice(-1), 'a task needs one');
+    assert.equal(await b.eval(`document.querySelector('[data-change="draft-repo"][data-name="${repos.at(-1)}"]').checked`), true);
+  }
+  await b.eval(`document.querySelector('#composer-auto').click(); true`);
+
+  // A pasted picture is a chip that can be taken away; one that is empty is refused.
+  await b.eval(`(() => { const d = new DataTransfer(); d.items.add(new File(['png'], 'gift-card.png', { type: 'image/png' })); d.items.add(new File(['x'], 'other.log')); d.items.add(new File([], 'empty.txt')); document.querySelector('#composer-text').dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true })); return true; })()`);
+  await until(`document.querySelectorAll('.file-chip').length === 2`, 'the files');
+  await b.eval(`document.querySelector('[data-action="detach"][data-i="1"]').click(); true`);
+  assert.equal((await textOf(`document.querySelector('.composer-files')`)).trim(), 'gift-card.png');
+
+  await b.eval(`window.CS.go({ name: 'home' }); true`);
+  await until(`!!${more}`, 'Home');
+  assert.equal(await textOf(more), '3', 'an agent out, a model, no approval of the plan');
+  assert.equal((await textOf(`document.querySelector('.composer-files')`)).trim(), 'gift-card.png', 'the same task');
+
+  // Saved as a draft: made with all of it, run by nobody.
+  await b.eval(`document.querySelector('.screen-tab .tab-open').click(); true`);
+  await until(`!!document.querySelector('[data-action="save-draft"]')`, 'the screen again');
+  await b.eval(`document.querySelector('[data-action="save-draft"]').click(); true`);
+  await until(`window.CS.S.route.name === 'home' && window.CS.S.overview.tasks.some((t) => t.title === 'Pay with a gift card')`, 'the draft on Home');
+  const made = await b.eval(`window.CS.S.overview.tasks.find((t) => t.title === 'Pay with a gift card')`);
+  assert.equal(made.status.label, 'Not started');
+  assert.deepEqual(await b.eval(`[window.CS.S.draft.text, document.querySelectorAll('.file-chip, .screen-tab').length]`), ['', 0], 'the next one starts empty, its tab is gone');
+  const task = await b.eval(`window.CS.call('task', { taskId: '${made.taskId}' })`);
+  assert.deepEqual([task.attached, task.model.developer, task.effort.developer, task.auto], [['files/gift-card.png'], 'haiku', 'low', true]);
+  await b.eval(`(async () => { await window.CS.call('deleteTask', { taskId: '${made.taskId}' }).catch(() => null); return true; })()`);
 });
 
 test("task screen: its way is a row over the page, and segments with a list behind a button in a narrow panel", async () => {
@@ -1526,9 +1566,9 @@ test('phone: the bot is set up in Phone & machines, the code is a QR to scan, an
 });
 
 test('composer: Stay awake names the tool of each system and whether this one has it, offers to install it, and takes hours', async () => {
-  const menu = `document.querySelector('[data-region="awake"]')`;
+  const menu = `document.querySelector('.awake-wrap')`;
   // Linux without systemd-inhibit: the menu says so and offers the command that installs it.
-  await b.eval(`(async () => { window.__overview = { awake: { name: 'systemd-inhibit', path: null, install: 'sudo apt-get install -y systemd', about: 'systemd-inhibit (part of systemd) is not installed' } }; window.CS.S.draft.awake = null; await window.CS.loadOverview(); await window.CS.go({ name: 'settings' }); await window.CS.go({ name: 'home' }); return true; })()`);
+  await b.eval(`(async () => { window.__overview = { awake: { name: 'systemd-inhibit', path: null, install: 'sudo apt-get install -y systemd', about: 'systemd-inhibit (part of systemd) is not installed' } }; window.CS.S.draft.awake = null; await window.CS.loadOverview(); await window.CS.go({ name: 'newtask' }); return true; })()`);
   await until(`!!document.querySelector('.awake-btn')`, 'the Stay awake button');
   const tip = await b.eval(`document.querySelector('.awake-btn').title`);
   assert.match(tip, /macOS: caffeinate \(built in\) · Linux: systemd-inhibit \(part of systemd\)/);
@@ -1548,7 +1588,7 @@ test('composer: Stay awake names the tool of each system and whether this one ha
   assert.equal(await b.eval(`window.CS.S.draft.awake`), null);
 
   // This machine's own tool, as the host found it.
-  await b.eval(`(async () => { window.__overview = {}; await window.CS.loadOverview(); window.CS.views.home.renderAwake(); return true; })()`);
+  await b.eval(`(async () => { window.__overview = {}; await window.CS.loadOverview(); document.querySelector('[data-change="draft-stay-awake"]').click(); return true; })()`);
   if (process.platform === 'darwin') assert.match(await textOf(`${menu}.querySelector('.awake-tool')`), /caffeinate, built into macOS: installed/);
 });
 
@@ -1559,7 +1599,7 @@ test('composer: a group has one branch for its tasks only when you tick it, and 
     await b.eval(`document.querySelector('[data-action="extra-save"]').click(); true`);
     await until(`!document.querySelector('.extra-editor')`, toast);
   };
-  await b.eval(`window.CS.go({ name: 'home' }); true`);
+  await b.eval(`window.CS.go({ name: 'newtask' }); true`);
   await until(`!!document.querySelector('[data-action="extra-new"][data-kind="group"]')`, 'the groups menu');
   await b.eval(`document.querySelector('[data-action="extra-new"][data-kind="group"]').click(); true`);
   await until(`!!${box}`, 'the group editor');

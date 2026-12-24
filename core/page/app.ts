@@ -157,6 +157,8 @@ interface HealthItemArgs {
     text: 'M17 6H3M21 12H3M15 18H3',
     undo: 'M9 14 4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11',
     redo: 'm15 14 5-5-5-5M20 9H9.5a5.5 5.5 0 0 0 0 11H13',
+    clip: 'M16 6l-8.4 8.6a2 2 0 0 0 2.8 2.8l8.4-8.6a4 4 0 1 0-5.6-5.6l-8.4 8.5a6 6 0 1 0 8.5 8.5l8.4-8.5',
+    image: 'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2M9 11a2 2 0 1 0 0-4 2 2 0 0 0 0 4M21 15l-3.1-3.1a2 2 0 0 0-2.8 0L6 21',
     dots: 'M12 13a1 1 0 1 0 0-2 1 1 0 0 0 0 2M19 13a1 1 0 1 0 0-2 1 1 0 0 0 0 2M5 13a1 1 0 1 0 0-2 1 1 0 0 0 0 2',
     kebab: 'M12 6a1 1 0 1 0 0-2 1 1 0 0 0 0 2M12 13a1 1 0 1 0 0-2 1 1 0 0 0 0 2M12 20a1 1 0 1 0 0-2 1 1 0 0 0 0 2',
     link: 'M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71',
@@ -314,10 +316,11 @@ interface HealthItemArgs {
   // ---------- state & routing ----------
 
   const saved: PersistedState = vscode.getState() || {};
+  const emptyDraft = (): Draft => ({ text: '', no: [], auto: false, key: '', effort: {}, model: {}, repos: [], scenario: 'auto', group: '', instructions: [], awake: null, base: '', closes: '' });
   const S: AppState = {
     route: saved.route || { name: 'home' },
     overview: null,
-    draft: { text: '', no: [], auto: false, key: '', effort: {}, scenario: 'auto', group: '', instructions: [], awake: null, base: '', closes: '', ...(saved.draft || {}) },
+    draft: { ...emptyDraft(), ...(saved.draft || {}) },
     ui: saved.ui || {},
   };
   /** The config when it is valid; the dashboard offers nothing to change in a broken one. */
@@ -325,6 +328,22 @@ interface HealthItemArgs {
     const c = S.overview && S.overview.config;
     return c && c.ok ? c : null;
   };
+  /** Draws the options of the task being written on the screen that shows them. */
+  function drawDraft() {
+    if (S.route.name === 'newtask') views.newtask.draw();
+    else if (S.route.name === 'home') views.home.draw();
+  }
+  /** A repo in or out of the draft; every one ticked is no limit, and the last one stays. */
+  function pickRepo(name: string) {
+    const all = okConfig()?.repos ?? [];
+    const on = views.home.draftRepos();
+    const next = all.filter((r) => (r === name ? !on.includes(r) : on.includes(r)));
+    if (!next.length) toast('A task needs at least one repository', 'warn');
+    else S.draft.repos = next.length === all.length ? [] : next;
+    persist();
+    drawDraft();
+    views.home.preview();
+  }
   const persist = () => vscode.setState({ route: S.route, draft: S.draft, ui: S.ui });
 
   // Each script registers its screens here (config.ts and task.ts add theirs before the page boots).
@@ -1049,20 +1068,26 @@ interface HealthItemArgs {
     </div>`;
   }
 
-  /** What a screen's tab is known by: Setup has one for all its sections, a plugin one for its pages; the rest have none. */
-  const screenKey = (route: Route) => (setupSection(route) ? 'setup' : route.name === 'plugin-page' ? `plugin:${route.plugin}` : null);
+  /** What a screen's tab is known by: Setup has one for all its sections, a plugin one for its pages, a task being written its own; the rest have none. */
+  const screenKey = (route: Route) => (setupSection(route) ? 'setup' : route.name === 'newtask' ? 'newtask' : route.name === 'plugin-page' ? `plugin:${route.plugin}` : null);
 
-  /** Setup and the plugins open in a tab beside the tasks', at the page you were last on, until you close it. */
+  /** Setup, the plugins and a new task open in a tab beside the tasks', at the page you were last on, until you close it. */
   function keepScreen(route: Route) {
     const key = screenKey(route);
     if (!key || PHONE) return;
+    // A new task's words are in the draft: its tab must not bring back the ones it opened with.
+    const tab = { key, route: key === 'newtask' ? { name: 'newtask' } : route };
     const tabs = S.ui.screenTabs ?? [];
-    S.ui.screenTabs = tabs.some((t) => t.key === key) ? tabs.map((t) => (t.key === key ? { key, route } : t)) : [...tabs, { key, route }];
+    S.ui.screenTabs = tabs.some((t) => t.key === key) ? tabs.map((t) => (t.key === key ? tab : t)) : [...tabs, tab];
   }
 
-  function closeScreen(key: string) {
+  const dropScreen = (key: string) => {
     S.ui.screenTabs = S.ui.screenTabs?.filter((t) => t.key !== key);
     persist();
+  };
+
+  function closeScreen(key: string) {
+    dropScreen(key);
     if (screenKey(S.route) !== key) return renderNav();
     void go(key === 'setup' && screenKey(beforeSetup) !== 'setup' ? beforeSetup : { name: 'home' });
   }
@@ -1070,11 +1095,12 @@ interface HealthItemArgs {
   function screenTab({ key, route }: ScreenTab, o: Overview) {
     const menu = o.pluginMenus.find((m) => m.file === route.plugin);
     // A plugin taken away takes its tab along.
-    if (key !== 'setup' && !menu) return '';
-    const label = menu ? menu.title : 'Setup';
+    const own = key === 'setup' ? { label: 'Setup', icon: 'sliders' } : key === 'newtask' ? { label: 'New task', icon: 'plus' } : null;
+    if (!own && !menu) return '';
+    const label = menu ? menu.title : own!.label;
     const on = screenKey(S.route) === key;
     return `<div class="screen-tab ${on ? 'active' : ''}">
-      <button class="tab-open" data-action="open-screen" data-key="${esc(key)}"${on ? ' aria-current="page"' : ''}>${icon(menu ? menu.icon || 'puzzle' : 'sliders')}<span class="tab-title">${esc(label)}</span></button>
+      <button class="tab-open" data-action="open-screen" data-key="${esc(key)}"${on ? ' aria-current="page"' : ''}>${icon(menu ? menu.icon || 'puzzle' : own!.icon)}<span class="tab-title">${esc(label)}</span></button>
       <button class="tab-x" data-action="close-screen" data-key="${esc(key)}" aria-label="${esc(`Close the tab of ${label}`)}" title="Close">${icon('x')}</button>
     </div>`;
   }
@@ -1293,7 +1319,7 @@ interface HealthItemArgs {
     if (S.route.name === 'scenarios') views.scenarios.render();
     else if (S.route.name === 'scenario-diagram' && S.route.view) void go({ name: 'scenarios' });
     else if (S.route.name === 'home') {
-      views.home.renderAgentsChips();
+      drawDraft();
       views.home.preview();
     }
   }
@@ -1657,8 +1683,8 @@ interface HealthItemArgs {
     },
     'new-task': () => {
       setNavOpen(false);
-      if (S.route.name === 'home') return $('#composer-text')?.focus();
-      go({ name: 'home', compose: '' });
+      if (S.route.name === 'newtask') return $('#composer-text')?.focus();
+      void go({ name: 'newtask' });
     },
     'open-task': (el, e) => {
       const inner = e.target instanceof Element ? e.target.closest('a, button') : null;
@@ -1679,7 +1705,7 @@ interface HealthItemArgs {
       closeMenus();
       S.draft.awake = awakePick(el.dataset.minutes);
       persist();
-      views.home.renderAwake();
+      drawDraft();
     },
     'awake-install': async () => {
       closeMenus();
@@ -1692,7 +1718,7 @@ interface HealthItemArgs {
       toast(tool.path ? `${tool.name} is installed` : `${tool.name} is still not found`, tool.path ? 'ok' : 'warn');
       await loadOverview();
       if (current && current.refresh) await current.refresh();
-      else if (S.route.name === 'home') views.home.renderAwake();
+      else drawDraft();
     },
     run: async (el) => {
       await attempt('run', { taskId: el.dataset.id || S.route.taskId || '' });
@@ -1775,15 +1801,20 @@ interface HealthItemArgs {
         S.draft.effort = rest;
       }
       persist();
-      views.home.renderAgentsChips();
+      drawDraft();
+      // One agent's menu stays open: its model is picked there too.
+      if (name !== '*') $(`.nt-agent .menu-wrap[data-agent="${CSS.escape(name)}"]`)?.classList.add('open');
       views.home.preview();
     },
-    'toggle-agent': (el) => {
-      const n = el.dataset.name;
-      S.draft.no = S.draft.no.includes(n) ? S.draft.no.filter((x) => x !== n) : [...S.draft.no, n];
-      persist();
-      views.home.renderAgentsChips();
-      views.home.preview();
+    // The menu stays open, to tick more.
+    'toggle-repo': (el) => {
+      pickRepo(el.dataset.name);
+      $('.repos-select')?.classList.add('open');
+    },
+    attach: () => $('#attach-input')?.click(),
+    detach: (el) => {
+      views.home.files.splice(Number(el.dataset.i), 1);
+      views.home.renderFiles();
     },
     start: () => views.home.start(),
     'pipe-remove': (el) => {
@@ -1819,36 +1850,26 @@ interface HealthItemArgs {
     },
     // From a scenario's card to the composer, with that scenario picked.
     'sc-use': (el) => {
-      S.draft.scenario = el.dataset.id;
-      persist();
-      go({ name: 'home', compose: '' });
+      void go({ name: 'newtask', scenario: el.dataset.id });
     },
     'set-scenario': (el) => {
       closeMenus();
       S.draft.scenario = el.dataset.id;
       persist();
-      views.home.renderAgentsChips();
+      drawDraft();
       views.home.preview();
     },
     // Groups and instructions, picked and written in the composer.
     'set-group': (el) => {
       closeMenus();
       pickGroup(el.dataset.id, groupTicks(S.draft.group));
-      views.home.renderExtras();
-    },
-    // Ticking an instruction keeps its menu open, to tick more.
-    'toggle-instruction': (el) => {
-      const id = el.dataset.id;
-      S.draft.instructions = S.draft.instructions.includes(id) ? S.draft.instructions.filter((x) => x !== id) : [...S.draft.instructions, id];
-      persist();
-      views.home.renderExtras();
-      $('.instructions-select')?.classList.add('open');
+      drawDraft();
     },
     'extra-new': (el) => {
       closeMenus();
       S.ui.extraEdit = { kind: el.dataset.kind === 'group' ? 'group' : 'instruction', type: 'epic', label: '', jira: '', text: '', defaults: [], baseBranch: '', oneBranch: false };
       persist();
-      views.home.renderExtras();
+      drawDraft();
       $('[data-key="extra-label"]')?.focus();
     },
     'extra-edit': (el) => {
@@ -1861,7 +1882,7 @@ interface HealthItemArgs {
       else if (x) S.ui.extraEdit = { kind: 'instruction', id, type: 'epic', label: x.label, jira: '', text: x.text, defaults: [], baseBranch: '', oneBranch: false };
       else return;
       persist();
-      views.home.renderExtras();
+      drawDraft();
       $('[data-key="extra-label"]')?.focus();
     },
     'extra-default': (el) => {
@@ -1870,12 +1891,12 @@ interface HealthItemArgs {
       const id = el.dataset.id;
       S.ui.extraEdit = { ...e, defaults: e.defaults.includes(id) ? e.defaults.filter((x) => x !== id) : [...e.defaults, id] };
       persist();
-      patch('extra-editor', views.home.extraEditorHtml());
+      drawDraft();
     },
     'extra-cancel': () => {
       S.ui.extraEdit = null;
       persist();
-      views.home.renderExtras();
+      drawDraft();
     },
     // A saved one is picked for the task being written.
     'extra-save': async () => {
@@ -1890,7 +1911,7 @@ interface HealthItemArgs {
       if (e.kind === 'group') pickGroup(r.id, before);
       else if (!S.draft.instructions.includes(r.id)) S.draft.instructions = [...S.draft.instructions, r.id];
       persist();
-      views.home.renderExtras();
+      drawDraft();
       toast(`${e.label.trim()} ${e.id ? 'saved' : 'added'}`, 'ok');
     },
     'extra-delete': async (el) => {
@@ -1904,7 +1925,7 @@ interface HealthItemArgs {
       if (S.ui.extraEdit && S.ui.extraEdit.kind === (group ? 'group' : 'instruction') && S.ui.extraEdit.id === id) S.ui.extraEdit = null;
       persist();
       await loadOverview();
-      views.home.renderExtras();
+      drawDraft();
       toast('Deleted', 'ok');
     },
     // A new scenario starts as a draft on the Scenarios page, its name ready to type over; its first agent saves it.
@@ -2018,7 +2039,7 @@ interface HealthItemArgs {
       await loadOverview();
       if (current && current.onConfig) current.onConfig();
       if (S.route.name === 'home') {
-        views.home.renderAgentsChips();
+        drawDraft();
         views.home.preview();
       }
       const parts = [r.agents.length ? plural(r.agents.length, 'agent') : '', r.pipeline ? 'the pipeline' : '', r.scenarios.length ? plural(r.scenarios.length, 'scenario') : ''].filter(Boolean);
@@ -2048,11 +2069,6 @@ interface HealthItemArgs {
       if (!r || !r.restored) return;
       await views.scenarios.load();
       toast('config.yaml is back as it was; the version it replaced is kept too', 'ok');
-    },
-    'composer-more': () => {
-      S.ui.composerMore = !views.home.moreOpen();
-      persist();
-      views.home.renderMore();
     },
     'toggle-group': (el) => {
       const id = el.dataset.id;
@@ -2172,6 +2188,11 @@ interface HealthItemArgs {
   };
 
   const changes: Record<string, FieldFn> = {
+    'attach-picked': async (el) => {
+      const picked = [...((el as unknown as HTMLInputElement).files ?? [])];
+      el.value = '';
+      await views.home.attach(picked);
+    },
     // The phone: another folder open in Claudestrator on the computer (the page signs in to it).
     'phone-workspace': (el) => window.__csSwitchWorkspace?.(el.value),
     'draft-awake-hours': (el) => {
@@ -2180,7 +2201,7 @@ interface HealthItemArgs {
       S.draft.awake = choice;
       persist();
       closeMenus();
-      views.home.renderAwake();
+      drawDraft();
     },
     'extra-type': (el) => {
       if (S.ui.extraEdit) S.ui.extraEdit = { ...S.ui.extraEdit, type: asGroupType(el.value) };
@@ -2333,6 +2354,23 @@ interface HealthItemArgs {
         views.home.start();
       } else if (current && current.onSubmit) current.onSubmit(e);
     }
+  });
+  /** Files pasted or dropped on a screen with a composer go with the task. */
+  const composing = () => S.route.name === 'home' || S.route.name === 'newtask';
+  document.addEventListener('paste', (e) => {
+    const files = e.clipboardData?.files;
+    if (!composing() || !files?.length) return;
+    e.preventDefault();
+    void views.home.attach(files);
+  });
+  document.addEventListener('dragover', (e) => {
+    if (composing() && e.dataTransfer?.types.includes('Files')) e.preventDefault();
+  });
+  document.addEventListener('drop', (e) => {
+    const files = e.dataTransfer?.files;
+    if (!composing() || !files?.length) return;
+    e.preventDefault();
+    void views.home.attach(files);
   });
   document.addEventListener('input', (e) => {
     const t = e.target;
@@ -2516,7 +2554,7 @@ interface HealthItemArgs {
   // Live durations ("2m 13s") tick without re-rendering anything else.
   setInterval(() => tick(), 1000);
 
-  window.CS = { LOOK, hexOf, setColors, setButtons, closeTab, vscode, LOGO, PHONE, phoneMay, allowed, accountKey, call, attempt, save, errorsHtml, toast, icon, esc, md, $, $$, ago, clock, dur, tilde, money, fmtTokens, resetIn, meter, level, EFFORT_LABEL, EFFORT_HINT, ALL_EFFORTS, effortTag, size, plural, warnTip, stepName, OUTPUT_INFO, SCENARIO_INFO, scInfo, modelChoices, scenarioChip, groupChip, sevCounts, loopLimits, agentColor, agentAv, OUTPUT_ICON, S, views, pipeRowHtml, libraryMove, pipeEditors, pipeDragging: (id?: string) => pipeDrag !== null && (id === undefined || pipeDrag.id === id), go, patch, debounce, persist, statusBadge, miniSteps, sourceChip, outlineHtml, permissionCard, servicesWaitHtml, loadOverview, machineTasks: () => '', newsMenu: () => '', SETUP, SECTION_LOOK, taskActions, taskMenu, autosize, shake, refreshSoon, awakeMenu, awakePick, awakeHours, closeMenus, actions, changes, inputs,
+  window.CS = { LOOK, hexOf, setColors, setButtons, closeTab, vscode, LOGO, PHONE, phoneMay, allowed, accountKey, call, attempt, save, errorsHtml, toast, icon, esc, md, $, $$, ago, clock, dur, tilde, money, fmtTokens, resetIn, meter, level, EFFORT_LABEL, EFFORT_HINT, ALL_EFFORTS, effortTag, size, plural, warnTip, stepName, OUTPUT_INFO, SCENARIO_INFO, scInfo, modelChoices, scenarioChip, groupChip, sevCounts, loopLimits, agentColor, agentAv, OUTPUT_ICON, S, views, pipeRowHtml, libraryMove, pipeEditors, pipeDragging: (id?: string) => pipeDrag !== null && (id === undefined || pipeDrag.id === id), go, patch, debounce, persist, statusBadge, miniSteps, sourceChip, outlineHtml, permissionCard, servicesWaitHtml, loadOverview, machineTasks: () => '', newsMenu: () => '', SETUP, SECTION_LOOK, taskActions, taskMenu, autosize, shake, refreshSoon, awakeMenu, awakePick, awakeHours, closeMenus, drawDraft, pickRepo, dropScreen, emptyDraft, actions, changes, inputs,
     EFFORT_LEVELS, GROUP_TYPES, okConfig, statusMark, newDot, homeHealth, scRefresh,
     onScreen: (v: View) => current === v,
     // Called by the last script to load (config.js) once every view is registered.

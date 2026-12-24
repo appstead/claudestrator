@@ -251,6 +251,8 @@ export type TaskDetail = Omit<Card, 'result'> & {
   effort: Record<string, Effort>;
   model: Record<string, string>;
   instructions: TaskInstruction[];
+  /** The files attached to it, by their paths in its folder. */
+  attached: string[];
   pipeline: StoredPipeline;
   plan: PlanMeta | null;
   spec: { title: string; acceptanceCriteria: string[]; links: SpecLink[] } | null;

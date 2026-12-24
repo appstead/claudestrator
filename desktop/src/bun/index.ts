@@ -175,7 +175,7 @@ function onMenu(action: MenuAction): void {
     case 'go':
       return openWindow({ name: action.screen });
     case 'newTask':
-      return openWindow({ name: 'home', compose: '' });
+      return openWindow({ name: 'newtask' });
     case 'command':
       openWindow();
       return toEngine({ type: 'command', command: action.command });

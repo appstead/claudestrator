@@ -7,7 +7,9 @@ import io.github.yuriibondar.claudestrator.engine.jsonOf
 
 /** Where the dashboard opens: the engine's `Route` (core/src/wire.ts). */
 object Routes {
-    fun home(compose: String? = null, scenario: String? = null): JsonObject = jsonOf("name" to "home", "compose" to compose, "scenario" to scenario)
+    fun home(): JsonObject = page("home")
+
+    fun newTask(compose: String? = null, scenario: String? = null): JsonObject = jsonOf("name" to "newtask", "compose" to compose, "scenario" to scenario)
 
     fun page(name: String): JsonObject = jsonOf("name" to name)
 

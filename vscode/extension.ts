@@ -192,14 +192,14 @@ function activate(context: vscode.ExtensionContext) {
     orch.onDidChange(() => void refresh()),
     reg('claudestrator.open', () => open(context, { name: 'home' })),
     reg('claudestrator.claudeTerminal', () => orch.claudeTerminals.open()),
-    reg('claudestrator.newTask', (text) => open(context, { name: 'home', compose: typeof text === 'string' ? text : '' })),
-    reg('claudestrator.checkReadiness', (text) => open(context, { name: 'home', scenario: 'readiness', compose: typeof text === 'string' ? text : '' })),
-    reg('claudestrator.audit', (text) => open(context, { name: 'home', scenario: 'audit', compose: typeof text === 'string' ? text : '' })),
+    reg('claudestrator.newTask', (text) => open(context, { name: 'newtask', compose: typeof text === 'string' ? text : '' })),
+    reg('claudestrator.checkReadiness', (text) => open(context, { name: 'newtask', scenario: 'readiness', compose: typeof text === 'string' ? text : '' })),
+    reg('claudestrator.audit', (text) => open(context, { name: 'newtask', scenario: 'audit', compose: typeof text === 'string' ? text : '' })),
     reg('claudestrator.newTaskFromSelection', () => {
       const editor = vscode.window.activeTextEditor;
       const text = editor ? editor.document.getText(editor.selection) : '';
       const where = editor ? `\n\n(from ${vscode.workspace.asRelativePath(editor.document.uri)}:${editor.selection.start.line + 1})` : '';
-      open(context, { name: 'home', compose: text ? `${text}${where}` : '' });
+      open(context, { name: 'newtask', compose: text ? `${text}${where}` : '' });
     }),
     reg('claudestrator.openTask', async (arg) => {
       const taskId = commandTaskId(arg) || (await pickTask('Open which task?'));

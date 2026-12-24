@@ -10,6 +10,7 @@ type MachineView = import('../src/wire').MachineView;
 type MachineTask = import('../src/wire').MachineTask;
 type DefaultsView = import('../src/wire').DefaultsView;
 type Chip = import('../src/pipeline').Chip;
+type AttachedFile = import('../src/wire').AttachedFile;
 type FlowItem = import('../src/flow').FlowItem;
 type FlowNode = import('../src/flow').FlowNode;
 type Status = import('../src/wire').Status;
@@ -134,6 +135,10 @@ interface Draft {
   auto: boolean;
   key: string;
   effort: Record<string, string>;
+  /** The models of this task's agents, by name; one not here plays as configured. */
+  model: Record<string, string>;
+  /** The only repos the task may change; empty: every one. */
+  repos: string[];
   scenario: string;
   /** The id of the group the task goes into; empty for none. */
   group: string;
@@ -181,8 +186,6 @@ interface UiState {
   tasksFolded?: Record<string, boolean>;
   /** Setup and the plugins that have a tab over the screen, each at the page it was last on. */
   screenTabs?: ScreenTab[] | undefined;
-  /** The rest of the composer's options is on screen. */
-  composerMore?: boolean;
   /** A plugin's item in the rail opened by hand, by plugin name; the rest are folded, as they are until you open them. */
   menuOpen?: Record<string, boolean>;
   /** The rail is folded to its icons (a wide panel; a narrow one opens it as a sheet anyway). */
@@ -408,6 +411,13 @@ interface CSApi {
   shake(el: HTMLElement | null): void;
   refreshSoon(): void;
   /** The menu that keeps the computer awake while a task runs; its actions are `<scope>-awake` and `<scope>-awake-hours`. */
+  /** Draws the options of the task being written on the screen that shows them. */
+  drawDraft(): void;
+  /** A repo in or out of the task being written. */
+  pickRepo(name: string): void;
+  /** Takes a screen's tab away, without leaving the screen. */
+  dropScreen(key: string): void;
+  emptyDraft(): Draft;
   awakeMenu(opts: { scope: 'draft' | 'task'; choice: AwakeChoice | null; until?: number | null }): string;
   /** A pick of that menu (`off`, `run` or minutes) as a choice. */
   awakePick(v: string | undefined): AwakeChoice | null;

@@ -438,7 +438,7 @@ class EngineService(private val project: Project) : Disposable {
     fun terminalClosed(id: Int, code: Int?) = send(jsonOf("type" to "terminalClosed", "id" to id, "code" to code))
 
     /**
-     * Opens the dashboard on `route` (`{ name: 'home', compose: '…' }`). While the engine is starting (or after it
+     * Opens the dashboard on `route` (`{ name: 'newtask', compose: '…' }`). While the engine is starting (or after it
      * failed, which starts it again) the route waits for it; a start that fails says why.
      */
     fun openDashboard(route: JsonObject) {

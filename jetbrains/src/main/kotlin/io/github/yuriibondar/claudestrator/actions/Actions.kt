@@ -36,11 +36,11 @@ abstract class RouteAction(private val route: () -> JsonObject) : ClaudestratorA
 
 class OpenDashboardAction : RouteAction({ Routes.home() })
 
-class NewTaskAction : RouteAction({ Routes.home() })
+class NewTaskAction : RouteAction({ Routes.newTask() })
 
-class CheckReadinessAction : RouteAction({ Routes.home(scenario = "readiness") })
+class CheckReadinessAction : RouteAction({ Routes.newTask(scenario = "readiness") })
 
-class AuditAction : RouteAction({ Routes.home(scenario = "audit") })
+class AuditAction : RouteAction({ Routes.newTask(scenario = "audit") })
 
 class AgentsAction : RouteAction({ Routes.page("agents") })
 
@@ -121,7 +121,7 @@ class NewTaskFromSelectionAction : ClaudestratorAction() {
         val file = e.getData(CommonDataKeys.VIRTUAL_FILE)
         val line = editor?.let { it.document.getLineNumber(it.selectionModel.selectionStart) + 1 }
         val where = if (file != null && line != null) "\n\n(from ${relative(project, file)}:$line)" else ""
-        Dashboard.open(project, Routes.home(compose = if (text.isNotEmpty()) text + where else ""))
+        Dashboard.open(project, Routes.newTask(compose = if (text.isNotEmpty()) text + where else ""))
     }
 
     private fun relative(project: Project, file: com.intellij.openapi.vfs.VirtualFile): String {

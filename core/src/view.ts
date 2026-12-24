@@ -416,6 +416,7 @@ async function detail(engine: ViewEngine, taskId: string): Promise<TaskDetail> {
     effort: state.effort || {},
     model: state.model || {},
     instructions: state.instructions,
+    attached: state.files,
     pipeline: state.pipeline,
     plan: state.plan || null,
     spec: state.spec ? { title: state.spec.title, acceptanceCriteria: state.spec.acceptanceCriteria, links: state.spec.links } : null,

@@ -307,6 +307,8 @@ export type ConfigSummary =
       jiraProjects: string[];
       groups: TaskGroup[];
       instructions: TaskInstruction[];
+      /** What a task may spend before it pauses; 0: no budget. */
+      budgetUsd: number;
     }
   | { ok: false; errors: string[]; warnings: string[] };
 

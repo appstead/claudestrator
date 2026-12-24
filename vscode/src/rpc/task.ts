@@ -240,6 +240,8 @@ function taskRpc(ctx: RpcContext) {
       if (!taskId && !(await openable(abs, await openableRoots()))) throw new Error(`${file} is outside the workspace and its repos; open it yourself if you need it`);
       if (!(await exists(abs))) throw new Error(`${path.basename(abs)} does not exist (yet)`);
       const uri = vscode.Uri.file(abs);
+      // An attached file may be a picture: the editor picks what shows it.
+      if (taskId && file.startsWith('files/')) return vscode.commands.executeCommand('vscode.open', uri, { viewColumn: vscode.ViewColumn.Beside, preview: true });
       // An agent's report that would load images from the web opens as text: the preview would fetch them.
       if (preview && abs.endsWith('.md')) {
         if (!view.loadsRemote(await fs.promises.readFile(abs, 'utf8').catch(() => ''))) return vscode.commands.executeCommand('markdown.showPreviewToSide', uri);
