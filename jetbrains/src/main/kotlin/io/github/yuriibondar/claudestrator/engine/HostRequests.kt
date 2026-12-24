@@ -37,6 +37,7 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.util.concurrency.AppExecutorUtil
 import io.github.yuriibondar.claudestrator.settings.SettingsBridge
 import java.awt.datatransfer.StringSelection
 import java.io.File
@@ -52,7 +53,16 @@ internal class HostRequests(private val project: Project, private val engine: En
     private val processes = ConcurrentHashMap<Int, ProcessHandler>()
     private val shells = ConcurrentHashMap<Int, InteractiveShell.Session>()
 
-    fun handle(id: Int, method: String, params: JsonElement?) {
+    /** The engine's requests, one after another in the order it made them; what waits for you is shown on the UI thread. */
+    private val queue = AppExecutorUtil.createBoundedApplicationPoolExecutor("Claudestrator requests", 1)
+
+    /** Those of the password safe, in their order: it may ask for your keychain's password, which holds up no other request. */
+    private val secrets = AppExecutorUtil.createBoundedApplicationPoolExecutor("Claudestrator secrets", 1)
+
+    /** Takes a request; returns at once. */
+    fun handle(id: Int, method: String, params: JsonElement?) = (if (method == "secret") secrets else queue).execute { answer(id, method, params) }
+
+    private fun answer(id: Int, method: String, params: JsonElement?) {
         val p = params as? JsonObject ?: JsonObject()
         try {
             when (method) {

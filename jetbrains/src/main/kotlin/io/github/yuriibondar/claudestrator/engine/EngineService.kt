@@ -333,8 +333,7 @@ class EngineService(private val project: Project) : Disposable {
             "req" -> {
                 val id = msg.int("id") ?: return
                 val method = msg.str("method") ?: return
-                // Each request on its own thread: a dialog waits for the user and must not hold up the next message.
-                AppExecutorUtil.getAppExecutorService().execute { hostRequests.handle(id, method, msg.get("params")) }
+                hostRequests.handle(id, method, msg.get("params"))
             }
         }
     }
