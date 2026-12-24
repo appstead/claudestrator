@@ -56,6 +56,9 @@ const SLOW_GIT_MS = 10 * 60000;
 /** The most a command's output is read into memory; more is cut, and the result says so (code 125). */
 const MAX_OUTPUT = 64 * 1024 * 1024;
 
+/** How long a command that ended may go without output before what still holds its output open is not waited for. */
+const DRAIN_MS = 500;
+
 /**
  * Stops a command and what it started (the ssh under a `git fetch`, a hook's children): its whole process group, as
  * killing the process ends only the process itself. A group is made by `detached`, so not on Windows.
@@ -90,7 +93,10 @@ function exec(cmd: string, args: readonly string[], { cwd, timeoutMs = 60000, en
       killGroup(child.pid, 'SIGKILL');
       child.kill('SIGKILL'); // where there is no group
     };
+    let exited: { code: number | null } | null = null;
+    let drain: NodeJS.Timeout | undefined;
     const take = (into: 'stdout' | 'stderr') => (chunk: string): void => {
+      if (exited && !timedOut && !stopped && !overflow) drainAfter(exited.code);
       if (overflow) return;
       const text = into === 'stdout' ? stdout + chunk : stderr + chunk;
       if (text.length > maxBytes) {
@@ -116,12 +122,31 @@ function exec(cmd: string, args: readonly string[], { cwd, timeoutMs = 60000, en
       if (done) return;
       done = true;
       clearTimeout(timer);
+      clearTimeout(drain);
       signal?.removeEventListener('abort', onAbort);
       const status = stopped ? 130 : overflow ? 125 : timedOut ? 124 : (code ?? 1);
       const why = stopped ? `\n${cmd}: stopped` : overflow ? `\n${cmd}: its output passed ${maxBytes} bytes and was cut there` : timedOut ? `\nkilled after ${Math.round(timeoutMs / 1000)}s` : '';
       resolve({ code: status, stdout, stderr: `${stderr}${note}${why}` });
     };
     child.on('error', (e) => finish(127, (e as NodeJS.ErrnoException).code === 'ENOENT' ? `${cmd}: not found` : `${cmd}: ${e.message}`));
+    // A process of its own group the command left behind (a daemon, ssh's connection master) is out of reach of the
+    // timeout and can hold the output open for good. The output is whole once the command has ended and nothing more of
+    // it comes: each piece starts the wait again, and what a busy event loop has not read yet is read before the end.
+    const drainAfter = (code: number | null): void => {
+      clearTimeout(drain);
+      const wait = (drain = setTimeout(() => {
+        setImmediate(() => {
+          if (done || drain !== wait) return;
+          finish(code, '');
+          child.stdout!.destroy();
+          child.stderr!.destroy();
+        });
+      }, DRAIN_MS));
+    };
+    child.on('exit', (code) => {
+      exited = { code };
+      drainAfter(code);
+    });
     child.on('close', (code) => finish(code, ''));
     if (input !== undefined && child.stdin) {
       child.stdin.on('error', () => {}); // a git that exits before reading it all

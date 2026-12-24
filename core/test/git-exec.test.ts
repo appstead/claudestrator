@@ -48,6 +48,31 @@ test('exec: a command that ends in time is not touched, and the timer does not o
   assert.deepEqual([r.code, r.stdout.trim()], [0, 'done']);
 });
 
+test('exec: a process the command left in a group of its own, its output still open, is not waited for', { skip: process.platform === 'win32' }, async () => {
+  const leave = (then: string): string => `const c = require('child_process').spawn('sleep', ['8'], { detached: true, stdio: 'inherit' }); c.unref(); process.stdout.write(String(c.pid)); ${then}`;
+  for (const [then, timeoutMs, code] of [['', 60000, 0], ['setTimeout(() => {}, 60000)', 700, 124]] as const) {
+    const started = Date.now();
+    const r = await exec(process.execPath, ['-e', leave(then)], { timeoutMs });
+    const ms = Date.now() - started;
+    process.kill(Number.parseInt(r.stdout, 10));
+    assert.equal(r.code, code, r.stderr);
+    assert.ok(ms < 6000, `${ms} ms: it did not wait for the sleep`);
+  }
+});
+
+test('exec: the output of a command that ended is read whole, however late the event loop gets to it', async () => {
+  const running = exec(process.execPath, ['-e', "process.stdout.write('x'.repeat(3_000_000))"], { timeoutMs: 60000 });
+  // The loop is held again and again for longer than the wait for more output, as a big synchronous parse does.
+  let held = 0;
+  const hold = setInterval(() => {
+    if (++held > 4) return clearInterval(hold);
+    for (const until = Date.now() + 700; Date.now() < until; );
+  }, 50);
+  const r = await running;
+  clearInterval(hold);
+  assert.deepEqual([r.code, r.stdout.length], [0, 3_000_000]);
+});
+
 test('git: a command that talks to a remote fails at once where it would ask: no prompt, ssh in batch mode', () => {
   assert.deepEqual(nonInteractiveGit({ env: {}, sshCommand: undefined }), { GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: 'ssh -o BatchMode=yes' });
   // What the user already set stays, with the option added.
