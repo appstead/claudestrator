@@ -5,7 +5,9 @@ type ConfigOk = Extract<ConfigData, { ok: true }>;
 
 interface AgentsView extends View {
   c: ConfigData | null;
-  open: Record<string, boolean>;
+  /** The agent whose settings you opened; null shows the first one's where there is room beside the list. */
+  picked: string | null;
+  /** The new agent's form, in the place of an agent's settings. */
   newOpen: boolean;
   load(): Promise<void>;
   render(): void;
@@ -87,12 +89,6 @@ interface Views {
   mcp: McpView;
 }
 
-interface EffortOptionsArgs {
-  current: string | undefined;
-  actual: Effective;
-  supported: string[] | null;
-}
-
 interface ServerPatchArgs {
   a: AgentView;
   server: string;
@@ -107,7 +103,7 @@ interface IntegrationHeadArgs {
 }
 
 (function () {
-  const { call, attempt, save, errorsHtml, toast, icon, esc, $, $$, plural, warnTip, OUTPUT_INFO, SCENARIO_INFO, agentColor, views, patch, outlineHtml, dur, ago, EFFORT_LABEL, EFFORT_HINT, ALL_EFFORTS, modelChoices, libraryMove, S, persist, servicesWaitHtml } = window.CS;
+  const { call, attempt, save, errorsHtml, toast, icon, esc, $, $$, plural, warnTip, OUTPUT_INFO, SCENARIO_INFO, agentColor, agentAv, phoneMay, okConfig, go, views, patch, dur, ago, EFFORT_LABEL, EFFORT_HINT, ALL_EFFORTS, modelChoices, libraryMove, S, persist, servicesWaitHtml } = window.CS;
   const REPORT_SCENARIOS = ['readiness', 'audit'];
   const ALL_OUTPUTS: Output[] = ['plan', 'code', 'tests', 'verdict', 'readiness', 'audit'];
   const asEffort = (v: string) => ALL_EFFORTS.find((e) => e === v);
@@ -119,19 +115,6 @@ interface IntegrationHeadArgs {
    */
   const DESKTOP = window.__csHost === 'desktop';
   const SECRET_STORE = DESKTOP ? 'your system keychain' : "VS Code's secret storage";
-
-  /**
-   * Effort choices with the real default spelled out ("Default — medium"), limited to what the model supports.
-   * `actual` is what the agent runs with today, as the CLI reported it.
-   */
-  function effortOptions({ current, actual, supported }: EffortOptionsArgs) {
-    const levels = supported && supported.length ? ALL_EFFORTS.filter((e) => supported.includes(e) || e === current) : ALL_EFFORTS;
-    const def = actual.defaultEffort;
-    return [
-      `<option value="" ${!current ? 'selected' : ''}>${esc(def ? `Default — ${def}` : actual.model ? 'Default — no effort for this model' : 'Default (checking…)')}</option>`,
-      ...levels.map((e) => `<option value="${e}" ${e === current ? 'selected' : ''}>${esc(`${EFFORT_LABEL[e]} — ${EFFORT_HINT[e]}`)}</option>`),
-    ].join('');
-  }
 
   const warningsHtml = (warnings: readonly string[] | undefined) => (warnings && warnings.length ? `<div class="page-warn">${warnTip(warnings)}</div>` : '');
 
@@ -149,10 +132,12 @@ interface IntegrationHeadArgs {
 
   views.agents = {
     c: null,
-    open: {},
+    picked: null,
     newOpen: false,
     async enter() {
-      $('#view')!.innerHTML = `<div class="page agents-page" data-region="agents"></div>`;
+      $('#view')!.innerHTML = `<div class="split agents-page"><div class="split-main" data-region="agents"></div><aside class="split-side"><div class="split-body" data-region="agent-side"></div></aside></div>`;
+      this.picked = null;
+      this.newOpen = false;
       await this.load();
     },
     async load() {
@@ -181,51 +166,31 @@ interface IntegrationHeadArgs {
         return;
       }
       if (!c.ok) {
-        patch('agents', `<h1>${icon('users')}Agents & pipeline</h1>${errorsHtml(c.errors)}`);
+        patch('agents', `<h1>Agents</h1>${errorsHtml(c.errors)}`);
         return;
       }
-      const byName = Object.fromEntries(c.agents.map((a) => [a.name, a]));
-      const colors = Object.fromEntries(c.agents.map((a) => [a.name, a.color]));
-      const known = (names: readonly string[]) =>
-        names.flatMap((n) => {
-          const a = byName[n];
-          return a ? [a] : [];
-        });
-      const inPipeline = known(c.config.pipeline);
-      const pipelineNames = new Set(inPipeline.map((a) => a.name));
-      const scenarios = c.config.scenarios || {};
-      const removed = c.config.removedScenarios || [];
-      // Agents of the report scenarios have their own sections; everything else outside the pipeline is listed once,
-      // including the agents your own and your libraries' scenarios run.
-      const inReports = new Set(Object.values(scenarios).flat());
-      const others = c.agents.filter((a) => !pipelineNames.has(a.name) && !inReports.has(a.name));
-      const open = this.open;
-      const defaults = c.defaults;
+      const groups = agentGroups(c);
+      const all = groups.flatMap((g) => g.agents);
+      const picked = all.find((a) => a.name === this.picked);
+      const shown = this.newOpen ? null : (picked ?? all[0] ?? null);
+      const group = ({ title, sub, agents, order, missing }: AgentGroup) => `<section class="ag-group">
+          <h3>${esc(title)}${sub ? `<span class="muted small">${sub}</span>` : ''}</h3>
+          <div class="ag-list" ${order ? 'data-dropzone="pipeline"' : ''}>${agents.map((a) => agentRow({ a, on: a === shown, order: Boolean(order) })).join('')}</div>
+          ${(missing ?? []).map((m) => `<p class="muted small">${icon('info')}${esc(m)}</p>`).join('')}
+        </section>`;
       patch(
         'agents',
-        `<div class="page-head">
-          <div><h1>${icon('users')}Agents</h1>
-          <p class="lead">Every agent this project can run: its model, effort and instructions. What it <b>produces</b> decides how a task uses it: a <b>plan</b> waits for your approval, <b>code</b> runs per repo, <b>tests</b> across them, a <b>review</b> sends blocking findings back for a fix round. <a data-action="nav" data-name="scenarios">Scenarios</a> decide where each one runs.</p></div>
-          <div class="row"><button class="btn ghost" data-action="open-config">${icon('edit')}config.yaml</button><button class="btn" data-action="backup-save" title="Save agents, pipeline and scenarios to a file">${icon('download')}Save backup</button><button class="btn" data-action="backup-restore" title="Bring agents, pipeline and scenarios back from a backup file">${icon('upload')}Restore</button><button class="btn primary" data-action="agent-new-open">${icon('plus')}New agent</button></div>
-        </div>
-        <div class="card flow-card"><div class="flow-label muted small">A task goes through</div>${outlineHtml(c.outline, colors)}</div>
-        ${warningsHtml(c.warnings)}
-        ${this.newOpen ? newAgentForm(c) : ''}
-        <h3 class="section-title">In Deliver <span class="muted small">· in this order; drag to reorder</span></h3>
-        <div class="agent-list" data-dropzone="pipeline">
-          ${inPipeline.map((a, i) => agentCard(a, { index: i, total: inPipeline.length, open: Boolean(open[a.name]), defaults, libraries: c.libraries })).join('')}
-        </div>
-        <h3 class="section-title">Other scenarios</h3>
-        <p class="muted small">Read-only agents that end with a report instead of PRs. Pick the scenario in the task composer, or let your words pick it (“перевір готовність…”, “аудит…”).</p>
-        ${REPORT_SCENARIOS.filter((sc) => !removed.includes(sc)).map((sc) => {
-          const agents = known(scenarios[sc] || []);
-          return `<div class="scenario-block"><div class="sb-head">${icon(SCENARIO_INFO[sc]!.icon)}<b>${esc(SCENARIO_INFO[sc]!.label)}</b><span class="muted small">${esc(SCENARIO_INFO[sc]!.hint)}</span></div>
-            <div class="agent-list">${agents.length ? agents.map((a) => agentCard(a, { index: -1, total: 0, open: Boolean(open[a.name]), scenario: sc, defaults, libraries: c.libraries })).join('') : `<div class="muted small">No agent: add one that produces a ${esc(OUTPUT_INFO[sc]!.label)} report.</div>`}</div></div>`;
-        }).join('')}
-        ${others.length ? `<h3 class="section-title">Not in a pipeline</h3><p class="muted small">Agents that <a data-action="nav" data-name="scenarios">your scenarios</a> run, and agents not used yet.</p><div class="agent-list">${others.map((a) => agentCard(a, { index: -1, total: 0, open: Boolean(open[a.name]), defaults, libraries: c.libraries })).join('')}</div>` : ''}
-        <p class="muted small">Plugins, folders of agents and scenarios of their own, are added, turned off and removed on the <a data-action="nav" data-name="plugins">Plugins</a> page.</p>
-        <p class="muted small">Changes are saved to <code>.claudestrator/config.yaml</code> and apply to new tasks; a running task keeps the pipeline it started with, but picks up edited instructions for its next agent.</p>`
+        `<div class="page-head"><h1>Agents</h1>
+          <div class="row"><span class="menu-wrap"><button class="btn ghost" data-action="eff-menu">${icon('inbox')}Backup</button>
+              <div class="menu"><button data-action="backup-save" title="Agents, their order and the scenarios, in a file">${icon('download')}Save a backup</button><button data-action="backup-restore" title="Bring agents, their order and the scenarios back from a backup file">${icon('upload')}Restore from a file</button></div></span>
+            <button class="btn ghost" data-action="open-config">${icon('edit')}config.yaml</button><button class="btn primary" data-action="agent-new-open">${icon('plus')}New agent</button></div></div>
+          ${warningsHtml(c.warnings)}
+          ${groups.map(group).join('')}`
       );
+      patch('agent-side', this.newOpen ? newAgentForm(c) : shown ? agentPanel(shown, c) : '');
+      const side = $('.split-side')!;
+      side.classList.toggle('open', this.newOpen || Boolean(picked));
+      side.setAttribute('aria-label', this.newOpen ? 'New agent' : 'Agent settings');
     },
     async move(name, delta) {
       const list = [...this.pipeline()];
@@ -240,10 +205,31 @@ interface IntegrationHeadArgs {
       if (await save({ method: 'setPipeline', params: { pipeline: list }, ok: null })) this.load();
     },
     actions: {
-      'agent-toggle-open': (el) => {
+      'agent-pick': (el) => {
         const v = views.agents;
-        v.open = { ...v.open, [el.dataset.name]: !v.open[el.dataset.name] };
+        v.picked = el.dataset.name;
+        v.newOpen = false;
         v.render();
+        $('[data-region="agent-side"]')?.scrollTo(0, 0);
+      },
+      'agent-side-close': () => {
+        const v = views.agents;
+        v.picked = null;
+        v.newOpen = false;
+        v.render();
+      },
+      /** A choice of a row of them: the model, the effort, where it runs, the colour. An empty value is the default. */
+      'agent-set': async (el) => {
+        const { name, field, value } = el.dataset;
+        if (el.getAttribute('aria-pressed') === 'true') return;
+        const said = el.dataset.said || value;
+        if (await save({ method: 'updateAgent', params: { name, patch: { [field]: value || null } }, ok: field === 'color' ? null : `${name}: ${said}` })) views.agents.load();
+      },
+      'agent-scenario': (el) => {
+        S.ui.scEdit = el.dataset.id;
+        S.ui.scDraft = null;
+        persist();
+        void go({ name: 'scenarios' });
       },
       'agent-up': (el) => views.agents.move(el.dataset.name, -1),
       'agent-down': (el) => views.agents.move(el.dataset.name, 1),
@@ -302,19 +288,8 @@ interface IntegrationHeadArgs {
       'agent-model-custom': async (el) => {
         if (el.value.trim() && (await save({ method: 'updateAgent', params: { name: el.dataset.name, patch: { model: el.value.trim() } } }))) views.agents.load();
       },
-      'agent-runs': async (el) => {
-        const runs = el.value || null;
-        if (await save({ method: 'updateAgent', params: { name: el.dataset.name, patch: { runs } }, ok: `${el.dataset.name}: ${el.selectedOptions[0]?.textContent}` })) views.agents.load();
-      },
-      'agent-effort': async (el) => {
-        const effort = el.value || null;
-        if (await save({ method: 'updateAgent', params: { name: el.dataset.name, patch: { effort } }, ok: `${el.dataset.name}: ${effort ? `effort ${effort}` : 'default effort'}` })) views.agents.load();
-      },
       'agent-mcp': async (el) => {
         if (await save({ method: 'updateAgent', params: { name: el.dataset.name, patch: { mcp: el.checked } }, ok: `${el.dataset.name}: ${el.checked ? 'MCP servers on' : 'no MCP servers'}` })) views.agents.load();
-      },
-      'agent-color': async (el) => {
-        if (await save({ method: 'updateAgent', params: { name: el.dataset.name, patch: { color: el.value } }, ok: null })) views.agents.load();
       },
       'agent-field': async (el) => {
         const field = el.dataset.field;
@@ -333,7 +308,7 @@ interface IntegrationHeadArgs {
 
   // Drag and drop to reorder the pipeline.
   let dragName: string | null = null;
-  const dragCard = (e: Event) => (e.target instanceof Element ? e.target.closest<HTMLElement>('.agent-card[draggable="true"]') : null);
+  const dragCard = (e: Event) => (e.target instanceof Element ? e.target.closest<HTMLElement>('.ag-row[draggable="true"]') : null);
   document.addEventListener('dragstart', (e) => {
     const card = dragCard(e);
     if (!card) return;
@@ -343,7 +318,7 @@ interface IntegrationHeadArgs {
   });
   document.addEventListener('dragend', () => {
     dragName = null;
-    $$('.agent-card').forEach((c) => c.classList.remove('dragging', 'drop-before', 'drop-after'));
+    $$('.ag-row').forEach((c) => c.classList.remove('dragging', 'drop-before', 'drop-after'));
   });
   document.addEventListener('dragover', (e) => {
     const card = dragCard(e);
@@ -351,7 +326,7 @@ interface IntegrationHeadArgs {
     e.preventDefault();
     const r = card.getBoundingClientRect();
     const before = e.clientY < r.top + r.height / 2;
-    $$('.agent-card').forEach((c) => c.classList.remove('drop-before', 'drop-after'));
+    $$('.ag-row').forEach((c) => c.classList.remove('drop-before', 'drop-after'));
     card.classList.add(before ? 'drop-before' : 'drop-after');
   });
   document.addEventListener('drop', async (e) => {
@@ -369,90 +344,169 @@ interface IntegrationHeadArgs {
     if (await save({ method: 'setPipeline', params: { pipeline: list }, ok: null })) views.agents.load();
   });
 
-  interface AgentCardOptions {
-    index: number;
-    total: number;
-    open: boolean;
-    /** The report scenario the card is listed under, if any. */
-    scenario?: string;
-    defaults: DefaultsView | null;
-    libraries: LibraryView[];
-  }
-
   /** The library whose definition counts (the last one listed among the layers), by its name; none for the project's own. */
   const libraryOf = (layers: string[] | undefined): string | undefined => (layers || []).filter((l) => l.startsWith('library:')).map((l) => l.slice('library:'.length)).pop();
 
-  function libraryChip(lib: string | undefined, changedHere: boolean) {
-    if (!lib) return '';
-    return `<span class="chip small lib-chip" title="${esc(`From the plugin ${lib}${changedHere ? '; changed in this project' : ''}`)}">${icon('folder')}${esc(lib)}${changedHere ? ' ·  changed here' : ''}</span>`;
+  interface AgentGroup {
+    title: string;
+    /** Markup: what the agents of the group have in common. */
+    sub: string;
+    agents: AgentView[];
+    /** The agents run in this order, which you change by dragging. */
+    order?: true;
+    /** The report scenarios that have no agent. */
+    missing?: string[];
   }
 
-  function agentCard(a: AgentView, { index, total, open, scenario, defaults, libraries }: AgentCardOptions) {
-    const inPipeline = index >= 0;
-    const info = OUTPUT_INFO[a.output] || { label: a.output, hint: '' };
-    const reportAgent = REPORT_SCENARIOS.includes(a.output);
-    const choices = modelChoices(defaults);
-    const known = choices.some(([m]) => m === a.model);
-    const extra: [string, string][] = known ? [] : [[a.model, a.model]];
-    const models = [...choices, ...extra].map(([m, label]) => `<option value="${esc(m)}" ${m === a.model ? 'selected' : ''}>${esc(label)}</option>`).join('');
-    const act = a.actual;
-    const supported = defaults ? (defaults.models.find((m) => m.model === act.model || m.value === a.model)?.efforts ?? []) : null;
-    const lineage = a.lineage ?? [];
-    return `<article class="agent-card ${agentColor(a.color)} ${a.enabled ? '' : 'disabled'} ${open ? 'open' : ''}" data-name="${esc(a.name)}" draggable="${inPipeline}">
-      <div class="ac-top">
-        ${inPipeline ? `<span class="grip" title="Drag to reorder">${icon('grip')}</span><span class="ac-index">${index + 1}</span>` : ''}
-        <span class="adot big"></span>
-        <div class="ac-title">
-          <div class="ac-name">${esc(a.name)}<span class="out-badge out-${a.output}" title="${esc(info.hint)}">${esc(info.label)}</span>${libraryChip(libraryOf(a.layers), (a.layers || []).includes('project'))}${lineage.length > 1 ? `<span class="muted small">extends ${esc(lineage[lineage.length - 2])}</span>` : ''}${a.overridden ? '<span class="chip small" title="This workspace changes this agent">customized</span>' : ''}</div>
-          <div class="ac-desc muted">${esc(a.description)}</div>
-        </div>
-        <label class="switch" title="${a.enabled ? 'On: runs in every new task' : 'Off: skipped'}"><input type="checkbox" data-change="agent-enabled" data-name="${esc(a.name)}" ${a.enabled ? 'checked' : ''}><span class="track"></span></label>
-      </div>
-      <div class="ac-controls">
-        <label class="mini-field" title="Model">${icon('zap')}<select class="input sm" data-change="agent-model" data-name="${esc(a.name)}" aria-label="Model">${models}<option value="__custom">Other model id…</option></select><input class="input sm custom-model" hidden placeholder="claude-…" data-change="agent-model-custom" data-name="${esc(a.name)}"></label>
-        <label class="mini-field effort-field eff-${act.effort || 'none'} ${a.effort ? '' : 'is-default'}" title="${esc(`Reasoning effort (claude --effort). Runs at ${act.effort || 'the model default'}${a.effort ? '' : ', the default for this model and account'}.`)}">${icon('gauge')}<select class="input sm" data-change="agent-effort" data-name="${esc(a.name)}" aria-label="Effort">${effortOptions({ current: a.effort, actual: act, supported })}</select></label>
-        ${a.output === 'code' || a.output === 'tests' ? runsField(a) : ''}
-        <button class="btn sm" data-action="agent-instructions" data-name="${esc(a.name)}">${icon('edit')}Instructions</button>
-      </div>
-      <div class="ac-foot">
-        <button class="btn ghost sm" data-action="agent-toggle-open" data-name="${esc(a.name)}">${icon('gear')}${open ? 'Less' : 'More'}</button>
-        <span class="grow"></span>
-        ${inPipeline ? `<button class="icon-btn" data-action="agent-up" data-name="${esc(a.name)}" ${index === 0 ? 'disabled' : ''} title="Move up">${icon('up')}</button><button class="icon-btn" data-action="agent-down" data-name="${esc(a.name)}" ${index === total - 1 ? 'disabled' : ''} title="Move down">${icon('down')}</button>` : scenario ? '' : reportAgent ? `<button class="btn sm" data-action="agent-add-scenario" data-scenario="${a.output}" data-name="${esc(a.name)}">${icon('plus')}Add to ${esc(SCENARIO_INFO[a.output]!.label)}</button>` : `<button class="btn sm" data-action="agent-add" data-name="${esc(a.name)}">${icon('plus')}Add to pipeline</button>`}
-      </div>
-      ${open ? `<div class="ac-more">
-        <label class="field"><span>Description <span class="muted">(what the agent is for)</span></span><input class="input" data-change="agent-field" data-field="description" data-name="${esc(a.name)}" value="${esc(a.description)}"></label>
-        <div class="field-row two">
-          <label class="field"><span>Tools <span class="muted">(empty = all)</span></span><input class="input mono" data-change="agent-field" data-field="tools" data-name="${esc(a.name)}" value="${esc((a.tools || []).join(', '))}" placeholder="Read, Edit, Write, Grep, Glob, Bash"></label>
-          <label class="field"><span>Never allowed</span><input class="input mono" data-change="agent-field" data-field="disallowedTools" data-name="${esc(a.name)}" value="${esc((a.disallowedTools || []).join(', '))}" placeholder="WebFetch"></label>
-        </div>
-        <label class="check-line" title="Every MCP server adds its tool list to each turn. Off: this agent sees none."><input type="checkbox" data-change="agent-mcp" data-name="${esc(a.name)}" ${a.mcp === false ? '' : 'checked'}><span>MCP servers (Jira, Grafana, docs…) <span class="muted">turn off for agents that only work on the repo</span></span></label>
-        ${a.mcp === false ? '' : `<label class="field"><span>Only these MCP servers <span class="muted">(names as Integrations lists them, comma separated; empty = every one)</span></span><input class="input mono" data-change="agent-field" data-field="mcpServers" data-name="${esc(a.name)}" value="${esc((a.mcpServers || []).join(', '))}" placeholder="Atlassian, Grafana"></label>`}
-        <div class="field-row two">
-          <label class="field"><span>Color</span><select class="input" data-change="agent-color" data-name="${esc(a.name)}">${['red', 'blue', 'green', 'yellow', 'purple', 'orange', 'pink', 'cyan'].map((c) => `<option ${c === a.color ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
-          <div class="field"><span>Instructions come from</span><div class="sources">${a.instructionSources.map((s) => `<div class="mono small"><span class="chip small">${esc(s.mode)}</span> ${esc(s.source)}</div>`).join('') || '<span class="muted">nowhere</span>'}</div></div>
-        </div>
-        <details class="preview"><summary>Preview the instructions (${a.instructionsLength} chars)</summary><pre class="code-pre">${esc(a.instructionsPreview)}${a.instructionsLength > a.instructionsPreview.length ? '\n…' : ''}</pre></details>
-        <div class="row">
-          ${a.overridden ? `<button class="btn ghost sm" data-action="agent-reset" data-name="${esc(a.name)}">${icon('refresh')}Reset to default</button>` : ''}
-          ${inPipeline ? `<button class="btn ghost sm danger" data-action="agent-remove" data-name="${esc(a.name)}">${icon('x')}Remove from pipeline</button>` : ''}
-          ${scenario ? `<button class="btn ghost sm danger" data-action="agent-remove-scenario" data-scenario="${scenario}" data-name="${esc(a.name)}">${icon('x')}Remove from ${esc(SCENARIO_INFO[scenario]!.label)}</button>` : ''}
-          ${(a.layers || []).includes('project') ? libraryMove('agent', a.name, libraries) : ''}
-        </div>
-      </div>` : ''}
+  /** Every agent once: Deliver's in their order, the ones that report, the plugins', and the rest. */
+  function agentGroups(c: ConfigOk): AgentGroup[] {
+    const byName = new Map(c.agents.map((a) => [a.name, a]));
+    const known = (names: readonly string[]) => names.flatMap((n) => byName.get(n) ?? []);
+    const scenarios = c.config.scenarios || {};
+    const reports = REPORT_SCENARIOS.filter((sc) => !(c.config.removedScenarios || []).includes(sc));
+    const taken = new Set<string>();
+    const take = (agents: AgentView[]) => agents.filter((a) => !taken.has(a.name) && taken.add(a.name));
+    const deliver = take(known(c.config.pipeline));
+    const look = take(known([...new Set(Object.values(scenarios).flat())]));
+    const rest = take(c.agents);
+    const groups: AgentGroup[] = [
+      { title: 'Deliver a task', sub: 'they play in this order', agents: deliver, order: true },
+      { title: 'Look, change nothing', sub: 'they end with a report', agents: look, missing: reports.filter((sc) => !known(scenarios[sc] || []).length).map((sc) => `${SCENARIO_INFO[sc]!.label} has no agent: add one that writes a ${OUTPUT_INFO[sc]!.label} report.`) },
+      { title: 'From your plugins', sub: '', agents: rest.filter((a) => libraryOf(a.layers)) },
+      { title: 'Everyone else', sub: 'your <a data-action="nav" data-name="scenarios">scenarios</a> run them, or nothing does yet', agents: rest.filter((a) => !libraryOf(a.layers)) },
+    ];
+    return groups.filter((g) => g.agents.length || g.missing?.length);
+  }
+
+  /** What an agent runs with, as the CLI reported it: `Opus 5.6`, `high`. */
+  const modelOf = (a: AgentView) => a.actual.modelName || a.model;
+
+  function agentRow({ a, on, order }: { a: AgentView; on: boolean; order: boolean }) {
+    const lib = libraryOf(a.layers);
+    return `<article class="ag-row ${on ? 'on' : ''} ${a.enabled ? '' : 'off'}" data-name="${esc(a.name)}" draggable="${order && phoneMay('setPipeline')}">
+      <button class="ag-open" data-action="agent-pick" data-name="${esc(a.name)}"${on ? ' aria-current="true"' : ''}${order ? ' title="Open its settings; drag it to another place in the order"' : ''}>
+        ${agentAv(a, 'lg')}
+        <span class="ag-text"><b>${esc(a.name)}</b><span class="ag-desc">${esc(a.description)}</span></span>
+        <span class="ag-model">${esc(modelOf(a))}<br>${esc(lib ? `from ${lib}` : a.actual.effort || '')}</span>
+      </button>
+      <label class="switch" title="${a.enabled ? 'On: runs in every new task' : 'Off: skipped'}"><input type="checkbox" data-change="agent-enabled" data-name="${esc(a.name)}" aria-label="${esc(a.name)}" ${a.enabled ? 'checked' : ''}><span class="track"></span></label>
     </article>`;
+  }
+
+  interface ChoiceArgs {
+    a: AgentView;
+    field: 'model' | 'effort' | 'runs';
+    label: string;
+    /** `[value, label]`; an empty value is the default. */
+    choices: [string, string][];
+    value: string | null | undefined;
+  }
+
+  /** A setting of an agent as a row of choices; as words where the page may not change it (the phone). */
+  function choiceRow({ a, field, label, choices, value }: ChoiceArgs) {
+    if (!phoneMay('updateAgent')) return `<div>${esc(choices.find(([v]) => v === value)?.[1] ?? value ?? '')}</div>`;
+    return `<div class="segmented" role="group" aria-label="${label}">${choices.map(([v, l]) => `<button data-action="agent-set" data-name="${esc(a.name)}" data-field="${field}" data-value="${esc(v)}" data-said="${esc(l)}" aria-pressed="${v === value}">${esc(l)}</button>`).join('')}</div>`;
+  }
+
+  /** The families by name in a row; the default, the pinned versions and an id of your own in a list under it. */
+  function modelField(a: AgentView, defaults: DefaultsView | null) {
+    const choices = modelChoices(defaults);
+    const row = choices.filter(([v]) => /^[a-z]+$/.test(v) && v !== 'inherit').slice(0, 4);
+    const inRow = row.some(([v]) => v === a.model);
+    const rest = choices.filter((x) => !row.includes(x));
+    if (!inRow && !rest.some(([v]) => v === a.model)) rest.push([a.model, a.model]);
+    const select = `<select class="input sm side-more" data-change="agent-model" data-name="${esc(a.name)}" aria-label="Another model">${inRow ? '<option value="" selected>Another model…</option>' : ''}${rest.map(([v, l]) => `<option value="${esc(v)}" ${v === a.model ? 'selected' : ''}>${esc(l)}</option>`).join('')}<option value="__custom">A model by its id…</option></select><input class="input sm custom-model" hidden placeholder="claude-…" data-change="agent-model-custom" data-name="${esc(a.name)}" aria-label="Model id">`;
+    return `<div class="side-label">Model</div>${choiceRow({ a, field: 'model', label: 'Model', choices: row, value: a.model })}${phoneMay('updateAgent') ? select : ''}`;
+  }
+
+  function effortField(a: AgentView, defaults: DefaultsView | null) {
+    const act = a.actual;
+    const supported = defaults ? (defaults.models.find((m) => m.model === act.model || m.value === a.model)?.efforts ?? []) : ALL_EFFORTS;
+    if (!supported.length) return `<div class="side-label">Effort</div><p class="muted small">${esc(modelOf(a))} has no effort levels.</p>`;
+    const levels = ALL_EFFORTS.filter((e) => supported.includes(e) || e === a.effort);
+    const now = a.effort || act.defaultEffort || '';
+    const hint = now ? `${EFFORT_LABEL[now] ?? now}: ${EFFORT_HINT[now] ?? ''}${a.effort ? '' : ', the default for this model'}.` : 'The default for this model.';
+    const back = a.effort && phoneMay('updateAgent') ? ` <button class="link" data-action="agent-set" data-name="${esc(a.name)}" data-field="effort" data-value="" data-said="default effort">Use the default${act.defaultEffort ? `, ${esc(act.defaultEffort)}` : ''}</button>` : '';
+    return `<div class="side-label">Effort</div>${choiceRow({ a, field: 'effort', label: 'Effort', choices: levels.map((e) => [e, e === 'xhigh' ? 'X-high' : EFFORT_LABEL[e] ?? e]), value: a.effort || act.defaultEffort })}<p class="muted small">${esc(hint)}${back}</p>`;
   }
 
   /** Per repo or once across all repos, for code and tests agents; the output's default is no setting. */
   function runsField(a: AgentView) {
     const def = a.output === 'code' ? 'per-repo' : 'all-repos';
-    const label = { 'per-repo': 'Once per repo', 'all-repos': 'Once across all repos' };
-    const opt = (v: keyof typeof label) => `<option value="${v === def ? '' : v}" ${(a.runs || def) === v ? 'selected' : ''}>${label[v]}${v === def ? ' (default)' : ''}</option>`;
-    return `<label class="mini-field" title="Where it runs: once in each repo of the plan, one after another, or once with every repo of the plan in one session (it sees all the changes and the contracts between them)">${icon('repo')}<select class="input sm" data-change="agent-runs" data-name="${esc(a.name)}" aria-label="Runs">${opt('per-repo')}${opt('all-repos')}</select></label>`;
+    const now = a.runs || def;
+    const choices: [string, string][] = [['per-repo', 'Once per repo'], ['all-repos', 'Once for all']];
+    const hint = now === 'per-repo' ? 'A session in each repository of the plan.' : "One session with every repository of the plan: it sees all the changes and what they agree on.";
+    return `<div class="side-label">Runs</div>${choiceRow({ a, field: 'runs', label: 'Runs', choices: choices.map(([v, l]) => [v === def ? '' : v, l]), value: now === def ? '' : now })}<p class="muted small">${esc(hint)}</p>`;
+  }
+
+  function toolsField(a: AgentView) {
+    const never = a.disallowedTools ?? [];
+    const pills = (a.tools?.length ? a.tools : ['Every tool']).map((t) => `<span class="pill">${esc(t)}</span>`);
+    const mcp = a.mcp === false ? '' : `<span class="pill" title="${esc((a.mcpServers ?? []).join(', '))}">${icon('plug')}${a.mcpServers?.length ? plural(a.mcpServers.length, 'MCP server') : 'Every MCP server'}</span>`;
+    return `<div class="side-label">May use</div><div class="pills">${pills.join('')}${mcp}</div>
+      ${never.length ? `<p class="muted small">Never: ${esc(never.join(', '))}.</p>` : ''}
+      <details class="side-fold" data-key="agent-tools"><summary>Change what it may use</summary>
+        <label class="field"><span>Tools <span class="muted">(empty: every one)</span></span><input class="input mono" data-change="agent-field" data-field="tools" data-name="${esc(a.name)}" value="${esc((a.tools || []).join(', '))}" placeholder="Read, Edit, Write, Grep, Glob, Bash"></label>
+        <label class="field"><span>Never</span><input class="input mono" data-change="agent-field" data-field="disallowedTools" data-name="${esc(a.name)}" value="${esc(never.join(', '))}" placeholder="WebFetch"></label>
+        <label class="check-line" title="Every MCP server adds its tool list to each turn. Off: this agent sees none."><input type="checkbox" data-change="agent-mcp" data-name="${esc(a.name)}" ${a.mcp === false ? '' : 'checked'}><span>MCP servers <span class="muted">off for an agent that only works in the repository</span></span></label>
+        ${a.mcp === false ? '' : `<label class="field"><span>Only these servers <span class="muted">(as Integrations names them; empty: every one)</span></span><input class="input mono" data-change="agent-field" data-field="mcpServers" data-name="${esc(a.name)}" value="${esc((a.mcpServers || []).join(', '))}" placeholder="Atlassian, Grafana"></label>`}
+      </details>`;
+  }
+
+  /** The scenarios that run an agent: `[id, label]`. */
+  function playsIn(a: AgentView, c: ConfigOk): [string, string][] {
+    const reports = Object.entries(c.config.scenarios || {}).filter(([, names]) => names.includes(a.name)).map(([id]): [string, string] => [id, SCENARIO_INFO[id]?.label ?? id]);
+    const own = (okConfig()?.custom ?? []).filter((x) => views.home.scenarioAgents(x.id).some((y) => y.name === a.name)).map((x): [string, string] => [x.id, x.label]);
+    const deliver: [string, string][] = c.config.pipeline.includes(a.name) ? [['deliver', SCENARIO_INFO.deliver!.label]] : [];
+    return [...new Map([...deliver, ...reports, ...own])];
+  }
+
+  const AGENT_COLORS = ['blue', 'green', 'yellow', 'orange', 'red', 'pink', 'purple', 'cyan'];
+
+  /** An agent's settings, beside the list. */
+  function agentPanel(a: AgentView, c: ConfigOk) {
+    const name = esc(a.name);
+    const info = OUTPUT_INFO[a.output] || { label: a.output, hint: '' };
+    const order = c.config.pipeline;
+    const at = order.indexOf(a.name);
+    const lib = libraryOf(a.layers);
+    const own = (a.layers || []).includes('project');
+    const lineage = a.lineage ?? [];
+    const plays = playsIn(a, c);
+    const reports = REPORT_SCENARIOS.filter((sc) => (c.config.scenarios?.[sc] ?? []).includes(a.name));
+    const report = REPORT_SCENARIOS.includes(a.output);
+    const menu = [
+      at > 0 ? `<button data-action="agent-up" data-name="${name}">${icon('up')}Earlier in Deliver</button>` : '',
+      at !== -1 && at < order.length - 1 ? `<button data-action="agent-down" data-name="${name}">${icon('down')}Later in Deliver</button>` : '',
+      at === -1 && !report ? `<button data-action="agent-add" data-name="${name}">${icon('plus')}Add to Deliver</button>` : '',
+      report && !reports.includes(a.output) ? `<button data-action="agent-add-scenario" data-scenario="${a.output}" data-name="${name}">${icon('plus')}Add to ${esc(SCENARIO_INFO[a.output]!.label)}</button>` : '',
+      a.overridden ? `<button data-action="agent-reset" data-name="${name}">${icon('refresh')}Reset to its defaults</button>` : '',
+      at !== -1 ? `<button class="danger" data-action="agent-remove" data-name="${name}">${icon('x')}Remove from Deliver</button>` : '',
+      ...reports.map((sc) => `<button class="danger" data-action="agent-remove-scenario" data-scenario="${sc}" data-name="${name}">${icon('x')}Remove from ${esc(SCENARIO_INFO[sc]!.label)}</button>`),
+    ].join('');
+    const from = [lib ? `from the plugin ${lib}${own ? ', changed here' : ''}` : a.overridden ? 'changed in this workspace' : '', lineage.length > 1 ? `based on ${lineage[lineage.length - 2]}` : ''].filter(Boolean).join(' · ');
+    const text = a.instructionsPreview.trim();
+    return `<div class="side-head">${agentAv(a, 'xl')}<div class="grow"><h2>${name}</h2><p class="muted small">${esc(info.hint)}</p></div>
+        ${menu ? `<span class="menu-wrap"><button class="icon-btn" data-action="eff-menu" aria-label="More for ${name}" title="More">${icon('dots')}</button><div class="menu">${menu}</div></span>` : ''}
+        <button class="icon-btn side-x" data-action="agent-side-close" aria-label="Close" title="Close">${icon('x')}</button></div>
+      ${from ? `<p class="muted small side-from">${esc(from.charAt(0).toUpperCase() + from.slice(1))}</p>` : ''}
+      ${modelField(a, c.defaults)}
+      ${effortField(a, c.defaults)}
+      ${a.output === 'code' || a.output === 'tests' ? runsField(a) : ''}
+      <div class="side-label">Instructions<span class="grow"></span><button class="btn ghost sm" data-action="agent-instructions" data-name="${name}">${icon('edit')}Edit</button></div>
+      <details class="side-text" data-key="agent-text"><summary title="Show all of it">${esc(text.slice(0, 220))}${text.length > 220 ? '…' : ''}</summary><pre class="code-pre">${esc(a.instructionsPreview)}${a.instructionsLength > a.instructionsPreview.length ? '\n…' : ''}</pre></details>
+      ${toolsField(a)}
+      ${plays.length ? `<div class="side-label">Plays in</div>${plays.map(([id, label]) => `<button class="side-link" data-action="agent-scenario" data-id="${esc(id)}">${icon(SCENARIO_INFO[id]?.icon ?? 'wand')}<span class="grow">${esc(label)}</span>${icon('chevron', 'chev')}</button>`).join('')}` : ''}
+      <details class="side-fold" data-key="agent-more"><summary>Description, colour and sources</summary>
+        <label class="field"><span>Description <span class="muted">(what the agent is for)</span></span><input class="input" data-change="agent-field" data-field="description" data-name="${name}" value="${esc(a.description)}"></label>
+        <div class="field"><span>Colour</span><div class="ag-colors" role="group" aria-label="Colour">${AGENT_COLORS.map((x) => `<button class="${agentColor(x)}" data-action="agent-set" data-name="${name}" data-field="color" data-value="${x}" aria-pressed="${x === a.color}" aria-label="${x}" title="${x}"></button>`).join('')}</div></div>
+        <div class="field"><span>Instructions come from</span><div class="sources">${a.instructionSources.map((x) => `<div class="mono small"><span class="chip small">${esc(x.mode)}</span> ${esc(x.source)}</div>`).join('') || '<span class="muted">nowhere</span>'}</div></div>
+        ${own ? libraryMove('agent', a.name, c.libraries) : ''}
+      </details>`;
   }
 
   function newAgentForm(c: ConfigOk) {
-    return `<section class="card new-agent">
-      <h3>${icon('plus')}New agent</h3>
+    return `<div class="side-head"><div class="grow"><h2>New agent</h2></div><button class="icon-btn" data-action="agent-side-close" aria-label="Close" title="Close">${icon('x')}</button></div>
       <p class="muted small">Most custom agents extend an existing one, e.g. a <i>security</i> reviewer that extends <i>reviewer</i> with extra checks. It is added right after the agent it extends; one based on <i>verifier</i> or <i>auditor</i> joins that scenario.</p>
       <div class="field-row two">
         <label class="field"><span>Name</span><input id="na-name" class="input mono" placeholder="security-reviewer" spellcheck="false"></label>
@@ -464,8 +518,7 @@ interface IntegrationHeadArgs {
         <label class="field"><span>Model</span><select id="na-model" class="input"><option value="">same as base</option>${modelChoices(c.defaults).map(([m, l]) => `<option value="${esc(m)}">${esc(l)}</option>`).join('')}</select></label>
         <label class="field"><span>Effort</span><select id="na-effort" class="input"><option value="">same as base</option>${ALL_EFFORTS.map((e) => `<option value="${e}">${EFFORT_LABEL[e]} — ${EFFORT_HINT[e]}</option>`).join('')}</select></label>
       </div>
-      <div class="row end"><button class="btn ghost" data-action="agent-new-open">Cancel</button><button class="btn primary" data-action="agent-create">${icon('check')}Create & write instructions</button></div>
-    </section>`;
+      <div class="row end"><button class="btn ghost" data-action="agent-side-close">Cancel</button><button class="btn primary" data-action="agent-create">${icon('check')}Create and write its instructions</button></div>`;
   }
 
   // ---------- repos ----------

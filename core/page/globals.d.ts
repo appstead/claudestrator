@@ -362,6 +362,9 @@ interface CSApi {
   sevCounts(counts: Record<string, number>): string;
   loopLimits(rule: Pick<LoopRule, 'until' | 'fix'> | undefined): string;
   agentColor(c: string | undefined | null): string;
+  /** An agent's picture: what it produces, in its colour. `size`: `lg` in lists, `xl` over its settings. */
+  agentAv(a: { output: string; color?: string | undefined }, size?: 'lg' | 'xl'): string;
+  OUTPUT_ICON: Record<string, string>;
   S: AppState;
   views: Views;
   pipeRowHtml(id: string, opts: PipeRowOptions): string;

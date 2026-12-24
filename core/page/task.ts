@@ -46,7 +46,7 @@ interface FixReviewTextArgs {
 }
 
 (function () {
-  const { allowed, call, attempt, toast, icon, esc, md, $, $$, ago, clock, dur, money, size, plural, stepName, agentColor, S, views, go, patch, persist, statusBadge, sourceChip, permissionCard, servicesWaitHtml, autosize, shake, fmtTokens, meter, level, effortTag, scenarioChip, groupChip, sevCounts, loopLimits, SCENARIO_INFO, pipeRowHtml, pipeEditors, pipeDragging, modelChoices, EFFORT_LABEL, awakeMenu, awakePick, awakeHours, closeMenus, PHONE } = window.CS;
+  const { allowed, call, attempt, toast, icon, esc, md, $, $$, ago, clock, dur, money, size, plural, stepName, agentColor, OUTPUT_ICON, S, views, go, patch, persist, statusBadge, sourceChip, permissionCard, servicesWaitHtml, autosize, shake, fmtTokens, meter, level, effortTag, scenarioChip, groupChip, sevCounts, loopLimits, SCENARIO_INFO, pipeRowHtml, pipeEditors, pipeDragging, modelChoices, EFFORT_LABEL, awakeMenu, awakePick, awakeHours, closeMenus, PHONE } = window.CS;
 
   type ReadinessResult = Extract<TaskResult, { kind: 'readiness' }>;
   type AuditResult = Extract<TaskResult, { kind: 'audit' }>;
@@ -1281,7 +1281,6 @@ interface FixReviewTextArgs {
   const NARROW = 700;
   /** More lanes than this go into one card, which lists them. */
   const LANES = 3;
-  const OUTPUT_ICON: Record<string, string> = { plan: 'map', code: 'code', tests: 'flask', verdict: 'review', readiness: 'checklist', audit: 'search' };
   const isOver = (s: StepItem) => s.status === 'done' || s.status === 'skipped';
   const outputOf = (d: TaskScreen, agent: string | undefined) => d.pipeline.stages.find((st) => st.agent === agent)?.output ?? '';
 

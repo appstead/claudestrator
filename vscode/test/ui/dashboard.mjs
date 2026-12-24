@@ -242,11 +242,11 @@ test('sync: picked repos pull their default branch, a set of them is kept, and t
   }
 });
 
-test("agents: an agent's MCP servers are named in its card, a name with a space whole; none unticks it to every server", async () => {
+test("agents: an agent's MCP servers are named in its settings, a name with a space whole; none unticks it to every server", async () => {
   const mcp = async (name) => (await b.eval(`window.CS.call('config')`)).agents.find((a) => a.name === name);
   await b.eval(`(async () => { await window.CS.go({ name: 'agents' }); return true; })()`);
-  await until(`!!document.querySelector('[data-action="agent-toggle-open"][data-name="planner"]')`, 'the agents');
-  await b.eval(`document.querySelector('[data-action="agent-toggle-open"][data-name="planner"]').click(); true`);
+  await until(`!!document.querySelector('[data-action="agent-pick"][data-name="planner"]')`, 'the agents');
+  await b.eval(`document.querySelector('[data-action="agent-pick"][data-name="planner"]').click(); true`);
   const field = `document.querySelector('[data-field="mcpServers"][data-name="planner"]')`;
   await until(`!!${field}`, "the planner's servers");
   const set = (value) => b.eval(`(() => { const f = ${field}; f.value = ${JSON.stringify(value)}; f.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
@@ -260,11 +260,57 @@ test("agents: an agent's MCP servers are named in its card, a name with a space 
     for (let i = 0; i < 50 && (await mcp('planner')).mcpServers; i++) await b.sleep(100);
     assert.equal((await mcp('planner')).mcpServers, undefined, 'empty: every server');
 
-    await b.eval(`document.querySelector('[data-action="agent-toggle-open"][data-name="developer"]').click(); true`);
-    await until(`!!document.querySelector('[data-change="agent-mcp"][data-name="developer"]')`, "the developer's card");
+    await b.eval(`document.querySelector('[data-action="agent-pick"][data-name="developer"]').click(); true`);
+    await until(`!!document.querySelector('[data-change="agent-mcp"][data-name="developer"]')`, "the developer's settings");
     assert.equal(await b.eval(`!!document.querySelector('[data-field="mcpServers"][data-name="developer"]')`), false, 'an agent without MCP servers has no list to name');
   } finally {
     await b.eval(`window.CS.call('updateAgent', { name: 'planner', patch: { mcpServers: null } })`);
+  }
+});
+
+test('agents: the one you pick shows its settings beside the list; a choice there is saved, and what you unfolded stays open', async () => {
+  const effort = async () => (await b.eval(`window.CS.call('config')`)).agents.find((a) => a.name === 'developer').effort;
+  const title = () => b.eval(`document.querySelector('.split-side h2')?.textContent`);
+  const was = await effort();
+  await b.eval(`(async () => { await window.CS.go({ name: 'agents' }); return true; })()`);
+  await until(`!!document.querySelector('.split-side h2')`, 'the settings');
+  assert.equal(await title(), await b.eval(`document.querySelector('.ag-row').dataset.name`), 'the first agent until you pick one');
+  try {
+    await b.eval(`document.querySelector('[data-action="agent-pick"][data-name="developer"]').click(); true`);
+    assert.equal(await title(), 'developer');
+    assert.equal(await b.eval(`[...document.querySelectorAll('.ag-open[aria-current="true"]')].map((x) => x.dataset.name).join()`), 'developer');
+    await b.eval(`document.querySelector('[data-key="agent-tools"]').open = true; true`);
+    const next = was === 'low' ? 'high' : 'low';
+    const level = `document.querySelector('.segmented [data-field="effort"][data-value="${next}"]')`;
+    await b.eval(`${level}.click(); true`);
+    await until(`${level}.getAttribute('aria-pressed') === 'true'`, 'the effort as saved');
+    assert.equal(await effort(), next);
+    assert.equal(await title(), 'developer', 'the same agent after the save');
+    assert.equal(await b.eval(`document.querySelector('[data-key="agent-tools"]').open`), true, 'still unfolded');
+    await b.eval(`document.querySelector('[data-action="agent-new-open"]').click(); true`);
+    assert.equal(await title(), 'New agent');
+    await b.eval(`document.querySelector('.split-side .btn[data-action="agent-side-close"]').click(); true`);
+    await b.eval(`document.querySelector('[data-action="agent-scenario"][data-id="deliver"]').click(); true`);
+    await until(`window.CS.S.route.name === 'scenarios' && window.CS.S.ui.scEdit === 'deliver'`, 'the scenario it plays in');
+  } finally {
+    await b.eval(`(async () => { window.CS.S.ui.scEdit = null; await window.CS.call('updateAgent', { name: 'developer', patch: { effort: ${JSON.stringify(was ?? null)} } }); return true; })()`);
+  }
+});
+
+test('agents: with no room beside the list, the settings slide over it for the agent you pick, and Esc closes them', async () => {
+  const shown = () => b.eval(`document.querySelector('.split-side').checkVisibility()`);
+  await b.eval(`(async () => { await window.CS.go({ name: 'agents' }); return true; })()`);
+  await until(`!!document.querySelector('.ag-row')`, 'the agents');
+  try {
+    await b.send('Emulation.setDeviceMetricsOverride', { width: 420, height: 800, deviceScaleFactor: 1, mobile: false });
+    await until(`innerWidth === 420 && !document.querySelector('.split-side').checkVisibility()`, 'the list alone');
+    await b.eval(`document.querySelector('[data-action="agent-pick"][data-name="reviewer"]').click(); true`);
+    assert.equal(await shown(), true);
+    assert.equal(await b.eval(`document.documentElement.scrollWidth <= innerWidth`), true, 'nothing to scroll sideways to');
+    for (const type of ['keyDown', 'keyUp']) await b.send('Input.dispatchKeyEvent', { type, key: 'Escape', code: 'Escape' });
+    assert.equal(await shown(), false);
+  } finally {
+    await b.send('Emulation.clearDeviceMetricsOverride');
   }
 });
 

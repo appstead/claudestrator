@@ -271,6 +271,9 @@ interface HealthItemArgs {
     return [['inherit', def ? `Default — ${name(def.model)}` : 'Default (checking…)'], ...aliases, ...pinned];
   }
   const agentColor = (c: string | undefined | null) => `c-${c || 'gray'}`;
+  /** An agent's picture says what it produces, in the agent's colour. */
+  const OUTPUT_ICON: Record<string, string> = { plan: 'map', code: 'code', tests: 'flask', verdict: 'review', readiness: 'checklist', audit: 'search' };
+  const agentAv = (a: { output: string; color?: string | undefined }, size = '') => `<span class="score-av ${size} ${agentColor(a.color)}">${icon(OUTPUT_ICON[a.output] ?? 'bot')}</span>`;
 
   // ---------- toasts & modals ----------
 
@@ -403,7 +406,7 @@ interface HealthItemArgs {
     'open-config': 'openConfig', 'open-user-config': 'openConfig', 'reveal-state': 'revealState', 'move-state': 'moveState', 'claude-login': 'claudeLogin', 'awake-install': 'installAwake',
     'approve-services': 'approveServices', 'repo-approve-services': 'approveServices',
     'machine-answer': 'machineAnswer', 'machine-stop': 'machineStop', 'machine-resume': 'machineResume', 'machine-take': 'machineTake', handoff: 'handoffTask',
-    'agent-instructions': 'editInstructions', 'agent-reset': 'resetAgent', 'dg-open-editor': 'editStepInstructions',
+    'agent-set': 'updateAgent', 'agent-instructions': 'editInstructions', 'agent-reset': 'resetAgent', 'dg-open-editor': 'editStepInstructions',
     'agent-up': 'setPipeline', 'agent-down': 'setPipeline', 'agent-add': 'setPipeline', 'agent-remove': 'setPipeline',
     'agent-add-scenario': 'setScenario', 'agent-remove-scenario': 'setScenario',
     'agent-new-open': 'newAgent', 'agent-create': 'newAgent', 'dg-create': 'newAgent', 'dg-create-save': 'newAgent',
@@ -429,7 +432,7 @@ interface HealthItemArgs {
     return t.innerHTML;
   }
 
-  /** Replaces a region's content only when it changed; keeps the focused element, its caret and the open menu. */
+  /** Replaces a region's content only when it changed; keeps the focused element, its caret, the open menu and each open `details` with a `data-key`. */
   function patch(name: string | HTMLElement, markup: string) {
     const el = typeof name === 'string' ? $(`[data-region="${name}"]`) : name;
     if (!el) return false;
@@ -457,10 +460,12 @@ interface HealthItemArgs {
     // A menu is known by the button that opens it: the same button drawn again opens it again.
     const opener = (w: HTMLElement) => (w.querySelector('[data-action]') || w).outerHTML;
     const open = new Set($$('.menu-wrap.open', el).map(opener));
+    const unfolded = new Set($$<HTMLDetailsElement>('details[data-key]', el).filter((d) => d.open).map((d) => d.dataset.key));
     el.innerHTML = html;
     rendered.set(el, html);
     tick(el);
     if (open.size) for (const w of $$('.menu-wrap', el)) if (open.has(opener(w))) w.classList.add('open');
+    for (const d of $$<HTMLDetailsElement>('details[data-key]', el)) if (unfolded.has(d.dataset.key)) d.open = true;
     if (key) {
       // Only an element found once: focus never jumps to a look-alike.
       const found = el.querySelectorAll<HTMLElement>(key);
@@ -2225,6 +2230,11 @@ interface HealthItemArgs {
       $<HTMLElement>('.topbar [data-action="toggle-nav"]')?.focus();
       return;
     }
+    // An agent's settings that slid over the list close on Esc.
+    if (e.key === 'Escape' && $('.split-side.open .side-x')?.checkVisibility() && !$('.menu-wrap.open') && !(t && t.matches('input, textarea, select'))) {
+      $<HTMLElement>('.split-side.open .side-x')!.click();
+      return;
+    }
     // The panel over the scenario tiles closes on Esc, once no menu is open and no field is being typed in.
     if (e.key === 'Escape' && S.route.name === 'scenarios' && (S.ui.scEdit || S.ui.scDraft) && !$('.menu-wrap.open') && !(t && t.matches('input, textarea, select'))) {
       S.ui.scEdit = null;
@@ -2426,7 +2436,7 @@ interface HealthItemArgs {
   // Live durations ("2m 13s") tick without re-rendering anything else.
   setInterval(() => tick(), 1000);
 
-  window.CS = { LOOK, hexOf, setColors, setButtons, closeTab, vscode, LOGO, PHONE, phoneMay, allowed, accountKey, call, attempt, save, errorsHtml, toast, icon, esc, md, $, $$, ago, clock, dur, money, fmtTokens, resetIn, meter, level, EFFORT_LABEL, EFFORT_HINT, ALL_EFFORTS, effortTag, size, plural, warnTip, stepName, OUTPUT_INFO, SCENARIO_INFO, scInfo, modelChoices, scenarioChip, groupChip, sevCounts, loopLimits, agentColor, S, views, pipeRowHtml, libraryMove, pipeEditors, pipeDragging: (id?: string) => pipeDrag !== null && (id === undefined || pipeDrag.id === id), go, patch, debounce, persist, statusBadge, miniSteps, sourceChip, outlineHtml, permissionCard, servicesWaitHtml, loadOverview, autosize, shake, refreshSoon, awakeMenu, awakePick, awakeHours, closeMenus, actions, changes, inputs,
+  window.CS = { LOOK, hexOf, setColors, setButtons, closeTab, vscode, LOGO, PHONE, phoneMay, allowed, accountKey, call, attempt, save, errorsHtml, toast, icon, esc, md, $, $$, ago, clock, dur, money, fmtTokens, resetIn, meter, level, EFFORT_LABEL, EFFORT_HINT, ALL_EFFORTS, effortTag, size, plural, warnTip, stepName, OUTPUT_INFO, SCENARIO_INFO, scInfo, modelChoices, scenarioChip, groupChip, sevCounts, loopLimits, agentColor, agentAv, OUTPUT_ICON, S, views, pipeRowHtml, libraryMove, pipeEditors, pipeDragging: (id?: string) => pipeDrag !== null && (id === undefined || pipeDrag.id === id), go, patch, debounce, persist, statusBadge, miniSteps, sourceChip, outlineHtml, permissionCard, servicesWaitHtml, loadOverview, autosize, shake, refreshSoon, awakeMenu, awakePick, awakeHours, closeMenus, actions, changes, inputs,
     EFFORT_LEVELS, GROUP_TYPES, okConfig, statusMark, newDot, homeHealth, scRefresh,
     onScreen: (v: View) => current === v,
     // Called by the last script to load (config.js) once every view is registered.

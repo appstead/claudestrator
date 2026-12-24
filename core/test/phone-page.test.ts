@@ -49,7 +49,7 @@ test('phone page: it may ask what the server told it at sign-in, and nothing whe
 });
 
 test('phone page: the controls of requests it may not ask are not drawn; the others, and a window\'s page, are', () => {
-  const html = '<div><button data-action="stop" data-id="T-1">Stop</button><button data-action="cleanup">Clean up</button><a data-action="open-artifact" data-file="x">x</a><button data-action="agent-add">Add</button></div>';
+  const html = '<div><button data-action="stop" data-id="T-1">Stop</button><button data-action="cleanup">Clean up</button><a data-action="open-artifact" data-file="x">x</a><button data-action="agent-add">Add</button><button data-action="agent-set">High</button></div>';
   assert.equal(gate('telegram', [...REMOTE_METHODS]).allowed(html), '<div><button data-action="stop" data-id="T-1">Stop</button></div>');
   assert.equal(gate('telegram', ['openFile', 'run']).allowed(html), '<div><button data-action="stop" data-id="T-1">Stop</button><a data-action="open-artifact" data-file="x">x</a></div>', 'one more request allowed, its controls drawn');
   assert.equal(gate('desktop').allowed(html), html);
