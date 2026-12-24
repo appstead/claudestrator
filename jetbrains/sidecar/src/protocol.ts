@@ -12,6 +12,8 @@ export type Incoming =
   | { type: 'page'; msg: unknown }
   | { type: 'dashboard'; route?: unknown; reveal?: boolean }
   | { type: 'dashboardClosed' }
+  /** Whether the dashboard's tab is in view, or behind another one. */
+  | { type: 'dashboardShown'; shown: boolean }
   /** Whether the task list shows in the IDE: hidden, the minute's refresh reads only the limits. */
   | { type: 'taskList'; shown: boolean }
   | { type: 'call'; id: number; method: string; params?: Record<string, unknown> }

@@ -8,6 +8,8 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.fileEditor.FileEditor
 import com.intellij.openapi.fileEditor.FileEditorManager
+import com.intellij.openapi.fileEditor.FileEditorManagerEvent
+import com.intellij.openapi.fileEditor.FileEditorManagerListener
 import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.fileEditor.FileEditorPolicy
 import com.intellij.openapi.fileEditor.FileEditorProvider
@@ -164,6 +166,14 @@ class DashboardEditor(private val project: Project, private val file: VirtualFil
         }, b.cefBrowser)
 
         engine.addPageSink(this) { json -> deliver(json) }
+        project.messageBus.connect(this).subscribe(FileEditorManagerListener.FILE_EDITOR_MANAGER, object : FileEditorManagerListener {
+            override fun selectionChanged(event: FileEditorManagerEvent) {
+                // Asked once the change is through; a tab closed by it is heard of in dispose.
+                ApplicationManager.getApplication().invokeLater({
+                    if (DashboardEditorProvider.hasOpenTab(project)) engine.dashboardShown(DashboardEditorProvider.isVisible(project))
+                }, project.disposed)
+            }
+        })
         ApplicationManager.getApplication().messageBus.connect(this).subscribe(LafManagerListener.TOPIC, LafManagerListener { restyle() })
 
         b.loadHTML(PageHtml.build(enginePath, query.inject("s"), key))
