@@ -9,10 +9,10 @@ import { expand } from '../../../core/src/env';
 import { validateSetting } from '../../../core/src/protocol';
 import { settings, settingOrigin } from '../settings';
 import type { Engine } from '../../../core/src/engine';
-import type { PhoneNews, RpcHandlers, SettingsData } from '../../../core/src/wire';
+import type { PhoneNews, RpcHandlers, SettingsData, StoredLimits } from '../../../core/src/wire';
 import type { MachineEdit } from '../../../core/src/machines';
 import { legacyState } from '../../../core/src/state-move';
-import { type RpcContext, ACCOUNT_ORDER, ACCOUNT_ALIASES, MCP_HIDDEN } from './context';
+import { type RpcContext, ACCOUNT_KEPT, ACCOUNT_ORDER, ACCOUNT_ALIASES, MCP_HIDDEN } from './context';
 
 /** Where the project's tasks are, and what Move would take from `.orch`: also what turned up there since they moved. */
 async function stateSummary(engine: Pick<Engine, 'workspace' | 'layout'> | null): Promise<SettingsData['state']> {
@@ -69,7 +69,17 @@ function settingsRpc(ctx: RpcContext) {
     async $accounts() {
       const stored: unknown = ctx.context.globalState.get(ACCOUNT_ORDER);
       const order = Array.isArray(stored) ? stored.filter((k): k is string => typeof k === 'string') : [];
-      return { current: await ctx.orch.accounts.current(), accounts: await ctx.orch.accounts.list(), signingIn: ctx.orch.accounts.signingIn, order, aliases: ctx.accountAliases() };
+      const accounts = await ctx.orch.accounts.list();
+      const limits = await Promise.all(accounts.map(async ({ dir }): Promise<[string, StoredLimits | null]> => [dir, await ctx.orch.accounts.limits(dir)]));
+      return {
+        current: await ctx.orch.accounts.current(),
+        accounts,
+        signingIn: ctx.orch.accounts.signingIn,
+        order,
+        aliases: ctx.accountAliases(),
+        limits: Object.fromEntries(limits.filter((l): l is [string, StoredLimits] => l[1] !== null)),
+        kept: ctx.context.globalState.get(ACCOUNT_KEPT) === ctx.root,
+      };
     },
 
     async $setAccountAlias({ key, alias }: { key: string; alias: string }) {
@@ -109,10 +119,12 @@ function settingsRpc(ctx: RpcContext) {
     /**
      * Picks the agents' account. A config folder carries a settings.json whose hooks run as the agents start, so only a
      * folder this host found itself (the list the page shows) is taken, from whoever asks; none picks the default one.
+     * `keep`: whether the start screen is passed by from now on, while this workspace is the one open.
      */
-    async $setAccount({ dir }: { dir?: string | null }) {
+    async $setAccount({ dir, keep }: { dir?: string | null; keep?: boolean }) {
       if (dir && !(await ctx.orch.accounts.list()).some((a) => a.dir === dir)) throw new Error('That is not one of the Claude Code accounts found on this machine');
       await ctx.orch.accounts.set(dir);
+      if (keep !== undefined) await ctx.context.globalState.update(ACCOUNT_KEPT, keep ? ctx.root : undefined);
       return ctx.orch.accounts.current();
     },
 

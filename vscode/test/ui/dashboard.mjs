@@ -483,16 +483,15 @@ test("plan approval: the plan's questions are answered with the mouse and the ke
   }
 });
 
-test("tools: GitLab's CLI shows once installed; with it ready, a missing gh is not a problem", async () => {
-  // The Tasks page shows the whole line only when something is wrong: Claude Code here.
+test('tools: the rail says what is wrong, Home does while the rail is folded; with glab ready, a missing gh is not a problem', async () => {
   const health = `document.querySelector('[data-region="health"]')`;
-  await setHealth({ claude: { ok: false, error: 'not found on PATH' }, glab: cli(true, true, 'gl-ann') });
-  await until(`(${health} || {}).innerText?.includes('GitLab CLI')`, 'GitLab CLI in the health line');
-  assert.match(await textOf(health), /GitLab CLI gl-ann/);
-
+  const shown = () => b.eval(`getComputedStyle(${health}).display !== 'none'`);
   await setHealth({ claude: { ok: false, error: 'not found on PATH' }, glab: cli(false, false) });
-  assert.match(await textOf(health), /Claude Code not found on PATH/);
-  assert.doesNotMatch(await textOf(health), /GitLab CLI/, 'not when it is not installed');
+  assert.equal(await shown(), false, 'the rail says it');
+  await b.eval(`document.querySelector('.rail-fold').click(); true`);
+  assert.equal(await shown(), true);
+  assert.equal(await b.eval(`[...${health}.querySelectorAll('.hi')].filter((e) => e.offsetParent).map((e) => e.innerText.replace(/\\s+/g, ' ').trim())[0]`), 'Claude Code not found on PATH', 'what is wrong first, not what works');
+  await b.eval(`document.querySelector('.rail-fold').click(); true`);
 
   const rail = `document.querySelector('[data-region="rail-foot"]')`;
   await setHealth({ gh: cli(false), glab: cli(false, false) });
@@ -501,20 +500,25 @@ test("tools: GitLab's CLI shows once installed; with it ready, a missing gh is n
   assert.doesNotMatch(await textOf(rail), /GitHub CLI is not ready/, 'glab is ready: nothing is wrong');
 });
 
-test('setup: the tools list GitLab CLI as optional, signed in or how to sign in', async () => {
-  // The tools are on the setup page of a workspace with no config yet.
+test('setup: the first run is the whole window: the tools, the repositories found, how agents work', async () => {
   await b.eval(`window.__overview = { hasConfig: false }; true`);
+  const page = `document.querySelector('.first-run')`;
   try {
     await setHealth({ glab: cli(true, true, 'gl-ann') }, 'setup');
-    await until(`document.body.innerText.includes('GitLab CLI')`, 'the setup tools');
-    assert.match(await textOf('document.body'), /GitLab CLI logged in as gl-ann/);
+    await until(`!!${page} && ${page}.innerText.includes('GitLab CLI')`, 'the setup tools');
+    assert.match(await textOf(page), /Claude Code is ready.* Git and GitHub CLI as ann and GitLab CLI as gl-ann are here too\./);
+    assert.equal(await b.eval(`getComputedStyle(document.querySelector('.rail')).display`), 'none');
+    assert.ok(await b.eval(`document.querySelectorAll('.fr-repo .tick:checked').length`), 'what was found is ticked');
 
-    await setHealth({ glab: cli(false, false) }, 'setup');
-    await until(`document.body.innerText.includes('needed only for repos and issues on GitLab')`, 'how to get glab');
-    assert.match(await textOf('document.body'), /GitLab CLI not installed Optional: needed only for repos and issues on GitLab\. Run glab auth login\./);
-    assert.match(await textOf('document.body'), /GitHub CLI logged in as ann/);
+    await setHealth({ glab: { ...cli(false, false), installed: true } }, 'setup');
+    await until(`${page} && ${page}.innerText.includes('glab auth login')`, 'how to sign in to glab');
+    await setHealth({ claude: { ok: false, error: 'not found on PATH' } }, 'setup');
+    await until(`${page} && ${page}.innerText.includes('Claude Code is not ready')`, 'what is missing');
+    assert.match(await textOf(page), /not found on PATH\. Install it from docs\.claude\.com/);
+    await b.eval(`${page}.querySelector('[data-action="setup-skip"]').click(); true`);
+    await until(`!!document.querySelector('.home-unset')`, 'Home, which says it is not set up');
   } finally {
-    await b.eval(`window.__overview = {}; true`);
+    await b.eval(`window.__overview = {}; window.CS.S.ui.setupSkipped = undefined; true`);
   }
 });
 
@@ -1623,16 +1627,35 @@ test('composer: a group has one branch for its tasks only when you tick it, and 
   assert.doesNotMatch(config(), /oneBranch/, 'unticked, it is gone');
 });
 
-test('rail: the workspace is named with a folder icon, or a repo icon when it is a git repository itself', async () => {
-  const kind = () => b.eval(`(() => { const i = document.querySelector('[data-region="workspace"] .ws-icon'); return i && (i.classList.contains('ws-repo') ? 'repo' : 'folder'); })()`);
+test('home: the first day offers what to begin with and what to bring in, in place of the tasks', async () => {
+  await b.eval(`window.__overview = { tasks: [], sections: [] }; true`);
+  const page = `document.querySelector('.home.first-day')`;
+  try {
+    await b.eval(`(async () => { await window.CS.go({ name: 'agents' }); await window.CS.go({ name: 'home' }); return true; })()`);
+    await until(`!!${page} && ${page}.querySelectorAll('.bring-list li').length > 0`, 'the first day, with the catalog');
+    assert.match(await textOf(page), /^What should the team do first\? Say it in your own words\..*Audit a repository.*Review a pull request.*Add missing tests.*Bring in what you already use.*Git.*Add/);
+    await b.eval(`${page}.querySelector('.idea[data-id="audit"]').click(); true`);
+    await until(`/^What to audit/.test(document.querySelector('#composer-text').placeholder)`, 'the scenario picked');
+    assert.equal(await b.eval(`document.activeElement.id`), 'composer-text');
+  } finally {
+    await b.eval(`(async () => { window.__overview = {}; window.CS.S.draft.scenario = 'auto'; await window.CS.go({ name: 'home' }); return true; })()`);
+  }
+});
+
+test('rail: its head names the workspace, says what it is, and opens the menu of what is about all of it', async () => {
+  const head = `document.querySelector('[data-region="workspace"]')`;
+  const what = () => textOf(`${head}.querySelector('.brand-what')`);
   await b.eval(`(async () => { await window.CS.loadOverview(); return true; })()`);
-  assert.equal(await kind(), 'folder', 'a folder of repos');
-  assert.equal(await textOf(`document.querySelector('[data-region="workspace"] .brand-name')`), path.basename(ws));
+  assert.equal(await textOf(`${head}.querySelector('.brand-name')`), path.basename(ws));
+  assert.match(await what(), /^\d repositor(y|ies)$/);
+  await b.eval(`${head}.querySelector('.brand').click(); true`);
+  assert.match(await textOf(`${head}.querySelector('.menu-wrap.open .menu, .menu')`), /Repos & checks Claude Code in a terminal Work in another folder…/);
+  await b.eval(`${head}.querySelector('.menu [data-name="repos"]').click(); true`);
+  await until(`window.CS.S.route.name === 'repos'`, 'the repositories');
   execFileSync('git', ['init', '-q'], { cwd: ws });
   try {
-    await b.eval(`(async () => { await window.CS.loadOverview(); return true; })()`);
-    assert.equal(await kind(), 'repo');
-    assert.match(await b.eval(`document.querySelector('[data-region="workspace"] .brand-name').title`), /\(a git repository\)/);
+    await b.eval(`(async () => { await window.CS.go({ name: 'home' }); await window.CS.loadOverview(); return true; })()`);
+    assert.equal(await what(), 'A git repository');
   } finally {
     rmSync(path.join(ws, '.git'), { recursive: true, force: true });
   }

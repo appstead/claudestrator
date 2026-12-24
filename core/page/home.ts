@@ -8,6 +8,10 @@ interface HomeView extends View {
   starting: boolean;
   render(): void;
   tasksHtml(tasks: Card[]): string;
+  /** The plugins of the catalog, for the first day; null before they are read. */
+  apps: CatalogPluginView[] | null;
+  loadApps(): Promise<void>;
+  firstDay(): string;
   renderComposer(): void;
   scenario(): string;
   scenarioIds(): string[];
@@ -43,12 +47,13 @@ interface Views {
 }
 
 (function () {
-  const { $, EFFORT_LEVELS, PHONE, S, SCENARIO_INFO, ago, attempt, autosize, call, clock, closeTab, debounce, drawDraft, dropScreen, emptyDraft, esc, go, homeHealth, icon, loadOverview, miniSteps, money, newDot, okConfig, onScreen, outlineHtml, patch, persist, plural, scInfo, sevCounts, shake, size, statusMark, toast, views, warnTip } = window.CS;
+  const { $, EFFORT_LEVELS, PHONE, S, SCENARIO_INFO, ago, attempt, autosize, call, clock, closeTab, debounce, drawDraft, dropScreen, emptyDraft, esc, go, homeHealth, icon, loadOverview, miniSteps, money, newDot, okConfig, onScreen, outlineHtml, patch, persist, plural, scInfo, sevCounts, shake, size, toast, views, warnTip } = window.CS;
 
-  const EXAMPLES = [
-    'Add input validation to the signup form: email format, password ≥ 12 chars, show errors inline',
-    'Fix: the orders list shows times in UTC instead of the user\'s time zone',
-    'PROJ-123',
+  /** What to begin with, the first day: a scenario, in words of its own. */
+  const IDEAS = [
+    { id: 'audit', title: 'Audit a repository', text: 'A report of bugs and risks. Nothing is changed.' },
+    { id: 'pr-review', title: 'Review a pull request', text: 'Reviewers read it, you pick what to fix.' },
+    { id: 'cover-tests', title: 'Add missing tests', text: 'For the part of the code you name.' },
   ];
 
   /** An effort in a word, for a whole task. */
@@ -123,7 +128,7 @@ interface Views {
     const count = (k: number) => `${COUNT_WORDS[k] ?? k} ${k === 1 ? 'task is' : 'tasks are'}`;
     if (n('attention')) return `${count(n('attention'))} waiting for you`;
     if (n('running')) return `${count(n('running'))} being worked on`;
-    return tasks.length ? 'Nothing waits for you' : 'What should be done first?';
+    return tasks.length ? 'Nothing waits for you' : 'What should the team do first?';
   }
 
   /** The finished tasks in one line of Home: All tasks lists them. */
@@ -144,12 +149,13 @@ interface Views {
     let cta = '';
     if (t.status.key === 'waiting') cta = `<button class="btn you" data-action="open-task" data-id="${t.taskId}">${esc(t.checkpoint?.id === 'approve-plan' ? 'Read the plan' : t.checkpoint?.id === 'confirm-push' ? 'Review and push' : 'Decide')}</button>`;
     else if (t.status.resumable) cta = `<button class="btn" data-action="run" data-id="${t.taskId}">${icon('play')}${t.status.key === 'ready' && t.phase === 'intake' ? 'Start' : 'Resume'}</button>`;
-    else if (t.status.key === 'running' || t.status.key === 'queued') cta = `<button class="btn ghost" data-action="stop" data-id="${t.taskId}">${icon('stop')}Stop</button>`;
+    else if (t.status.key === 'running' || t.status.key === 'queued') cta = `<button class="btn ghost" data-action="stop" data-id="${t.taskId}">${icon('stop')}Stop</button>${t.status.key === 'running' ? `<button class="btn" data-action="open-task" data-id="${t.taskId}">Watch</button>` : ''}`;
     const prs = Object.entries(t.prs || {});
     // One line says how it is; the rest is what tells it from another task.
     const line = t.error ? `<div class="tc-error">${icon('alert')}${esc(t.error.message)}</div>` : `<div class="tc-line">${esc(t.queued ? `Queued: ${t.queued}` : t.checkpoint ? t.checkpoint.hint : live ? live.text : t.status.label)}</div>`;
     const facts = [
-      `<span class="mono">${esc(t.taskId)}</span>`,
+      // Its ticket or branch names it; its own id does when it has neither.
+      t.group?.jira || t.branch ? '' : `<span class="mono">${esc(t.taskId)}</span>`,
       t.group ? esc(t.group.jira || t.group.label) : '',
       t.scenario && t.scenario !== 'deliver' ? esc(t.scenarioLabel || scInfo(t.scenario).label) : '',
       t.branch ? esc(t.branch) : '',
@@ -158,7 +164,7 @@ interface Views {
     ].filter(Boolean);
     return `<article class="task-card tone-${t.status.tone}" data-action="open-task" data-id="${t.taskId}" tabindex="0">
       <div class="tc-main">
-        <div class="tc-title">${statusMark(t)}<span class="tt-title">${esc(t.title)}</span>${newDot(t)}</div>
+        <div class="tc-title"><span class="tt-title">${esc(t.title)}</span>${newDot(t)}</div>
         ${line}
         <div class="tc-meta">${miniSteps(t.mini)}${t.result && t.result.kind === 'audit' ? sevCounts(t.result.counts ?? {}) : ''}<span class="tc-facts">${facts.join(' · ')}</span></div>
       </div>
@@ -183,7 +189,7 @@ interface Views {
       }
       $('#view')!.innerHTML = `
         <div class="page home">
-          <header class="page-head inbox-head"><h1 data-region="home-title"></h1></header>
+          <header class="page-head inbox-head"><h1 data-region="home-title"></h1><p class="home-sub">Say it in your own words. You approve the plan before any code is written, and the push before anything leaves this machine.</p></header>
           <div data-region="onboarding"></div>
           <section class="composer card" data-region-static="composer"></section>
           <div data-region="health"></div>
@@ -192,6 +198,9 @@ interface Views {
         </div>`;
       await loadOverview();
       if (!onScreen(views.home)) return; // you went on to another screen meanwhile
+      // The first time in a folder: what agents may change there is asked before the first task.
+      const o = S.overview!;
+      if (o.root && !o.hasConfig && !o.tasks.length && !PHONE && !S.ui.setupSkipped && route.compose === undefined && !S.draft.text) return go({ name: 'setup' });
       this.renderComposer();
       this.render();
       const ta = $<HTMLTextAreaElement>('#composer-text');
@@ -224,28 +233,34 @@ interface Views {
         return;
       }
       patch('onboarding', !o!.hasConfig ? `
-        <div class="hero card">
-          <div class="hero-icon">${icon('wand')}</div>
-          <div class="hero-text">
-            <h2>Set up ${esc(o!.rootName)} in a minute</h2>
-            <p>Tell Claudestrator which repos the agents may change and which checks (lint, tests) must stay green. You can also skip this and just describe a task: the planner picks folders by name.</p>
-          </div>
-          <div class="hero-actions"><button class="btn primary" data-action="nav" data-name="setup">${icon('wand')}Set up workspace</button></div>
-        </div>` : o!.config && !o!.config.ok ? `
+        <div class="finished-row home-unset"><div class="grow"><b>${esc(o!.rootName)} is not set up</b><div class="muted small">Agents find its folders by name, and no checks run after them.</div></div>${PHONE ? '' : `<button class="btn" data-action="nav" data-name="setup">Set it up</button>`}</div>` : o!.config && !o!.config.ok ? `
         <div class="banner error">${icon('alert')}<div><b>The config has errors, so tasks cannot start.</b><ul>${o!.config.errors.map((e) => `<li>${esc(e)}</li>`).join('')}</ul></div><button class="btn sm" data-action="open-config">Open config.yaml</button></div>` : '');
+      $('.page.home')?.classList.toggle('first-day', !o!.tasks.length);
       patch('home-title', esc(homeTitle(o!.tasks)));
       patch('health', homeHealth(o!.health));
       patch('tasks', this.tasksHtml(o!.tasks));
       patch('machines', machinesHtml(o!.machines));
     },
+    apps: null,
+    async loadApps() {
+      if (this.apps || PHONE) return;
+      this.apps = [];
+      const got = await call('pluginCatalog').catch(() => null);
+      this.apps = got?.plugins ?? null;
+      if (this.apps && onScreen(views.home)) this.render();
+    },
+    /** What to begin with, and what else can be brought in, while there are no tasks. */
+    firstDay() {
+      const known = this.scenarioIds();
+      const ideas = IDEAS.filter((x) => known.includes(x.id)).map((x) => `<button class="idea" data-action="idea" data-id="${x.id}">${icon(scInfo(x.id).icon)}<b>${x.title}</b><span>${x.text}</span></button>`);
+      const apps = (this.apps ?? []).filter((p) => p.installed !== 'listed').map((p) => `<li>${window.CS.pluginIcon({ name: p.title, icon: p.icon })}<div class="grow"><b>${esc(p.title)}</b><span>${esc(p.description)}</span></div><button class="btn sm" data-action="app-add" data-name="${esc(p.name)}">Add</button></li>`);
+      return `<p class="ideas-lead">Or begin with something small</p><div class="ideas">${ideas.join('')}</div>
+        ${apps.length ? `<h2 class="bring">Bring in what you already use</h2><p class="muted small">Each one becomes an app in the rail.</p><ul class="bring-list">${apps.join('')}</ul>` : ''}`;
+    },
     tasksHtml(tasks) {
       if (!tasks.length) {
-        return `<div class="empty-tasks">
-          <div class="empty-illustration">${icon('bot', 'big')}</div>
-          <h3>No tasks yet</h3>
-          <p class="muted">Describe one above. A few to try:</p>
-          <div class="examples">${EXAMPLES.map((e) => `<button class="example" data-action="example" data-text="${esc(e)}">${icon('sparkles')}${esc(e)}</button>`).join('')}</div>
-        </div>`;
+        void this.loadApps();
+        return this.firstDay();
       }
       const groups = [
         { id: 'attention', title: 'Your turn', open: true },
@@ -257,8 +272,8 @@ interface Views {
           const list = tasks.filter((t) => t.status.group === g.id);
           if (!list.length) return '';
           const collapsed = S.ui[`group-${g.id}`] === undefined ? !g.open : S.ui[`group-${g.id}`];
-          return `<section class="group ${collapsed ? 'collapsed' : ''}">
-            <button class="group-head" data-action="toggle-group" data-id="${g.id}"><span>${g.title}</span><span class="count">${list.length}</span>${icon('chevron', 'chev')}</button>
+          return `<section class="group g-${g.id} ${collapsed ? 'collapsed' : ''}">
+            <button class="group-head" data-action="toggle-group" data-id="${g.id}"><span>${g.title}</span>${collapsed ? `<span class="count">${list.length}</span>` : ''}${icon('chevron', 'chev')}</button>
             <div class="cards">${list.map(taskCard).join('')}</div>
           </section>`;
         })
@@ -303,7 +318,7 @@ interface Views {
       const label = on.length === repos.length ? 'All repos' : on.length < 3 ? on.join(', ') : `${on.length} of ${repos.length} repos`;
       const item = (r: string) => `<button class="sc-pick" role="menuitemcheckbox" aria-checked="${on.includes(r)}" data-action="toggle-repo" data-name="${esc(r)}">${on.includes(r) ? icon('check') : '<span class="ic"></span>'}<span class="sc-text"><b>${esc(r)}</b></span></button>`;
       return `<span class="menu-wrap extra-select repos-select">
-        <button class="sc-current" data-action="eff-menu" aria-haspopup="menu" title="The repositories this task may change">${icon('repo')}${esc(label)}<span class="sc-caret">▾</span></button>
+        <button class="sc-current" data-action="eff-menu" aria-haspopup="menu" title="The repositories this task may change">${icon('repo')}${esc(label)}${icon('chevron', 'sc-caret')}</button>
         <div class="menu sc-menu" role="menu"><div class="menu-title">The task may change</div>${repos.map((r) => `<div class="sc-item">${item(r)}</div>`).join('')}</div>
       </span>`;
     },
@@ -320,7 +335,7 @@ interface Views {
       const one = levels.size === 1 ? [...levels][0] ?? '' : null;
       const label = one === null ? 'Mixed effort' : one ? EFFORT_WORDS[one] ?? one : 'Usual effort';
       const item = ({ level, text, hint }: EffortItem) => `<button role="menuitemradio" aria-checked="${one === level}" data-action="set-effort" data-name="*" data-level="${level}" class="${one === level ? 'current' : ''}">${one === level ? icon('check') : '<span class="ic"></span>'}<b>${text}</b><span class="muted small">${hint}</span></button>`;
-      return `<span class="menu-wrap"><button class="sc-current eff-all" data-action="eff-menu" aria-haspopup="menu" title="How hard every agent of this task thinks">${icon('gauge')}${esc(label)}<span class="sc-caret">▾</span></button>
+      return `<span class="menu-wrap"><button class="sc-current eff-all" data-action="eff-menu" aria-haspopup="menu" title="How hard every agent of this task thinks">${icon('gauge')}${esc(label)}${icon('chevron', 'sc-caret')}</button>
         <div class="menu eff-menu" role="menu"><div class="menu-title">Effort of every agent of this task</div>
           ${item({ level: '', text: 'Usual', hint: 'as each agent is set' })}
           ${EFFORT_LEVELS.map((l) => item({ level: l, text: EFFORT_WORDS[l] ?? l, hint: l })).join('')}
@@ -376,7 +391,7 @@ interface Views {
       patch(
         'scenarios',
         `<span class="menu-wrap sc-select">
-          <button class="sc-current sc-${info.custom ? 'custom' : sc}" data-action="eff-menu" aria-haspopup="menu" title="${esc(`${info.hint}${auto(sc) ? '\n\nPicked from your words; choose another to change it.' : ''}`)}">${icon(info.icon)}${esc(info.label)}${auto(sc) ? '<span class="sc-auto">auto</span>' : ''}<span class="sc-caret">▾</span></button>
+          <button class="sc-current sc-${info.custom ? 'custom' : sc}" data-action="eff-menu" aria-haspopup="menu" title="${esc(`${info.hint}${auto(sc) ? '\n\nPicked from your words; choose another to change it.' : ''}`)}">${icon(info.icon)}${esc(info.label)}${auto(sc) ? '<span class="sc-auto">auto</span>' : ''}${icon('chevron', 'sc-caret')}</button>
           <div class="menu sc-menu sc-names" role="menu">${this.scenarioIds()
             .map((id) => {
               const x = scInfo(id);

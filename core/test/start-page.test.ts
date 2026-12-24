@@ -34,15 +34,20 @@ interface StartScreenArgs {
   order?: string[] | undefined;
   aliases?: Record<string, string> | undefined;
   answers?: Record<string, unknown> | undefined;
+  /** The host's limits by folder, and whether you ticked Remember here. */
+  limits?: Record<string, object> | undefined;
+  kept?: boolean | undefined;
+  /** The app opens on it. */
+  launch?: boolean | undefined;
 }
 
-async function startScreen({ accounts, order = [], aliases = {}, answers = {} }: StartScreenArgs) {
+async function startScreen({ accounts, order = [], aliases = {}, answers = {}, limits = {}, kept = false, launch = false }: StartScreenArgs) {
   let html = '';
   const asked: [string, unknown][] = [];
   const went: unknown[] = [];
   const handlers: Record<string, Handler> = {};
   const region = { addEventListener: (type: string, fn: Handler) => void (handlers[type] = fn) };
-  let data = { current: {}, accounts, signingIn: false, order, aliases };
+  let data = { current: {}, accounts, signingIn: false, order, aliases, limits, kept };
   let loads = 0;
   const views: Record<string, { enter(r: unknown): Promise<void>; actions: Record<string, (el: unknown) => unknown>; changes: Record<string, (el: unknown) => unknown> }> = {};
   const aliasInput = { focused: false, focus() { this.focused = true; }, select() {} };
@@ -51,6 +56,8 @@ async function startScreen({ accounts, order = [], aliases = {}, answers = {} }:
     LOGO: '<svg></svg>',
     accountKey: (a: { email?: string; dir: string }) => (a.email ? a.email.toLowerCase() : `dir:${a.dir}`),
     esc: (s: unknown) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;'),
+    meter: (n: number) => `<meter>${n}</meter>`,
+    resetIn: () => '3h 56m',
     tilde: (dir: string) => dir.replace(/^(\/Users|\/home)\/[^/]+/, '~'),
     icon: (name: string) => `<i data-icon="${name}"></i>`,
     patch: (_region: string, h: string) => ((html = h), true),
@@ -66,7 +73,7 @@ async function startScreen({ accounts, order = [], aliases = {}, answers = {} }:
   const CS = new Proxy(known, { get: (t, k: string) => (k in t ? t[k] : () => '') });
   const script = fs.readFileSync(path.join(__dirname, '..', 'page', 'start.js'), 'utf8');
   vm.runInNewContext(script, { window: { CS }, Element });
-  await views.start!.enter({ name: 'start' });
+  await views.start!.enter({ name: 'start', ...(launch && { launch }) });
   /** The tiles' keys, in the order the page shows them. */
   const keys = () => [...html.matchAll(/class="acc-tile[^"]*" data-key="([^"]+)"/g)].map((m) => m[1]);
   const fire = (type: string, e: Record<string, unknown>) => handlers[type]!({ preventDefault() {}, ...e });
@@ -87,18 +94,17 @@ test('start: the first time there is only the tile that adds an account, on its 
 
 test('start: one account signed in from two folders is one tile, working under the folder in use, its other folder counted', async () => {
   const s = await startScreen({ accounts: [
-      { dir: `${ME}/.claude`, label: 'claude', email: 'Jurek@Rollix.email', current: false, loggedIn: true },
-      { dir: `${ME}/.claude-work`, label: 'work', email: 'jurek@rollix.email', current: true, loggedIn: true, plan: 'team' },
+      { dir: `${ME}/.claude`, label: 'claude', email: 'Work@Example.com', current: false, loggedIn: true },
+      { dir: `${ME}/.claude-work`, label: 'work', email: 'work@example.com', current: true, loggedIn: true, plan: 'team' },
       { dir: `${ME}/.claude-b`, label: 'b', email: 'b@example.com', current: false, loggedIn: false },
     ] });
-  assert.deepEqual(s.keys(), ['jurek@rollix.email', 'b@example.com']);
-  assert.match(s.html(), /class="acc-tile current" data-key="jurek@rollix.email" draggable="true">\s*<button class="acc-main" data-action="start-pick" data-dir="\/Users\/me\/.claude-work"/);
-  assert.match(s.html(), /Team · ~\/.claude-work \+1/);
-  assert.equal((s.html().match(/acc-inuse/g) || []).length, 1, 'the tile in use, and only it, says so');
-  assert.match(s.html(), /data-dir="\/Users\/me\/.claude-work"[\s\S]*?<span class="acc-inuse">In use<\/span>/);
-  assert.match(s.html(), /acc-state ok">Signed in/);
-  assert.match(s.html(), /acc-state warn">Signed out · sign in/);
-  assert.match(s.html(), /<h1>Choose an account<\/h1>/);
+  assert.deepEqual(s.keys(), ['work@example.com', 'b@example.com']);
+  assert.match(s.html(), /class="acc-tile on" data-key="work@example.com" draggable="true">\s*<button class="acc-main" data-action="start-pick" data-key="work@example.com" aria-pressed="true"/, 'the one in use is picked');
+  assert.match(s.html(), /Team, ~\/.claude-work \+1/);
+  assert.equal((s.html().match(/aria-pressed="true"/g) || []).length, 1);
+  assert.match(s.html(), /Signed out<\/span><span class="acc-meta wrap">Continue signs you in first/);
+  assert.match(s.html(), /<h1>Who is working today\?<\/h1>/);
+  assert.match(s.html(), /data-action="start-go">Continue as work@example.com</);
   assert.match(s.html(), /<button class="btn ghost sm start-back" data-action="go-home"/, 'back to the tasks, the account as it is');
 });
 
@@ -134,21 +140,45 @@ test('start: Alt+→ swaps a tile with the next one; at the end it stays', async
   assert.equal(s.asked.length, 1);
 });
 
-test('start: a signed-in account is worked under at once; a signed-out one is signed in to first', async () => {
+test('start: a tile picks the account, Continue works under it; a signed-out one is signed in to first', async () => {
   const s = await startScreen({ accounts: [
       { dir: `${ME}/.claude`, label: 'claude', email: 'a@x.dev', current: true, loggedIn: true },
       { dir: `${ME}/.claude-b`, label: 'b', email: 'b@x.dev', current: false, loggedIn: false },
     ] });
-  await s.view.actions['start-pick']!({ dataset: { dir: `${ME}/.claude` } });
+  await s.view.actions['start-go']!({ dataset: {} });
   assert.deepEqual(s.went, [{ name: 'home' }]);
-  await s.view.actions['start-pick']!({ dataset: { dir: `${ME}/.claude-b` } });
-  assert.deepEqual(s.asked, [['setAccount', { dir: `${ME}/.claude` }], ['setAccount', { dir: `${ME}/.claude-b` }], ['claudeLogin', null]]);
+  s.view.actions['start-pick']!({ dataset: { key: 'b@x.dev' } });
+  assert.match(s.html(), /Continue as b@x.dev/);
+  s.view.changes['start-keep']!({ checked: true });
+  await s.view.actions['start-go']!({ dataset: {} });
+  assert.deepEqual(s.asked, [['setAccount', { dir: `${ME}/.claude`, keep: false }], ['setAccount', { dir: `${ME}/.claude-b`, keep: true }], ['claudeLogin', null]]);
   assert.equal(s.went.length, 1, 'it stays on Start while you sign in');
 });
 
+test('start: the app passes it by once you had it remember the account, while that one is signed in', async () => {
+  const accounts = [{ dir: `${ME}/.claude`, label: 'claude', email: 'a@x.dev', current: true, loggedIn: true }];
+  assert.deepEqual((await startScreen({ accounts, kept: true, launch: true })).went, [{ name: 'home' }]);
+  assert.deepEqual((await startScreen({ accounts, kept: true })).went, [], 'opened by you (Switch Account)');
+  assert.deepEqual((await startScreen({ accounts, launch: true })).went, [], 'never ticked');
+  assert.deepEqual((await startScreen({ accounts: [{ ...accounts[0]!, loggedIn: false }], kept: true, launch: true })).went, []);
+});
+
+test('start: a tile shows the limits of its account, the newest of its folders', async () => {
+  const s = await startScreen({
+    accounts: [
+      { dir: `${ME}/.claude`, label: 'claude', email: 'a@x.dev', current: true, loggedIn: true },
+      { dir: `${ME}/.claude-2`, label: '2', email: 'a@x.dev', current: false, loggedIn: true },
+      { dir: `${ME}/.claude-b`, label: 'b', email: 'b@x.dev', current: false, loggedIn: true },
+    ],
+    limits: { [`${ME}/.claude`]: { at: 1, fiveHour: { pct: 90 } }, [`${ME}/.claude-2`]: { at: 2, fiveHour: { pct: 31, resetsAt: 5 }, sevenDay: { pct: 56 } } },
+  });
+  assert.match(s.html(), /Session<\/span><meter>31<\/meter><span>31%<\/span>[\s\S]*Week<\/span><meter>56<\/meter>[\s\S]*Session resets in 3h 56m/);
+  assert.match(s.html(), /Its limits show once agents run under it/);
+});
+
 test('start: an alias is the tile\'s name, with the email under it', async () => {
-  const s = await startScreen({ accounts: [{ dir: `${ME}/.claude-work`, label: 'work', email: 'jurek@rollix.email', current: true }], order: [], aliases: { 'jurek@rollix.email': 'Work' } });
-  assert.match(s.html(), /<span class="acc-avatar [^"]+" aria-hidden="true">W<\/span>\s*<span class="acc-name">Work<\/span>\s*<span class="acc-email">jurek@rollix.email<\/span>/);
+  const s = await startScreen({ accounts: [{ dir: `${ME}/.claude-work`, label: 'work', email: 'work@example.com', current: true }], order: [], aliases: { 'work@example.com': 'Work' } });
+  assert.match(s.html(), /<span class="acc-avatar" aria-hidden="true">W<\/span>\s*<span class="acc-name">Work<\/span>\s*<span class="acc-meta">work@example.com<\/span>/);
 });
 
 test('start: renaming writes the alias in the tile; Enter keeps it, an empty one takes it off', async () => {
@@ -178,19 +208,19 @@ test('start: Esc leaves the alias as it was', async () => {
 
 test('start: removing signs out of every folder of the account; its tile goes once the host did it', async () => {
   const accounts = [
-    { dir: `${ME}/.claude`, label: 'claude', email: 'jurek@rollix.email', current: false, loggedIn: true },
-    { dir: `${ME}/.claude-work`, label: 'work', email: 'jurek@rollix.email', current: true, loggedIn: true },
+    { dir: `${ME}/.claude`, label: 'claude', email: 'work@example.com', current: false, loggedIn: true },
+    { dir: `${ME}/.claude-work`, label: 'work', email: 'work@example.com', current: true, loggedIn: true },
     { dir: `${ME}/.claude-b`, label: 'b', email: 'b@x.dev', current: false, loggedIn: true },
   ];
   const kept = await startScreen({ accounts, order: [], aliases: {}, answers: { removeAccount: { removed: false } } });
-  await kept.view.actions['start-remove']!({ dataset: { key: 'jurek@rollix.email' } });
+  await kept.view.actions['start-remove']!({ dataset: { key: 'work@example.com' } });
   assert.deepEqual(kept.asked, [['removeAccount', { dirs: [`${ME}/.claude`, `${ME}/.claude-work`] }]]);
-  assert.deepEqual(kept.keys(), ['jurek@rollix.email', 'b@x.dev'], 'you said no: nothing changes');
+  assert.deepEqual(kept.keys(), ['work@example.com', 'b@x.dev'], 'you said no: nothing changes');
 
   const s = await startScreen({ accounts, order: [], aliases: {}, answers: { removeAccount: { removed: true } } });
   const before = s.loads();
   s.hostHas({ accounts: [accounts[2]!] });
-  await s.view.actions['start-remove']!({ dataset: { key: 'jurek@rollix.email' } });
+  await s.view.actions['start-remove']!({ dataset: { key: 'work@example.com' } });
   assert.equal(s.loads(), before + 1);
   assert.deepEqual(s.keys(), ['b@x.dev']);
 });

@@ -1236,13 +1236,6 @@ interface ConnectionArgs {
       'reset-color': async (el) => {
         if (await save({ method: 'updateSetting', params: { key: el.dataset.key, value: window.CS.LOOK[el.dataset.key as keyof PageLook] } })) views.settings.load();
       },
-      'pick-workspace': async () => {
-        const dir = await attempt('pickWorkspace');
-        if (!dir) return;
-        toast(`${DESKTOP ? 'Claudestrator directory' : 'Workspace'}: ${dir}`, 'ok');
-        await window.CS.loadOverview();
-        views.settings.load();
-      },
       'reveal-state': () => attempt('revealState'),
       'move-state': async () => {
         const r = await attempt('moveState');
@@ -1447,7 +1440,7 @@ interface ConnectionArgs {
         return `<button role="menuitemcheckbox" aria-checked="${on}" data-action="mcp-agent" data-server="${esc(server)}" data-agent="${esc(a.name)}">${on ? icon('check') : '<span class="ic"></span>'}<span class="${agentColor(a.color)}"><span class="adot"></span></span><span class="grow">${esc(a.name)}${a.enabled ? '' : ' <span class="muted small">off</span>'}</span><span class="muted small">${reach}</span></button>`;
       };
       return `<span class="menu-wrap mcp-agents" data-server="${esc(server)}">
-        <button class="btn ghost sm" data-action="eff-menu" aria-haspopup="menu" title="${esc(using.length ? `Used by ${using.map((a) => a.name).join(', ')}` : 'No agent uses it')}">${icon('users')}${label}<span class="sc-caret">▾</span></button>
+        <button class="btn ghost sm" data-action="eff-menu" aria-haspopup="menu" title="${esc(using.length ? `Used by ${using.map((a) => a.name).join(', ')}` : 'No agent uses it')}">${icon('users')}${label}${icon('chevron', 'sc-caret')}</button>
         <div class="menu mcp-agents-menu" role="menu">
           <div class="menu-title">Agents that use ${esc(server)}</div>
           ${c.agents.map(item).join('')}

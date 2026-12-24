@@ -54,7 +54,7 @@ const PARAMS: { [M in keyof Rpc]: Check } = {
   health: obj({ 'refresh?': T.bool() }),
   detect: none,
   accounts: none,
-  setAccount: obj({ 'dir?': nullable(T.str()) }),
+  setAccount: obj({ 'dir?': nullable(T.str()), 'keep?': T.bool() }),
   claudeLogin: none,
   addAccount: none,
   setAccountOrder: obj({ order: T.arr(T.str(1, 320), 0, 100) }),

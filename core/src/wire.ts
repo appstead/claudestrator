@@ -25,6 +25,8 @@ export interface Route {
   /** The finished task `compose` came from, whose tab closes once the new one starts. */
   closes?: string;
   scenario?: string | undefined;
+  /** The start screen as the app opens on it: passed by when you ticked Remember. */
+  launch?: boolean;
   /** A scenario's diagram to look at, not to edit (`scenario-diagram`). */
   view?: boolean;
   focus?: string;
@@ -101,13 +103,13 @@ export interface Rpc {
    * lowercase, or `dir:<folder>`: `order` has the keys in the order you put them (the rest follow), `aliases` the
    * short names you gave them.
    */
-  accounts: { params: void; result: { current: Account; accounts: AccountEntry[]; signingIn: boolean; order: string[]; aliases: Record<string, string> } };
+  accounts: { params: void; result: { current: Account; accounts: AccountEntry[]; signingIn: boolean; order: string[]; aliases: Record<string, string>; limits: Record<string, StoredLimits>; kept: boolean } };
   setAccountOrder: { params: { order: string[] }; result: Void };
   /** An empty alias takes it off. */
   setAccountAlias: { params: { key: string; alias: string }; result: Void };
   /** Signs out of an account in each of its folders and leaves it off the lists, after you confirm; the folders stay. */
   removeAccount: { params: { dirs: string[] }; result: { removed: boolean } };
-  setAccount: { params: { dir?: string | null }; result: Account };
+  setAccount: { params: { dir?: string | null; keep?: boolean }; result: Account };
   claudeLogin: { params: void; result: Void };
   /** A new account: a folder of its own, chosen, and signed in to in a terminal. */
   addAccount: { params: void; result: Void };

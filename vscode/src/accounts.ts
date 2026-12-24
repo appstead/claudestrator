@@ -120,17 +120,17 @@ class Accounts {
   }
 
   /** Where the account's limits, as agents last reported them, are kept (globalState). */
-  limitsKey(): string {
-    return `claudestrator.limits:${this.choice().shownDir}`;
+  limitsKey(dir: string = this.choice().shownDir): string {
+    return `claudestrator.limits:${dir}`;
   }
 
   /**
    * The account's 5-hour and weekly limits: whichever is newer of what agents last reported and the account's
    * newest status-line snapshot. A window whose reset time has passed is reported as fresh (0%).
    */
-  async limits(): Promise<StoredLimits | null> {
-    const stored = this.#args.globalState.get<StoredLimits>(this.limitsKey());
-    const snap: StatuslineSnapshot | null = await statuslineSnapshot(this.choice().shownDir);
+  async limits(dir: string = this.choice().shownDir): Promise<StoredLimits | null> {
+    const stored = this.#args.globalState.get<StoredLimits>(this.limitsKey(dir));
+    const snap: StatuslineSnapshot | null = await statuslineSnapshot(dir);
     const best = ([stored, snap].filter(Boolean) as StoredLimits[]).sort((a, b) => (b.at || 0) - (a.at || 0))[0];
     if (!best) return null;
     const now = Date.now() / 1000;

@@ -180,6 +180,8 @@ interface UiState {
   /** The Scenarios page lists the earlier versions of config.yaml. */
   scVersions?: boolean;
   extraEdit?: ExtraEdit | null;
+  /** The first run was put off: Home no longer opens on it. */
+  setupSkipped?: boolean;
   /** All tasks: which of them it lists, what they are grouped by, and the groups folded by hand, by key. */
   tasksShow?: 'all' | 'attention' | 'running' | 'stopped' | 'done';
   tasksBy?: 'group' | 'status' | 'none';
@@ -401,6 +403,10 @@ interface CSApi {
   /** Services that wait for your yes to run outside the sandbox, with the button (`action`) that lets them. */
   servicesWaitHtml(list: PendingService[], action: string, repo?: string): string;
   loadOverview(): Promise<Overview>;
+  /** Gets a plugin from the catalog or a repository once you allow it; whether it was added. */
+  installPlugin(from: 'catalog' | 'url', value: string): Promise<boolean>;
+  /** A plugin's picture, or its initial. */
+  pluginIcon(p: { name: string; icon: string | null }, size?: 'md' | 'lg'): string;
   LOOK: PageLook;
   hexOf(text: string): string | null;
   setColors(look: Pick<PageLook, 'colors' | 'themeColor'>): void;

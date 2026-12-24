@@ -249,7 +249,18 @@ interface Views {
     </li>`;
   }
 
+  /** Gets a plugin once you allow it, and has the rail show it; whether it was added. */
+  async function installPlugin(from: 'catalog' | 'url', value: string): Promise<boolean> {
+    const r = await attempt('installPlugin', { from, value });
+    if (!r || !r.added) return false;
+    toast(`Plugin ${r.added} added`, 'ok');
+    await loadOverview();
+    return true;
+  }
+  window.CS.installPlugin = installPlugin;
+
   /** A plugin's picture as the catalog sent it (a data: URI only), or its initial on a tile of the accent's colour. */
+  window.CS.pluginIcon = pluginIcon;
   function pluginIcon(p: { name: string; icon: string | null }, size: 'md' | 'lg' = 'md'): string {
     return p.icon && /^data:image\//.test(p.icon) ? `<img class="plugin-icon ${size}" src="${p.icon}" alt="">` : `<span class="plugin-icon plugin-initial ${size}" aria-hidden="true">${esc(p.name.slice(0, 1).toUpperCase())}</span>`;
   }
@@ -504,12 +515,10 @@ interface Views {
       this.busy = from === 'url' ? 'url' : value;
       this.render();
       this.renderPopup();
-      const r = await attempt('installPlugin', { from, value });
+      const added = await installPlugin(from, value);
       this.busy = null;
-      if (r && r.added) {
-        toast(`Plugin ${r.added} added`, 'ok');
+      if (added) {
         if (from === 'url') this.url = '';
-        await loadOverview();
         await this.load();
         await this.loadCatalog();
         if (this.popup && this.popup.name === value) {

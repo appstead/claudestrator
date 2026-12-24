@@ -148,6 +148,7 @@ interface HealthItemArgs {
     up: 'M12 19V5M5 12l7-7 7 7',
     down: 'M12 5v14M19 12l-7 7-7-7',
     chevron: 'M9 18l6-6-6-6',
+    chevrons: 'M7 15l5 5 5-5M7 9l5-5 5 5',
     back: 'M19 12H5M12 19l-7-7 7-7',
     sparkles: 'M12 3l1.9 5.8L20 10.7l-6.1 1.9L12 18.5l-1.9-5.9L4 10.7l6.1-1.9zM19 3v4M21 5h-4',
     message: 'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z',
@@ -252,7 +253,7 @@ interface HealthItemArgs {
   /** What the terminal button opens. */
   const TERMINAL_HINT = 'Claude Code in a terminal, with Claudestrator in context: ask anything about the workspace and its tasks, hand work to any of its agents, or start a scenario as a task';
   const SCENARIO_INFO: Record<string, ScenarioInfo> = {
-    deliver: { label: 'Deliver', icon: 'pr', hint: 'Plan → your approval → code and tests per repo → review → draft PRs', placeholder: 'Describe a task in plain words, or paste a Jira key (PROJ-123), an issue (#12, owner/repo#12) or a link to a Jira, GitHub, GitLab or Linear issue or a Confluence page…' },
+    deliver: { label: 'Deliver', icon: 'pr', hint: 'Plan → your approval → code and tests per repo → review → draft PRs', placeholder: 'Describe a task, or paste a Jira key, an issue, or a link to one' },
     readiness: { label: 'Check readiness', icon: 'checklist', hint: 'Finds the work for a ticket and checks every acceptance criterion. Changes nothing.', placeholder: 'Paste a Jira key or an issue link (Jira, GitHub, GitLab, Linear), e.g. “PROJ-123 check it is ready and every acceptance criterion is met”, or describe what should be done…' },
     audit: { label: 'Audit', icon: 'search', hint: 'Looks for bugs, bottlenecks, performance and security issues; a report rated critical / high / medium / low. Changes nothing.', placeholder: 'What to audit, e.g. “Audit the api repo: bottlenecks, performance, bugs” — or leave it general…' },
   };
@@ -262,13 +263,15 @@ interface HealthItemArgs {
    */
   /** The scenarios of agents of its own that come with Claudestrator. */
   const BUILTIN_ICON: Record<string, string> = { investigate: 'beaker', 'cover-tests': 'flask', 'pr-review': 'review', refactor: 'refresh' };
+  /** What the built-in ones that need something of their own ask for. */
+  const BUILTIN_ASKS: Record<string, string> = { 'pr-review': 'Paste a link to a pull request', 'cover-tests': 'Which part of the code needs tests?' };
   function scInfo(id: string): ScenarioInfo & { kind: string; custom?: true } {
     const builtin = SCENARIO_INFO[id];
     if (builtin) return { ...builtin, kind: id };
     const c = (okConfig()?.custom ?? []).find((x) => x.id === id);
     const kind = (c && c.kind) || 'deliver';
     const what = ({ deliver: 'ends with draft PRs', readiness: 'read-only, ends with a readiness report', audit: 'read-only, ends with an audit report' } as Record<string, string>)[kind];
-    return { label: c ? c.label : id, icon: (c?.source === 'built-in' && BUILTIN_ICON[id]) || 'wand', hint: c && c.description ? `${c.description} (${what})` : `Your scenario: ${what}`, placeholder: SCENARIO_INFO[kind]!.placeholder, kind, custom: true };
+    return { label: c ? c.label : id, icon: (c?.source === 'built-in' && BUILTIN_ICON[id]) || 'wand', hint: c && c.description ? `${c.description} (${what})` : `Your scenario: ${what}`, placeholder: (c?.source === 'built-in' && BUILTIN_ASKS[id]) || SCENARIO_INFO[kind]!.placeholder, kind, custom: true };
   }
   /** A task's scenario as a chip; a delivery from the Deliver scenario needs none. */
   const scenarioChip = (sc: string | undefined, label: string | undefined) => {
@@ -588,7 +591,7 @@ interface HealthItemArgs {
         <div class="shell">
           <aside class="rail" id="rail" aria-label="Claudestrator">
             <div class="rail-head">
-              <button class="brand" data-action="go-home" data-region="workspace" data-tip-when="rail-collapsed"></button>
+              <span class="menu-wrap brand-wrap" data-region="workspace"></span>
               <button class="rail-back" data-action="leave-setup" aria-label="Back from Setup" data-tip="Back from Setup" data-tip-when="rail-collapsed">${icon('back')}<span>Setup</span></button>
               <button class="icon-btn rail-fold" data-action="toggle-rail" aria-controls="rail" data-region="rail-fold"></button>
               <button class="icon-btn rail-close" data-action="toggle-nav" aria-label="Close the menu" title="Close the menu">${icon('x')}</button>
@@ -607,8 +610,8 @@ interface HealthItemArgs {
             <header class="topbar">
               <button class="icon-btn" data-action="toggle-nav" aria-label="Open the menu" aria-controls="rail" aria-expanded="false" title="Menu">${icon('menu')}</button>
               <span class="topbar-title" data-region="topbar-title"></span>
-              <button class="icon-btn" data-action="claude-terminal" aria-label="Claude Code in a terminal" title="${esc(TERMINAL_HINT)}">${icon('terminal')}</button>
-              <button class="icon-btn" data-action="new-task" aria-label="New task" title="New task (⌘⌥N)">${icon('plus')}</button>
+              <button class="icon-btn" data-action="open-search" aria-label="Search" title="Search (/)">${icon('search')}</button>
+              <button class="btn primary bar-new" data-action="new-task" aria-label="New task" title="New task (⌘⌥N)">${icon('plus')}</button>
             </header>
             <div data-region="open-tabs"></div>
             <div data-region="global-alerts"></div>
@@ -617,8 +620,6 @@ interface HealthItemArgs {
           </div>
         </div>`);
     }
-    // Start (choosing the account) is the whole window: no rail, no top bar.
-    $('.shell', app)!.classList.toggle('bare', S.route.name === 'start');
     setRailCollapsed(S.ui.railCollapsed === true);
     setRailWidth(S.ui.railWidth);
     // As they were last, until the overview says: no flash of another palette on a reload.
@@ -812,7 +813,7 @@ interface HealthItemArgs {
   function menuItem(m: PluginMenu) {
     const open = (S.ui.menuOpen ?? {})[m.plugin] === true;
     const here = m.pages.some((p) => onPluginPage(m, p.page));
-    const head = `<button class="nav-item nav-menu ${here && !open ? 'active' : ''}" data-action="plugin-menu" data-plugin="${esc(m.plugin)}" aria-expanded="${open}" title="${esc(`${m.title} · the plugin ${m.plugin}`)}">${icon(m.icon || 'puzzle')}<span class="nav-label">${esc(m.title)}</span>${icon('chevron', 'chev')}</button>`;
+    const head = `<button class="nav-item nav-menu ${here && !open ? 'active' : ''}" data-action="plugin-menu" data-plugin="${esc(m.plugin)}" aria-expanded="${open}" title="${esc(`${m.title} · the plugin ${m.plugin}`)}">${menuMark(m)}<span class="nav-label">${esc(m.title)}</span>${icon('chevron', 'chev')}</button>`;
     const pages = m.pages.map((p) => {
       const on = onPluginPage(m, p.page);
       const tip = `${m.title} · ${p.title}`;
@@ -820,6 +821,38 @@ interface HealthItemArgs {
     });
     return `${head}<div class="nav-menu-pages ${open ? '' : 'folded'}">${pages.join('')}</div>`;
   }
+
+  const wholeWindow = (o: Overview | null): boolean => S.route.name === 'start' || (S.route.name === 'setup' && !o?.hasConfig);
+
+  /** The folder the rail works in, over a menu of what is about the whole of it. */
+  function workspaceMenu(o: Overview): string {
+    const name = o.root ? o.rootName || o.root : 'No folder open';
+    const repos = okConfig()?.repos.length ?? 0;
+    const what = !o.root ? '' : o.rootIsRepo ? 'A git repository' : o.hasConfig && repos ? plural(repos, 'repository', 'repositories') : 'Not set up yet';
+    return `<button class="brand" data-action="eff-menu" aria-haspopup="menu" data-tip="${esc(name)}" data-tip-when="rail-collapsed"${o.root ? ` title="${esc(o.root)}"` : ''}>
+        <span class="logo" aria-hidden="true">${LOGO}</span><span class="brand-text"><b class="brand-name">${esc(name)}</b>${what ? `<span class="brand-what">${what}</span>` : ''}</span>${icon('chevrons', 'chev')}</button>
+      <div class="menu brand-menu" role="menu">${o.root ? `<div class="menu-title mono">${esc(tilde(o.root))}</div>` : ''}
+        ${o.root ? `<button data-action="nav" data-name="${o.hasConfig ? 'repos' : 'setup'}">${icon('repo')}${o.hasConfig ? 'Repos & checks' : 'Set it up'}</button>
+        <button data-action="claude-terminal" title="${esc(TERMINAL_HINT)}">${icon('terminal')}Claude Code in a terminal</button>` : ''}
+        <button data-action="pick-workspace">${icon('folder')}Work in another folder…</button>
+      </div>`;
+  }
+
+  /** The plugins' pictures, by their library file: read once for the plugins the rail shows. */
+  let pictures: Record<string, string> = {};
+  let picturesOf = '';
+  async function loadPictures(menus: PluginMenu[]): Promise<void> {
+    const files = menus.map((m) => m.file).sort().join('\n');
+    if (PHONE || files === picturesOf) return;
+    picturesOf = files;
+    const states = files ? await call('pluginStates').catch(() => null) : {};
+    // Not read (the host was busy starting): the next look at the overview asks again.
+    if (!states) return void (picturesOf = '');
+    pictures = Object.fromEntries(Object.entries(states).flatMap(([file, s]) => (s.icon && /^data:image\//.test(s.icon) ? [[file, s.icon]] : [])));
+    renderNav();
+  }
+  /** A plugin's picture in the rail and on its tab; one without it shows its menu's icon. */
+  const menuMark = (m: PluginMenu): string => (pictures[m.file] ? `<img class="app-pic" src="${pictures[m.file]}" alt="">` : icon(m.icon || 'puzzle'));
 
   function renderNav() {
     const o = S.overview;
@@ -856,13 +889,10 @@ interface HealthItemArgs {
     }
     const shownMenu = menus.find((m) => m.pages.some((p) => onPluginPage(m, p.page)));
     const shownPage = shownMenu && shownMenu.pages.find((p) => onPluginPage(shownMenu, p.page));
-    patch('topbar-title', esc(shownMenu && shownPage ? `${shownMenu.title} · ${shownPage.title}` : here ? here.label : S.route.name === 'tasks' ? 'All tasks' : ['home', 'task'].includes(S.route.name) ? HOME.label : 'Claudestrator'));
-    // The editor's tab already says Claudestrator: the rail names the folder it works in (a repo's icon when it is one),
-    // its path on hover.
-    const kind = o && o.rootIsRepo ? 'repo' : 'folder';
-    patch('workspace', o && o.root ? `<span class="ws-icon ws-${kind}">${icon(kind)}</span><span class="brand-name" title="${esc(`${o.root}${kind === 'repo' ? ' (a git repository)' : ''}\nOpen Home`)}">${esc(o.rootName || o.root)}</span>` : o ? `<span class="ws-icon">${icon('folder')}</span><span class="brand-name muted">No folder open</span>` : '');
-    const brand = $('.rail .brand');
-    if (brand) brand.dataset.tip = o && o.root ? `${o.rootName || o.root} · Home` : 'No folder open';
+    patch('topbar-title', esc(shownMenu && shownPage ? `${shownMenu.title} · ${shownPage.title}` : here ? here.label : o?.rootName || 'Claudestrator'));
+    // Start (choosing the account) and the first run are the whole window: no rail, no top bar.
+    $('.shell')!.classList.toggle('bare', wholeWindow(o));
+    patch('workspace', o ? workspaceMenu(o) : '');
     if (PHONE) patch('phone-ws', phoneWorkspaces());
     patch('open-tabs', taskTabs(o));
     patch('rail-foot', `${railHealth(o && o.health)}${accountSwitcher(o, Boolean(o && o.health && !o.health.checking && !healthProblem(o.health)))}${limitsPanel(o && o.limits)}`);
@@ -1113,7 +1143,7 @@ interface HealthItemArgs {
 
   /** The bar over every screen: Home, the tasks with a tab, Setup and the plugins open; then a terminal, the phone and what is new. */
   function taskTabs(o: Overview | null) {
-    if (!o || S.route.name === 'start') return '';
+    if (!o || wholeWindow(o)) return '';
     const byId = new Map(o.tasks.map((t) => [t.taskId, t]));
     const tabs = tabIds(o).flatMap((id) => {
       const t = byId.get(id);
@@ -1158,7 +1188,7 @@ interface HealthItemArgs {
           ${tool.install ? `<button class="btn sm" data-action="awake-install" title="Opens a terminal with this command; it asks for your password">${icon('download')}Install…</button>` : ''}
           ${tool.name && !ready ? `<button class="btn ghost sm" data-action="awake-check">${icon('refresh')}Check again</button>` : ''}</div>`;
     return `<span class="menu-wrap awake-wrap">
-      <button class="sc-current awake-btn ${choice ? 'picked' : ''} ${choice && !ready ? 'bad' : ''}" data-action="eff-menu" aria-haspopup="menu" title="${esc(tip)}">${icon(choice && !ready ? 'alert' : 'coffee')}${esc(label)}<span class="sc-caret">▾</span></button>
+      <button class="sc-current awake-btn ${choice ? 'picked' : ''} ${choice && !ready ? 'bad' : ''}" data-action="eff-menu" aria-haspopup="menu" title="${esc(tip)}">${icon(choice && !ready ? 'alert' : 'coffee')}${esc(label)}${icon('chevron', 'sc-caret')}</button>
       <div class="menu awake-menu" role="menu">
         <div class="menu-title">Keep the computer awake while the task runs</div>
         ${item({ minutes: 'off', text: 'Off', hint: 'the computer sleeps as usual' })}
@@ -1271,6 +1301,7 @@ interface HealthItemArgs {
       persist();
     }
     drawTheme();
+    void loadPictures(o.pluginMenus);
     if (started.length) {
       S.ui.taskTabs = [...new Set([...tabIds(o), ...started])];
       persist();
@@ -1765,15 +1796,13 @@ interface HealthItemArgs {
         else if (current && current.load) current.load();
       }
     },
-    example: (el) => {
-      S.draft.text = el.dataset.text;
-      S.draft.closes = '';
-      persist();
-      const ta = $<HTMLTextAreaElement>('#composer-text')!;
-      ta.value = S.draft.text;
-      autosize(ta);
-      ta.focus();
-      views.home.preview();
+    'pick-workspace': async () => {
+      closeMenus();
+      const dir = await attempt('pickWorkspace');
+      if (!dir) return;
+      toast(`${window.__csHost === 'desktop' ? 'Claudestrator directory' : 'Workspace'}: ${dir}`, 'ok');
+      await loadOverview();
+      current?.load?.();
     },
     'eff-menu': (el) => {
       const wrap = el.closest('.menu-wrap');
@@ -2156,6 +2185,23 @@ interface HealthItemArgs {
       views.setup.render();
     },
     'setup-create': () => views.setup.create(),
+    'setup-app': (el) => views.setup.toggleApp(el.dataset.name ?? ''),
+    'setup-skip': () => {
+      S.ui.setupSkipped = true;
+      persist();
+      return go({ name: 'home' });
+    },
+    'app-add': async (el) => {
+      if (!(await window.CS.installPlugin('catalog', el.dataset.name ?? ''))) return;
+      views.home.apps = null;
+      current?.refresh?.();
+    },
+    idea: (el) => {
+      S.draft.scenario = el.dataset.id;
+      persist();
+      drawDraft();
+      $('#composer-text')?.focus();
+    },
     'setup-pick': async () => {
       const res = await attempt('pickRepos', { forSetup: true });
       if (!res) return;
@@ -2560,7 +2606,7 @@ interface HealthItemArgs {
   // Live durations ("2m 13s") tick without re-rendering anything else.
   setInterval(() => tick(), 1000);
 
-  window.CS = { LOOK, hexOf, setColors, setButtons, closeTab, vscode, LOGO, PHONE, phoneMay, allowed, accountKey, call, attempt, save, errorsHtml, toast, icon, esc, md, $, $$, ago, clock, dur, tilde, money, fmtTokens, resetIn, meter, level, EFFORT_LABEL, EFFORT_HINT, ALL_EFFORTS, effortTag, size, plural, warnTip, stepName, OUTPUT_INFO, SCENARIO_INFO, scInfo, modelChoices, scenarioChip, groupChip, sevCounts, loopLimits, agentColor, agentAv, OUTPUT_ICON, S, views, pipeRowHtml, libraryMove, pipeEditors, pipeDragging: (id?: string) => pipeDrag !== null && (id === undefined || pipeDrag.id === id), go, patch, debounce, persist, statusBadge, miniSteps, sourceChip, outlineHtml, permissionCard, servicesWaitHtml, loadOverview, machineTasks: () => '', newsMenu: () => '', SETUP, SECTION_LOOK, taskActions, taskMenu, autosize, shake, refreshSoon, awakeMenu, awakePick, awakeHours, closeMenus, drawDraft, pickRepo, dropScreen, emptyDraft, actions, changes, inputs,
+  window.CS = { LOOK, hexOf, setColors, setButtons, closeTab, vscode, LOGO, PHONE, phoneMay, allowed, accountKey, call, attempt, save, errorsHtml, toast, icon, esc, md, $, $$, ago, clock, dur, tilde, money, fmtTokens, resetIn, meter, level, EFFORT_LABEL, EFFORT_HINT, ALL_EFFORTS, effortTag, size, plural, warnTip, stepName, OUTPUT_INFO, SCENARIO_INFO, scInfo, modelChoices, scenarioChip, groupChip, sevCounts, loopLimits, agentColor, agentAv, OUTPUT_ICON, S, views, pipeRowHtml, libraryMove, pipeEditors, pipeDragging: (id?: string) => pipeDrag !== null && (id === undefined || pipeDrag.id === id), go, patch, debounce, persist, statusBadge, miniSteps, sourceChip, outlineHtml, permissionCard, servicesWaitHtml, loadOverview, machineTasks: () => '', installPlugin: async () => false, pluginIcon: () => '', newsMenu: () => '', SETUP, SECTION_LOOK, taskActions, taskMenu, autosize, shake, refreshSoon, awakeMenu, awakePick, awakeHours, closeMenus, drawDraft, pickRepo, dropScreen, emptyDraft, actions, changes, inputs,
     EFFORT_LEVELS, GROUP_TYPES, okConfig, statusMark, newDot, homeHealth, scRefresh,
     onScreen: (v: View) => current === v,
     // Called by the last script to load (config.js) once every view is registered.

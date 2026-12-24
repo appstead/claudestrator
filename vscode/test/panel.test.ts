@@ -645,6 +645,23 @@ test('panel: only an account the host found is chosen (a folder with settings.js
   assert.deepEqual(chosen, ['/home/me/.claude-2', '', null, undefined], 'nothing else was written');
 });
 
+test('panel: the start screen gets each account\'s limits, and is passed by where you had the account remembered', async () => {
+  const listed = [{ dir: '/h/.claude', label: 'default' }, { dir: '/h/.claude-2', label: 'work' }];
+  const p = integrationsPanel({ root: '/ws', accounts: { list: async () => listed, set: async () => undefined, limits: async (dir: string) => (dir === '/h/.claude' ? { at: 1 } : null) } });
+  const stored = new Map<string, unknown>();
+  Object.assign(p, { context: { globalState: { get: (k: string) => stored.get(k), update: async (k: string, v: unknown) => void stored.set(k, v) } } });
+  const first = await p.rpc.$accounts();
+  assert.deepEqual(first.limits, { '/h/.claude': { at: 1 } });
+  assert.equal(first.kept, false);
+  await p.rpc.$setAccount({ dir: '/h/.claude', keep: true });
+  await p.rpc.$setAccount({ dir: '/h/.claude-2' });
+  assert.equal((await p.rpc.$accounts()).kept, true, 'another account picked elsewhere leaves it');
+  Object.assign((p as unknown as { orch: object }).orch, { root: '/other' });
+  assert.equal((await p.rpc.$accounts()).kept, false, 'another workspace asks');
+  await p.rpc.$setAccount({ dir: '/h/.claude', keep: false });
+  assert.deepEqual([...stored.values()].filter(Boolean), []);
+});
+
 test('panel: Settings say whether Bitbucket has a token, from storage or the environment, without the token', async () => {
   settingValues.clear();
   const env = process.env.BITBUCKET_API_TOKEN;

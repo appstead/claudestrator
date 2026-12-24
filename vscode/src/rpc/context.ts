@@ -8,6 +8,8 @@ import type { Orchestrator } from '../orchestrator';
 
 /** Where the order of the start screen's account tiles, and their short names, are kept (globalState). */
 const ACCOUNT_ORDER = 'claudestrator.accountOrder';
+/** The workspace whose start screen is passed by: you ticked Remember there. */
+const ACCOUNT_KEPT = 'claudestrator.accountKept';
 const ACCOUNT_ALIASES = 'claudestrator.accountAliases';
 /** The MCP servers hidden on the Integrations page, by name (globalState): this machine's, as its servers are. */
 const MCP_HIDDEN = 'claudestrator.mcpHidden';
@@ -55,5 +57,5 @@ interface RpcContext {
   pipelineEdit(state: TaskState): Promise<PipelineEdit | null>;
 }
 
-export { LANGUAGES, ACCOUNT_ORDER, ACCOUNT_ALIASES, MCP_HIDDEN, askModal };
+export { LANGUAGES, ACCOUNT_KEPT, ACCOUNT_ORDER, ACCOUNT_ALIASES, MCP_HIDDEN, askModal };
 export type { RpcContext, PageView, Question };

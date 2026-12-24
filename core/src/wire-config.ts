@@ -589,7 +589,8 @@ export interface RepoGuess {
   baseBranch: string | undefined;
 }
 
-export type FoundRepo = RepoGuess & { name: string; path: string; dir: string };
+/** `lastCommit`: when its branch last got one; null when git cannot tell (no commits yet). */
+export type FoundRepo = RepoGuess & { name: string; path: string; dir: string; lastCommit: string | null };
 
 export interface PickedRepos {
   repos: (FoundRepo & { outside: boolean })[];
