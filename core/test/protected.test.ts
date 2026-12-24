@@ -9,6 +9,7 @@ import { guardBash } from '../src/guard';
 import { transition } from '../src/machine';
 import { buildPipeline } from '../src/pipeline';
 import * as config from '../src/config';
+import { engineOps } from '../src/bridge';
 import { buildAgentPrompt } from '../src/prompt';
 import { scanDiff } from '../src/secrets';
 import { workspace, harness, runTask, waitFor } from './helpers/e2e';
@@ -213,6 +214,8 @@ test('engine: what an agent writes of the settings is refused, kept and applied 
       ['.claude/rules/forms.md', null, FILES['.claude/rules/forms.md'], true],
       ['.mcp.json', null, FILES['.mcp.json'], false],
     ]);
+    const told = (await engineOps(() => h.engine).task(taskId)).checkpoint!;
+    assert.deepEqual([told.files, told.text], [['api: .claude/rules/forms.md', 'api: .mcp.json'], 'api: .claude/rules/forms.md\napi: .mcp.json'], 'the bot, the command line and another machine name them');
     await h.engine.answer({ taskId, checkpointId: 'protected-changes', option: 'apply' });
     for (const [f, content] of Object.entries(FILES)) assert.equal(fs.readFileSync(path.join(api, f), 'utf8'), content, f);
     s = await waitFor(async () => {

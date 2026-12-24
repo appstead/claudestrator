@@ -76,6 +76,13 @@ const PUBLISHING_ANSWERS: Readonly<Partial<Record<CheckpointId, readonly string[
 };
 // Its own keys only: a question named after one of Object's (`constructor`) is no question that publishes.
 const publishes = (checkpointId: string, option: string): boolean => Object.hasOwn(PUBLISHING_ANSWERS, checkpointId) && (PUBLISHING_ANSWERS[checkpointId as CheckpointId] ?? []).includes(option);
+/** "Apply" of an agent's changes to the repos' settings: Claude Code and VS Code act on them from then on (hooks, MCP servers, tasks). */
+const appliesChanges = (checkpointId: string, option: string): boolean => checkpointId === 'protected-changes' && option === 'apply';
+/**
+ * The answers only a person who saw what they do gives: no session's tool call, and the bot, the command line and
+ * another machine's task ask once more. The page shows what "Apply" writes, so it asks again for the publishing ones only.
+ */
+const needsYes = (checkpointId: string, option: string): boolean => publishes(checkpointId, option) || appliesChanges(checkpointId, option);
 
 /** Informational events: recorded for the UI and the audit trail, they never change state. */
 const INFO_EVENT_TYPES = ['agent_stopped', 'agent_progress', 'pr_opened', 'note', 'gates_ran', 'transition_rejected', 'jira_comment'] as const;
@@ -643,6 +650,8 @@ export type { Check };
 export {
   PUBLISHING_ANSWERS,
   publishes,
+  appliesChanges,
+  needsYes,
   T,
   INTAKE,
   OUTPUTS,

@@ -189,10 +189,20 @@ test('bridge: a session cannot answer what sends something out (a push, a review
   await ops.answer({ taskId: 'T-1', option: 'approve' });
   await assert.rejects(ops.answer({ taskId: 'T-1', option: 'approve-post' }), /sends this out/);
 
+  state = at('protected-changes', ['apply', 'retry', 'skip', 'stop']);
+  await assert.rejects(ops.answer({ taskId: 'T-1', option: 'apply' }), /apply writes an agent's changes into the repos' settings, so the user answers it themselves/);
+  await ops.answer({ taskId: 'T-1', option: 'skip' });
+  await ops.answer({ taskId: 'T-1', option: 'apply', confirmed: true });
+  assert.deepEqual(answered.splice(3).map((a) => [a.option, a.args?.confirmed]), [['skip', undefined], ['apply', true]]);
+  state = at('approve-plan', ['approve', 'approve-post', 'change']);
+
   // The session's tool call never carries the person's yes.
   const fake: BridgeOps = { ...fakeOps().ops, answer: ops.answer };
   const r = (await handleMessage(fake, call('answer_checkpoint', { taskId: 'T-1', option: 'approve-post', confirmed: true }))) as { result: { isError?: boolean } };
   assert.equal(r.result.isError, true, 'even when it says confirmed');
+  state = at('protected-changes', ['apply', 'skip']);
+  const applied = (await handleMessage(fake, call('answer_checkpoint', { taskId: 'T-1', option: 'apply', confirmed: true }))) as { result: { isError?: boolean } };
+  assert.equal(applied.result.isError, true, 'nor does it apply an agent’s changes to the settings');
   assert.equal(answered.length, 3, 'and nothing more reached the engine');
 });
 

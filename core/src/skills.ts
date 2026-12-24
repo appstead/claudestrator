@@ -491,6 +491,7 @@ Add \`--json\` for output to read with a program. Exit codes: 0 done, 1 failed o
 ## What is the user's alone
 
 - **Publishing.** \`push\` and \`push-comment\` at confirm-push, \`post\` at post-review and \`approve-post\` at approve-plan send something out: a push and its pull requests, a review on a PR, a comment on a Jira issue. Claudestrator refuses them without \`--yes\`, and prints what would go out. Give \`--yes\` only when the user asked for that answer to that question in this conversation; show them what goes out first.
+- **Applying settings.** \`apply\` at protected-changes writes what an agent changed of \`.claude/\`, \`.mcp.json\` or \`.vscode/\` into the repos: it needs \`--yes\` too, on the same terms.
 - **Approving a plan** for the user is answering for them: do it only when they said so.
 - An agent of a Claudestrator task gets nothing from \`claudestrator\`: its tasks are for the person it works for.
 `;

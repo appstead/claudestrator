@@ -470,6 +470,39 @@ test('bot: an answer that sends something out reaches the engine only after Yes'
   t.bot.stop();
 });
 
+test('bot: an agent’s changes to the settings are applied after a Yes, and only when the message names them all', async () => {
+  const t = setup();
+  const cp = checkpoint({ id: 'protected-changes', options: ['apply', 'retry', 'skip', 'stop'] });
+  let asked: TaskReport['checkpoint'] = { ...cp, text: '', files: ['api: .claude/settings.json', 'web: .mcp.json'] };
+  t.ops.task = async (taskId) => report({ taskId, checkpoint: asked });
+  const ask = async () => {
+    t.bot.onEvent(WS, { name: 'checkpoint', data: { taskId: 'T-1', checkpoint: cp, title: 'Cap bets' } });
+    await t.bot.idle;
+    return t.api.sent().at(-1)!;
+  };
+  const msg = await ask();
+  assert.match(String(msg.params.text), /Settings changes to apply · T-1\napi: \.claude\/settings\.json\nweb: \.mcp\.json$/);
+  t.api.press({ data: button(msg, 'Apply'), messageId: t.api.lastMessageId() });
+  await settle();
+  assert.deepEqual(t.answers, [], 'asked first');
+  t.api.press({ data: button(t.api.last('editMessageReplyMarkup'), 'Yes: Apply'), messageId: t.api.lastMessageId() });
+  await settle();
+  assert.deepEqual(t.answers, [{ taskId: 'T-1', option: 'apply', at: cp.at, confirmed: true }]);
+
+  const without = async (why: string) => {
+    const m = await ask();
+    assert.match(String(m.params.text), /Read and apply them on the dashboard\.$/, why);
+    assert.deepEqual(buttons(m).map((b) => b.text), ['Retry', 'Skip', 'Stop task'], why);
+  };
+  asked = { ...cp, text: '' };
+  await without('a window of a version that does not name them');
+  asked = { ...cp, text: '', files: Array.from({ length: 200 }, (_, i) => `api: .claude/rules/a-long-name-of-a-rule-${i}.md`) };
+  await without('more than a message holds');
+  asked = { ...cp, at: 'later', text: '', files: ['api: .mcp.json'] };
+  await without('the files of another question');
+  t.bot.stop();
+});
+
 test('bot: a checkpoint’s answers are buttons; an answer names the question it was shown for', async () => {
   const t = setup();
   const cp = checkpoint({ id: 'approve-step', options: ['approve', 'retry', 'stop'] });

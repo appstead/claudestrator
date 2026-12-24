@@ -11,7 +11,7 @@
 // folder it acts in, and with more than one folder each message says which.
 import * as crypto from 'node:crypto';
 import { CHECKPOINT_TITLE } from '../describe';
-import { publishes } from '../protocol';
+import { appliesChanges, needsYes } from '../protocol';
 import { redact } from '../secrets';
 import type { BridgeOps, TaskReport } from '../bridge';
 import type { EngineEvent, PhoneNews } from '../wire';
@@ -183,6 +183,16 @@ const label = (option: string): string => OPTION_LABEL[option] ?? option;
 const cut = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 /** When a window starts again, on this computer's clock: the weekly one is days away, so with the day. */
 const resetTime = (ms: number): string => new Date(ms).toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+
+/**
+ * The question about an agent's changes to the repos' settings, with the files it changed. "Apply" only when the
+ * message names all of them: else it would take a change you were not told of, so the dashboard asks.
+ */
+function namingChanges<T extends Pick<ShownCheckpoint, 'text' | 'options'>>(cp: T, files: readonly string[]): T {
+  const text = `${cp.text}\n${files.map(plain).join('\n')}`;
+  if (files.length && text.length <= MAX_TEXT) return { ...cp, text };
+  return { ...cp, text: `${cp.text}\nRead and apply them on the dashboard.`, options: cp.options.filter((o) => o !== 'apply') };
+}
 
 const icon = (state: string): string => STATE_ICON[state] ?? '•';
 const questionOf = (id: string): string => CHECKPOINT_TITLE[id] ?? id;
@@ -481,7 +491,8 @@ class TelegramBot {
       }
       case 'checkpoint': {
         const { taskId, checkpoint: cp, title } = e.data;
-        await this.#showCheckpoint(chat, { ws, taskId, id: cp.id, at: cp.at, options: cp.options, text: `${this.#where(w)}⏸ ${title}\n${questionOf(cp.id)} · ${taskId}` });
+        const asked = cp.id === 'protected-changes' ? (await this.#provider(ws).engine.ops.task(taskId).catch(() => null))?.checkpoint : null;
+        await this.#showCheckpoint(chat, { ...(asked?.at === cp.at && { files: asked.files }), ws, taskId, id: cp.id, at: cp.at, options: cp.options, text: `${this.#where(w)}⏸ ${title}\n${questionOf(cp.id)} · ${taskId}` });
         return;
       }
       case 'finished': {
@@ -505,7 +516,8 @@ class TelegramBot {
   }
 
   /** Shows a task's question with its answers; the one shown before for the task loses its buttons. */
-  async #showCheckpoint(chat: number, cp: Omit<ShownCheckpoint, 'messageId'>): Promise<void> {
+  async #showCheckpoint(chat: number, { files, ...asked }: Omit<ShownCheckpoint, 'messageId'> & { files?: string[] | undefined }): Promise<void> {
+    const cp = asked.id === 'protected-changes' ? namingChanges(asked, files ?? []) : asked;
     await this.#retire({ chat, ws: cp.ws, taskId: cp.taskId });
     const messageId = await this.#send({ chatId: chat, text: cp.text, rows: this.#answerRows(cp) });
     this.#checkpoints.set(keyOf(cp.ws, cp.taskId), { ...cp, messageId });
@@ -644,9 +656,9 @@ class TelegramBot {
             this.#prompts.set(parseSent(id), { ws: action.ws, taskId: action.taskId, at: action.at, option: action.option });
             return this.#ack({ callbackId });
           }
-          if (publishes(shown.id, action.option) && !action.confirmed) {
+          if (needsYes(shown.id, action.option) && !action.confirmed) {
             await this.#buttons({ chatId: chat, messageId, rows: [[{ text: `Yes: ${label(action.option)}`, action: { ...action, confirmed: true } }, { text: 'Back', action: { ws: action.ws, kind: 'cancel', taskId: action.taskId, at: action.at } }]] });
-            return this.#ack({ callbackId, text: `${label(action.option)} sends it out. Sure?` });
+            return this.#ack({ callbackId, text: appliesChanges(shown.id, action.option) ? 'It writes these files into the repos’ settings. Sure?' : `${label(action.option)} sends it out. Sure?` });
           }
           await this.#ack({ callbackId });
           return this.#answer(chat, action);
@@ -686,7 +698,7 @@ class TelegramBot {
     }
   }
 
-  /** `confirmed`: the person pressed Yes on what goes out (an answer that publishes is not done without it). */
+  /** `confirmed`: the person pressed Yes on what it does (an answer that needs it is not done without). */
   async #answer(chat: number, a: { ws: string; taskId: string; at: string; option: string; feedback?: string; confirmed?: boolean }): Promise<void> {
     try {
       await this.#provider(a.ws).engine.ops.answer({ taskId: a.taskId, option: a.option, at: a.at, ...(a.feedback && { feedback: a.feedback }), ...(a.confirmed && { confirmed: true }) });
@@ -734,7 +746,7 @@ class TelegramBot {
     const { r, p } = found;
     const id = p.workspace.id;
     const text = `${this.#where(p.workspace)}${this.#reportText(r)}`;
-    if (r.checkpoint) return this.#showCheckpoint(chat, { ws: id, taskId, id: r.checkpoint.id, at: r.checkpoint.at, options: r.checkpoint.options, text });
+    if (r.checkpoint) return this.#showCheckpoint(chat, { ws: id, taskId, id: r.checkpoint.id, at: r.checkpoint.at, options: r.checkpoint.options, files: r.checkpoint.files, text });
     const rows: Button[][] = [];
     if (RUNNING.has(r.state)) rows.push([{ text: 'Stop', action: { ws: id, kind: 'stop', taskId } }]);
     else if (RESUMABLE.has(r.state)) rows.push([{ text: 'Resume', action: { ws: id, kind: 'resume', taskId } }]);
