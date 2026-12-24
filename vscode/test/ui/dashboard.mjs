@@ -983,6 +983,16 @@ test('settings: the list on the left goes to a section and marks the one you are
   await b.eval(`(async () => { await window.CS.go({ name: 'home' }); return true; })()`);
 });
 
+test('tabs: the bar over the page stays at the top as the page scrolls, over what goes by', async () => {
+  await b.eval(`(async () => { await window.CS.go({ name: 'settings' }); return true; })()`);
+  await until(`!!document.querySelector('#sec-config')`, 'a long page');
+  const seen = `(() => { const r = document.querySelector('.tabs-bar').getBoundingClientRect(); return [Math.round(scrollY) > 0, Math.round(r.top), !!document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.closest('.tabs-bar')]; })()`;
+  assert.deepEqual(await b.eval(seen), [false, 0, true]);
+  await b.eval(`window.scrollTo(0, 600); true`);
+  assert.deepEqual(await b.eval(seen), [true, 0, true]);
+  await b.eval(`(async () => { await window.CS.go({ name: 'home' }); return true; })()`);
+});
+
 test('settings: the page takes a colour of your own: picked, it is drawn in its shades; another palette leaves it', async () => {
   const ground = () => b.eval(`getComputedStyle(document.querySelector('#rail')).backgroundColor`);
   await b.eval(`(async () => { await window.CS.go({ name: 'settings' }); return true; })()`);
