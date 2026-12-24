@@ -124,7 +124,7 @@ hutch run build
 
 The certificate comes with an Apple Developer Program membership (Certificates → Developer ID Application). The app runs with the hardened runtime, with the entitlements Bun's JavaScriptCore needs (JIT, its dylibs). It has no App Sandbox, because the engine runs git, gh, claude and the checks wherever your repos are. Without a Developer ID, `scripts/post-wrap.ts` writes the version Finder shows and signs the bundle ad hoc.
 
-The icon is `assets/icon.svg`, the rail's logo on the brand gradient on macOS's icon grid. `bun scripts/icon.ts` renders it into `assets/icon.iconset`, which the build turns into the bundle's `.icns`.
+The icon is `assets/icon.svg`, the product's mark on its dark tile on macOS's icon grid. `bun scripts/icon.ts` renders it in headless Chrome (`CHROME=/path/to/chrome` when it is not in `/Applications`) into `assets/icon.iconset`, which the build turns into the bundle's `.icns`.
 
 ## Release
 
