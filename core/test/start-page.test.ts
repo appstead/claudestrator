@@ -51,6 +51,7 @@ async function startScreen({ accounts, order = [], aliases = {}, answers = {} }:
     LOGO: '<svg></svg>',
     accountKey: (a: { email?: string; dir: string }) => (a.email ? a.email.toLowerCase() : `dir:${a.dir}`),
     esc: (s: unknown) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;'),
+    tilde: (dir: string) => dir.replace(/^(\/Users|\/home)\/[^/]+/, '~'),
     icon: (name: string) => `<i data-icon="${name}"></i>`,
     patch: (_region: string, h: string) => ((html = h), true),
     call: async (method: string) => (method === 'accounts' ? (loads++, data) : {}),

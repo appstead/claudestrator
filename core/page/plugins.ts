@@ -1,17 +1,16 @@
-// Plugins: the folders of agents and scenarios this project and you use, each to turn on or off, in two tabs (Tools,
-// the plugins with a manifest; Scenarios, the libraries); a plugin's manifest (its settings, what starts it, the
-// reviews it runs by itself on this machine, with their logs); and Browse, the catalog to install from, each plugin's
-// popup with its README and pictures, a repository to name or a folder to pick. Registers `views.plugins` on
-// window.CS (app.js).
+// Plugins: the folders of agents and scenarios this project and you use, each a card to turn on or off, opened for its
+// settings, what starts it, the reviews it runs by itself on this machine (with their logs), its agents and scenarios;
+// and Browse, the catalog to get more from, each plugin's popup with what it adds, what it will do here and its README,
+// a repository to name or a folder to pick. Registers `views.plugins` on window.CS (app.js).
 
 /** A tab of the Plugins page. */
-type PluginsTab = 'tools' | 'scenarios' | 'browse';
+type PluginsTab = 'installed' | 'browse';
 
-/** The popup of a plugin of the catalog: which, what was read of it (null while it is read), and its tab. */
+/** The popup of a plugin of the catalog: which, what was read of it (null while it is read), and whether its README shows. */
 interface PluginPopup {
   name: string;
   view: PluginDetailsView | null;
-  tab: 'details' | 'setup';
+  readme: boolean;
 }
 
 /** What a plugin's card has in its *Review pull requests*: the links as typed, the choices, and what the last start did. */
@@ -39,7 +38,7 @@ interface PluginsView extends View {
   entered: number;
   /** The read under way: reads take turns, so two never add the same part of a log. */
   reading: Promise<void>;
-  /** The tab shown; null until one is picked: Tools when there are tools, else Scenarios, else Browse. */
+  /** The tab shown; null until one is picked: Installed when there are any, else Browse. */
   tab: PluginsTab | null;
   /** The catalog as last read; null before. */
   catalog: PluginCatalogView | null;
@@ -50,13 +49,14 @@ interface PluginsView extends View {
   busy: string | null;
   /** The libraries installed from git, with what is new upstream. */
   updates: PluginUpdates;
+  /** Their pictures and whether their programs run, by file. */
+  states: Record<string, PluginState>;
   load(): Promise<void>;
   loadUpdates(): Promise<void>;
+  loadStates(): Promise<void>;
   /** Reads the catalog (once a visit, again after an install). */
   loadCatalog(): Promise<void>;
   render(): void;
-  /** The tab shown: as picked, or the first with something in it. */
-  shownTab(): PluginsTab;
   openPopup(name: string): Promise<void>;
   renderPopup(): void;
   closePopup(): void;
@@ -75,7 +75,7 @@ interface Views {
 }
 
 (function () {
-  const { call, attempt, save, errorsHtml, toast, icon, esc, $, plural, ago, views, patch, S, persist, loadOverview, OUTPUT_INFO, EFFORT_LABEL, EFFORT_HINT, ALL_EFFORTS, modelChoices } = window.CS;
+  const { call, attempt, save, errorsHtml, toast, icon, esc, $, plural, ago, views, patch, S, persist, loadOverview, OUTPUT_INFO, tilde, EFFORT_LABEL, EFFORT_HINT, ALL_EFFORTS, modelChoices } = window.CS;
 
   const SEVERITY_NAMES = ['blocker', 'major', 'minor'];
 
@@ -157,15 +157,49 @@ interface Views {
   /** Where a plugin's own reviews are drawn in its tile, by its manifest's name. */
   const runsRegion = (name: string): string => `plugin-runs-${name.replace(/[^\w-]/g, '_')}`;
 
+  /** What a plugin is called here: its item in the rail, the catalog's name for it, or its own. */
+  const titleOf = (l: LibraryView): string => l.plugin?.menu?.title ?? views.plugins.states[l.file]?.title ?? l.label;
+
+  /** Its own reviews that run now: the runs of its manifest's name. */
+  const runsOf = (l: LibraryView): PluginRunView[] => (views.plugins.runs ?? []).filter((r) => l.plugin && r.plugin === l.plugin.name);
+
+  /** Where a plugin's state is drawn in its card: read every two seconds with the runs. */
+  const stateRegion = (l: LibraryView): string => `plugin-state-${l.file.replace(/[^\w-]/g, '_')}`;
+
+  /** How a plugin is now, in a few words: what is wrong with it, what it reviews, what is new, whether its program runs. */
+  function stateHtml(l: LibraryView): string {
+    const live = runsOf(l).filter((r) => r.state === 'running');
+    const behind = views.plugins.updates[l.file]?.behind ?? 0;
+    const say = (tone: string, text: string) => `<span class="${tone}">${text}</span>`;
+    if (!l.exists) return say('tone-error', 'Its folder is not found');
+    if (l.error) return say('tone-error', 'Does not load');
+    if (l.plugin?.missing.length) return say('tone-error', 'Needs a newer Claudestrator');
+    if (!l.enabled) return say('', 'Off');
+    if (live[0]) return say('tone-info', `Reviewing ${esc(live[0].repo.replace(/^.*\//, ''))} #${live[0].pr}${live.length > 1 ? ` and ${live.length - 1} more` : ''}`);
+    if (behind) return say('tone-info', plural(behind, 'new commit'));
+    if (views.plugins.states[l.file]?.running) return say('tone-ok', 'Running');
+    return say('', l.plugin?.pages.length ? 'Starts when you open it' : 'On');
+  }
+
+  /** What a plugin holds, a line each. */
+  function holdsHtml(l: LibraryView): string {
+    const pages = l.plugin?.pages ?? [];
+    const rows: [string, string][] = [
+      ...(pages.length ? [['menu', `${plural(pages.length, 'page')}: ${esc(pages.map((p) => p.title).join(', '))}`] as [string, string]] : []),
+      ...(l.plugin?.triggers.length ? [['zap', 'Starts when a pull request is opened'] as [string, string]] : []),
+      ...(l.agents.length || l.scenarios.length ? [['users', `${plural(l.agents.length, 'agent')}, ${plural(l.scenarios.length, 'scenario')}`] as [string, string]] : []),
+      [l.scope === 'user' ? 'user' : 'folder', l.scope === 'user' ? 'In all your projects' : 'In this project, for the team too'],
+    ];
+    return `<ul class="plugin-has">${rows.map(([ic, text]) => `<li>${icon(ic)}${text}</li>`).join('')}</ul>`;
+  }
+
   /**
-   * A plugin as one tile: on or off, its name, what it holds and where it is listed; one with a manifest, the reviews
-   * it runs by itself. Opened, it shows the rest: its file, its manifest's settings and triggers, and its agents and
-   * scenarios.
+   * A plugin as a card: its picture and name, on or off, what it holds, and how it is now. Opened, it shows the rest:
+   * the reviews it runs by itself, its manifest's settings and triggers, its agents and scenarios, and its file.
    */
   function pluginCard(l: LibraryView, c: ConfigData) {
     const agents = c.ok ? new Map(c.agents.map((a) => [a.name, a])) : new Map<string, AgentView>();
     const custom = c.ok ? c.config.custom : {};
-    const status = !l.exists ? `${icon('alert')}Not found at ${esc(l.file)}` : l.error ? `${icon('alert')}${esc(l.error)}` : !l.enabled ? 'Off: listed, and none of its agents or scenarios load.' : '';
     const agentRows = l.agents.map((n) => {
       const a = agents.get(n);
       return `<li><a data-action="nav" data-name="agents" class="mono">${esc(n)}</a>${a ? `<span class="chip small">${esc(OUTPUT_INFO[a.output]?.label ?? a.output)}</span><span class="muted small">${esc(a.description)}</span>` : ''}</li>`;
@@ -176,40 +210,43 @@ interface Views {
     });
     const open = pluginOpen(l.file);
     const healthy = l.exists && !l.error;
-    const missing = l.plugin && l.plugin.missing.length;
-    const description = (l.plugin && l.plugin.description) || '';
-    const holds = healthy ? `${plural(l.agents.length, 'agent')} · ${plural(l.scenarios.length, 'scenario')}` : '';
-    const problem = !l.exists ? 'not found' : l.error ? 'does not load' : missing ? 'needs a newer Claudestrator' : '';
-    return `<li class="plugin-tile ${l.enabled ? '' : 'off'} ${open ? 'open' : ''}" data-file="${esc(l.file)}">
+    const title = titleOf(l);
+    const state = views.plugins.states[l.file];
+    const name = l.plugin?.name ?? l.label;
+    const by = [name !== title || state?.publisher ? esc(name) : '', state?.publisher ? `by ${esc(state.publisher)}` : ''].filter(Boolean).join(' ');
+    const busy = views.plugins.busy === l.file;
+    const file = `data-file="${esc(l.file)}"`;
+    const page = l.enabled && l.plugin && !l.plugin.missing.length ? l.plugin.pages[0] : undefined;
+    const act = views.plugins.updates[l.file]?.behind
+      ? `<button class="btn primary sm" data-action="plugin-update" ${file} ${busy ? 'disabled' : ''}>${busy ? '<span class="spinner xs"></span>Updating…' : 'Update'}</button>`
+      : page && window.CS.phoneMay('pluginPage')
+        ? `<button class="btn sm" data-action="plugin-page" ${file} data-page="${esc(page.id)}">Open</button>`
+        : '';
+    const problem = l.error ? `<p class="plugin-status warn">${icon('alert')}${esc(l.error)}</p>` : !l.exists ? `<p class="plugin-status warn">${icon('alert')}Not found at ${esc(l.file)}</p>` : !l.enabled ? '<p class="muted small plugin-status">Off: listed, and none of its agents or scenarios load.</p>' : '';
+    return `<li class="plugin-tile ${l.enabled ? '' : 'off'} ${open ? 'open' : ''}" ${file}>
       <div class="plugin-head">
-        <label class="switch" title="${l.enabled ? 'On: its agents and scenarios load' : 'Off: it stays listed and does not load'}"><input type="checkbox" data-change="plugin-enabled" data-file="${esc(l.file)}" data-kind="${l.scope}" aria-label="${esc(l.label)} on" ${l.enabled ? 'checked' : ''}><span class="track"></span></label>
-        <button class="plugin-fold" data-action="plugin-fold" data-file="${esc(l.file)}" aria-expanded="${open}" title="${open ? 'Fold' : 'Show its agents, scenarios and settings'}">${icon('chevron', 'chev')}<span class="plugin-name">${esc(l.label)}</span>${l.plugin && l.plugin.version ? `<span class="chip small mono" title="Its plugin ${esc(l.plugin.name)}, this version">${esc(l.plugin.version)}</span>` : ''}</button>
-        <button class="btn ghost sm" data-action="lib-open" data-file="${esc(l.file)}" title="Open ${esc(l.file)}" aria-label="Open its library file" ${l.exists ? '' : 'disabled'}>${icon('edit')}</button>
-        <button class="btn ghost sm danger" data-action="lib-remove" data-file="${esc(l.file)}" data-kind="${l.scope}" title="Remove from the list" aria-label="Remove ${esc(l.label)}">${icon('trash')}</button>
+        ${pluginIcon({ name: title, icon: state?.icon ?? null })}
+        <div class="plugin-title"><span class="plugin-name">${esc(title)}</span>${by ? `<span class="muted small">${by}</span>` : ''}</div>
+        <label class="switch" title="${l.enabled ? 'On: its agents and scenarios load' : 'Off: it stays listed and does not load'}"><input type="checkbox" data-change="plugin-enabled" ${file} data-kind="${l.scope}" aria-label="${esc(title)} on" ${l.enabled ? 'checked' : ''}><span class="track"></span></label>
       </div>
-      ${description ? `<p class="muted small plugin-desc" title="${esc(description)}">${esc(description)}</p>` : ''}
-      <div class="plugin-meta">${holds ? `<span class="muted small">${holds}</span>` : ''}${problem ? `<span class="chip small warn">${icon('alert')}${problem}</span>` : ''}${l.enabled ? '' : '<span class="chip small">off</span>'}${fromGit(l.file)}<span class="grow"></span><span class="chip small" title="${l.scope === 'user' ? 'Listed in ~/.claudestrator/config.yaml' : "Listed in this project's .claudestrator/config.yaml: teammates get it too"}">${l.scope === 'user' ? 'all my projects' : 'this project'}</span></div>
-      ${l.plugin ? `<div data-region="${runsRegion(l.plugin.name)}"></div>` : ''}
+      <p class="plugin-desc">${esc(l.plugin?.description || (healthy ? 'Agents and scenarios you start as tasks.' : ''))}</p>
+      ${healthy ? holdsHtml(l) : ''}
+      <div class="plugin-foot"><span class="plugin-state" data-region="${stateRegion(l)}">${stateHtml(l)}</span>
+        <button class="btn ghost sm" data-action="plugin-fold" ${file} aria-expanded="${open}">${open ? 'Close' : l.plugin?.settings.length ? 'Settings' : 'Details'}</button>${act}</div>
       ${open ? `<div class="plugin-more">
-        <p class="muted small mono plugin-entry" title="Listed as ${esc(l.entry)}">${esc(l.file)}</p>
-        ${status ? `<p class="muted small plugin-status">${status}</p>` : ''}
+        ${problem}
+        ${l.plugin ? `<div data-region="${runsRegion(l.plugin.name)}"></div>` : ''}
         ${healthy ? pluginReview(l, c) : ''}
         ${healthy ? pluginManifest(l) : ''}
         ${healthy ? `<div class="plugin-holds">
           <div><h4 class="sc-list-head">${plural(l.agents.length, 'agent')}</h4>${agentRows.length ? `<ul class="plugin-list">${agentRows.join('')}</ul>` : '<p class="muted small">None.</p>'}</div>
           <div><h4 class="sc-list-head">${plural(l.scenarios.length, 'scenario')}</h4>${scenarioRows.length ? `<ul class="plugin-list">${scenarioRows.join('')}</ul>` : '<p class="muted small">None.</p>'}</div>
         </div>` : ''}
+        <div class="plugin-file"><span class="muted small">${l.plugin?.version ? `Version ${esc(l.plugin.version)}, ` : ''}${views.plugins.updates[l.file] ? 'from git, ' : ''}in <span class="mono" title="Listed as ${esc(l.entry)}">${esc(l.file)}</span></span>
+          <button class="btn ghost sm" data-action="lib-open" ${file} ${l.exists ? '' : 'disabled'}>${icon('edit')}Open its file</button>
+          <button class="btn ghost sm danger" data-action="lib-remove" ${file} data-kind="${l.scope}">${icon('trash')}Remove</button></div>
       </div>` : ''}
     </li>`;
-  }
-
-  /** A plugin installed from git: says so, and what is new upstream, with Update. */
-  function fromGit(file: string): string {
-    const u = views.plugins.updates[file];
-    if (!u) return '';
-    const busy = views.plugins.busy === file;
-    const newer = u.behind ? `<span class="chip small tone-info" title="Its repository has commits this copy has not">${plural(u.behind, 'new commit')}</span><button class="btn sm" data-action="plugin-update" data-file="${esc(file)}" ${busy ? 'disabled' : ''}>${busy ? '<span class="spinner xs"></span>Updating…' : `${icon('download')}Update`}</button>` : '';
-    return `<span class="chip small" title="Installed from git, in ~/.claudestrator/plugins">from git</span>${newer}`;
   }
 
   /** A plugin's picture as the catalog sent it (a data: URI only), or its initial on a tile of the accent's colour. */
@@ -217,89 +254,72 @@ interface Views {
     return p.icon && /^data:image\//.test(p.icon) ? `<img class="plugin-icon ${size}" src="${p.icon}" alt="">` : `<span class="plugin-icon plugin-initial ${size}" aria-hidden="true">${esc(p.name.slice(0, 1).toUpperCase())}</span>`;
   }
 
-  /** Install, Add (installed for another project, to list here) or a mark that this project has it. */
+  /** Get, Add (installed for another project, to list here) or a mark that this project has it. */
   function installButton(p: CatalogPluginView, size: 'sm' | 'lg' = 'sm'): string {
     const busy = views.plugins.busy === p.name;
-    if (p.installed === 'listed') return `<span class="chip ${size === 'sm' ? 'small' : ''} tone-ok">${icon('check')}Installed</span>`;
+    if (p.installed === 'listed') return `<span class="plugin-got">${icon('check')}Installed</span>`;
     const title = p.installed ? 'Installed already, for another project: list it here' : p.setup.length ? `Clones it and runs: ${esc(p.setup.join('; '))}` : 'Clones it';
-    return `<button class="btn ${size === 'sm' ? 'sm' : ''} ${p.installed ? '' : 'primary'}" data-action="plugin-install" data-name="${esc(p.name)}" ${views.plugins.busy ? 'disabled' : ''} title="${title}">${busy ? '<span class="spinner xs"></span>Installing…' : p.installed ? `${icon('plus')}Add` : `${icon('download')}Install`}</button>`;
+    return `<button class="btn ${size === 'sm' ? 'sm' : ''} ${p.installed ? '' : 'primary'}" data-action="plugin-install" data-name="${esc(p.name)}" ${views.plugins.busy ? 'disabled' : ''} title="${title}">${busy ? '<span class="spinner xs"></span>Getting it…' : p.installed ? `${icon('plus')}Add` : size === 'sm' ? 'Get' : `${icon('download')}Get it`}</button>`;
   }
 
-  /** A plugin of the catalog as a card: its picture, name, publisher and what it does; opens its popup. */
+  /** A plugin of the catalog as a card: its picture, name, what it does and whose it is; opens its popup. */
   function marketCard(p: CatalogPluginView): string {
     return `<li class="plugin-market-item">
-      <button class="plugin-market-open" data-action="plugin-details" data-name="${esc(p.name)}" title="About ${esc(p.name)}">
-        ${pluginIcon(p)}
-        <span class="plugin-market-text">
-          <span class="plugin-name">${esc(p.name)}</span>
-          <span class="muted small">${p.publisher ? esc(p.publisher) : esc(p.repo)}</span>
-          <span class="plugin-market-desc small">${esc(p.description)}</span>
-        </span>
+      <button class="plugin-market-open" data-action="plugin-details" data-name="${esc(p.name)}" title="About ${esc(p.title)}">
+        ${pluginIcon({ name: p.title, icon: p.icon })}
+        <span class="plugin-market-text"><span class="plugin-name">${esc(p.title)}</span><span class="plugin-market-desc small">${esc(p.description)}</span></span>
       </button>
-      <div class="plugin-market-act">${installButton(p)}</div>
+      <div class="plugin-market-act"><span class="muted small">${p.publisher ? esc(p.publisher) : esc(p.repo)}</span>${installButton(p)}</div>
     </li>`;
   }
 
-  /** Browse: the catalog's plugins, then a repository to install from and a folder to pick. */
+  /** Browse: the catalog's plugins, then a repository to get one from and a folder to pick. */
   function browseTab(): string {
     const v = views.plugins;
     const cat = v.catalog;
-    return `<div class="plugin-browse">
-      <p class="muted small">${cat ? (cat.online ? 'Plugins of the Claudestrator catalog. Open one to read about it before you install it.' : 'Offline: the catalog this version carries.') : 'Reading the catalog…'}</p>
-      ${cat ? `<ul class="plugin-market">${cat.plugins.map(marketCard).join('')}</ul>` : '<div class="loading"><div class="spinner"></div></div>'}
-      <section class="card plugin-other">
-        <h3>Other sources</h3>
-        <div class="plugin-other-row">
-          <label class="field grow"><span>From a git repository</span><input id="plugin-url" class="input mono" data-input="plugin-url" placeholder="https://github.com/owner/name.git" value="${esc(v.url)}" ${v.busy ? 'disabled' : ''}></label>
-          <button class="btn" data-action="plugin-install-url" ${v.busy ? 'disabled' : ''}>${v.busy === 'url' ? '<span class="spinner xs"></span>Installing…' : `${icon('download')}Install`}</button>
-          <button class="btn" data-action="lib-add" ${v.busy ? 'disabled' : ''}>${icon('folder')}A folder…</button>
-        </div>
-        <p class="muted small">From git, it is cloned into ~/.claudestrator/plugins and set up there once you allow what that runs. A folder of yours is listed where it is.</p>
-      </section>
-    </div>`;
+    return `${cat ? `${cat.online ? '' : '<p class="muted small">Offline: the catalog this version carries.</p>'}<ul class="plugin-market">${cat.plugins.map(marketCard).join('')}</ul>` : '<div class="loading"><div class="spinner"></div></div>'}
+      <h2 class="plugin-other">From somewhere else</h2>
+      <div class="plugin-other-row">
+        <input id="plugin-url" class="input mono" data-input="plugin-url" placeholder="https://github.com/owner/name.git" aria-label="A git repository" value="${esc(v.url)}" ${v.busy ? 'disabled' : ''}>
+        <button class="btn" data-action="plugin-install-url" ${v.busy ? 'disabled' : ''}>${v.busy === 'url' ? '<span class="spinner xs"></span>Getting it…' : 'Get'}</button>
+        <button class="btn ghost" data-action="lib-add" ${v.busy ? 'disabled' : ''}>${icon('folder')}Pick a folder</button>
+      </div>
+      <p class="muted small">From git, it is cloned into ~/.claudestrator/plugins once you allow it. A folder of yours is used where it is.</p>`;
   }
 
   const DATE = new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
 
-  /** The popup's body: its header (picture, name, publisher, Install), the facts, and Details (its README) or Setup. */
+  /** The popup's body: its picture and name, the facts, what it adds and what it will do here, or its README; Get below. */
   function popupHtml(pop: PluginPopup): string {
     const card = views.plugins.catalog?.plugins.find((p) => p.name === pop.name) ?? null;
     const d = pop.view;
     const p: CatalogPluginView | null = d ?? card;
     if (!p) return '';
-    const fact = (label: string, value: string) => `<div class="plugin-fact"><dt>${label}</dt><dd>${value}</dd></div>`;
-    const date = d && d.updated && !Number.isNaN(Date.parse(d.updated)) ? DATE.format(new Date(d.updated)) : null;
+    const fact = (label: string, value: string, tip = '') => `<div class="plugin-fact"${tip ? ` title="${esc(tip)}"` : ''}><dt>${label}</dt><dd>${value}</dd></div>`;
+    const date = d && d.updated && !Number.isNaN(Date.parse(d.updated)) ? d.updated : null;
     const facts = d
-      ? `<dl class="plugin-facts">
-          ${fact('Version', d.version ? esc(d.version) : '—')}
-          ${fact('Last updated', date ?? '—')}
-          ${fact('Publisher', d.publisher ? (d.web ? `<a data-href="${esc(`https://github.com/${d.publisher}`)}" tabindex="0" role="link">${esc(d.publisher)}${icon('ext')}</a>` : esc(d.publisher)) : '—')}
-          ${fact('License', d.license ? esc(d.license) : '—')}
-        </dl>`
+      ? `<dl class="plugin-facts">${fact('Version', d.version ? esc(d.version) : '—')}${fact('Updated', date ? ago(date) : '—', date ? DATE.format(new Date(date)) : '')}${fact('License', d.license ? esc(d.license) : '—')}${fact('Works with', p.needs.length ? esc(p.needs.join(', ')) : '—')}</dl>`
       : '';
-    const readme = d && d.readme ? `<div class="markdown plugin-readme">${window.CS.md(d.readme, d.images)}</div>` : `<p class="muted">${d ? 'Its repository has no README to show.' : ''}</p>`;
-    const setup = `<div class="plugin-setup">
-        <p>Install clones <code>${esc(p.repo)}</code> into <code>${esc(d ? d.dir : `~/.claudestrator/plugins/${p.name}`)}</code>${p.setup.length ? ', then runs there, as you, once you allow it:' : '. Nothing in it runs to install it.'}</p>
-        ${p.setup.length ? `<pre class="code">${esc(p.setup.join('\n'))}</pre>` : ''}
-        <p class="muted small">Update pulls its newest commits and runs the steps again, once you allow it. Remove takes it off the list, and can delete its folder.</p>
-        <p class="muted small">A plugin's agents and its program run on your machine: install only one you trust.</p>
+    const here = (label: string, lines: string[]) => `<div><span class="muted small">${label}</span>${lines.map((l) => `<code>${esc(l)}</code>`).join('')}</div>`;
+    const about = `<div class="plugin-about">
+        <div><h3>What you get</h3>${p.gets.length ? `<ul class="plugin-gets">${p.gets.map((g) => `<li>${icon(g.icon)}${esc(g.text)}</li>`).join('')}</ul>` : `<p class="muted">${esc(p.description)}</p>`}</div>
+        <div><h3>What it will do here</h3><div class="plugin-here">${here('Clone into', [d ? tilde(d.dir) : `~/.claudestrator/plugins/${p.name}`])}${p.setup.length ? here('Run once, as you', p.setup) : ''}${here('From', [p.repo])}</div></div>
       </div>`;
-    const tab = (id: PluginPopup['tab'], label: string) => `<button class="tab ${pop.tab === id ? 'active' : ''}" data-action="plugin-popup-tab" data-tab="${id}" role="tab" aria-selected="${pop.tab === id}">${label}</button>`;
+    const readme = !d ? '<div class="loading"><div class="spinner"></div></div>' : d.readme ? `<div class="markdown plugin-readme">${window.CS.md(d.readme, d.images)}</div>` : '<p class="muted">Its repository has no README to show.</p>';
     return `<div class="plugin-pop">
-      <button class="btn ghost sm plugin-pop-x" data-action="plugin-popup-close" aria-label="Close">${icon('x')}</button>
       <header class="plugin-pop-head">
-        ${pluginIcon(p, 'lg')}
+        ${pluginIcon({ name: p.title, icon: p.icon }, 'lg')}
         <div class="plugin-pop-title">
-          <h2>${esc(p.name)}</h2>
-          <p class="muted">${p.publisher ? `${esc(p.publisher)} · ` : ''}${d && d.web ? `<a data-href="${esc(d.web)}" tabindex="0" role="link" class="mono">${esc(d.web.replace(/^https:\/\//, ''))}${icon('ext')}</a>` : `<span class="mono">${esc(p.repo)}</span>`}</p>
+          <h2>${esc(p.title)}</h2>
+          <p class="muted small">${esc(p.name)}${p.publisher ? ` by ${esc(p.publisher)}` : ''}${d && d.stars ? `, ${plural(d.stars, 'star')}` : ''}</p>
           <p>${esc(p.description)}</p>
-          ${d && d.stars ? `<p class="muted small">${icon('star')}${plural(d.stars, 'star')}</p>` : ''}
         </div>
-        <div class="plugin-pop-act">${installButton(p, 'lg')}</div>
+        <button class="icon-btn" data-action="plugin-popup-close" aria-label="Close">${icon('x')}</button>
       </header>
-      ${facts}
-      <div class="tabs" role="tablist">${tab('details', 'Details')}${tab('setup', 'Setup')}</div>
-      <div class="plugin-pop-body">${pop.tab === 'setup' ? setup : d ? readme : '<div class="loading"><div class="spinner"></div></div>'}</div>
+      <div class="plugin-pop-body">${facts}${pop.readme ? readme : about}
+        <div class="row plugin-links"><button class="btn ghost sm" data-action="plugin-popup-readme" aria-pressed="${pop.readme}">${icon(pop.readme ? 'back' : 'doc')}${pop.readme ? 'What you get' : 'Read its README'}</button>${d && d.web ? `<a class="btn ghost sm" data-href="${esc(d.web)}" tabindex="0" role="link">${icon('ext')}Its code on GitHub</a>` : ''}</div>
+      </div>
+      <footer class="plugin-pop-foot">${icon('shield')}<span class="muted small grow">A plugin runs on your machine with your rights. Get only ones you trust.</span><button class="btn ghost" data-action="plugin-popup-close">${p.installed === 'listed' ? 'Close' : 'Not now'}</button>${installButton(p, 'lg')}</footer>
     </div>`;
   }
 
@@ -362,6 +382,7 @@ interface Views {
     popup: null,
     busy: null,
     updates: {},
+    states: {},
     async enter() {
       const entered = ++this.entered;
       $('#view')!.innerHTML = `<div class="page plugins-page" data-region="plugins"></div>`;
@@ -411,10 +432,12 @@ interface Views {
       const list = (rs: PluginRunView[]): string => `<ul class="plugin-runs">${rs.map((r) => runRow(r, w !== null && w.id === r.id)).join('')}</ul>${w && rs.some((r) => r.id === w.id) ? '<pre class="log plugin-run-log" data-region="plugin-run-log"></pre>' : ''}`;
       const tools = (this.c?.libraries ?? []).flatMap((l) => (l.plugin ? [{ l, name: l.plugin.name }] : []));
       for (const { l, name } of tools) {
-        const own = runs.filter((r) => r.plugin === name);
+        patch(stateRegion(l), stateHtml(l));
+        if (!pluginOpen(l.file)) continue;
+        const own = runsOf(l);
         const body = own.length
           ? `<div class="plugin-tile-runs"><h4 class="sc-list-head">${icon('activity')}Running reviews</h4>${list(own)}</div>`
-          : pluginOpen(l.file)
+          : l.plugin?.triggers.length
             ? `<p class="muted small plugin-tile-runs">${icon('activity')}No review of its own runs now. One it starts by itself, on this machine and in any repository, shows here while it runs, with its log.</p>`
             : '';
         patch(runsRegion(name), body);
@@ -437,6 +460,13 @@ interface Views {
       this.c = await call('config');
       this.render();
       if (window.CS.phoneMay('pluginUpdates')) void this.loadUpdates();
+      if (window.CS.phoneMay('pluginStates')) void this.loadStates();
+    },
+    async loadStates() {
+      const states = await call('pluginStates').catch(() => null);
+      if (!states) return;
+      this.states = states;
+      this.render();
     },
     async loadUpdates() {
       const updates = await call('pluginUpdates').catch(() => null);
@@ -451,13 +481,8 @@ interface Views {
       this.render();
       this.renderPopup();
     },
-    shownTab() {
-      if (this.tab) return this.tab;
-      const libs = this.c?.libraries ?? [];
-      return libs.some((l) => l.plugin) ? 'tools' : libs.length ? 'scenarios' : 'browse';
-    },
     async openPopup(name) {
-      this.popup = { name, view: null, tab: 'details' };
+      this.popup = { name, view: null, readme: false };
       const dialog = popupDialog();
       this.renderPopup();
       if (!dialog.open && typeof dialog.showModal === 'function') dialog.showModal();
@@ -506,45 +531,45 @@ interface Views {
       if (!c) return;
       if (!c.root) return void patch('plugins', `<div class="empty-state">${icon('folder', 'big')}<h2>Open a folder first</h2></div>`);
       const libs = c.libraries;
-      const tools = libs.filter((l) => l.plugin);
-      const scenarios = libs.filter((l) => !l.plugin);
       // The phone installs nothing: no Browse there.
       const browse = window.CS.phoneMay('pluginCatalog');
-      const picked = this.shownTab();
-      const tab = picked === 'browse' && !browse ? (tools.length ? 'tools' : 'scenarios') : picked;
-      const tabButton = (id: PluginsTab, label: string, count: number | null, ic: string) => `<button class="tab ${tab === id ? 'active' : ''}" data-action="plugins-tab" data-tab="${id}" role="tab" aria-selected="${tab === id}">${icon(ic)}${label}${count === null ? '' : `<span class="count">${count}</span>`}</button>`;
-      const empty = (what: string, hint: string) => `<div class="empty-state">${icon('puzzle', 'big')}<h2>No ${what} yet</h2><p class="muted">${hint}</p>${browse ? `<button class="btn primary" data-action="plugins-tab" data-tab="browse">${icon('plus')}Browse plugins</button>` : ''}</div>`;
-      const body =
-        tab === 'browse' ? browseTab()
-        : tab === 'tools' ? (tools.length ? `<p class="muted small plugin-tab-hint">Plugins with a manifest: settings, what starts them, and the reviews they run by themselves on this machine.</p><ul class="plugin-tiles">${tools.map((l) => pluginCard(l, c)).join('')}</ul><div data-region="plugin-runs"></div>` : empty('tools', 'Tools are plugins with a manifest, such as githor or prowl: install one from the catalog.'))
-        : scenarios.length ? `<p class="muted small plugin-tab-hint">Agents and scenarios you start as tasks. Agents and scenarios of this project move into one from the Agents and Scenarios pages.</p><ul class="plugin-tiles">${scenarios.map((l) => pluginCard(l, c)).join('')}</ul>` : empty('scenario libraries', 'Add a folder with a <code>library.yaml</code>, or an empty folder to start one.');
+      const tab: PluginsTab = browse ? (this.tab ?? (libs.length ? 'installed' : 'browse')) : 'installed';
+      const tabButton = (id: PluginsTab, label: string) => `<button data-action="plugins-tab" data-tab="${id}" aria-pressed="${tab === id}">${label}</button>`;
+      const none = `<div class="empty-state">${icon('puzzle', 'big')}<h2>No plugins yet</h2><p class="muted">A plugin brings agents, scenarios and pages of its own.</p>${browse ? '<button class="btn primary" data-action="plugins-tab" data-tab="browse">Browse plugins</button>' : ''}</div>`;
+      const body = tab === 'browse' ? browseTab() : `${libs.length ? `<ul class="plugin-tiles">${libs.map((l) => pluginCard(l, c)).join('')}</ul>` : none}<div data-region="plugin-runs"></div>`;
       patch(
         'plugins',
         `<div class="page-head">
-          <div><h1>${icon('puzzle')}Plugins</h1>
-          <p class="lead">Agents and scenarios kept in a folder of their own (<code>library.yaml</code>), for all your projects or for this one. They load before your config, so this project can change their agents without touching the plugin. Turn one off to keep it listed without loading it.</p></div>
-          ${browse ? `<div class="row"><button class="btn primary" data-action="plugins-tab" data-tab="browse">${icon('plus')}Add plugin…</button></div>` : ''}
+          <h1>Plugins</h1>
+          ${browse ? `<div class="row"><button class="btn ghost" data-action="lib-add" title="Agents and scenarios kept in a folder of yours (library.yaml)">${icon('folder')}Add from a folder</button><button class="btn" data-action="plugin-from-git">${icon('branch')}Add from git</button></div>` : ''}
         </div>
         ${c.ok ? '' : errorsHtml(c.errors)}
-        <div class="tabs plugin-tabs" role="tablist">${tabButton('tools', 'Tools', tools.length, 'zap')}${tabButton('scenarios', 'Scenarios', scenarios.length, 'wand')}${browse ? tabButton('browse', 'Browse', null, 'search') : ''}</div>
+        ${browse ? `<div class="segmented plugin-tabs" role="group" aria-label="Plugins">${tabButton('installed', `Installed <span class="muted">${libs.length}</span>`)}${tabButton('browse', 'Browse')}</div>` : ''}
         <div class="plugin-tab-body">${body}</div>`
       );
-      if (tab === 'tools') this.renderRuns();
+      if (tab === 'installed') this.renderRuns();
     },
     actions: {
       'plugins-tab': async (el) => {
         const v = views.plugins;
         const tab = el.dataset.tab;
-        v.tab = tab === 'tools' || tab === 'scenarios' || tab === 'browse' ? tab : null;
+        v.tab = tab === 'installed' || tab === 'browse' ? tab : null;
         v.render();
         if (v.tab === 'browse' && !v.catalog) await v.loadCatalog();
       },
+      'plugin-from-git': async () => {
+        const v = views.plugins;
+        v.tab = 'browse';
+        v.render();
+        $<HTMLInputElement>('#plugin-url')?.focus();
+        if (!v.catalog) await v.loadCatalog();
+      },
       'plugin-details': (el) => views.plugins.openPopup(el.dataset.name ?? ''),
       'plugin-popup-close': () => views.plugins.closePopup(),
-      'plugin-popup-tab': (el) => {
+      'plugin-popup-readme': () => {
         const pop = views.plugins.popup;
         if (!pop) return;
-        pop.tab = el.dataset.tab === 'setup' ? 'setup' : 'details';
+        pop.readme = !pop.readme;
         views.plugins.renderPopup();
       },
       'plugin-install': (el) => views.plugins.install('catalog', el.dataset.name ?? ''),

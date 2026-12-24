@@ -1273,7 +1273,7 @@ test('panel: a plugin of the catalog installs after your yes, where you say; it 
   vscodeStub.window.showWarningMessage = async (m: string, o: { detail: string }) => (asked.push({ m, detail: o.detail }), answer);
   vscodeStub.window.showInformationMessage = async (_m: string, _o: unknown, ...items: string[]) => items[items.length - 1];
 
-  assert.deepEqual(await p.rpc.$pluginCatalog(), { online: true, plugins: [{ name: 'kit', description: 'A kit of agents', repo: 'https://example.test/kit.git', setup: ['node make-lib.js'], installed: null, publisher: null, icon: null }] }, 'not on GitHub and not installed: no picture to read');
+  assert.deepEqual(await p.rpc.$pluginCatalog(), { online: true, plugins: [{ name: 'kit', title: 'kit', needs: [], gets: [], description: 'A kit of agents', repo: 'https://example.test/kit.git', setup: ['node make-lib.js'], installed: null, publisher: null, icon: null }] }, 'not on GitHub and not installed: no picture to read');
   const before = await p.rpc.$pluginDetails({ name: 'kit' });
   assert.deepEqual([before.readme, before.web, before.dir], [null, null, dir], 'nothing to read it from yet');
   await assert.rejects(p.rpc.$pluginDetails({ name: 'nope' }), /The plugin catalog has no nope/);
@@ -1296,6 +1296,7 @@ test('panel: a plugin of the catalog installs after your yes, where you say; it 
   assert.deepEqual([after.installed, after.readme, after.images, after.icon], ['listed', '# kit\n\n![shot](cs-img:0)', [shot], shot]);
   assert.match(after.updated ?? '', /^\d{4}-/);
   assert.equal((await p.rpc.$pluginCatalog()).plugins[0]!.icon, shot, 'its picture on its card, from the clone');
+  assert.deepEqual(await p.rpc.$pluginStates(), { [file]: { icon: shot, title: null, publisher: null, running: false } });
 
   assert.deepEqual(await p.rpc.$pluginUpdates(), { [file]: { behind: 0 } });
   const redrawn = Buffer.from('89504e470d0a1a0a00', 'hex');

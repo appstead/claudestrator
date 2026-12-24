@@ -25,7 +25,7 @@ interface SwappedArgs {
 }
 
 (function () {
-  const { call, attempt, icon, esc, $, $$, views, go, patch, LOGO, accountKey } = window.CS;
+  const { call, attempt, icon, esc, $, $$, views, go, patch, LOGO, accountKey, tilde } = window.CS;
 
   /** Each account keeps one of the agents' hues, picked by its key: the same tile looks the same every time. */
   const HUES = ['blue', 'green', 'purple', 'orange', 'cyan', 'pink', 'yellow', 'red'];
@@ -34,7 +34,6 @@ interface SwappedArgs {
     for (const ch of key) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
     return `c-${HUES[h % HUES.length]}`;
   };
-  const home = (dir: string) => dir.replace(/^(\/Users|\/home)\/[^/]+/, '~');
   const ALIAS_MAX = 40;
 
   /** A Claude account, which may be signed in to in more than one config folder (~/.claude and ~/.claude-work). */
@@ -164,7 +163,7 @@ interface SwappedArgs {
     const shownName = a.alias || a.name;
     const state = a.loggedIn === undefined ? '' : a.loggedIn ? `<span class="acc-state ok">Signed in</span>` : `<span class="acc-state warn">Signed out · sign in</span>`;
     const more = a.dirs.length > 1 ? ` +${a.dirs.length - 1}` : '';
-    const meta = [a.plan ? a.plan[0]!.toUpperCase() + a.plan.slice(1) : '', `${home(a.dir)}${more}`].filter(Boolean).join(' · ');
+    const meta = [a.plan ? a.plan[0]!.toUpperCase() + a.plan.slice(1) : '', `${tilde(a.dir)}${more}`].filter(Boolean).join(' · ');
     const avatar = `<span class="acc-avatar ${hueOf(a.key)}" aria-hidden="true">${esc(shownName.charAt(0).toUpperCase())}</span>`;
     const email = a.alias ? `<span class="acc-email">${esc(a.name)}</span>` : '';
     if (editing) {

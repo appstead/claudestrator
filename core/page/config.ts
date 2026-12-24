@@ -109,7 +109,7 @@ interface IntegrationHeadArgs {
 }
 
 (function () {
-  const { call, attempt, save, errorsHtml, toast, icon, esc, $, $$, plural, warnTip, OUTPUT_INFO, SCENARIO_INFO, agentColor, agentAv, phoneMay, okConfig, go, views, patch, dur, fmtTokens, ago, EFFORT_LABEL, EFFORT_HINT, ALL_EFFORTS, modelChoices, libraryMove, S, persist, servicesWaitHtml } = window.CS;
+  const { call, attempt, save, errorsHtml, toast, icon, esc, $, $$, plural, warnTip, OUTPUT_INFO, SCENARIO_INFO, agentColor, agentAv, phoneMay, okConfig, go, views, patch, dur, fmtTokens, tilde, ago, EFFORT_LABEL, EFFORT_HINT, ALL_EFFORTS, modelChoices, libraryMove, S, persist, servicesWaitHtml } = window.CS;
   const REPORT_SCENARIOS = ['readiness', 'audit'];
   const ALL_OUTPUTS: Output[] = ['plan', 'code', 'tests', 'verdict', 'readiness', 'audit'];
   const asEffort = (v: string) => ALL_EFFORTS.find((e) => e === v);
@@ -530,9 +530,6 @@ interface IntegrationHeadArgs {
 
   const isRepoField = (f: string): f is 'name' | 'path' | 'role' | 'baseBranch' | 'setup' => f === 'name' || f === 'path' || f === 'role' || f === 'baseBranch' || f === 'setup';
   const isGateField = (f: string): f is 'name' | 'cmd' | 'when' | 'dir' => f === 'name' || f === 'cmd' || f === 'when' || f === 'dir';
-
-  /** A path as you would write it: your home folder as `~`. */
-  const tilde = (dir: string) => dir.replace(/^(\/Users|\/home)\/[^/]+/, '~');
 
   /** How long a check took, in words of its row. */
   const took = (ms: number) => (ms < 1000 ? 'under 1 s' : ms < 60000 ? `${Math.round(ms / 1000)} s` : dur(ms));
@@ -1413,7 +1410,7 @@ interface IntegrationHeadArgs {
         'mcp',
         `<div class="page-head"><div><h1>${icon('plug')}Integrations</h1>
           <p class="lead">Tickets, docs and tools the agents can reach: Jira and Confluence, and the MCP servers Claude Code loads for your account; Bitbucket, where pull requests open; and Telegram, which brings your tasks' questions to your phone. The check runs <code>claude mcp list</code>, which contacts every server.</p>
-          ${m.account ? `<div class="acc-line">${icon('user')}Account <b>${esc(m.account.email || m.account.label)}</b><span class="muted small">${esc(m.account.shownDir.replace(/^\/Users\/[^/]+/, '~'))} · ${esc(m.account.sourceText)}</span><button class="link small" data-action="open-account-menu">Switch account</button></div>` : ''}</div>
+          ${m.account ? `<div class="acc-line">${icon('user')}Account <b>${esc(m.account.email || m.account.label)}</b><span class="muted small">${esc(tilde(m.account.shownDir))} · ${esc(m.account.sourceText)}</span><button class="link small" data-action="open-account-menu">Switch account</button></div>` : ''}</div>
           <div class="row"><span class="muted small">${m.checking ? '<span class="spinner xs"></span> checking…' : m.checkedAt ? `checked ${ago(m.checkedAt)}` : ''}</span><button class="btn" data-action="mcp-refresh" ${m.checking ? 'disabled' : ''}>${icon('refresh')}Check again</button></div></div>
         ${this.s && this.c ? `<h3 class="section-title">Tickets</h3>${atlassianSection(this.s, this.c)}<h3 class="section-title">Pull requests</h3>${bitbucketSection(this.s)}<h3 class="section-title">Phone</h3>${telegramSection(this.s)}` : ''}
         <h3 class="section-title">MCP servers</h3>

@@ -473,6 +473,12 @@ export interface PluginSettingView {
  */
 export interface CatalogPluginView {
   name: string;
+  /** What it is called here (Git, for githor). */
+  title: string;
+  /** What the machine must have for it (gh, Node.js 22). */
+  needs: string[];
+  /** What it adds, each with an icon of the page's. */
+  gets: { icon: string; text: string }[];
   description: string;
   repo: string;
   setup: string[];
@@ -504,6 +510,17 @@ export interface PluginCatalogView {
   plugins: CatalogPluginView[];
   /** False: it could not be read online, and this is the list this build carries. */
   online: boolean;
+}
+
+/** What the page shows of a listed library beside its manifest. */
+export interface PluginState {
+  /** Its picture, as a data: URI. */
+  icon: string | null;
+  /** What the catalog calls it, and whose it is there; null for one the catalog has not. */
+  title: string | null;
+  publisher: string | null;
+  /** Its program runs now, for its pages. */
+  running: boolean;
 }
 
 /** The libraries installed from git, by file: how many commits upstream has that the clone has not (null: not known now). */

@@ -130,6 +130,11 @@ export class PluginBackends {
     return { url: `http://127.0.0.1:${port}/?token=${encodeURIComponent(token)}&embed=1&page=${encodeURIComponent(page)}` };
   }
 
+  /** The library files of the plugins whose program runs. */
+  running(): Set<string> {
+    return new Set([...this.#running.keys()].map((key) => key.slice(0, key.indexOf('\n'))));
+  }
+
   allow(spec: BackendSpec): Promise<void> {
     return this.#d.approvals.allow(spec);
   }

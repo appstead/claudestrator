@@ -36,6 +36,9 @@ function backendsOf(ctx: RpcContext): PluginBackends {
   return made;
 }
 
+/** The library files of the plugins whose program runs in this window. */
+const runningPlugins = (): Set<string> => backends?.running() ?? new Set();
+
 /** The plugin a page belongs to, when this project loads it and it has a backend. */
 async function specOf(ctx: RpcContext, file: string): Promise<BackendSpec> {
   const l = (await libraries.listLibraries({ workspace: ctx.root })).find((x) => x.file === file);
@@ -95,4 +98,4 @@ function pluginPagesRpc(ctx: RpcContext) {
   } satisfies Partial<RpcHandlers>;
 }
 
-export { pluginPagesRpc, pluginMenus };
+export { pluginPagesRpc, pluginMenus, runningPlugins };

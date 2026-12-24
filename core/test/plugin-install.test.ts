@@ -19,6 +19,12 @@ test('plugin catalog: the one built in lists cchand, githor, jiraffe and prowl, 
     ['jiraffe', ['npm ci', 'npm run build'], 'library.yaml'],
     ['prowl', ['bash install.sh --shared .'], 'library.yaml'],
   ]);
+  // The page draws each line of what a plugin adds with an icon it has.
+  const icons = new Set([...fs.readFileSync(path.join(__dirname, '..', '..', 'page', 'app.ts'), 'utf8').matchAll(/^ {4}([a-z]+): '[Mm]/gm)].map((m) => m[1]));
+  for (const e of parseCatalog(built)) {
+    assert.ok(e.title && e.needs?.length && e.gets?.length, e.name);
+    for (const g of e.gets) assert.ok(icons.has(g.icon), `${e.name}: ${g.icon}`);
+  }
   const ok = { name: 'x', repo: 'https://github.com/o/x.git', setup: [] };
   const entries = parseCatalog({
     plugins: [
@@ -39,6 +45,9 @@ test('plugin catalog: the one built in lists cchand, githor, jiraffe and prowl, 
 test('plugin catalog: read online when it can be, else the copy built in', async () => {
   const online = await readCatalog({ fetch: (async () => new Response(JSON.stringify({ plugins: [{ name: 'new-one', repo: 'git@github.com:o/new-one.git', setup: [] }] }))) as unknown as typeof fetch });
   assert.deepEqual([online.online, online.entries.map((e) => e.name)], [true, ['new-one']]);
+  // One online says less of a plugin than this version does (an older main): what this one says of it stays.
+  const older = await readCatalog({ fetch: (async () => new Response(JSON.stringify({ plugins: [{ name: 'githor', repo: 'https://github.com/appstead/githor.git', setup: [], needs: ['git', 7], gets: [{ icon: 'pr', text: 'PRs' }, { icon: '<b>', text: 'x' }] }] }))) as unknown as typeof fetch });
+  assert.deepEqual([older.entries[0]!.title, older.entries[0]!.needs, older.entries[0]!.gets], ['Git', ['git'], [{ icon: 'pr', text: 'PRs' }]]);
   const offline = await readCatalog({ fetch: (async () => Promise.reject(new Error('offline'))) as unknown as typeof fetch });
   assert.deepEqual([offline.online, offline.entries.map((e) => e.name)], [false, ['cchand', 'githor', 'jiraffe', 'prowl']]);
   const broken = await readCatalog({ fetch: (async () => new Response('<html>', { status: 200 })) as unknown as typeof fetch });

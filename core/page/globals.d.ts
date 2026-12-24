@@ -51,6 +51,7 @@ type PluginCatalogView = import('../src/wire').PluginCatalogView;
 type PluginDetailsView = import('../src/wire').PluginDetailsView;
 type CatalogPluginView = import('../src/wire').CatalogPluginView;
 type PluginUpdates = import('../src/wire').PluginUpdates;
+type PluginState = import('../src/wire').PluginState;
 type PluginMenu = import('../src/wire').PluginMenu;
 type PluginPageOpen = import('../src/wire').PluginPageOpen;
 type PluginSettingView = import('../src/wire').PluginSettingView;
@@ -341,6 +342,7 @@ interface CSApi {
   ago(iso: string | undefined | null): string;
   clock(t: string | number | Date): string;
   dur(ms: number): string;
+  tilde(dir: string): string;
   money(n: number): string;
   fmtTokens(n: number | undefined | null): string;
   resetIn(unix: number | undefined | null): string;
