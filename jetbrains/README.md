@@ -31,7 +31,7 @@ When the extension's engine or page changes, nothing here changes unless the wir
 | Commands (`Claudestrator: …`) | Tools | Claudestrator, the tool window's title and gear menus, Find Action |
 | Status bar items | Status bar widgets (tasks, Claude limits) |
 | Secret storage (Atlassian token) | Password safe |
-| Integrated terminal | A Claude Code session (Claudestrator terminal, Continue in terminal, Fix in chat, Fix review, Refine plan) runs in a terminal console with a tty, in the Run tool window, where you type to it; sign-ins run there as plain output; a command for a shell of your own opens the Terminal tool window with it on the clipboard |
+| Integrated terminal | A Claude Code session (Claudestrator terminal, Continue in terminal, Fix in chat, Fix review, Refine plan) runs in a terminal console with a tty, in the Run tool window, where you type to it; sign-ins run there as plain output; a command you answer yourself (`gh auth login`, installing the tool that keeps the computer awake) runs there with a tty too, and the tools are checked again when it ends |
 | Editor context menu "Start a Task from Selection" | Editor context menu, same name |
 
 ### Tasks in the background
@@ -84,6 +84,6 @@ Marketplace asks for a stable plugin id: `bondevn.claudestrator` (in `plugin.xml
 - **Publishing is manual.** `scripts/release.mjs` versions, builds, verifies and tags a release; signing and `publishPlugin` are run by hand, and there is no CI for it yet.
 - **No automated tests** for the Kotlin side. The sidecar was exercised by hand over stdio (`init` → `dashboard` → page `boot` → `shutdown`); the engine's own tests stay in `claudestrator/`.
 - **Texts that name VS Code.** A few lines of the page mention VS Code (for example "kept in VS Code's secret storage"). They are the extension's strings; making them host-aware is a change in `claudestrator/media`.
-- **Windows and Linux** are untested; the "continue in terminal" command put on the clipboard is quoted for POSIX shells and PowerShell.
+- **Windows and Linux** are untested; a command for a shell runs in `/bin/sh`, on Windows in PowerShell.
 - **JetBrains Gateway / remote development:** JCEF is limited there; the dashboard may not open.
 - **Command palette pickers** (`Answer…`, `Stop Task` without a selected task) exist as tree context menu items only.

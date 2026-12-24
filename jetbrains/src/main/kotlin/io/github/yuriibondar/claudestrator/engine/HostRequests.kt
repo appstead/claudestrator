@@ -51,7 +51,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 internal class HostRequests(private val project: Project, private val engine: EngineService) {
     private val processes = ConcurrentHashMap<Int, ProcessHandler>()
-    private val shells = ConcurrentHashMap<Int, InteractiveShell.Session>()
+
+    /** Shells asked for and not opened yet: the command the engine types into one comes right after. */
+    private val shells = ConcurrentHashMap<Int, JsonObject>()
 
     /** The engine's requests, one after another in the order it made them; what waits for you is shown on the UI thread. */
     private val queue = AppExecutorUtil.createBoundedApplicationPoolExecutor("Claudestrator requests", 1)
@@ -80,9 +82,10 @@ internal class HostRequests(private val project: Project, private val engine: En
                     // An account or a folder picked in this project's dashboard: the other projects hear it too.
                     EngineService.settingsChanged(project, listOf(key), toOrigin = false)
                 }
-                "terminalOpen" -> engine.respond(id, null).also { terminalOpen(p) }
-                "terminalShow" -> engine.respond(id, null).also { p.int("id")?.let { n -> shells[n]?.show() } }
-                "terminalSend" -> engine.respond(id, null).also { p.int("id")?.let { n -> shells[n]?.send(p.str("text") ?: "") } }
+                "terminalOpen" -> terminalOpen(id, p)
+                // It comes forward as it starts.
+                "terminalShow" -> engine.respond(id, null)
+                "terminalSend" -> terminalSend(id, p)
                 "terminalClose" -> engine.respond(id, null).also { terminalClose(p.int("id")) }
                 else -> engine.respondError(id, "unknown request $method")
             }
@@ -201,55 +204,67 @@ internal class HostRequests(private val project: Project, private val engine: En
 
     // ---------- terminals ----------
 
-    private fun terminalOpen(p: JsonObject) {
-        val id = p.int("id") ?: return
-        val name = p.str("name") ?: "Claude"
-        val cwd = p.str("cwd") ?: project.basePath
+    /** `request` is answered once the terminal's program runs, or could not be started. */
+    private fun terminalOpen(request: Int, p: JsonObject) {
+        val id = p.int("id") ?: error("terminalOpen: no id")
         val command = p.get("command")?.takeIf { it.isJsonArray }?.asJsonArray?.map { it.asString }
-        val env = p.obj("env")
         when {
-            command == null -> openShell(id, cwd)
-            env?.has(SESSION_ENV) == true -> runInTerminal(id, name, command, cwd, env)
-            else -> runProcess(id, name, command, cwd, env)
+            command == null -> {
+                shells[id] = p
+                engine.respond(request, null)
+            }
+            p.obj("env")?.has(SESSION_ENV) == true -> runInTerminal(request, id, p, command)
+            else -> runProcess(request, id, p, command)
         }
     }
 
     /**
-     * A Claude Code session the engine opens (it marks its terminals with [SESSION_ENV]): an interactive program, so it
-     * runs in a pseudo-terminal, shown in a terminal console in the Run tool window, where you type to it.
+     * What the engine types into a shell (a command for you to answer: `gh auth login`). The IDE's Terminal has no
+     * stable API to type into or to hear it close, so the shell opens running the command and ends with it.
      */
-    private fun runInTerminal(id: Int, name: String, command: List<String>, cwd: String?, env: JsonObject) {
-        val line = PtyCommandLine(command).withInitialColumns(TERMINAL_COLUMNS).withInitialRows(TERMINAL_ROWS).withConsoleMode(false)
-        line.withParentEnvironmentType(GeneralCommandLine.ParentEnvironmentType.CONSOLE).withCharset(StandardCharsets.UTF_8)
-        cwd?.let { line.withWorkDirectory(it) }
-        withEnv(line, env)
-        line.environment.putIfAbsent("TERM", "xterm-256color")
-        val handler = KillableProcessHandler(line)
-        processes[id] = handler
-        handler.addProcessListener(object : ProcessListener {
-            override fun processTerminated(event: ProcessEvent) {
-                processes.remove(id)
-                engine.terminalClosed(id, event.exitCode)
-            }
-        })
-        ApplicationManager.getApplication().invokeLater({
-            val console = TerminalExecutionConsole(project, handler)
-            RunContentManager.getInstance(project).showRunContent(DefaultRunExecutor.getRunExecutorInstance(), RunContentDescriptor(console, handler, console.component, name))
-            handler.startNotify()
-        }, project.disposed)
+    private fun terminalSend(request: Int, p: JsonObject) {
+        val id = p.int("id") ?: error("terminalSend: no id")
+        val shell = shells.remove(id) ?: error("this terminal is open already: nothing types into it here")
+        val text = p.str("text") ?: ""
+        val windows = System.getProperty("os.name").startsWith("Windows")
+        runInTerminal(request, id, shell, if (windows) listOf("powershell.exe", "-NoLogo", "-Command", text) else listOf("/bin/sh", "-c", text))
     }
 
-    /** `null` in the engine's env means "unset this one". */
-    private fun withEnv(line: GeneralCommandLine, env: JsonObject?) {
-        env?.entrySet()?.forEach { (k, v) -> if (v.isJsonNull) line.environment.remove(k) else line.environment[k] = v.asString }
+    /**
+     * An interactive program (a Claude Code session, which the engine marks with [SESSION_ENV], or a command in a shell):
+     * it runs in a pseudo-terminal, shown in a terminal console in the Run tool window, where you type to it.
+     */
+    private fun runInTerminal(request: Int, id: Int, p: JsonObject, command: List<String>) = start(request, id, {
+        val line = PtyCommandLine(command).withInitialColumns(TERMINAL_COLUMNS).withInitialRows(TERMINAL_ROWS).withConsoleMode(false)
+        setUp(line, p)
+        line.environment.putIfAbsent("TERM", "xterm-256color")
+        KillableProcessHandler(line)
+    }) { handler ->
+        val console = TerminalExecutionConsole(project, handler)
+        RunContentManager.getInstance(project).showRunContent(DefaultRunExecutor.getRunExecutorInstance(), RunContentDescriptor(console, handler, console.component, nameOf(p)))
+        handler.startNotify()
     }
 
     /** A one-off process (a sign-in) in the Run tool window, its output as it prints it; the engine hears when it ends. */
-    private fun runProcess(id: Int, name: String, command: List<String>, cwd: String?, env: JsonObject?) {
-        val line = GeneralCommandLine(command).withParentEnvironmentType(GeneralCommandLine.ParentEnvironmentType.CONSOLE).withCharset(StandardCharsets.UTF_8)
-        cwd?.let { line.withWorkDirectory(it) }
-        withEnv(line, env)
-        val handler = OSProcessHandler(line)
+    private fun runProcess(request: Int, id: Int, p: JsonObject, command: List<String>) = start(request, id, { OSProcessHandler(GeneralCommandLine(command).also { setUp(it, p) }) }) { handler ->
+        // run() attaches the console and starts the process, so its first lines (the sign-in link) are shown too.
+        RunContentExecutor(project, handler).withTitle(nameOf(p)).withActivateToolWindow(true).run()
+    }
+
+    /**
+     * Starts a terminal's program with `make`, shows it on the UI thread, and answers `request` then. One that does not
+     * start, or cannot be shown, is reported closed too: the engine waits for the end of what it asked for.
+     */
+    private fun start(request: Int, id: Int, make: () -> OSProcessHandler, show: (OSProcessHandler) -> Unit) {
+        val failed = { e: Exception ->
+            engine.terminalClosed(id, null)
+            engine.respondError(request, e.message ?: e.javaClass.simpleName)
+        }
+        val handler = try {
+            make()
+        } catch (e: Exception) {
+            return failed(e)
+        }
         processes[id] = handler
         handler.addProcessListener(object : ProcessListener {
             override fun processTerminated(event: ProcessEvent) {
@@ -257,19 +272,33 @@ internal class HostRequests(private val project: Project, private val engine: En
                 engine.terminalClosed(id, event.exitCode)
             }
         })
-        // run() attaches the console and starts the process, so its first lines (the sign-in link) are shown too.
-        ApplicationManager.getApplication().invokeLater({ RunContentExecutor(project, handler).withTitle(name).withActivateToolWindow(true).run() }, project.disposed)
+        ApplicationManager.getApplication().invokeLater {
+            try {
+                check(!project.isDisposed) { "The project was closed" }
+                show(handler)
+                engine.respond(request, null)
+            } catch (e: Exception) {
+                processes.remove(id)
+                // Not through the handler: until it is shown it only notes that it is to end.
+                handler.process.destroy()
+                failed(e)
+            }
+        }
     }
 
-    /** Registered at once: the engine opens the shell and types into it in the next breath (see InteractiveShell). */
-    private fun openShell(id: Int, cwd: String?) {
-        shells[id] = InteractiveShell.open(project, cwd)
+    private fun nameOf(p: JsonObject): String = p.str("name") ?: "Claude"
+
+    /** The folder and the environment the engine gave; `null` in its env means "unset this one". */
+    private fun setUp(line: GeneralCommandLine, p: JsonObject) {
+        line.withParentEnvironmentType(GeneralCommandLine.ParentEnvironmentType.CONSOLE).withCharset(StandardCharsets.UTF_8)
+        (p.str("cwd") ?: project.basePath)?.let { line.withWorkDirectory(it) }
+        p.obj("env")?.entrySet()?.forEach { (k, v) -> if (v.isJsonNull) line.environment.remove(k) else line.environment[k] = v.asString }
     }
 
     private fun terminalClose(id: Int?) {
         id ?: return
         processes.remove(id)?.destroyProcess()
-        shells.remove(id)?.close()
+        shells.remove(id)
     }
 
     private companion object {
