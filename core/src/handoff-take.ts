@@ -92,7 +92,13 @@ async function sshUntar({ host, command, into }: { host: string; command: string
   tar.stdin.on('error', () => undefined);
   const ended = (child: ReturnType<typeof spawn>): Promise<number | null> => new Promise((resolve) => child.on('close', resolve).on('error', () => resolve(null)));
   const timer = setTimeout(() => ssh.kill(), FETCH_MS);
-  const [sshCode, tarCode] = await Promise.all([ended(ssh), ended(tar)]);
+  const untarred = ended(tar).then((code) => {
+    // Nobody reads what ssh still sends: it would wait for ever to write it. A tar that failed needs no more of it.
+    ssh.stdout.resume();
+    if (code !== 0) ssh.kill();
+    return code;
+  });
+  const [sshCode, tarCode] = await Promise.all([ended(ssh), untarred]);
   clearTimeout(timer);
   if (sshCode !== 0 || tarCode !== 0) throw new Error(`the task was not fetched (ssh ${sshCode ?? 'cut off'}, tar ${tarCode ?? 'cut off'}): ${said.trim().split('\n').pop() || 'nothing said'}`);
 }

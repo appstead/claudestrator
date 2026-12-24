@@ -17,19 +17,28 @@ export interface Pipe {
 /** A tar of a folder's contents, as a stream; its end says whether tar did its part. */
 export interface Tarred {
   stream: Readable;
+  /** Resolves once tar has ended, rejects if it failed; one that was stopped did not. */
   done: Promise<void>;
+  /** Ends a tar nobody reads any more: it would wait for ever to write the rest. */
+  stop(): void;
 }
 
 export function tarOf(dir: string): Tarred {
   // macOS's tar writes `._name` files for extended attributes: files the manifest does not list, which the other side refuses.
   const child = spawn('tar', ['-c', '-C', dir, '.'], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, COPYFILE_DISABLE: '1' } });
   let stderr = '';
+  let stopped = false;
   child.stderr.on('data', (d) => (stderr = (stderr + d).slice(-2000)));
   const done = new Promise<void>((resolve, reject) => {
     child.on('error', reject);
-    child.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`tar failed (${code}): ${stderr.trim()}`))));
+    // One that failed just before it was stopped has an exit code of its own: that is still said.
+    child.on('exit', (code) => (code === 0 || (code === null && stopped) ? resolve() : reject(new Error(`tar failed (${code}): ${stderr.trim()}`))));
   });
-  return { stream: child.stdout, done };
+  const stop = (): void => {
+    stopped = true;
+    child.kill();
+  };
+  return { stream: child.stdout, done, stop };
 }
 
 export function sshPipe(): Pipe {
@@ -87,7 +96,9 @@ export function sshReceiver({ machine, ssh, pipe, tar = tarOf }: SshReceiverArgs
       const tarred = tar(archive);
       // The folder it is unpacked in is made and removed there; what it answers is the exit code of the receiving alone.
       const command = `d=$(mktemp -d) && tar -x -C "$d" && ${cli} handoff receive "$d" --json --workspace ${ws}; c=$?; rm -rf "$d"; exit $c`;
-      const [ran] = await Promise.all([pipe.run({ host: machine.ssh, command, stdin: tarred.stream, timeoutMs: RECEIVE_MS }), tarred.done]);
+      // Whatever ended ssh (no route, a full disk there) says so itself: tar must not keep that waiting, nor speak for it.
+      const run = pipe.run({ host: machine.ssh, command, stdin: tarred.stream, timeoutMs: RECEIVE_MS }).finally(() => tarred.stop());
+      const [ran] = await Promise.all([run, tarred.done]);
       const answer = parseImportResult(ran.stdout);
       if (answer && (ran.code === 0 || ran.code === 1)) return answer;
       throw new Error(`${machine.name} gave no answer to the handoff (ssh ${ran.code ?? 'timed out'}): ${ran.stderr.trim().split('\n').pop() || ran.stdout.trim() || 'nothing'}`);
