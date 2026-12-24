@@ -8,6 +8,7 @@
 //
 // It speaks for every folder Claudestrator has open (hub.ts): each event comes with its folder, each button names the
 // folder it acts in, and with more than one folder each message says which.
+import * as crypto from 'node:crypto';
 import { CHECKPOINT_TITLE } from '../describe';
 import { publishes } from '../protocol';
 import type { BridgeOps, TaskReport } from '../bridge';
@@ -64,6 +65,12 @@ type Action = { ws: string } & (
   | { kind: 'new-in'; text: string }
   | { kind: 'new'; text: string; scenario: string }
 );
+
+/** An action with the message its button is on: null until Telegram has said that message's id. */
+interface Remembered {
+  action: Action;
+  messageId: number | null;
+}
 
 /** A button: what it does here, or the Mini App it opens (at a task, with `task`). */
 type Button = { text: string; action: Action } | { text: string; app: string };
@@ -246,7 +253,12 @@ class TelegramBot {
   readonly #a: BotArgs;
   readonly #clock: BotClock;
   readonly #abort = new AbortController();
-  readonly #actions = new Map<string, Action>();
+  readonly #actions = new Map<string, Remembered>();
+  /**
+   * What the keys of this bot's buttons begin with. The messages outlive the process: a button of the bot before it
+   * must be unknown here, not the action this one gave the same number.
+   */
+  readonly #run = crypto.randomBytes(6).toString('base64url');
   #seq = 0;
   /** The latest question shown per task (keyOf). */
   readonly #checkpoints = new Map<string, ShownCheckpoint>();
@@ -393,33 +405,39 @@ class TelegramBot {
     }
   }
 
-  #keyboard(rows: readonly (readonly Button[])[]): Keyboard {
-    return { inline_keyboard: rows.filter((row) => row.length).map((row) => row.map((b) => ('app' in b ? { text: b.text, web_app: { url: b.app } } : { text: b.text, callback_data: this.#remember(b.action) }))) };
+  #keyboard(rows: readonly (readonly Button[])[], messageId: number | null): Keyboard {
+    return { inline_keyboard: rows.filter((row) => row.length).map((row) => row.map((b) => ('app' in b ? { text: b.text, web_app: { url: b.app } } : { text: b.text, callback_data: this.#remember({ action: b.action, messageId }) }))) };
   }
 
   /** The buttons of a message, if it has any. */
-  #markup(rows: readonly (readonly Button[])[] | undefined): { reply_markup?: Keyboard } {
-    return rows && rows.some((row) => row.length) ? { reply_markup: this.#keyboard(rows) } : {};
+  #markup(rows: readonly (readonly Button[])[] | undefined, messageId: number | null): { reply_markup?: Keyboard } {
+    return rows && rows.some((row) => row.length) ? { reply_markup: this.#keyboard(rows, messageId) } : {};
   }
 
-  #remember(action: Action): string {
-    const key = (++this.#seq).toString(36);
-    this.#actions.set(key, action);
+  #remember(button: Remembered): string {
+    const key = `${this.#run}${(++this.#seq).toString(36)}`;
+    this.#actions.set(key, button);
     if (this.#actions.size > MAX_ACTIONS) this.#actions.delete(this.#actions.keys().next().value!);
     return key;
   }
 
   async #send({ chatId, text, rows }: SendArgs): Promise<number> {
-    return parseSent(await this.#call('sendMessage', { chat_id: chatId, text: cut(text, MAX_TEXT), ...this.#markup(rows) }));
+    const markup = this.#markup(rows, null);
+    const messageId = parseSent(await this.#call('sendMessage', { chat_id: chatId, text: cut(text, MAX_TEXT), ...markup }));
+    for (const b of markup.reply_markup?.inline_keyboard.flat() ?? []) {
+      const button = 'callback_data' in b ? this.#actions.get(b.callback_data) : undefined;
+      if (button) button.messageId = messageId;
+    }
+    return messageId;
   }
 
   /** The message's text again, its buttons replaced (none: gone). */
   async #edit({ chatId, messageId, text, rows }: EditArgs): Promise<void> {
-    await this.#call('editMessageText', { chat_id: chatId, message_id: messageId, text: cut(text, MAX_TEXT), ...this.#markup(rows) });
+    await this.#call('editMessageText', { chat_id: chatId, message_id: messageId, text: cut(text, MAX_TEXT), ...this.#markup(rows, messageId) });
   }
 
   async #buttons({ chatId, messageId, rows }: ButtonsArgs): Promise<void> {
-    await this.#call('editMessageReplyMarkup', { chat_id: chatId, message_id: messageId, reply_markup: this.#keyboard(rows) });
+    await this.#call('editMessageReplyMarkup', { chat_id: chatId, message_id: messageId, reply_markup: this.#keyboard(rows, messageId) });
   }
 
   /** The spinner on a pressed button stops; `text` shows for a moment (an alert, for what went wrong). */
@@ -597,8 +615,10 @@ class TelegramBot {
   }
 
   async #press({ chat, callbackId, messageId, data }: PressArgs): Promise<void> {
-    const action = this.#actions.get(data);
-    if (!action) return this.#ack({ callbackId, text: 'This button is out of date: see /tasks', alert: true });
+    const button = this.#actions.get(data);
+    // One pressed before Telegram's answer to its sending came has no message yet: its key alone says it is this bot's.
+    if (!button || (button.messageId !== null && button.messageId !== messageId)) return this.#ack({ callbackId, text: 'This button is out of date: see /tasks', alert: true });
+    const { action } = button;
     try {
       switch (action.kind) {
         case 'permission': {

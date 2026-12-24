@@ -349,6 +349,52 @@ test('bot: an agent’s question comes with Allow and Deny; the answer reaches t
   t.bot.stop();
 });
 
+test('bot: a button of a message an earlier bot sent does nothing, whatever this one has asked since', async () => {
+  const ask = async (t: ReturnType<typeof setup>, requestId: string) => {
+    t.bot.onEvent(WS, { name: 'permission', data: { requestId, taskId: 'T-1', agent: 'dev', tool: 'Bash', input: { command: 'ls' }, at: 0 } });
+    await t.bot.idle;
+    return t.api.sent().at(-1)!;
+  };
+  const before = setup();
+  const old = await ask(before, 'r-old');
+  before.bot.stop();
+  const t = setup();
+  const now = await ask(t, 'r-new');
+  t.api.press({ data: button(old, 'Allow'), messageId: 7 });
+  await settle();
+  assert.deepEqual(t.replies, [], 'the command asked about now was not the one of that message');
+  assert.equal(t.api.last('answerCallbackQuery').params.text, 'This button is out of date: see /tasks');
+  // Nor does a key of this bot's count on another message than its own.
+  t.api.press({ data: button(now, 'Allow'), messageId: 7 });
+  await settle();
+  assert.deepEqual(t.replies, []);
+  t.api.press({ data: button(now, 'Allow'), messageId: t.api.lastMessageId() });
+  await settle();
+  assert.deepEqual(t.replies, [['r-new', true]]);
+  for (const c of t.api.sent()) for (const b of buttons(c)) assert.ok(Buffer.byteLength(b.callback_data) <= 64, 'Telegram takes 64 bytes');
+  t.bot.stop();
+});
+
+test('bot: a button pressed before Telegram has said its message’s id works', async () => {
+  const t = setup();
+  let sent!: () => void;
+  const answered = new Promise<void>((resolve) => (sent = resolve));
+  const call = t.api.call.bind(t.api);
+  t.api.call = async (method, params, signal) => {
+    const result = await call(method, params, signal);
+    if (method === 'sendMessage') await answered;
+    return result;
+  };
+  t.bot.onEvent(WS, { name: 'permission', data: { requestId: 'r1', taskId: 'T-1', agent: 'dev', tool: 'Bash', input: { command: 'ls' }, at: 0 } });
+  await settle();
+  t.api.press({ data: button(t.api.sent().at(-1)!, 'Allow'), messageId: t.api.lastMessageId() });
+  await settle();
+  assert.deepEqual(t.replies, [['r1', true]]);
+  sent();
+  await t.bot.idle;
+  t.bot.stop();
+});
+
 test('bot: Allow says so only once the engine has it; a window that cannot be reached leaves the buttons', async () => {
   let reply: boolean | Error = true;
   const t = setup({ permissionReply: async () => (reply instanceof Error ? Promise.reject(reply) : reply) });
