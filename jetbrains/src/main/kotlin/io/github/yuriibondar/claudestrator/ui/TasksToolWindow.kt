@@ -205,9 +205,9 @@ private class TasksPanel(private val project: Project) : Disposable {
                 empty.appendLine("Hand a task to a pipeline of Claude Code agents:")
                 empty.appendLine("they plan it, you approve, they write the code and tests")
                 empty.appendLine("in each repo, review it, and open draft PRs once you confirm.")
-                empty.appendLine("New Task", SimpleTextAttributes.LINK_PLAIN_ATTRIBUTES) { Dashboard.open(project, Routes.home()) }
-                empty.appendLine("Check readiness", SimpleTextAttributes.LINK_PLAIN_ATTRIBUTES) { Dashboard.open(project, Routes.home(scenario = "readiness")) }
-                empty.appendLine("Audit", SimpleTextAttributes.LINK_PLAIN_ATTRIBUTES) { Dashboard.open(project, Routes.home(scenario = "audit")) }
+                empty.appendLine("New Task", SimpleTextAttributes.LINK_PLAIN_ATTRIBUTES) { Dashboard.open(project, Routes.newTask()) }
+                empty.appendLine("Check readiness", SimpleTextAttributes.LINK_PLAIN_ATTRIBUTES) { Dashboard.open(project, Routes.newTask(scenario = "readiness")) }
+                empty.appendLine("Audit", SimpleTextAttributes.LINK_PLAIN_ATTRIBUTES) { Dashboard.open(project, Routes.newTask(scenario = "audit")) }
                 empty.appendLine("First time here? Set up this project", SimpleTextAttributes.LINK_PLAIN_ATTRIBUTES) { Dashboard.open(project, Routes.page("setup")) }
             }
         }

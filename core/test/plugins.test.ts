@@ -10,7 +10,7 @@ import * as vm from 'vm';
 import * as config from '../src/config';
 import * as libraries from '../src/library';
 import { validateConfigLayer, validateLibraryLayer } from '../src/protocol';
-import type { LibraryView, PluginCatalogView, PluginDetailsView, PluginRunView, PluginUpdates, ReviewStart } from '../src/wire';
+import type { LibraryView, PluginCatalogView, PluginDetailsView, PluginRunView, PluginState, PluginUpdates, ReviewStart } from '../src/wire';
 
 const tmp = (prefix: string): string => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
 process.env.HOME = tmp('cs-plug-home-');
@@ -128,7 +128,7 @@ interface FakeDialog {
   close(): void;
 }
 
-async function pluginsPage({ libs, refused = false, open, runs = [], prScenarios = [], reviews = [], updates = {}, catalog = null, details = null, url = '', phone = false }: { libs: LibraryView[]; refused?: boolean; open?: Record<string, boolean>; runs?: PluginRunView[]; prScenarios?: string[]; reviews?: ReviewStart[]; updates?: PluginUpdates; catalog?: PluginCatalogView | null; details?: PluginDetailsView | null; url?: string; phone?: boolean }) {
+async function pluginsPage({ libs, refused = false, open, runs = [], prScenarios = [], reviews = [], updates = {}, catalog = null, details = null, states = {}, url = '', phone = false }: { states?: Record<string, PluginState>; libs: LibraryView[]; refused?: boolean; open?: Record<string, boolean>; runs?: PluginRunView[]; prScenarios?: string[]; reviews?: ReviewStart[]; updates?: PluginUpdates; catalog?: PluginCatalogView | null; details?: PluginDetailsView | null; url?: string; phone?: boolean }) {
   const S = { ui: { pluginsOpen: open ?? Object.fromEntries(libs.map((l) => [l.file, true])) } };
   const regions: Record<string, string> = {};
   const attempts: [string, unknown][] = [];
@@ -147,9 +147,11 @@ async function pluginsPage({ libs, refused = false, open, runs = [], prScenarios
     esc,
     icon: (name: string) => `<i data-icon="${name}"></i>`,
     plural: (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`,
+    tilde: (dir: string) => dir.replace(/^\/home\/[^/]+/, '~'),
+    ago: () => '3 days ago',
     OUTPUT_INFO: { verdict: { label: 'review' } },
     patch: (region: string, html: string) => ((regions[region] = html), true),
-    call: async (method: string, params: unknown) => (calls.push([method, params]), method === 'config' ? data : method === 'pluginRuns' ? runs : method === 'pluginRunLog' ? { text: 'round 2: fixer fixing\n', next: 22, reset: false } : method === 'pluginUpdates' ? updates : method === 'pluginCatalog' ? catalog : method === 'pluginDetails' ? details : blank),
+    call: async (method: string, params: unknown) => (calls.push([method, params]), method === 'config' ? data : method === 'pluginRuns' ? runs : method === 'pluginRunLog' ? { text: 'round 2: fixer fixing\n', next: 22, reset: false } : method === 'pluginUpdates' ? updates : method === 'pluginStates' ? states : method === 'pluginCatalog' ? catalog : method === 'pluginDetails' ? details : blank),
     attempt: async (method: string, params: unknown) => (attempts.push([method, params]), refused ? undefined : method === 'startReviews' ? reviews : method === 'pluginCatalog' ? catalog : method === 'pluginDetails' ? details : method === 'installPlugin' ? { added: 'githor' } : method === 'updatePlugin' ? { updated: true } : { changed: true }),
     // As app.js has them.
     save: async ({ method, params }: { method: string; params: unknown }) => (await (known.attempt as (m: string, p: unknown) => Promise<unknown>)(method, params)) !== undefined,
@@ -163,7 +165,7 @@ async function pluginsPage({ libs, refused = false, open, runs = [], prScenarios
     md: (text: string, images: string[] = []) => `<md images="${images.length}">${esc(text)}</md>`,
     S,
     persist: () => undefined,
-    $: (sel: string) => (sel === '#view' ? {} : sel === '#plugin-url' ? { value: url } : null),
+    $: (sel: string) => (sel === '#view' ? {} : sel === '#plugin-url' ? { value: url, focus: () => undefined } : null),
     $$: () => [],
   };
   const CS = new Proxy(known, { get: (t, k: string) => (k in t ? t[k] : blank) });
@@ -198,43 +200,49 @@ async function pluginsPage({ libs, refused = false, open, runs = [], prScenarios
 
 const LIB: LibraryView = { file: '/ws/plugins/review/library.yaml', label: 'review', scope: 'project', entry: '../plugins/review', enabled: true, exists: true, agents: ['pr-reviewer'], scenarios: ['pr-check'] };
 
-test('plugins page: each plugin with its switch, where it is listed, its agents and scenarios, and Remove', async () => {
-  const { html } = await pluginsPage({ libs: [LIB] });
-  assert.match(html(), /data-action="plugins-tab" data-tab="browse">.*Add plugin…/);
-  assert.match(html(), /data-tab="tools" role="tab" aria-selected="false">.*Tools<span class="count">0<\/span>/, 'no tools: the Scenarios tab shows');
-  assert.match(html(), /data-tab="scenarios" role="tab" aria-selected="true">.*Scenarios<span class="count">1<\/span>[\s\S]*<ul class="plugin-tiles"><li class="plugin-tile {2}open" data-file="\/ws\/plugins\/review\/library\.yaml">/);
-  assert.match(html(), /data-change="plugin-enabled" data-file="\/ws\/plugins\/review\/library\.yaml" data-kind="project" aria-label="review on" checked>/);
-  assert.match(html(), /this project<\/span>/);
-  assert.match(html(), /data-name="agents" class="mono">pr-reviewer<\/a><span class="chip small">review<\/span><span class="muted small">Reviews a PR\.<\/span>/);
-  assert.match(html(), /data-action="sc-view-diagram" data-id="pr-check">PR check<\/a><span class="muted small">One reviewer<\/span>/);
-  assert.match(html(), /data-action="lib-remove" data-file="\/ws\/plugins\/review\/library\.yaml" data-kind="project" title="Remove from the list" aria-label="Remove review">/);
-});
-
-test('plugins page: one turned off, one missing and one that does not parse each say so; none at all says how to add one', async () => {
-  const { html } = await pluginsPage({ libs: [{ ...LIB, enabled: false }, { ...LIB, label: 'gone', exists: false }, { ...LIB, label: 'bad', error: 'bad indentation' }] });
-  assert.match(html(), /plugin-tile off open[\s\S]*<span class="chip small">off<\/span>[\s\S]*Off: listed, and none of its agents or scenarios load\./);
-  assert.match(html(), /<span class="chip small warn"><i data-icon="alert"><\/i>not found<\/span>/, 'said on its row, folded or not');
-  assert.match(html(), /<span class="chip small warn"><i data-icon="alert"><\/i>does not load<\/span>/);
-  assert.match(html(), /<span class="mono">pr-check<\/span>/, "a scenario of one turned off has no diagram to open");
-  assert.match(html(), /Not found at \/ws\/plugins\/review\/library\.yaml/);
-  assert.match(html(), /bad indentation/);
-  assert.match((await pluginsPage({ libs: [] })).html(), /data-tab="browse" role="tab" aria-selected="true"[\s\S]*Reading the catalog…/, 'none at all: Browse, to install one');
-});
-
-test('plugins page: a plugin is one tile, its name, what it holds and its description; opened, its agents and scenarios', async () => {
-  const lib = { ...LIB, plugin: { name: 'review', description: 'Reviews pull requests', requires: [], missing: [], triggers: [], settings: [], pages: [] } };
-  const { html, view, S } = await pluginsPage({ libs: [lib], open: {} });
-  assert.match(html(), /data-action="plugin-fold" data-file="\/ws\/plugins\/review\/library\.yaml" aria-expanded="false"/);
-  assert.match(html(), /data-tab="tools" role="tab" aria-selected="true"[\s\S]*<span class="plugin-name">review<\/span>[\s\S]*<div class="plugin-meta"><span class="muted small">1 agent · 1 scenario<\/span>/, 'one with a manifest is a tool');
-  assert.match(html(), /Scenarios<span class="count">0<\/span>/);
-  assert.match(html(), /<p class="muted small plugin-desc" title="Reviews pull requests">Reviews pull requests<\/p>/);
-  assert.doesNotMatch(html(), /pr-reviewer|plugin-more/, 'folded: no agents or scenarios');
+test('plugins page: each plugin is a card with its switch, what it holds and where it is listed; opened, its agents, scenarios, file and Remove', async () => {
+  const { html, view, S } = await pluginsPage({ libs: [LIB], open: {} });
+  assert.match(html(), /data-action="lib-add"[^>]*>.*Add from a folder[\s\S]*data-action="plugin-from-git">.*Add from git/);
+  assert.match(html(), /data-tab="installed" aria-pressed="true">Installed <span class="muted">1<\/span>[\s\S]*data-tab="browse" aria-pressed="false">Browse/);
+  assert.match(html(), /<span class="plugin-name">review<\/span>[\s\S]*data-change="plugin-enabled" data-file="\/ws\/plugins\/review\/library\.yaml" data-kind="project" aria-label="review on" checked>/);
+  assert.match(html(), /1 agent, 1 scenario<\/li>[\s\S]*In this project, for the team too<\/li>/);
+  assert.match(html(), />On<\/span><\/span>\s*<button class="btn ghost sm" data-action="plugin-fold" data-file="[^"]+" aria-expanded="false">Details<\/button>/);
+  assert.doesNotMatch(html(), /pr-reviewer|plugin-more/, 'closed: no agents or scenarios');
 
   view.actions['plugin-fold']!({ dataset: { file: LIB.file } });
   assert.equal(S.ui.pluginsOpen[LIB.file], true, 'remembered');
-  assert.match(html(), /aria-expanded="true"[\s\S]*<div class="plugin-more">[\s\S]*pr-reviewer[\s\S]*PR check/);
+  assert.match(html(), /data-name="agents" class="mono">pr-reviewer<\/a><span class="chip small">review<\/span><span class="muted small">Reviews a PR\.<\/span>/);
+  assert.match(html(), /data-action="sc-view-diagram" data-id="pr-check">PR check<\/a><span class="muted small">One reviewer<\/span>/);
+  assert.match(html(), /data-action="lib-open" data-file="\/ws\/plugins\/review\/library\.yaml"[\s\S]*data-action="lib-remove" data-file="\/ws\/plugins\/review\/library\.yaml" data-kind="project">/);
   view.actions['plugin-fold']!({ dataset: { file: LIB.file } });
   assert.doesNotMatch(html(), /plugin-more/);
+});
+
+test('plugins page: one turned off, one missing and one that does not parse each say so; none at all shows Browse', async () => {
+  const { html } = await pluginsPage({ libs: [{ ...LIB, enabled: false }, { ...LIB, file: '/ws/gone.yaml', label: 'gone', exists: false }, { ...LIB, file: '/ws/bad.yaml', label: 'bad', error: 'bad indentation' }] });
+  assert.match(html(), /plugin-tile off open[\s\S]*>Off<\/span>[\s\S]*Off: listed, and none of its agents or scenarios load\./);
+  assert.match(html(), /<span class="tone-error">Its folder is not found<\/span>[\s\S]*Not found at \/ws\/gone\.yaml/);
+  assert.match(html(), /<span class="tone-error">Does not load<\/span>[\s\S]*bad indentation/);
+  assert.match(html(), /<span class="mono">pr-check<\/span>/, "a scenario of one turned off has no diagram to open");
+  assert.match((await pluginsPage({ libs: [] })).html(), /data-tab="browse" aria-pressed="true"[\s\S]*<div class="spinner">/, 'none at all: Browse, to get one');
+});
+
+test("plugins page: a card has the plugin's name and picture here, its pages with Open, and how it is now", async () => {
+  const lib: LibraryView = { ...LIB, file: '/ws/githor.yaml', label: 'githor', plugin: { name: 'githor', description: 'Git across repositories', requires: [], missing: [], triggers: [], settings: [{ label: 'Rounds', path: 'a', type: 'number', value: 2 }], pages: [{ id: 'pulls', title: 'Pull requests' }, { id: 'checkouts', title: 'Checkouts' }], menu: { title: 'Git' } } };
+  const state = { icon: 'data:image/png;base64,iVBORw0KGgo=', title: 'Git', publisher: 'appstead', running: false };
+  const seen = async (l: LibraryView, running: boolean, phone = false) => {
+    const p = await pluginsPage({ libs: [l], open: {}, states: { [l.file]: { ...state, running } }, phone });
+    await new Promise((r) => setTimeout(r, 0));
+    return p.html();
+  };
+  const idle = await seen(lib, false);
+  assert.match(idle, /<img class="plugin-icon md" src="data:image\/png[^>]*>[\s\S]*<span class="plugin-name">Git<\/span><span class="muted small">githor by appstead<\/span>/);
+  assert.match(idle, /<p class="plugin-desc">Git across repositories<\/p>[\s\S]*2 pages: Pull requests, Checkouts/);
+  assert.match(idle, />Starts when you open it<[\s\S]*>Settings<\/button><button class="btn sm" data-action="plugin-page" data-file="\/ws\/githor\.yaml" data-page="pulls">Open<\/button>/);
+  assert.match(await seen(lib, true), /<span class="tone-ok">Running<\/span>/);
+  assert.doesNotMatch(await seen({ ...lib, enabled: false }, false), /data-action="plugin-page"/, 'off: nothing to open');
+  assert.doesNotMatch(await seen(lib, true, true), /data-action="plugin-page"/, 'the phone opens no page of it');
+  assert.match(await seen({ ...lib, plugin: { ...lib.plugin!, missing: ['teleport'] } }, false), /<span class="tone-error">Needs a newer Claudestrator<\/span>/);
 });
 
 const RUN: PluginRunView = { id: 'prowl-o-r-7', plugin: 'prowl', pr: 7, url: 'https://github.com/o/r/pull/7', title: 'Add two', repo: 'o/r', repoRoot: '/ws/r', scenario: 'review-fix', startedAt: new Date().toISOString(), state: 'running', log: true, round: 2, last: 'round 2: fixer fixing' };
@@ -263,8 +271,8 @@ test("plugins page: a tool's own reviews run in its tile, with their log; the ot
   const tool = { ...LIB, file: '/ws/prowl.yaml', label: 'prowl', plugin: { name: 'prowl', requires: [], missing: [], triggers: [], settings: [], pages: [] } };
   const { html, runsHtml, view } = await pluginsPage({ libs: [LIB, tool], runs: [RUN, { ...RUN, id: 'ccpr-o-r-8', plugin: 'ccpr', pr: 8 }] });
   await view.loadRuns();
-  assert.match(html(), /data-tab="tools" role="tab" aria-selected="true"[\s\S]*data-file="\/ws\/prowl\.yaml"[\s\S]*<div data-region="plugin-runs-prowl"><\/div>[\s\S]*<div data-region="plugin-runs"><\/div>/, 'tools first, with their runs');
-  assert.doesNotMatch(html(), /data-file="\/ws\/plugins\/review\/library\.yaml"/, 'the libraries are on their own tab');
+  assert.equal(runsHtml('plugin-state-_ws_prowl_yaml'), '<span class="tone-info">Reviewing r #7</span>', 'said on its card, open or not');
+  assert.match(html(), /data-file="\/ws\/prowl\.yaml"[\s\S]*<div data-region="plugin-runs-prowl"><\/div>[\s\S]*<div data-region="plugin-runs"><\/div>/);
   assert.match(runsHtml('plugin-runs-prowl'), /Running reviews[\s\S]*data-id="prowl-o-r-7"/);
   assert.doesNotMatch(runsHtml('plugin-runs-prowl'), /ccpr-o-r-8/);
   assert.match(runsHtml(), /Other running reviews[\s\S]*data-id="ccpr-o-r-8"/);
@@ -275,7 +283,7 @@ test("plugins page: a tool's own reviews run in its tile, with their log; the ot
   assert.match(runsHtml('plugin-runs-prowl'), /<pre class="log plugin-run-log"/, 'the log opens in the tile of its run');
   assert.doesNotMatch(runsHtml(), /plugin-run-log/);
 
-  const idle = await pluginsPage({ libs: [tool], runs: [], open: {} });
+  const idle = await pluginsPage({ libs: [{ ...tool, plugin: { ...tool.plugin, triggers: [{ on: 'pr-created' as const, scenario: 'pr-check' }] } }], runs: [], open: {} });
   await idle.view.loadRuns();
   assert.equal(idle.runsHtml('plugin-runs-prowl'), '', 'folded, with nothing running: nothing');
   idle.view.actions['plugin-fold']!({ dataset: { file: tool.file } });
@@ -488,7 +496,7 @@ test("plugins page: a plugin's version, what it lacks, what starts it, and its s
     ],
   };
   const { html, view, attempts } = await pluginsPage({ libs: [{ ...LIB, plugin }] });
-  assert.match(html(), /<span class="chip small mono"[^>]*>1\.4\.0<\/span>/);
+  assert.match(html(), /Version 1\.4\.0, in <span class="mono"/);
   assert.match(html(), /Needs what this Claudestrator cannot do \(teleport\)/);
   assert.match(html(), /when a pull request is opened: <span class="mono">pr-check<\/span>/);
   assert.match(html(), /<input class="input sm" type="number" data-change="plugin-setting" data-file="[^"]+" data-path="scenarios\.pr-check\.agents\.0\.loop\.rounds" data-kind="number" value="2"/);
@@ -537,9 +545,9 @@ test('plugins page: left before its first read, it reads nothing and sets no tim
 const CATALOG: PluginCatalogView = {
   online: true,
   plugins: [
-    { name: 'githor', description: 'Git across repositories', repo: 'https://github.com/appstead/githor.git', setup: ['npm ci', 'npm run build'], installed: null, publisher: 'appstead', icon: 'data:image/png;base64,iVBORw0KGgo=' },
-    { name: 'prowl', description: 'Local PR review', repo: 'https://github.com/appstead/prowl.git', setup: ['bash install.sh --shared .'], installed: 'listed', publisher: 'appstead', icon: null },
-    { name: 'kit', description: 'Cloned for another project', repo: 'https://gitlab.com/o/kit.git', setup: [], installed: 'cloned', publisher: null, icon: 'javascript:alert(1)' },
+    { name: 'githor', title: 'Git', needs: ['git', 'gh'], gets: [{ icon: 'pr', text: 'Pull requests <of> every repository' }], description: 'Git across repositories', repo: 'https://github.com/appstead/githor.git', setup: ['npm ci', 'npm run build'], installed: null, publisher: 'appstead', icon: 'data:image/png;base64,iVBORw0KGgo=' },
+    { name: 'prowl', title: 'Reviews', needs: [], gets: [], description: 'Local PR review', repo: 'https://github.com/appstead/prowl.git', setup: ['bash install.sh --shared .'], installed: 'listed', publisher: 'appstead', icon: null },
+    { name: 'kit', title: 'kit', needs: [], gets: [], description: 'Cloned for another project', repo: 'https://gitlab.com/o/kit.git', setup: [], installed: 'cloned', publisher: null, icon: 'javascript:alert(1)' },
   ],
 };
 
@@ -557,25 +565,24 @@ const DETAILS: PluginDetailsView = {
 
 const TOOL: LibraryView = { ...LIB, plugin: { name: 'review', requires: [], missing: [], triggers: [], settings: [], pages: [] } };
 
-test('plugins page: Tools, Scenarios and Browse are tabs; a tab picked stays, with its count', async () => {
+test('plugins page: Installed and Browse are tabs; the one picked stays, and Add from git goes to where its address is typed', async () => {
   const { view, html } = await pluginsPage({ libs: [LIB, TOOL], catalog: CATALOG });
-  assert.match(html(), /Tools<span class="count">1<\/span>[\s\S]*Scenarios<span class="count">1<\/span>[\s\S]*data-tab="browse"[^>]*>.*Browse<\/button>/);
-  await view.actions['plugins-tab']!({ dataset: { tab: 'scenarios' } });
-  assert.match(html(), /data-tab="scenarios" role="tab" aria-selected="true"/);
+  assert.match(html(), /data-tab="installed" aria-pressed="true">Installed <span class="muted">2<\/span>/);
+  await view.actions['plugin-from-git']!({ dataset: {} });
+  assert.match(html(), /data-tab="browse" aria-pressed="true"[\s\S]*id="plugin-url"/);
   await view.load();
-  assert.match(html(), /data-tab="scenarios" role="tab" aria-selected="true"/, 'read again, the same tab');
+  assert.match(html(), /data-tab="browse" aria-pressed="true"/, 'read again, the same tab');
   await view.actions['plugins-tab']!({ dataset: { tab: 'nope' } });
-  assert.match(html(), /data-tab="tools" role="tab" aria-selected="true"/, 'one that is no tab: the first with something in it');
+  assert.match(html(), /data-tab="installed" aria-pressed="true"/, 'one that is no tab: Installed, as there are some');
 });
 
-test('plugins page: Browse shows the catalog as cards (picture, publisher, Install, Installed, or Add for one cloned already), a repository and a folder', async () => {
+test('plugins page: Browse shows the catalog as cards (picture, publisher, Get, Installed, or Add for one cloned already), a repository and a folder', async () => {
   const { view, html, calls } = await pluginsPage({ libs: [TOOL], catalog: CATALOG });
   await view.actions['plugins-tab']!({ dataset: { tab: 'browse' } });
   assert.ok(calls.some(([m]) => m === 'pluginCatalog'), 'read as Browse opens, when it was not yet');
   const page = html();
-  assert.match(page, /Plugins of the Claudestrator catalog/);
-  assert.match(page, /data-action="plugin-details" data-name="githor"[\s\S]*?<img class="plugin-icon md" src="data:image\/png;base64,iVBORw0KGgo=" alt="">[\s\S]*?<span class="plugin-name">githor<\/span>[\s\S]*?appstead[\s\S]*?title="Clones it and runs: npm ci; npm run build">[\s\S]*?Install<\/button>/);
-  assert.match(page, /<span class="plugin-icon plugin-initial md" aria-hidden="true">P<\/span>[\s\S]*?Installed<\/span>/, 'no picture: its initial');
+  assert.match(page, /data-action="plugin-details" data-name="githor"[\s\S]*?<img class="plugin-icon md" src="data:image\/png;base64,iVBORw0KGgo=" alt="">[\s\S]*?<span class="plugin-name">Git<\/span>[\s\S]*?appstead[\s\S]*?title="Clones it and runs: npm ci; npm run build">Get<\/button>/);
+  assert.match(page, /<span class="plugin-icon plugin-initial md" aria-hidden="true">R<\/span>[\s\S]*?Installed<\/span>/, 'no picture: its initial');
   assert.doesNotMatch(page, /javascript:/, 'a picture that is no data: URI is not drawn');
   assert.match(page, /data-action="plugin-install" data-name="kit"[^>]*title="Installed already, for another project: list it here">[\s\S]*?Add<\/button>/);
   assert.match(page, /https:\/\/gitlab\.com\/o\/kit\.git/, 'no publisher: its address');
@@ -588,33 +595,32 @@ test('plugins page: offline, Browse says its catalog is the one this version car
   assert.match(html(), /Offline: the catalog this version carries/);
 });
 
-test('plugins page: on the phone, no Browse and no Add plugin: it installs nothing', async () => {
+test('plugins page: on the phone, no Browse and nothing to add: it installs nothing', async () => {
   const { html, calls } = await pluginsPage({ libs: [LIB], catalog: CATALOG, phone: true });
   await new Promise((r) => setTimeout(r, 0));
-  assert.doesNotMatch(html(), /data-tab="browse"|Add plugin|Browse plugins/);
+  assert.doesNotMatch(html(), /data-tab="browse"|Add from|Browse plugins/);
   assert.ok(!calls.some(([m]) => m === 'pluginCatalog'));
-  const none = await pluginsPage({ libs: [], phone: true });
-  assert.match(none.html(), /data-tab="scenarios" role="tab" aria-selected="true"/, 'with none, not Browse');
+  assert.match((await pluginsPage({ libs: [], phone: true })).html(), /No plugins yet/);
 });
 
-test("plugins page: a card opens the plugin's popup: its picture, facts, its README with its pictures, and Setup", async () => {
+test("plugins page: a card opens the plugin's popup: its picture, facts, what it adds and will do here, and its README with its pictures", async () => {
   const { view, runsHtml, dialog, attempts } = await pluginsPage({ libs: [TOOL], catalog: CATALOG, details: DETAILS });
   await view.loadCatalog();
   const opening = view.actions['plugin-details']!({ dataset: { name: 'githor' } });
   assert.equal(dialog()?.open, true, 'opened at once');
-  assert.match(runsHtml('plugin-popup'), /<h2>githor<\/h2>[\s\S]*<div class="loading">/, 'the card while the rest is read');
+  assert.match(runsHtml('plugin-popup'), /<h2>Git<\/h2>[\s\S]*What you get/, 'what the card knows while the rest is read');
   await opening;
   assert.equal(JSON.stringify(attempts.at(-1)), JSON.stringify(['pluginDetails', { name: 'githor' }]));
   const pop = runsHtml('plugin-popup');
-  assert.match(pop, /<img class="plugin-icon lg" src="data:image\/png;base64,iVBORw0KGgo="/);
-  assert.match(pop, /appstead · <a data-href="https:\/\/github\.com\/appstead\/githor"[^>]*>github\.com\/appstead\/githor/);
-  assert.match(pop, /<dt>Version<\/dt><dd>1\.4\.0<\/dd>[\s\S]*<dt>Last updated<\/dt><dd>[^<]*2026[^<]*<\/dd>[\s\S]*<dt>Publisher<\/dt>[\s\S]*appstead[\s\S]*<dt>License<\/dt><dd>MIT<\/dd>/);
-  assert.match(pop, /3 stars/);
-  assert.match(pop, /data-action="plugin-install" data-name="githor"/, 'Install in the popup');
-  assert.match(pop, /<md images="1"># githor/, 'its README, with its pictures');
+  assert.match(pop, /<img class="plugin-icon lg" src="data:image\/png;base64,iVBORw0KGgo="[\s\S]*githor by appstead, 3 stars/);
+  assert.match(pop, /<dt>Version<\/dt><dd>1\.4\.0<\/dd>[\s\S]*title="[^"]*2026[^"]*"><dt>Updated<\/dt><dd>3 days ago<\/dd>[\s\S]*<dt>License<\/dt><dd>MIT<\/dd>[\s\S]*<dt>Works with<\/dt><dd>git, gh<\/dd>/);
+  assert.match(pop, /<li><i data-icon="pr"><\/i>Pull requests &lt;of&gt; every repository<\/li>/);
+  assert.match(pop, /Clone into<\/span><code>~\/\.claudestrator\/plugins\/githor<\/code>[\s\S]*Run once, as you<\/span><code>npm ci<\/code><code>npm run build<\/code>[\s\S]*https:\/\/github\.com\/appstead\/githor\.git/);
+  assert.match(pop, /data-href="https:\/\/github\.com\/appstead\/githor"[\s\S]*A plugin runs on your machine with your rights[\s\S]*data-action="plugin-install" data-name="githor"/);
+  assert.doesNotMatch(pop, /<md /);
 
-  view.actions['plugin-popup-tab']!({ dataset: { tab: 'setup' } });
-  assert.match(runsHtml('plugin-popup'), /Install clones <code>https:\/\/github\.com\/appstead\/githor\.git<\/code> into <code>\/home\/me\/\.claudestrator\/plugins\/githor<\/code>, then runs there[\s\S]*<pre class="code">npm ci\nnpm run build<\/pre>/);
+  view.actions['plugin-popup-readme']!({ dataset: {} });
+  assert.match(runsHtml('plugin-popup'), /<md images="1"># githor[\s\S]*What you get<\/button>/, 'its README, with its pictures, and the way back');
 
   view.actions['plugin-popup-close']!({ dataset: {} });
   assert.equal(dialog()?.open, false);
@@ -624,6 +630,7 @@ test("plugins page: a card opens the plugin's popup: its picture, facts, its REA
 test('plugins page: a popup closes on its backdrop and when the page is left; a README-less plugin says so', async () => {
   const { view, runsHtml, dialog } = await pluginsPage({ libs: [], catalog: CATALOG, details: { ...DETAILS, readme: null, images: [], version: null, license: null, updated: null, stars: 0 } });
   await view.openPopup('githor');
+  view.actions['plugin-popup-readme']!({ dataset: {} });
   assert.match(runsHtml('plugin-popup'), /Its repository has no README to show/);
   assert.match(runsHtml('plugin-popup'), /<dt>Version<\/dt><dd>—<\/dd>/);
   assert.doesNotMatch(runsHtml('plugin-popup'), /stars?</);
@@ -650,8 +657,8 @@ test('plugins page: Install from a card or its popup asks the computer, then rea
   calls.length = 0;
   await view.actions['plugin-install']!({ dataset: { name: 'githor' } });
   assert.equal(JSON.stringify(attempts.at(-1)), JSON.stringify(['installPlugin', { from: 'catalog', value: 'githor' }]));
-  assert.deepEqual(calls.map(([m]) => m).filter((m) => m !== 'pluginUpdates'), ['config', 'pluginCatalog', 'pluginDetails']);
-  assert.match(runsHtml('plugin-popup'), /<h2>githor<\/h2>/, 'the popup stays open');
+  assert.deepEqual(calls.map(([m]) => m).filter((m) => m !== 'pluginUpdates' && m !== 'pluginStates'), ['config', 'pluginCatalog', 'pluginDetails']);
+  assert.match(runsHtml('plugin-popup'), /<h2>Git<\/h2>/, 'the popup stays open');
   assert.equal(view.busy, null);
 });
 
@@ -670,15 +677,15 @@ test('plugins page: one installed from git says so, with its new commits and Upd
   const lib = TOOL;
   const { view, html, attempts } = await pluginsPage({ libs: [lib], updates: { [LIB.file]: { behind: 3 } } });
   await new Promise((r) => setTimeout(r, 0));
-  assert.match(html(), /from git<\/span><span class="chip small tone-info"[^>]*>3 new commits<\/span><button class="btn sm" data-action="plugin-update" data-file="\/ws\/plugins\/review\/library\.yaml"/);
+  assert.match(html(), /<span class="tone-info">3 new commits<\/span>[\s\S]*<button class="btn primary sm" data-action="plugin-update" data-file="\/ws\/plugins\/review\/library\.yaml"[\s\S]*from git, in /);
   await view.actions['plugin-update']!({ dataset: { file: LIB.file } });
   assert.equal(JSON.stringify(attempts.at(-1)), JSON.stringify(['updatePlugin', { file: LIB.file }]));
 
   const current = await pluginsPage({ libs: [lib], updates: { [LIB.file]: { behind: 0 } } });
   await new Promise((r) => setTimeout(r, 0));
-  assert.match(current.html(), /from git<\/span>/);
+  assert.match(current.html(), /from git, in /);
   assert.doesNotMatch(current.html(), /plugin-update/);
   const plain = await pluginsPage({ libs: [lib] });
   await new Promise((r) => setTimeout(r, 0));
-  assert.doesNotMatch(plain.html(), /from git/, 'one not from git');
+  assert.doesNotMatch(plain.html(), /from git,/, 'one not from git');
 });

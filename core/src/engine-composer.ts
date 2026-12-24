@@ -11,7 +11,8 @@ import { prFetchRef, prRef } from './forge';
 import { GitRepo } from './git';
 import { EngineError } from './errors';
 import type { TaskService } from './store';
-import type { ComposerArgs, Preview, Started } from './wire';
+import { attachments } from './attachments';
+import type { AttachedFile, ComposerArgs, Preview, Started } from './wire';
 import type { Config, Effort, Pipeline, PlanMeta, Source, Spec, TaskGroup, TaskInstruction, TaskState } from './types';
 import type { Logs } from './engine-shared';
 import type { Repos } from './engine-repos';
@@ -135,12 +136,13 @@ export class Composer {
   }
 
   /**
-   * The repos of a pipeline whose agents change code before any plan stage names repos: those `--repos` names, else
-   * every configured one. A pipeline with a planner takes no `--repos`: the planner names them.
+   * The repos a task may change: those `--repos` or the composer names, else every configured one. A planner picks its
+   * own among them (so none are listed here for its pipeline); without one, the task works in them all.
    */
   reposWithoutPlan({ named, config, pipeline }: ReposWithoutPlanArgs): { ok: true; repos: string[] } | { ok: false; error: string } {
     const configured = Object.keys(config.repos);
-    if (!reposBeforePlan(pipeline.stages)) return named ? { ok: false, error: '--repos is for a pipeline without a plan stage; here the planner names the repos' } : { ok: true, repos: [] };
+    const planned = !reposBeforePlan(pipeline.stages);
+    if (planned && !named) return { ok: true, repos: [] };
     const repos = named ?? configured;
     if (!repos.length) return { ok: false, error: 'no plan stage names the repos this pipeline changes: name them with --repos api,web, or add repos in Repos & checks' };
     const unknown = configured.length ? repos.filter((r) => !configured.includes(r)) : repos.filter((r) => !REPO_NAME.test(r));
@@ -164,7 +166,7 @@ export class Composer {
   }
 
   /** What a composer input would do, without creating anything. */
-  async preview({ text = '', auto = false, no = [], key, effort = {}, scenario, base }: ComposerArgs = {}): Promise<Preview> {
+  async preview({ text = '', auto = false, no = [], key, effort = {}, repos, scenario, base }: ComposerArgs = {}): Promise<Preview> {
     let inv: Invocation;
     try {
       inv = parseInvocation(text);
@@ -200,8 +202,8 @@ export class Composer {
     }
     if (pipeline.stages.length === 0) problem = problem || (sc.name === 'deliver' ? 'every agent is switched off' : `no agent is on for the ${sc.label || sc.name} scenario`);
     // A pull request's review works in its repo, whatever the scenario's steps.
-    const repos = source.kind === 'pr' ? ({ ok: true } as const) : this.reposWithoutPlan({ named: inv.repos, config: r.config, pipeline });
-    if (!repos.ok) problem = problem || repos.error;
+    const places = source.kind === 'pr' ? ({ ok: true, repos: [] } as const) : this.reposWithoutPlan({ named: repos ?? inv.repos, config: r.config, pipeline });
+    if (!places.ok) problem = problem || places.error;
     if (!problem && (base || inv.base)) {
       try {
         if (source.kind === 'pr') throw new EngineError('bad_base', "a pull request's review reads its own branches; leave the start branch out");
@@ -275,7 +277,7 @@ export class Composer {
     return read ? { taskId: read.taskId, created: false, skipped: 'reviewed' } : null;
   }
 
-  async start(args: ComposerArgs = {}): Promise<Started> {
+  async start(args: ComposerArgs & { files?: AttachedFile[] } = {}): Promise<Started> {
     const of = args.group ? undefined : args.groupOf;
     if (of !== undefined && !(await this.ctx.svc.exists(of))) throw new EngineError('no_task', `there is no task "${of}" to take a group from`);
     const kept = of !== undefined ? (await this.ctx.svc.state(of)).group : undefined;
@@ -288,7 +290,7 @@ export class Composer {
    * Creates a task, not started, from what the composer says; `extrasOf` gives its group and instructions: the ones the
    * composer picked, or (a ticket's sub-task) its parent's, with the sub-task's key and summary for a title.
    */
-  async create({ text = '', auto = false, no = [], key, effort = {}, scenario, base, once = false }: ComposerArgs, extrasOf: (config: Config) => { group?: TaskGroup; instructions: TaskInstruction[]; title?: string; baseBranches?: Record<string, string> }): Promise<Started> {
+  async create({ text = '', auto = false, no = [], key, effort = {}, model = {}, repos, scenario, base, once = false, files = [] }: ComposerArgs & { files?: AttachedFile[] }, extrasOf: (config: Config) => { group?: TaskGroup; instructions: TaskInstruction[]; title?: string; baseBranches?: Record<string, string> }): Promise<Started> {
     const inv = parseInvocation(text);
     if (!inv.input && !(key || inv.key)) throw new EngineError('no_input', 'Describe the task, or paste a Jira key, an issue (#12) or a link to an issue or a Confluence page');
     const flags = { no: [...new Set([...(inv.flags.no || []), ...no])], ...(inv.flags.only && { only: inv.flags.only }) };
@@ -309,17 +311,19 @@ export class Composer {
     const notPr = await this.prProblem({ source, pipeline, scenario: sc.name, config });
     if (notPr && pipeline.stages.length) throw new EngineError('pr_review', notPr);
     if (pipeline.stages.length === 0) throw new EngineError('empty_pipeline', sc.name === 'deliver' ? 'Every agent is switched off; turn at least one on' : `No agent is on for the ${sc.label || sc.name} scenario; add one or turn one on in Agents`);
-    const repos = source.kind === 'pr' ? ({ ok: true } as const) : this.reposWithoutPlan({ named: inv.repos, config, pipeline });
-    if (!repos.ok) throw new EngineError('repos_required', repos.error);
+    const places = source.kind === 'pr' ? ({ ok: true, repos: [] } as const) : this.reposWithoutPlan({ named: repos ?? inv.repos, config, pipeline });
+    if (!places.ok) throw new EngineError('repos_required', places.error);
     if ((base || inv.base) && source.kind === 'pr') throw new EngineError('bad_base', "a pull request's review reads its own branches; leave the start branch out");
     const baseBranch = await this.ctx.checkedBase(config, base || inv.base);
     const defaults = this.scenarioDefaults(config, sc.name);
     const taskEffort = this.effortFor({ config, pipeline, fromText: inv.effort, fromUi: effort, defaults: defaults.effort });
     const inPipeline = ([name]: [string, string]): boolean => pipeline.stages.some((st) => st.agent === name);
-    const taskModel: Record<string, string> = Object.fromEntries(Object.entries(defaults.model).filter(inPipeline));
+    const stranger = Object.keys(model).find((name) => !config.agents[name]);
+    if (stranger) throw new EngineError('bad_model', `there is no agent "${stranger}" to give a model to`);
+    const taskModel: Record<string, string> = Object.fromEntries(Object.entries({ ...defaults.model, ...model }).filter(inPipeline));
     const stepInstructions: Record<string, string> = Object.fromEntries(Object.entries(defaults.instructions).filter(inPipeline));
     const extras = extrasOf(config);
-    const extra = [...(no.length ? [`--no ${no.join(',')}`] : []), ...(auto && !inv.auto ? ['--auto'] : []), ...(scenario && scenario !== 'auto' && !inv.scenario ? [`--scenario ${scenario}`] : []), ...(baseBranch && !inv.base ? [`--base ${baseBranch}`] : [])].join(' ');
+    const extra = [...(no.length ? [`--no ${no.join(',')}`] : []), ...(auto && !inv.auto ? ['--auto'] : []), ...(scenario && scenario !== 'auto' && !inv.scenario ? [`--scenario ${scenario}`] : []), ...(baseBranch && !inv.base ? [`--base ${baseBranch}`] : []), ...(repos && source.kind !== 'pr' ? [`--repos ${repos.join(',')}`] : [])].join(' ');
     const started = await this.ctx.svc.start({
       input: extra ? `${text.trim()} ${extra}` : text.trim(),
       source,
@@ -332,6 +336,8 @@ export class Composer {
       config,
       effort: taskEffort as Record<string, Effort>,
       model: taskModel,
+      ...(source.kind !== 'pr' && (repos ?? inv.repos) && { onlyRepos: repos ?? inv.repos }),
+      files: attachments(files),
       stepInstructions,
       // Only a ticket from Jira, Confluence or Linear is read by an agent; gh and glab read GitHub's and GitLab's.
       ...((source.kind === 'jira' || source.kind === 'confluence' || source.kind === 'linear') && { intake: { ...config.intake, ...(config.custom[sc.name] && config.custom[sc.name]!.intake) } }),

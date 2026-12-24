@@ -37,13 +37,15 @@ async function pickTask(placeHolder: string, filter: (card: view.Card) => boolea
 }
 
 
+/** What needs you, in words; else how many tasks run and how many results are new. */
+function statusText({ attention, running, unseen }: ReturnType<TaskTree['counts']>): string {
+  if (attention) return `Claudestrator: ${attention} ${attention === 1 ? 'task needs' : 'tasks need'} you`;
+  const parts = [running ? `$(sync~spin) ${running} running` : '', unseen ? `${unseen} new` : ''].filter(Boolean);
+  return parts.length ? `Claudestrator: ${parts.join(', ')}` : 'Claudestrator';
+}
+
 function updateStatus(item: vscode.StatusBarItem, tree: TaskTree): void {
-  const c = tree.counts();
-  const parts = [];
-  if (c.running) parts.push(`$(sync~spin) ${c.running}`);
-  if (c.attention) parts.push(`$(bell-dot) ${c.attention}`);
-  if (c.unseen) parts.push(`$(circle-filled) ${c.unseen}`);
-  item.text = parts.length ? `$(hubot) ${parts.join('  ')}` : '$(hubot)';
+  item.text = statusText(tree.counts());
   const running = tree.cards.filter((x) => x.status.group === 'running');
   const waiting = tree.cards.filter((x) => x.status.group === 'attention');
   const md = new vscode.MarkdownString(undefined, true);
@@ -56,7 +58,6 @@ function updateStatus(item: vscode.StatusBarItem, tree: TaskTree): void {
   if (!running.length && !waiting.length) md.appendMarkdown('Nothing needs you right now.\n\n');
   md.appendMarkdown('[New task](command:claudestrator.newTask) · [Dashboard](command:claudestrator.open)');
   item.tooltip = md;
-  item.backgroundColor = c.attention ? new vscode.ThemeColor('statusBarItem.warningBackground') : undefined;
   item.show();
 }
 
@@ -110,10 +111,10 @@ function activate(context: vscode.ExtensionContext) {
   const tree = new TaskTree(orch);
   const treeView = vscode.window.createTreeView('claudestrator.tasks', { treeDataProvider: tree, showCollapseAll: true });
   context.subscriptions.push(vscode.window.registerFileDecorationProvider(new SectionColors()));
-  const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
+  const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 50);
   status.command = 'claudestrator.open';
   status.name = 'Claudestrator';
-  const limitsItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 49);
+  const limitsItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 49);
   limitsItem.command = 'claudestrator.open';
   limitsItem.name = 'Claudestrator: Claude limits';
 
@@ -192,14 +193,14 @@ function activate(context: vscode.ExtensionContext) {
     orch.onDidChange(() => void refresh()),
     reg('claudestrator.open', () => open(context, { name: 'home' })),
     reg('claudestrator.claudeTerminal', () => orch.claudeTerminals.open()),
-    reg('claudestrator.newTask', (text) => open(context, { name: 'home', compose: typeof text === 'string' ? text : '' })),
-    reg('claudestrator.checkReadiness', (text) => open(context, { name: 'home', scenario: 'readiness', compose: typeof text === 'string' ? text : '' })),
-    reg('claudestrator.audit', (text) => open(context, { name: 'home', scenario: 'audit', compose: typeof text === 'string' ? text : '' })),
+    reg('claudestrator.newTask', (text) => open(context, { name: 'newtask', compose: typeof text === 'string' ? text : '' })),
+    reg('claudestrator.checkReadiness', (text) => open(context, { name: 'newtask', scenario: 'readiness', compose: typeof text === 'string' ? text : '' })),
+    reg('claudestrator.audit', (text) => open(context, { name: 'newtask', scenario: 'audit', compose: typeof text === 'string' ? text : '' })),
     reg('claudestrator.newTaskFromSelection', () => {
       const editor = vscode.window.activeTextEditor;
       const text = editor ? editor.document.getText(editor.selection) : '';
       const where = editor ? `\n\n(from ${vscode.workspace.asRelativePath(editor.document.uri)}:${editor.selection.start.line + 1})` : '';
-      open(context, { name: 'home', compose: text ? `${text}${where}` : '' });
+      open(context, { name: 'newtask', compose: text ? `${text}${where}` : '' });
     }),
     reg('claudestrator.openTask', async (arg) => {
       const taskId = commandTaskId(arg) || (await pickTask('Open which task?'));
@@ -304,4 +305,4 @@ async function deactivate(): Promise<void> {
   if (orch) await orch.shutdown('VS Code closed the workspace');
 }
 
-export { activate, deactivate };
+export { activate, deactivate, statusText };

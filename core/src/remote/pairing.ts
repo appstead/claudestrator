@@ -7,6 +7,7 @@ import * as crypto from 'node:crypto';
 import { sameToken } from '../daemon/discovery';
 import { writeReplacing } from '../files';
 import { isRecord } from '../narrow';
+import type { PhoneNews } from '../wire';
 
 /** How long a code may be sent. */
 const CODE_TTL_MS = 10 * 60_000;
@@ -30,7 +31,14 @@ interface PendingCode {
 interface PairingState {
   paired: Paired | null;
   pending: PendingCode | null;
+  /** What the bot writes about by itself, once you chose; missing: DEFAULT_NEWS. Kept when the phone is paired anew. */
+  news?: PhoneNews[];
 }
+
+/** What the bot can write about by itself, and what it does until you choose. */
+const PHONE_NEWS: readonly PhoneNews[] = ['needsYou', 'finished', 'permission', 'limit'];
+const DEFAULT_NEWS: readonly PhoneNews[] = ['needsYou', 'finished', 'permission'];
+const newsOf = (state: PairingState): readonly PhoneNews[] => state.news ?? DEFAULT_NEWS;
 
 const EMPTY: PairingState = { paired: null, pending: null };
 const int = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v);
@@ -39,9 +47,11 @@ function parsePairing(v: unknown): PairingState {
   if (!isRecord(v)) return EMPTY;
   const p = v.paired;
   const c = v.pending;
+  const news = v.news;
   return {
     paired: isRecord(p) && int(p.botId) && int(p.userId) && int(p.chatId) && typeof p.name === 'string' ? { botId: p.botId, userId: p.userId, chatId: p.chatId, name: p.name } : null,
     pending: isRecord(c) && int(c.botId) && typeof c.code === 'string' && int(c.expiresAt) ? { botId: c.botId, code: c.code, expiresAt: c.expiresAt } : null,
+    ...(Array.isArray(news) && { news: PHONE_NEWS.filter((n) => news.includes(n)) }),
   };
 }
 
@@ -100,8 +110,8 @@ function claim({ state, botId, code, userId, chatId, name, now }: ClaimArgs): { 
   if (!p || p.botId !== botId || pairedWith(state, botId)) return { state, paired: false };
   if (p.expiresAt <= now) return { state: { ...state, pending: null }, paired: false };
   if (!sameToken(code, p.code)) return { state, paired: false };
-  return { state: { paired: { botId, userId, chatId, name }, pending: null }, paired: true };
+  return { state: { ...state, paired: { botId, userId, chatId, name }, pending: null }, paired: true };
 }
 
 export type { Paired, PendingCode, PairingState };
-export { PairingFile, newCode, pairedWith, claim, parsePairing, CODE_TTL_MS };
+export { PairingFile, PHONE_NEWS, newsOf, newCode, pairedWith, claim, parsePairing, CODE_TTL_MS };

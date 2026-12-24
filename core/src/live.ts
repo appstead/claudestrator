@@ -25,6 +25,15 @@ interface OutputArgs {
   at: number;
 }
 
+const WRITERS: ReadonlySet<string> = new Set(['Edit', 'MultiEdit', 'Write', 'NotebookEdit']);
+
+/** The file a tool call writes, when it is one of the file tools. */
+function writtenFile({ name, input }: Extract<TranscriptItem, { type: 'tool_use' }>): string | undefined {
+  if (!WRITERS.has(name) || typeof input !== 'object' || input === null) return undefined;
+  const { file_path: file, notebook_path: notebook } = input as Record<string, unknown>;
+  return typeof file === 'string' ? file : typeof notebook === 'string' ? notebook : undefined;
+}
+
 class LiveTracker {
   /** Each task's live line, with when its step started (`since`). */
   readonly #lives = new Map<string, Live>();
@@ -34,14 +43,16 @@ class LiveTracker {
   readonly #activity = new Map<string, number>();
   /** The cost so far of each session a task runs now, by its transcript key: recorded once the session ends. */
   readonly #cost = new Map<string, Map<string, number>>();
-  /** The latest context usage a session of the task reported, with its transcript key. */
-  readonly #usage = new Map<string, UsageItem & { key: string }>();
+  /** The latest context usage each session of the task reported, by its transcript key. */
+  readonly #usage = new Map<string, Map<string, UsageItem>>();
+  /** The files each session of the task wrote, by its transcript key. */
+  readonly #files = new Map<string, Map<string, Set<string>>>();
   /**
-   * Tasks whose agents are working on a turn now, with how many (the members of a parallel group each have one).
+   * The agents working on a turn now, by task: their transcripts' keys (the members of a parallel group each have one).
    * Between turns (its checks run, its report is read) a message would set it working where nothing waits for it: its
    * edits would go unchecked into the next stage.
    */
-  readonly #inTurn = new Map<string, number>();
+  readonly #inTurn = new Map<string, Set<string>>();
   readonly #onLive: (taskId: string, live: Live | null) => void;
 
   constructor(onLive: (taskId: string, live: Live | null) => void) {
@@ -96,8 +107,18 @@ class LiveTracker {
   /** A transcript item of one of the task's sessions: a sign of work, and its usage or its turn's cost. */
   output({ taskId, key, item, at }: OutputArgs): void {
     this.touch({ taskId, key, at });
-    if (item.type === 'usage') this.#usage.set(taskId, { ...item, t: at, key });
+    if (item.type === 'usage') this.#usage.set(taskId, new Map(this.#usage.get(taskId)).set(key, { ...item, t: at }));
+    const file = item.type === 'tool_use' ? writtenFile(item) : undefined;
+    if (file) {
+      const all = this.#files.get(taskId) ?? new Map<string, Set<string>>();
+      this.#files.set(taskId, all.set(key, new Set(all.get(key)).add(file)));
+    }
     if (item.type === 'turn_end') this.#cost.set(taskId, new Map(this.#cost.get(taskId)).set(key, (item.costUsd as number | undefined) || 0));
+  }
+
+  /** How many files each session the task runs now has written, by its transcript key. */
+  files(taskId: string): Record<string, number> {
+    return Object.fromEntries([...(this.#files.get(taskId) ?? [])].map(([key, files]) => [key, files.size]));
   }
 
   /** What the task's sessions running now have cost so far. */
@@ -105,24 +126,25 @@ class LiveTracker {
     return [...(this.#cost.get(taskId)?.values() ?? [])].reduce((a, b) => a + b, 0);
   }
 
-  /** The latest context usage a session of the task reported, or null. */
-  usage(taskId: string): (UsageItem & { key: string }) | null {
-    return this.#usage.get(taskId) ?? null;
+  /** The latest context usage of each session the task runs now, by its transcript key. */
+  usage(taskId: string): Record<string, UsageItem> {
+    return Object.fromEntries(this.#usage.get(taskId) ?? []);
   }
 
-  turnStarted(taskId: string): void {
-    this.#inTurn.set(taskId, (this.#inTurn.get(taskId) ?? 0) + 1);
+  turnStarted(taskId: string, key: string): void {
+    this.#inTurn.set(taskId, new Set(this.#inTurn.get(taskId)).add(key));
   }
 
-  turnEnded(taskId: string): void {
-    const left = (this.#inTurn.get(taskId) ?? 1) - 1;
-    if (left > 0) this.#inTurn.set(taskId, left);
+  turnEnded(taskId: string, key: string): void {
+    const left = new Set(this.#inTurn.get(taskId));
+    left.delete(key);
+    if (left.size) this.#inTurn.set(taskId, left);
     else this.#inTurn.delete(taskId);
   }
 
-  /** Whether an agent of the task is working on a turn now. */
-  inTurn(taskId: string): boolean {
-    return this.#inTurn.has(taskId);
+  /** The agents of the task working on a turn now, by their transcripts' keys. */
+  inTurn(taskId: string): string[] {
+    return [...(this.#inTurn.get(taskId) ?? [])];
   }
 
   /** How long the agents of a task in a turn now have shown no sign of work (ms): the liveliest of them counts. */
@@ -142,13 +164,17 @@ class LiveTracker {
     costs.delete(key);
     if (costs.size) this.#cost.set(taskId, costs);
     else this.#cost.delete(taskId);
-    if (this.#usage.get(taskId)?.key === key) this.#usage.delete(taskId);
+    for (const held of [this.#usage, this.#files]) {
+      const of = held.get(taskId);
+      of?.delete(key);
+      if (of && !of.size) held.delete(taskId);
+    }
     this.#activity.delete(watchKey(taskId, key));
   }
 
   /** Whether anything of the task's sessions is still held: none once every one of them ended. */
   holds(taskId: string): boolean {
-    return this.#cost.has(taskId) || this.#usage.has(taskId) || [...this.#activity.keys()].some((k) => k.startsWith(`${taskId}/`));
+    return this.#cost.has(taskId) || this.#usage.has(taskId) || this.#files.has(taskId) || [...this.#activity.keys()].some((k) => k.startsWith(`${taskId}/`));
   }
 }
 

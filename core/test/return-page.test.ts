@@ -1,5 +1,5 @@
 // What the page offers for a task that travels between machines: the phone's menu of a task (page/app.ts,
-// phoneTaskMenu: Return to the machine it came from, Delete) and the laptop's list of another machine's tasks
+// taskActions: Return to the machine it came from, Delete) and the laptop's list of another machine's tasks
 // (page/home.ts, machinesHtml: Bring here, and the machine one was offered to). Each is taken from the compiled page.
 import test from 'node:test';
 import * as assert from 'node:assert/strict';
@@ -19,7 +19,7 @@ const esc = (s: unknown): string => String(s ?? '').replace(/&/g, '&amp;').repla
 const icon = (name: string): string => `<i data-icon="${name}"></i>`;
 const actions = (html: string): string[] => [...html.matchAll(/data-action="([^"]+)"/g)].map((m) => m[1]!);
 
-const menu = vm.runInNewContext(`(() => { ${slice(page('app.js'), 'function phoneTaskMenu', 'function treeSection')}\n return phoneTaskMenu; })()`, { esc, icon }) as (t: object) => string;
+const menu = vm.runInNewContext(`(() => { ${slice(page('app.js'), 'function taskActions', 'function treeSection')}\n return taskActions; })()`, { esc, icon, PHONE: true }) as (t: object) => string;
 const card = (key: string, over: object = {}) => ({ taskId: 'CP-1', title: 'Bets <cap>', status: { key, resumable: key === 'stopped' }, ...over });
 
 test('phone menu: a task that came from another machine can be returned to it, unless finished or handed on; every task can be deleted', () => {

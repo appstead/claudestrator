@@ -6,39 +6,38 @@ interface HomeView extends View {
   detected: string | null;
   /** Whether a start is on its way to the extension. */
   starting: boolean;
-  /** The branches the start field offers, once read. */
-  startBranches: string[] | null;
-  loadStartBranches(): Promise<void>;
   render(): void;
   tasksHtml(tasks: Card[]): string;
+  /** The plugins of the catalog, for the first day; null before they are read. */
+  apps: CatalogPluginView[] | null;
+  loadApps(): Promise<void>;
+  firstDay(): string;
   renderComposer(): void;
   scenario(): string;
   scenarioIds(): string[];
   scenarioAgents(sc: string): AgentSummary[];
   renderScenario(): void;
-  renderAgentsChips(): void;
-  /** The group and instructions menus, and the editor of the one being written. */
-  renderAwake(): void;
-  moreOpen(): boolean;
-  renderMore(): void;
-  renderExtras(): void;
-  extraEditorHtml(): string;
-  /** The instructions a group can tick, as toggles; `ticked` are on. */
-  defaultsHtml(ticked: string[]): string;
+  /** The composer's menus and files, drawn from the draft. */
+  draw(): void;
+  reposMenu(repos: string[]): string;
+  /** The repos the draft may change: the ones ticked, or every configured one. */
+  draftRepos(): string[];
+  limited(): { repos?: string[] };
+  effortMenu(c: { agents: AgentSummary[] }): string;
+  /** The files that go with the task: kept while the page is open, not with the draft. */
+  files: (AttachedFile & { size: number })[];
+  attachButton(): string;
+  renderFiles(): void;
+  attach(files: Iterable<File>): Promise<void>;
   preview(): void;
-  start(): Promise<void>;
+  /** Makes the task; `later`: saved, to be started by hand. */
+  start(later?: boolean): Promise<void>;
 }
 
-interface MenuArgs {
-  name: string;
-  configured: string | null | undefined;
-  current: string | undefined;
-}
-
-interface ToolsArgs {
-  kind: string;
-  id: string;
-  label: string;
+interface EffortItem {
+  level: string;
+  text: string;
+  hint: string;
 }
 
 // Merged into the Views of globals.d.ts: the compiler sees `views.home` as a HomeView.
@@ -48,20 +47,59 @@ interface Views {
 }
 
 (function () {
-  const { $, EFFORT_LEVELS, GROUP_TYPES, S, SCENARIO_INFO, agentColor, ago, attempt, autosize, awakeMenu, call, clock, closeTab, debounce, esc, go, homeHealth, icon, loadOverview, miniSteps, money, newDot, okConfig, onScreen, outlineHtml, patch, persist, plural, scInfo, sevCounts, shake, statusMark, toast, views, warnTip } = window.CS;
+  const { $, EFFORT_LEVELS, PHONE, S, SCENARIO_INFO, ago, attempt, autosize, call, clock, closeTab, debounce, drawDraft, dropScreen, emptyDraft, esc, go, homeHealth, icon, loadOverview, miniSteps, money, newDot, okConfig, onScreen, outlineHtml, patch, persist, plural, scInfo, sevCounts, shake, size, toast, views, warnTip } = window.CS;
 
-  const EXAMPLES = [
-    'Add input validation to the signup form: email format, password ≥ 12 chars, show errors inline',
-    'Fix: the orders list shows times in UTC instead of the user\'s time zone',
-    'PROJ-123',
+  /** What to begin with, the first day: a scenario, in words of its own. */
+  const IDEAS = [
+    { id: 'audit', title: 'Audit a repository', text: 'A report of bugs and risks. Nothing is changed.' },
+    { id: 'pr-review', title: 'Review a pull request', text: 'Reviewers read it, you pick what to fix.' },
+    { id: 'cover-tests', title: 'Add missing tests', text: 'For the part of the code you name.' },
   ];
 
-  const EFFORT_HINTS: Record<string, string> = { low: 'fastest, cheapest', medium: 'balanced', high: 'thorough', xhigh: 'very thorough', max: 'deepest, slowest' };
+  /** An effort in a word, for a whole task. */
+  const EFFORT_WORDS: Record<string, string> = { low: 'Fast', medium: 'Balanced', high: 'Thorough', xhigh: 'Very thorough', max: 'Deepest' };
+
+  /** As the host takes them (core/src/attachments.ts). */
+  const MAX_FILES = 10;
+  const MAX_FILE_BYTES = 10 * 1024 * 1024;
+
+  /** A file's bytes in base64, as a message to the host may carry them. */
+  const readBase64 = (f: File) =>
+    new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result).replace(/^data:[^,]*,/, ''));
+      reader.onerror = () => reject(reader.error ?? new Error('not read'));
+      reader.readAsDataURL(f);
+    });
+
+  // The phone & machines page (phone.ts) lists a machine's tasks the same way.
+  window.CS.machineTasks = machineTasks;
 
   /** What a task of another machine can be asked: its question answered, a stop, a resume. */
   const MACHINE_TONE: Record<string, string> = { waiting: 'warn', running: 'accent', elsewhere: 'accent', queued: 'muted', done: 'ok', failed: 'error', corrupt: 'error', stopped: 'muted', interrupted: 'warn', ready: 'muted' };
 
   const RESUMABLE_STATES = ['stopped', 'failed', 'interrupted', 'ready'];
+
+  /** The tasks of another machine, newest first, with what each can be asked. */
+  function machineTasks(m: MachineView) {
+    const task = (t: MachineTask) => {
+      const attrs = `data-machine="${esc(m.name)}" data-task="${esc(t.taskId)}"`;
+      const cp = t.checkpoint;
+      const answer = cp
+        ? `<details class="machine-question"><summary>${esc(cp.id)}: what it asks</summary><pre class="log small">${esc(cp.text)}</pre></details>
+           <div class="row">${cp.options.map((o) => `<button class="btn sm" data-action="machine-answer" ${attrs} data-option="${esc(o)}">${esc(o)}</button>`).join('')}</div>`
+        : '';
+      const stop = ['running', 'elsewhere', 'waiting'].includes(t.state) ? `<button class="btn ghost sm" data-action="machine-stop" ${attrs}>${icon('pause')}Stop</button>` : '';
+      const resume = RESUMABLE_STATES.includes(t.state) && !t.offeredTo ? `<button class="btn ghost sm" data-action="machine-resume" ${attrs}>${icon('play')}Resume</button>` : '';
+      const take = !['done', 'handed', 'corrupt'].includes(t.state) ? `<button class="btn ghost sm" data-action="machine-take" ${attrs} title="It is stopped there and goes on here">${icon('download')}Bring here</button>` : '';
+      const offered = t.offeredTo ? `<span class="badge tone-accent" title="It comes to ${esc(t.offeredTo)} as soon as Claudestrator there reaches ${esc(m.name)}">to ${esc(t.offeredTo)}</span>` : '';
+      return `<div class="machine-task card">
+        <div class="row"><b class="grow">${esc(t.taskId)} · ${esc(t.title)}</b>${offered}<span class="badge tone-${MACHINE_TONE[t.state] || 'muted'}">${esc(t.status)}</span><span class="muted small">${esc(ago(t.updatedAt))}</span>${stop}${resume}${take}</div>
+        ${answer}
+      </div>`;
+    };
+    return m.tasks.length ? m.tasks.map(task).join('') : m.state === 'connected' ? '<p class="muted small">No tasks there yet.</p>' : '';
+  }
 
   /** Your other machines (the desktop app's machines.yaml): each one's state, and its tasks, newest first. */
   function machinesHtml(machines: MachineView[] | null) {
@@ -74,26 +112,9 @@ interface Views {
             ? `<span class="badge tone-muted">connecting…</span>`
             : `<span class="badge tone-error">unreachable</span>`;
       const why = m.state === 'unreachable' && m.error ? `<div class="small muted">${esc(m.error)}${m.retryAt ? ` · tries again at ${esc(clock(m.retryAt))}` : ''}</div>` : '';
-      const task = (t: MachineTask) => {
-        const attrs = `data-machine="${esc(m.name)}" data-task="${esc(t.taskId)}"`;
-        const cp = t.checkpoint;
-        const answer = cp
-          ? `<details class="machine-question"><summary>${esc(cp.id)}: what it asks</summary><pre class="log small">${esc(cp.text)}</pre></details>
-             <div class="row">${cp.options.map((o) => `<button class="btn sm" data-action="machine-answer" ${attrs} data-option="${esc(o)}">${esc(o)}</button>`).join('')}</div>`
-          : '';
-        const stop = ['running', 'elsewhere', 'waiting'].includes(t.state) ? `<button class="btn ghost sm" data-action="machine-stop" ${attrs}>${icon('pause')}Stop</button>` : '';
-        const resume = RESUMABLE_STATES.includes(t.state) && !t.offeredTo ? `<button class="btn ghost sm" data-action="machine-resume" ${attrs}>${icon('play')}Resume</button>` : '';
-        const take = !['done', 'handed', 'corrupt'].includes(t.state) ? `<button class="btn ghost sm" data-action="machine-take" ${attrs} title="It is stopped there and goes on here">${icon('download')}Bring here</button>` : '';
-        const offered = t.offeredTo ? `<span class="badge tone-accent" title="It comes to ${esc(t.offeredTo)} as soon as Claudestrator there reaches ${esc(m.name)}">to ${esc(t.offeredTo)}</span>` : '';
-        return `<div class="machine-task card">
-          <div class="row"><b class="grow">${esc(t.taskId)} · ${esc(t.title)}</b>${offered}<span class="badge tone-${MACHINE_TONE[t.state] || 'muted'}">${esc(t.status)}</span><span class="muted small">${esc(ago(t.updatedAt))}</span>${stop}${resume}${take}</div>
-          ${answer}
-        </div>`;
-      };
-      const list = m.tasks.length ? m.tasks.map(task).join('') : m.state === 'connected' ? '<p class="muted small">No tasks there yet.</p>' : '';
       return `<section class="group machine">
         <div class="group-head">${icon('server')}<span>${esc(m.name)}</span>${state}</div>
-        ${why}${list}
+        ${why}${machineTasks(m)}
       </section>`;
     };
     return `<h2 class="machines-title">Other machines</h2>${machines.map(machine).join('')}`;
@@ -107,20 +128,19 @@ interface Views {
     const count = (k: number) => `${COUNT_WORDS[k] ?? k} ${k === 1 ? 'task is' : 'tasks are'}`;
     if (n('attention')) return `${count(n('attention'))} waiting for you`;
     if (n('running')) return `${count(n('running'))} being worked on`;
-    return tasks.length ? 'Nothing waits for you' : 'What should be done first?';
+    return tasks.length ? 'Nothing waits for you' : 'What should the team do first?';
   }
 
-  /** The finished tasks in one line of the Tasks page: they stay in the rail's tree, and the page lists them on request. */
+  /** The finished tasks in one line of Home: All tasks lists them. */
   function finishedRow(tasks: Card[]) {
     const done = tasks.filter((t) => t.status.group === 'done');
     if (!done.length) return '';
     const today = new Date().toDateString();
     const n = done.filter((t) => new Date(t.updatedAt).toDateString() === today).length;
-    const shown = Boolean(S.ui.showFinished);
     return `<div class="finished-row">
       <span class="tc-marker tone-ok" aria-hidden="true">${icon('check')}</span>
-      <div class="grow"><b>${n ? `${n} finished today · ${done.length} in all` : `${plural(done.length, 'task')} finished`}</b><div class="muted small">Finished tasks stay in the side rail, under their epic, story or group.</div></div>
-      <button class="btn ghost sm" data-action="show-finished" aria-expanded="${shown}">${icon('chevron', shown ? 'chev open' : 'chev')}${shown ? 'Hide finished' : 'Show finished'}</button>
+      <div class="grow"><b>${n ? `${n} finished today · ${done.length} in all` : `${plural(done.length, 'task')} finished`}</b></div>
+      <button class="btn ghost sm" data-action="see-finished">See them${icon('chevron')}</button>
     </div>`;
   }
 
@@ -129,12 +149,13 @@ interface Views {
     let cta = '';
     if (t.status.key === 'waiting') cta = `<button class="btn you" data-action="open-task" data-id="${t.taskId}">${esc(t.checkpoint?.id === 'approve-plan' ? 'Read the plan' : t.checkpoint?.id === 'confirm-push' ? 'Review and push' : 'Decide')}</button>`;
     else if (t.status.resumable) cta = `<button class="btn" data-action="run" data-id="${t.taskId}">${icon('play')}${t.status.key === 'ready' && t.phase === 'intake' ? 'Start' : 'Resume'}</button>`;
-    else if (t.status.key === 'running' || t.status.key === 'queued') cta = `<button class="btn ghost" data-action="stop" data-id="${t.taskId}">${icon('stop')}Stop</button>`;
+    else if (t.status.key === 'running' || t.status.key === 'queued') cta = `<button class="btn ghost" data-action="stop" data-id="${t.taskId}">${icon('stop')}Stop</button>${t.status.key === 'running' ? `<button class="btn" data-action="open-task" data-id="${t.taskId}">Watch</button>` : ''}`;
     const prs = Object.entries(t.prs || {});
     // One line says how it is; the rest is what tells it from another task.
     const line = t.error ? `<div class="tc-error">${icon('alert')}${esc(t.error.message)}</div>` : `<div class="tc-line">${esc(t.queued ? `Queued: ${t.queued}` : t.checkpoint ? t.checkpoint.hint : live ? live.text : t.status.label)}</div>`;
     const facts = [
-      `<span class="mono">${esc(t.taskId)}</span>`,
+      // Its ticket or branch names it; its own id does when it has neither.
+      t.group?.jira || t.branch ? '' : `<span class="mono">${esc(t.taskId)}</span>`,
       t.group ? esc(t.group.jira || t.group.label) : '',
       t.scenario && t.scenario !== 'deliver' ? esc(t.scenarioLabel || scInfo(t.scenario).label) : '',
       t.branch ? esc(t.branch) : '',
@@ -143,7 +164,7 @@ interface Views {
     ].filter(Boolean);
     return `<article class="task-card tone-${t.status.tone}" data-action="open-task" data-id="${t.taskId}" tabindex="0">
       <div class="tc-main">
-        <div class="tc-title">${statusMark(t)}<span class="tt-title">${esc(t.title)}</span>${newDot(t)}</div>
+        <div class="tc-title"><span class="tt-title">${esc(t.title)}</span>${newDot(t)}</div>
         ${line}
         <div class="tc-meta">${miniSteps(t.mini)}${t.result && t.result.kind === 'audit' ? sevCounts(t.result.counts ?? {}) : ''}<span class="tc-facts">${facts.join(' · ')}</span></div>
       </div>
@@ -154,10 +175,29 @@ interface Views {
     </article>`;
   }
 
+  /**
+   * What the plugins have for you: an app each, with the first of it. A narrow panel shows one row an app, whose button
+   * opens the first thing.
+   */
+  function appsHtml(o: Overview): string {
+    const app = (m: PluginMenu): string => {
+      const n = o.pluginNews[m.file];
+      if (!n) return '';
+      const open = (page: string, id = ''): string => `data-action="plugin-page" data-file="${esc(m.file)}" data-page="${esc(page)}"${id && ` data-id="${esc(id)}"`}`;
+      const first = n.items[0];
+      const at = first ? open(first.page, n.items.length === 1 ? first.id : '') : open(m.pages[0]!.page);
+      const sub = n.items.map((i) => i.title).join(', ');
+      const rows = n.items.slice(0, 2).map((i) => `<li><div class="grow"><b>${esc(i.title)}</b><span>${esc(i.text ?? '')}</span></div><button class="btn sm" ${open(i.page, i.id)}>${esc(i.action || 'Open')}</button></li>`);
+      return `<section class="home-app"><button class="home-app-head" ${open(first?.page ?? m.pages[0]!.page)}>${window.CS.menuMark(m)}<span class="grow"><b>${esc(n.title)}</b><span class="home-app-sub">${esc(sub || m.title)}</span></span>${icon('chevron', 'chev')}</button>
+        <button class="btn sm home-app-open" ${at}>${esc((n.items.length === 1 && first!.action) || 'Open')}</button>${rows.length ? `<ul>${rows.join('')}</ul>` : ''}</section>`;
+    };
+    const apps = PHONE ? '' : o.pluginMenus.map(app).join('');
+    return apps && `<h2>From your apps</h2>${apps}`;
+  }
+
   views.home = {
     detected: null,
     starting: false,
-    startBranches: null,
     async enter(route) {
       if (route.compose) Object.assign(S.draft, { text: route.compose, closes: route.closes ?? '' });
       if (route.scenario) S.draft.scenario = route.scenario;
@@ -168,16 +208,19 @@ interface Views {
         persist();
       }
       $('#view')!.innerHTML = `
-        <div class="page home">
-          <header class="page-head inbox-head"><h1 data-region="home-title"></h1></header>
+        <div class="home-split"><div class="page home">
+          <header class="page-head inbox-head"><h1 data-region="home-title"></h1><p class="home-sub">Say it in your own words. You approve the plan before any code is written, and the push before anything leaves this machine.</p></header>
           <div data-region="onboarding"></div>
           <section class="composer card" data-region-static="composer"></section>
           <div data-region="health"></div>
           <div data-region="tasks"></div>
           <div data-region="machines"></div>
-        </div>`;
+        </div><aside class="home-apps" data-region="home-apps" aria-label="From your apps"></aside></div>`;
       await loadOverview();
       if (!onScreen(views.home)) return; // you went on to another screen meanwhile
+      // The first time in a folder: what agents may change there is asked before the first task.
+      const o = S.overview!;
+      if (o.root && !o.hasConfig && !o.tasks.length && !PHONE && !S.ui.setupSkipped && route.compose === undefined && !S.draft.text) return go({ name: 'setup' });
       this.renderComposer();
       this.render();
       const ta = $<HTMLTextAreaElement>('#composer-text');
@@ -190,8 +233,7 @@ interface Views {
     async refresh() {
       await loadOverview();
       this.render();
-      this.renderAgentsChips();
-      this.renderExtras();
+      this.draw();
     },
     // What an agent does now, on its card: the overview is not read again for it.
     onPush(msg) {
@@ -211,28 +253,35 @@ interface Views {
         return;
       }
       patch('onboarding', !o!.hasConfig ? `
-        <div class="hero card">
-          <div class="hero-icon">${icon('wand')}</div>
-          <div class="hero-text">
-            <h2>Set up ${esc(o!.rootName)} in a minute</h2>
-            <p>Tell Claudestrator which repos the agents may change and which checks (lint, tests) must stay green. You can also skip this and just describe a task: the planner picks folders by name.</p>
-          </div>
-          <div class="hero-actions"><button class="btn primary" data-action="nav" data-name="setup">${icon('wand')}Set up workspace</button></div>
-        </div>` : o!.config && !o!.config.ok ? `
+        <div class="finished-row home-unset"><div class="grow"><b>${esc(o!.rootName)} is not set up</b><div class="muted small">Agents find its folders by name, and no checks run after them.</div></div>${PHONE ? '' : `<button class="btn" data-action="nav" data-name="setup">Set it up</button>`}</div>` : o!.config && !o!.config.ok ? `
         <div class="banner error">${icon('alert')}<div><b>The config has errors, so tasks cannot start.</b><ul>${o!.config.errors.map((e) => `<li>${esc(e)}</li>`).join('')}</ul></div><button class="btn sm" data-action="open-config">Open config.yaml</button></div>` : '');
+      $('.page.home')?.classList.toggle('first-day', !o!.tasks.length);
       patch('home-title', esc(homeTitle(o!.tasks)));
       patch('health', homeHealth(o!.health));
       patch('tasks', this.tasksHtml(o!.tasks));
       patch('machines', machinesHtml(o!.machines));
+      patch('home-apps', appsHtml(o!));
+    },
+    apps: null,
+    async loadApps() {
+      if (this.apps || PHONE) return;
+      this.apps = [];
+      const got = await call('pluginCatalog').catch(() => null);
+      this.apps = got?.plugins ?? null;
+      if (this.apps && onScreen(views.home)) this.render();
+    },
+    /** What to begin with, and what else can be brought in, while there are no tasks. */
+    firstDay() {
+      const known = this.scenarioIds();
+      const ideas = IDEAS.filter((x) => known.includes(x.id)).map((x) => `<button class="idea" data-action="idea" data-id="${x.id}">${icon(scInfo(x.id).icon)}<b>${x.title}</b><span>${x.text}</span></button>`);
+      const apps = (this.apps ?? []).filter((p) => p.installed !== 'listed').map((p) => `<li>${window.CS.pluginIcon({ name: p.title, icon: p.icon })}<div class="grow"><b>${esc(p.title)}</b><span>${esc(p.description)}</span></div><button class="btn sm" data-action="app-add" data-name="${esc(p.name)}">Add</button></li>`);
+      return `<p class="ideas-lead">Or begin with something small</p><div class="ideas">${ideas.join('')}</div>
+        ${apps.length ? `<h2 class="bring">Bring in what you already use</h2><p class="muted small">Each one becomes an app in the rail.</p><ul class="bring-list">${apps.join('')}</ul>` : ''}`;
     },
     tasksHtml(tasks) {
       if (!tasks.length) {
-        return `<div class="empty-tasks">
-          <div class="empty-illustration">${icon('bot', 'big')}</div>
-          <h3>No tasks yet</h3>
-          <p class="muted">Describe one above. A few to try:</p>
-          <div class="examples">${EXAMPLES.map((e) => `<button class="example" data-action="example" data-text="${esc(e)}">${icon('sparkles')}${esc(e)}</button>`).join('')}</div>
-        </div>`;
+        void this.loadApps();
+        return this.firstDay();
       }
       const groups = [
         { id: 'attention', title: 'Your turn', open: true },
@@ -244,17 +293,13 @@ interface Views {
           const list = tasks.filter((t) => t.status.group === g.id);
           if (!list.length) return '';
           const collapsed = S.ui[`group-${g.id}`] === undefined ? !g.open : S.ui[`group-${g.id}`];
-          return `<section class="group ${collapsed ? 'collapsed' : ''}">
-            <button class="group-head" data-action="toggle-group" data-id="${g.id}"><span>${g.title}</span><span class="count">${list.length}</span>${icon('chevron', 'chev')}</button>
+          return `<section class="group g-${g.id} ${collapsed ? 'collapsed' : ''}">
+            <button class="group-head" data-action="toggle-group" data-id="${g.id}"><span>${g.title}</span>${collapsed ? `<span class="count">${list.length}</span>` : ''}${icon('chevron', 'chev')}</button>
             <div class="cards">${list.map(taskCard).join('')}</div>
           </section>`;
         })
         .join('');
-      // The finished ones, newest first, under their row when asked for.
-      const done = S.ui.showFinished ? tasks.filter((t) => t.status.group === 'done') : [];
-      const shown = S.ui.showAllDone ? done : done.slice(0, 8);
-      const more = shown.length < done.length ? `<button class="btn ghost sm more" data-action="show-all-done">Show ${done.length - shown.length} more</button>` : '';
-      return `${active}${finishedRow(tasks)}${done.length ? `<div class="cards finished-cards">${shown.map(taskCard).join('')}${more}</div>` : ''}`;
+      return `${active}${finishedRow(tasks)}`;
     },
     renderComposer() {
       const o = S.overview;
@@ -263,56 +308,82 @@ interface Views {
         <label class="sr-only" for="composer-text">What should the agents do?</label>
         <textarea id="composer-text" class="composer-text" rows="2" placeholder="${esc(scInfo(this.scenario()).placeholder)}" ${disabled ? 'disabled' : ''}>${esc(S.draft.text)}</textarea>
         <div class="composer-detect" data-region="detect"></div>
+        <div class="composer-files" data-region="files"></div>
         <div class="composer-bar">
           <div class="scenarios" data-region="scenarios"></div>
-          <div class="composer-extras" data-region="extras"></div>
+          <div data-region="repos"></div>
           <div data-region="effort-all"></div>
           <div data-region="more-button"></div>
           <div class="composer-actions">
-            <button class="btn primary" data-action="start" id="start-btn" ${disabled ? 'disabled' : ''}>${icon('play')}<span data-region="start-label">Start</span><kbd>⌘↵</kbd></button>
-          </div>
-        </div>
-        <div data-region="extra-editor"></div>
-        <div class="composer-more" id="composer-more" ${this.moreOpen() ? '' : 'hidden'}>
-          <div class="composer-row">
-            <div class="composer-extras" data-region="instructions"></div>
-            <span data-region="awake"></span>
-            <span data-region="auto-switch"></span>
-          </div>
-          <div class="agents-chips" data-region="agent-chips"></div>
-          <div class="field-row">
-            <label class="field"><span>Task key <span class="muted">(optional)</span></span><input id="composer-key" class="input" placeholder="e.g. PROJ-123, or any id" value="${esc(S.draft.key)}" spellcheck="false"></label>
-            <p class="muted small">By default a Jira issue keeps its key, a Confluence page becomes DOC-&lt;id&gt; and a description gets a time-based id. Starting a task that already exists continues it.</p>
-          </div>
-          <div class="field-row">
-            <label class="field"><span>Start from branch <span class="muted">(optional)</span></span><input id="composer-base" class="input mono" list="composer-base-list" placeholder="each repo's base (main)" value="${esc(S.draft.base)}" spellcheck="false" autocomplete="off"><datalist id="composer-base-list"></datalist></label>
-            <p class="muted small">The task's branches start from it and its PRs go into it, in each repo where origin has it; the others start from their own base. The planner reads the code there, whatever is checked out. <code>--base release/2.x</code> in the text says the same.</p>
+            ${this.attachButton()}
+            <button class="btn primary" data-action="start" id="start-btn" title="⌘↵" ${disabled ? 'disabled' : ''}>${icon('play')}<span data-region="start-label">Start</span></button>
           </div>
         </div>`;
-      this.loadStartBranches();
-      this.renderAgentsChips();
-      this.renderExtras();
-      this.renderAwake();
+      this.draw();
       autosize($('#composer-text'));
     },
-    /** The rest of the options shows when you ask for it, and while a key or a branch is typed there. */
-    moreOpen() {
-      return Boolean(S.ui.composerMore || S.draft.key || S.draft.base);
-    },
-    /** The button of the rest of the options, with how many of them are set while they are out of sight. */
-    renderMore() {
-      const open = this.moreOpen();
+    /** What the composer shows of the draft beside its words: the scenario, the repos, the effort, its files, and how much else is set. */
+    draw() {
+      this.renderScenario();
+      this.renderFiles();
+      const c = okConfig();
+      patch('repos', c && c.repos.length > 1 ? this.reposMenu(c.repos) : '');
+      patch('effort-all', c ? this.effortMenu(c) : '');
       const d = S.draft;
-      const set = d.instructions.length + (d.auto ? 1 : 0) + d.no.length + (d.awake ? 1 : 0);
-      patch('more-button', `<button class="btn ghost more-options" data-action="composer-more" aria-expanded="${open}" aria-controls="composer-more" title="Instructions, agents, plan approval, task key, start branch">${icon('sliders')}${set && !open ? `<span class="nb run" title="${plural(set, 'option')} set">${set}</span>` : ''}</button>`);
-      $('#composer-more')?.toggleAttribute('hidden', !open);
+      const set = d.instructions.length + d.no.length + Object.keys(d.model).length + [d.group, d.auto, d.awake, d.key, d.base].filter(Boolean).length;
+      patch('more-button', `<button class="btn ghost more-options" data-action="nav" data-name="newtask" aria-label="Every option of this task" title="Every option of this task: who plays, group, instructions, start branch, plan approval">${icon('dots')}${set ? `<span class="nb run" title="${plural(set, 'more option')} set">${set}</span>` : ''}</button>`);
     },
-    /** The branches the start field offers, once per composer: origin's, as last fetched. */
-    async loadStartBranches() {
-      const list = $('#composer-base-list');
-      if (!list) return;
-      if (!this.startBranches) this.startBranches = await call('startBranches').catch(() => [] as string[]);
-      list.innerHTML = this.startBranches.map((b) => `<option value="${esc(b)}"></option>`).join('');
+    /** The repos the task may change: all of them, or the ones ticked. */
+    reposMenu(repos) {
+      const on = this.draftRepos();
+      const label = on.length === repos.length ? 'All repos' : on.length < 3 ? on.join(', ') : `${on.length} of ${repos.length} repos`;
+      const item = (r: string) => `<button class="sc-pick" role="menuitemcheckbox" aria-checked="${on.includes(r)}" data-action="toggle-repo" data-name="${esc(r)}">${on.includes(r) ? icon('check') : '<span class="ic"></span>'}<span class="sc-text"><b>${esc(r)}</b></span></button>`;
+      return `<span class="menu-wrap extra-select repos-select">
+        <button class="sc-current" data-action="eff-menu" aria-haspopup="menu" title="The repositories this task may change">${icon('repo')}${esc(label)}${icon('chevron', 'sc-caret')}</button>
+        <div class="menu sc-menu" role="menu"><div class="menu-title">The task may change</div>${repos.map((r) => `<div class="sc-item">${item(r)}</div>`).join('')}</div>
+      </span>`;
+    },
+    draftRepos() {
+      const all = okConfig()?.repos ?? [];
+      const kept = all.filter((r) => S.draft.repos.includes(r));
+      return kept.length ? kept : all;
+    },
+    /** One effort for every agent of the task; each its own is on the New task screen. */
+    effortMenu(c) {
+      const own = (a: AgentSummary) => S.draft.effort[a.name];
+      const on = c.agents.filter((a) => a.enabled && (a.scenario || 'deliver') === this.scenario() && !S.draft.no.includes(a.name));
+      const levels = new Set(on.map(own));
+      const one = levels.size === 1 ? [...levels][0] ?? '' : null;
+      const label = one === null ? 'Mixed effort' : one ? EFFORT_WORDS[one] ?? one : 'Usual effort';
+      const item = ({ level, text, hint }: EffortItem) => `<button role="menuitemradio" aria-checked="${one === level}" data-action="set-effort" data-name="*" data-level="${level}" class="${one === level ? 'current' : ''}">${one === level ? icon('check') : '<span class="ic"></span>'}<b>${text}</b><span class="muted small">${hint}</span></button>`;
+      return `<span class="menu-wrap"><button class="sc-current eff-all" data-action="eff-menu" aria-haspopup="menu" title="How hard every agent of this task thinks">${icon('gauge')}${esc(label)}${icon('chevron', 'sc-caret')}</button>
+        <div class="menu eff-menu" role="menu"><div class="menu-title">Effort of every agent of this task</div>
+          ${item({ level: '', text: 'Usual', hint: 'as each agent is set' })}
+          ${EFFORT_LEVELS.map((l) => item({ level: l, text: EFFORT_WORDS[l] ?? l, hint: l })).join('')}
+        </div></span>`;
+    },
+    // ---------- the files that go with the task ----------
+    files: [],
+    /** On the phone there is none: what it sends is kept small. */
+    attachButton() {
+      return PHONE ? '' : `<button class="icon-btn" data-action="attach" aria-label="Attach files" title="Attach files: a screenshot, a log. You can also paste or drop them here.">${icon('clip')}</button><input type="file" id="attach-input" data-change="attach-picked" multiple hidden>`;
+    },
+    renderFiles() {
+      patch('files', this.files.map((f, i) => `<span class="chip file-chip" title="${esc(`${f.name} · ${size(f.size)}`)}">${icon(/\.(png|jpe?g|gif|webp|svg)$/i.test(f.name) ? 'image' : 'doc')}<span class="file-name">${esc(f.name)}</span><button data-action="detach" data-i="${i}" aria-label="${esc(`Remove ${f.name}`)}" title="Remove">${icon('x')}</button></span>`).join(''));
+    },
+    async attach(list) {
+      if (PHONE) return;
+      for (const f of list) {
+        if (this.files.length >= MAX_FILES) return toast(`At most ${MAX_FILES} files go with a task`, 'warn');
+        if (!f.size || f.size > MAX_FILE_BYTES) {
+          toast(`${f.name} ${f.size ? `is larger than ${size(MAX_FILE_BYTES)}` : 'is empty'}`, 'warn');
+          continue;
+        }
+        const data = await readBase64(f).catch(() => '');
+        if (data) this.files.push({ name: f.name || 'file', size: f.size, data });
+        else toast(`${f.name} could not be read`, 'error');
+        this.renderFiles();
+      }
     },
     /** The scenario the task will run: your pick (while it exists), else what the words suggest (from the last preview). */
     scenario() {
@@ -341,7 +412,7 @@ interface Views {
       patch(
         'scenarios',
         `<span class="menu-wrap sc-select">
-          <button class="sc-current sc-${info.custom ? 'custom' : sc}" data-action="eff-menu" aria-haspopup="menu" title="${esc(`${info.hint}${auto(sc) ? '\n\nPicked from your words; choose another to change it.' : ''}`)}">${icon(info.icon)}${esc(info.label)}${auto(sc) ? '<span class="sc-auto">auto</span>' : ''}<span class="sc-caret">▾</span></button>
+          <button class="sc-current sc-${info.custom ? 'custom' : sc}" data-action="eff-menu" aria-haspopup="menu" title="${esc(`${info.hint}${auto(sc) ? '\n\nPicked from your words; choose another to change it.' : ''}`)}">${icon(info.icon)}${esc(info.label)}${auto(sc) ? '<span class="sc-auto">auto</span>' : ''}${icon('chevron', 'sc-caret')}</button>
           <div class="menu sc-menu sc-names" role="menu">${this.scenarioIds()
             .map((id) => {
               const x = scInfo(id);
@@ -356,142 +427,19 @@ interface Views {
             </div></div>
         </span>`
       );
-      patch('auto-switch', info.kind === 'deliver' ? `<label class="switch" title="The plan goes straight to development, without waiting for your approval"><input type="checkbox" id="composer-auto" ${S.draft.auto ? 'checked' : ''}><span class="track"></span><span>Skip plan approval</span></label>` : '');
       patch('start-label', info.kind === 'readiness' ? 'Check' : info.kind === 'audit' ? 'Audit' : 'Start');
       const ta = $<HTMLTextAreaElement>('#composer-text');
       if (ta) ta.placeholder = info.placeholder;
     },
-    renderAgentsChips() {
-      const c = okConfig();
-      this.renderScenario();
-      if (!c) {
-        patch('effort-all', '');
-        patch('agent-chips', '');
-        return;
-      }
-      const sc = this.scenario();
-      const enabled = c.agents.filter((a) => a.enabled && (a.scenario || 'deliver') === sc);
-      const own = (a: AgentSummary) => S.draft.effort[a.name];
-      const on = enabled.filter((a) => !S.draft.no.includes(a.name));
-      const levels = new Set(on.map(own));
-      const allLabel = !on.some(own) ? 'as configured' : levels.size === 1 ? [...levels][0] : 'mixed';
-      const menu = ({ name, configured, current }: MenuArgs) => `<div class="menu eff-menu">
-        <div class="menu-title">${name === '*' ? 'Effort for every agent of this task' : `Effort of ${esc(name)} for this task`}</div>
-        <button data-action="set-effort" data-name="${esc(name)}" data-level="" class="${!current ? 'current' : ''}">${icon(!current ? 'check' : 'refresh')}${name === '*' ? 'As each agent is configured' : `As configured (${esc(configured || '…')})`}</button>
-        ${EFFORT_LEVELS.map((l) => `<button data-action="set-effort" data-name="${esc(name)}" data-level="${l}" class="${current === l ? 'current' : ''}">${current === l ? icon('check') : '<span class="ic"></span>'}<span class="effort eff-${l}">${l}</span><span class="muted small">${EFFORT_HINTS[l]}</span></button>`).join('')}
-      </div>`;
-      patch(
-        'effort-all',
-        `<span class="menu-wrap"><button class="sc-current eff-all" data-action="eff-menu" title="Set the effort of every agent for this task">${icon('gauge')}Effort: <b>${esc(allLabel)}</b><span class="sc-caret">▾</span></button>${menu({ name: '*', configured: '', current: levels.size === 1 && on.some(own) ? [...levels][0] : '' })}</span>`
-      );
-      this.renderMore();
-      patch(
-        'agent-chips',
-        `<span class="muted small chips-label">Agents</span>${enabled
-          .map((a) => {
-            const off = S.draft.no.includes(a.name);
-            const override = own(a);
-            const act = a.actual;
-            const level = override || act.effort || a.effort;
-            const isDefault = !override && !a.effort;
-            const model = act.modelName || (a.model && a.model !== 'inherit' ? a.model : '');
-            return `<span class="agent-chip ${agentColor(a.color)} ${off ? 'off' : ''}">
-              <button class="ac-toggle" data-action="toggle-agent" data-name="${a.name}" title="${esc(`${a.description}\n\nModel: ${model || a.model}${a.model === 'inherit' ? ' (the default for your account)' : ''}\n${off ? 'Off for this task: click to turn on' : 'Click to skip this agent for this task'}`)}" aria-pressed="${!off}"><span class="adot"></span>${esc(a.name)}${model ? `<span class="chip-sub">${esc(model)}</span>` : ''}</button>
-              <span class="menu-wrap"><button class="ac-eff ${override ? 'overridden' : ''} ${isDefault ? 'is-default' : ''} ${level ? `eff-${level}` : ''}" data-action="eff-menu" ${off ? 'disabled' : ''} title="${esc(override ? `Effort ${override} for this task (the agent is set to ${a.effort || `the default, ${act.defaultEffort || 'unknown'}`})` : `Runs at ${level || 'the model default'}${isDefault ? ` (the default of ${model || 'its model'} for your account)` : ' (set on the agent)'}. Click to change it for this task`)}">${esc(level || '…')}${override ? '<span class="ov-dot"></span>' : ''}▾</button>${menu({ name: a.name, configured: act.effort || a.effort, current: override })}</span>
-            </span>`;
-          })
-          .join('')}`
-      );
-    },
-    renderAwake() {
-      patch('awake', awakeMenu({ scope: 'draft', choice: S.draft.awake }));
-      this.renderMore();
-    },
-    renderExtras() {
-      const c = okConfig();
-      if (!c) {
-        patch('extras', '');
-        patch('instructions', '');
-        patch('extra-editor', '');
-        return;
-      }
-      const group = c.groups.find((g) => g.id === S.draft.group);
-      const picked = c.instructions.filter((x) => S.draft.instructions.includes(x.id));
-      const tools = ({ kind, id, label }: ToolsArgs) =>
-        `<button class="icon-btn" data-action="extra-edit" data-kind="${kind}" data-id="${esc(id)}" title="Edit ${esc(label)}">${icon('edit')}</button><button class="icon-btn extra-del" data-action="extra-delete" data-kind="${kind}" data-id="${esc(id)}" title="Delete ${esc(label)}">${icon('trash')}</button>`;
-      const groupItem = (g: TaskGroup) => `<div class="sc-item ${group === g ? 'current' : ''}">
-          <button class="sc-pick" role="menuitemradio" aria-checked="${group === g}" data-action="set-group" data-id="${esc(g.id)}">${icon(group === g ? 'check' : 'folder')}<span class="sc-text"><b>${esc(g.label)}</b><span class="muted small">${GROUP_TYPES[g.type]}${g.jira ? ` · ${esc(g.jira)}` : ''}${g.instructions ? ' · with instructions' : ''}${g.defaultInstructions ? ` · ticks ${plural(g.defaultInstructions.length, 'instruction')}` : ''}${g.oneBranch ? ' · one branch' : ''}</span></span></button>${tools({ kind: 'group', id: g.id, label: g.label })}
-        </div>`;
-      const instructionItem = (x: TaskInstruction) => {
-        const on = picked.includes(x);
-        return `<div class="sc-item ${on ? 'current' : ''}">
-          <button class="sc-pick" role="menuitemcheckbox" aria-checked="${on}" data-action="toggle-instruction" data-id="${esc(x.id)}">${on ? icon('check') : '<span class="ic"></span>'}<span class="sc-text"><b>${esc(x.label)}</b><span class="muted small extra-text">${esc(x.text)}</span></span></button>${tools({ kind: 'instruction', id: x.id, label: x.label })}
-        </div>`;
-      };
-      const instructionsLabel = !picked.length ? 'No instructions' : picked.length === 1 ? esc(picked[0]!.label) : `${picked.length} instructions`;
-      // Picking happens in the menus; a new or changed one is written in the editor under them.
-      patch(
-        'extras',
-        `<span class="menu-wrap extra-select group-select">
-          <button class="sc-current ${group ? 'picked' : ''}" data-action="eff-menu" aria-haspopup="menu" title="${esc(group ? `${GROUP_TYPES[group.type]} ${group.label}${group.jira ? ` · Jira ${group.jira}` : ''}` : 'The epic, story or group this task belongs to')}">${icon('folder')}${group ? esc(group.label) : 'No group'}${group && group.jira ? `<span class="sc-auto">${esc(group.jira)}</span>` : ''}<span class="sc-caret">▾</span></button>
-          <div class="menu sc-menu" role="menu">
-            <div class="sc-item ${group ? '' : 'current'}"><button class="sc-pick" role="menuitemradio" aria-checked="${!group}" data-action="set-group" data-id="">${icon(group ? 'x' : 'check')}<span class="sc-text"><b>No group</b><span class="muted small">The task stands on its own</span></span></button></div>
-            ${c.groups.map(groupItem).join('')}
-            <div class="sc-foot"><button class="sc-manage" data-action="extra-new" data-kind="group">${icon('plus')}New group…<span class="muted small">an epic, a story or a group, with its Jira key if it has one</span></button></div>
-          </div>
-        </span>`
-      );
-      patch(
-        'instructions',
-        `<span class="menu-wrap extra-select instructions-select">
-          <button class="sc-current ${picked.length ? 'picked' : ''}" data-action="eff-menu" aria-haspopup="menu" title="${esc(picked.length ? `Every agent of the task follows: ${picked.map((x) => x.label).join(', ')}` : 'Instructions of your own every agent of the task follows')}">${icon('list')}${instructionsLabel}<span class="sc-caret">▾</span></button>
-          <div class="menu sc-menu" role="menu">
-            ${c.instructions.length ? c.instructions.map(instructionItem).join('') : '<div class="muted small extra-empty">None yet: write down what you keep telling the agents, then tick it for the tasks that need it.</div>'}
-            <div class="sc-foot"><button class="sc-manage" data-action="extra-new" data-kind="instruction">${icon('plus')}New instruction…<span class="muted small">your own words, read by every agent of the task</span></button></div>
-          </div>
-        </span>`
-      );
-      this.renderMore();
-      patch('extra-editor', this.extraEditorHtml());
-      autosize($('[data-key="extra-text"]'));
-    },
-    extraEditorHtml() {
-      const e = S.ui.extraEdit;
-      if (!e) return '';
-      const group = e.kind === 'group';
-      return `<div class="sc-editor extra-editor">
-        <div class="sc-fields">
-          ${group ? `<label class="field"><span>Type</span><select class="input" data-change="extra-type">${Object.entries(GROUP_TYPES).map(([v, l]) => `<option value="${v}" ${e.type === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>` : ''}
-          <label class="field"><span>Name</span><input class="input" data-input="extra-field" data-field="label" data-key="extra-label" value="${esc(e.label)}" maxlength="80" placeholder="${group ? 'e.g. Checkout revamp' : 'e.g. No new dependencies'}"></label>
-          ${group ? `<label class="field"><span>Jira key <span class="muted">(optional)</span></span><input class="input" data-input="extra-field" data-field="jira" data-key="extra-jira" value="${esc(e.jira)}" placeholder="e.g. PROJ-123" spellcheck="false"></label>` : ''}
-          ${group ? `<label class="field" title="Its tasks start from this branch, and open their PRs into it, in each repo where origin has it; elsewhere from the repo's own base"><span>Base branch <span class="muted">(optional)</span></span><input class="input mono" data-input="extra-field" data-field="baseBranch" data-key="extra-base" value="${esc(e.baseBranch)}" placeholder="e.g. feat/checkout-revamp" spellcheck="false"></label>` : ''}
-        </div>
-        ${group ? `<label class="check-line"><input type="checkbox" data-change="extra-one-branch" ${e.oneBranch ? 'checked' : ''}><span><b>One branch for the group.</b> Its tasks run one after another on one branch, each adding its commit, with one PR per repo for them all. Off: each task has a branch and PRs of its own.</span></label>` : ''}
-        ${group
-          ? `<div class="field"><span>Instructions it ticks <span class="muted">(when you pick the group; a task can still untick them)</span></span><div class="extra-defaults">${this.defaultsHtml(e.defaults)}</div></div>
-            <label class="field"><span>Instructions for every task in it <span class="muted">(optional, your own words; every agent reads them as written, before the task's own)</span></span><textarea class="input autosize" rows="3" data-input="extra-field" data-field="text" data-key="extra-text" placeholder="e.g. All refund endpoints live under /v2/refunds; keep the old /orders responses unchanged.">${esc(e.text)}</textarea></label>`
-          : `<label class="field"><span>Instruction <span class="muted">(every agent of the task reads it as written)</span></span><textarea class="input autosize" rows="3" data-input="extra-field" data-field="text" data-key="extra-text" placeholder="e.g. Do not add npm dependencies; use what the repo already has.">${esc(e.text)}</textarea></label>`}
-        <div class="row"><button class="btn primary sm" data-action="extra-save">${icon('check')}${e.id ? 'Save' : group ? 'Add group' : 'Add instruction'}</button><button class="btn ghost sm" data-action="extra-cancel">${icon('x')}Cancel</button><span class="muted small">Saved to <code>.claudestrator/config.yaml</code>${e.id ? '; tasks already started keep what they had' : ''}.</span></div>
-      </div>`;
-    },
-    defaultsHtml(ticked) {
-      const all = okConfig()?.instructions ?? [];
-      if (!all.length) return '<span class="muted small">No instructions yet: add them with <b>New instruction…</b> in the instructions menu.</span>';
-      return all
-        .map((x) => {
-          const on = ticked.includes(x.id);
-          return `<button class="chip ${on ? 'on' : ''}" data-action="extra-default" data-id="${esc(x.id)}" aria-pressed="${on}" title="${esc(x.text)}">${icon(on ? 'check' : 'plus')}${esc(x.label)}</button>`;
-        })
-        .join('');
-    },
     preview() {
       debounce('preview', async () => {
-        if (S.route.name !== 'home') return;
+        const full = S.route.name === 'newtask';
+        if (S.route.name !== 'home' && !full) return;
         const text = S.draft.text.trim();
-        if (!text && !S.draft.key) return patch('detect', window.__csHost === 'telegram' ? '' : `<span class="muted small">${window.__csHost === 'desktop' ? 'Tip: File → New Task (⌘N, Ctrl+N elsewhere) brings you here from any screen.' : 'Tip: select text in an editor and run “Claudestrator: Start a Task from Selection”.'}</span>`);
+        if (!text && !S.draft.key) return patch('detect', '');
         let p: Preview;
         try {
-          p = await call('preview', { text: S.draft.text, auto: S.draft.auto, no: S.draft.no, key: S.draft.key || undefined, effort: S.draft.effort, scenario: S.draft.scenario, base: S.draft.base || undefined });
+          p = await call('preview', { text: S.draft.text, auto: S.draft.auto, no: S.draft.no, key: S.draft.key || undefined, effort: S.draft.effort, scenario: S.draft.scenario, base: S.draft.base || undefined, ...this.limited() });
         } catch (e) {
           return patch('detect', `<span class="detect error">${icon('alert')}${esc(e instanceof Error ? e.message : String(e))}</span>`);
         }
@@ -499,14 +447,14 @@ interface Views {
         if (p.empty) {
           if (this.detected) {
             this.detected = null;
-            this.renderAgentsChips();
+            drawDraft();
           }
           return patch('detect', '');
         }
         const detected = p.scenarioDetected ? p.scenarioName : null;
         if (detected !== this.detected) {
           this.detected = detected;
-          this.renderAgentsChips();
+          drawDraft();
         }
         const colors = Object.fromEntries(((okConfig()?.agents) || []).map((a): [string, string | undefined] => [a.name, a.color]));
         const src = p.source;
@@ -544,11 +492,17 @@ interface Views {
             ${missing ? `<span class="detect warn">${icon('alert')}${missing}</span>` : ''}
             ${warnTip(p.warnings)}
           </div>
-          <div class="detect-outline">${outlineHtml(p.outline, colors)}</div>`
+          ${full ? '' : `<div class="detect-outline">${outlineHtml(p.outline, colors)}</div>`}`
         );
       }, 250);
     },
-    async start() {
+    /** What a draft kept to some repos says of them. */
+    limited() {
+      const all = okConfig()?.repos ?? [];
+      const on = this.draftRepos();
+      return on.length && on.length < all.length ? { repos: on } : {};
+    },
+    async start(later = false) {
       // One start at a time: a second ⌘↵ while the first is on its way (the CLI is checked first, a dialog asks)
       // would start a description twice, as two tasks.
       if (this.starting) return;
@@ -568,7 +522,8 @@ interface Views {
       const instructions = S.draft.instructions.filter((id) => c && c.instructions.some((x) => x.id === id));
       let r: Awaited<ReturnType<typeof attempt<'start'>>>;
       try {
-        r = await attempt('start', { text: S.draft.text, auto: S.draft.auto, no: S.draft.no, key: S.draft.key || undefined, effort: S.draft.effort, scenario: this.scenario(), group, instructions, base: S.draft.base || undefined, ...(S.draft.awake && { awake: S.draft.awake }) });
+        const model = Object.fromEntries(Object.entries(S.draft.model).filter(([name]) => c && c.agents.some((a) => a.name === name)));
+        r = await attempt('start', { text: S.draft.text, auto: S.draft.auto, no: S.draft.no, key: S.draft.key || undefined, effort: S.draft.effort, scenario: this.scenario(), group, instructions, base: S.draft.base || undefined, model, ...this.limited(), ...(this.files.length && { files: this.files.map(({ name, data }) => ({ name, data })) }), ...(S.draft.awake && { awake: S.draft.awake }), ...(later && { later }) });
       } finally {
         this.starting = false;
         btn.disabled = false;
@@ -576,11 +531,17 @@ interface Views {
       }
       if (!r) return;
       if (S.draft.closes) closeTab(S.draft.closes);
-      S.draft = { text: '', no: [], auto: false, key: '', effort: {}, scenario: 'auto', group: '', instructions: [], awake: null, base: '', closes: '' };
+      S.draft = emptyDraft();
+      this.files = [];
+      dropScreen('newtask');
       this.detected = null;
       persist();
+      if (later) {
+        toast(`${r.taskId} is saved. Start it when you are ready.`, 'ok');
+        return void go({ name: 'home' });
+      }
       toast(r.created ? `Started ${r.taskId}` : `Continuing ${r.taskId}`, 'ok');
-      go({ name: 'task', taskId: r.taskId });
+      void go({ name: 'task', taskId: r.taskId });
     },
   };
 })();

@@ -111,6 +111,8 @@ interface SessionRequest {
   additionalDirectories?: string[] | undefined;
   env?: Record<string, string> | undefined;
   name?: string | undefined;
+  /** The key of its transcript, which tells the agents of a parallel group apart. */
+  transcript?: string | undefined;
   maxBudgetUsd?: number | undefined;
   /** Filled in by the runner: the `--mcp-config` file, if the session gets one. */
   mcpConfig?: string | null | undefined;

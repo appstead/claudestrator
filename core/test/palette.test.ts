@@ -5,7 +5,7 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vm from 'vm';
-import { DEFAULT_LOOK, PAGE_COLORS, buttonColor, pageColors, themeColor } from '../src/colors';
+import { DEFAULT_LOOK, PAGE_COLORS, PAGE_THEMES, buttonColor, pageColors, pageTheme, themeColor } from '../src/colors';
 import { validateSetting } from '../src/protocol';
 
 const css = fs.readFileSync(path.join(__dirname, '..', 'page', 'app.css'), 'utf8');
@@ -16,8 +16,8 @@ function tokens(selector: string): Record<string, string> {
   assert.ok(at > 0, `${selector} is where the test looks for it`);
   return Object.fromEntries([...css.slice(at, css.indexOf('\n}', at)).matchAll(/--cs-([\w-]+):\s*([^;]+);/g)].map((m) => [m[1]!, m[2]!]));
 }
-const DARK = 'body:not(.vscode-high-contrast, .cs-phone)';
-const LIGHT = 'body.vscode-light:not(.cs-phone)';
+const DARK = 'body:not(.vscode-high-contrast)';
+const LIGHT = 'body.vscode-light';
 const OWN = 'html:not([data-colors="editor"])';
 const dark = tokens(`${OWN} ${DARK}`);
 const light = { ...dark, ...tokens(`${OWN} ${LIGHT}`) };
@@ -98,20 +98,20 @@ test('palette: every one sets the same greys, dark and light', () => {
   const greys = Object.keys(tokens(`html[data-colors="slate"] ${DARK}`));
   assert.ok(greys.length >= 10);
   for (const [name, t] of Object.entries(palettes)) for (const g of greys) assert.match(t[g]!, /^#[0-9a-f]{6}$/, `${name}: ${g}`);
-  for (const c of ['slate', 'warm']) for (const theme of [DARK, LIGHT]) assert.deepEqual(Object.keys(tokens(`html[data-colors="${c}"] ${theme}`)), greys, c);
+  for (const c of ['plum', 'midnight', 'slate', 'warm']) for (const theme of [DARK, LIGHT]) assert.deepEqual(Object.keys(tokens(`html[data-colors="${c}"] ${theme}`)), greys, c);
   const hues = (t: Record<string, string>) => Object.keys(t).filter((k) => k.startsWith('hue-'));
   assert.deepEqual(hues(tokens(`${OWN} ${LIGHT}`)), hues(dark), 'light has a hue of its own for each of the dark ones');
 });
 
 test('colors: the setting is one of its values; anything else, or nothing, is the default', () => {
-  assert.deepEqual(['slate', 'editor', undefined, 'violet', 1].map(pageColors), ['slate', 'editor', 'custom', 'custom', 'custom']);
+  assert.deepEqual(['slate', 'editor', undefined, 'violet', 1].map(pageColors), ['slate', 'editor', 'plum', 'plum', 'plum']);
   assert.deepEqual(validateSetting('colors', 'warm'), []);
   assert.equal(validateSetting('colors', 'violet').length, 1, 'the page cannot write another value');
 });
 
 
 test('buttons: a colour of your own is a hex, or empty for the palette\'s; anything else is the default', () => {
-  assert.deepEqual(['#3D7EFF', '', undefined, 'red', '#fff', 'url(x)'].map(buttonColor), ['#3d7eff', '', '#57ff97', '#57ff97', '#57ff97', '#57ff97']);
+  assert.deepEqual(['#3D7EFF', '', undefined, 'red', '#fff', 'url(x)'].map(buttonColor), ['#3d7eff', '', '', '', '', '']);
   for (const ok of ['#3d7eff', '']) assert.deepEqual(validateSetting('buttonColor', ok), []);
   for (const bad of ['red', '#12345', '#3d7eff; x', 5]) assert.equal(validateSetting('buttonColor', bad).length, 1, String(bad));
 });
@@ -130,8 +130,14 @@ test('colors: your own colour is a hex; without one, or with anything else, it i
 test("colors: the page's own copy of the default look and the editor's settings say the same", () => {
   const settings = (JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', '..', 'vscode', 'package.json'), 'utf8')) as { contributes: { configuration: { properties: Record<string, { default: string }> } } }).contributes.configuration.properties;
   for (const [key, value] of Object.entries(DEFAULT_LOOK)) assert.equal(settings[`claudestrator.${key}`]!.default, value, key);
-  const { colors, themeColor: theme, buttonColor: button } = DEFAULT_LOOK;
-  assert.ok(app.includes(`const LOOK = { colors: '${colors}', themeColor: '${theme}', buttonColor: '${button}' };`));
+  const { colors, themeColor: shade, buttonColor: button, theme } = DEFAULT_LOOK;
+  assert.ok(app.includes(`const LOOK = { colors: '${colors}', themeColor: '${shade}', buttonColor: '${button}', theme: '${theme}' };`));
+});
+
+test("colors: dark or light is as the host's until you choose, and what is no theme is refused", () => {
+  assert.deepEqual([undefined, 'blue', 'system', 'dark', 'light'].map(pageTheme), ['auto', 'auto', 'system', 'dark', 'light']);
+  for (const t of PAGE_THEMES) assert.deepEqual(validateSetting('theme', t), []);
+  assert.equal(validateSetting('theme', 'blue').length, 1);
 });
 
 test('colors: whatever colour you pick, text reads on its shades, dark and light', () => {
@@ -175,8 +181,8 @@ function drawer(host?: string) {
   const props = new Map<string, string>();
   const dataset: Record<string, string> = {};
   const style = { setProperty: (k: string, v: string) => void props.set(k, v), removeProperty: (k: string) => void props.delete(k) };
-  const source = app.slice(app.indexOf('function setColors'), app.indexOf('const RAIL ='));
-  const page = vm.runInNewContext(`(() => { ${source}\n return { setColors, setButtons }; })()`, { document: { documentElement: { style, dataset } }, window: { __csHost: host } }) as { setColors(look: object): void; setButtons(hex: string): void };
+  const source = app.slice(app.indexOf('const PALETTE_BUTTONS'), app.indexOf('const RAIL ='));
+  const page = vm.runInNewContext(`(() => { ${source}\n return { setColors, setButtons, wearLook }; })()`, { document: { documentElement: { style, dataset } }, window: { __csHost: host, matchMedia: () => ({ matches: true }) } }) as { setColors(look: object): void; setButtons(hex: string): void; wearLook(look: object): void };
   return { ...page, props, dataset };
 }
 
@@ -193,6 +199,14 @@ test('colors: the page is told which palette, and what your own is made of; the 
   assert.equal(desktop.dataset.colors, 'graphite');
 });
 
+test('colors: midnight has green buttons, the other palettes the ones of their greys; a colour you picked is over each', () => {
+  const p = drawer();
+  const buttons = (colors: string, buttonColor = '') => (p.wearLook({ colors, themeColor: '#49629c', buttonColor }), [p.dataset.colors, p.dataset.buttons]);
+  assert.deepEqual(buttons('midnight'), ['midnight', '#57ff97']);
+  assert.deepEqual(buttons('plum'), ['plum', undefined]);
+  assert.deepEqual(buttons('midnight', '#143ca0'), ['midnight', '#143ca0']);
+});
+
 test('buttons: a colour is drawn with the text on it and its shade, and taken away whole', () => {
   const p = drawer();
   p.setButtons('#57ff97');
@@ -207,11 +221,9 @@ test('buttons: a colour is drawn with the text on it and its shade, and taken aw
 
 test("colors: the desktop app's window is the default look's ground before the page loads, dark and light", () => {
   const theme = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'desktop', 'src', 'view', 'theme.css'), 'utf8');
-  const { hue, strength } = shadeOf(DEFAULT_LOOK.themeColor);
-  const ground = (l: number) => `#${ofHsl(hue, strength / 100, l).slice(0, 3).map((v) => v.toString(16).padStart(2, '0')).join('')}`;
-  const frame = (mode: string) => Number(/ ([\d.]+)%\)$/.exec(tokens(`html[data-colors="custom"] ${mode}`)['bg-frame']!)![1]) / 100;
-  assert.match(theme, new RegExp(`html \\{\\s*background: var\\(--vscode-editor-background, ${ground(frame(LIGHT))}\\)`));
-  assert.equal(theme.match(new RegExp(`background: ${ground(frame(DARK))};`, 'g'))?.length, 2, 'by its attribute and by the system');
+  const frame = (mode: string) => tokens(`html[data-colors="${DEFAULT_LOOK.colors}"] ${mode}`)['bg-frame']!;
+  assert.match(theme, new RegExp(`html \\{\\s*background: var\\(--vscode-editor-background, ${frame(LIGHT)}\\)`));
+  assert.equal(theme.match(new RegExp(`background: ${frame(DARK)};`, 'g'))?.length, 2, 'by its attribute and by the system');
 });
 
 test("page: its font is in the stylesheet, Latin and Cyrillic, and its licence beside it", () => {

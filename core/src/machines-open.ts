@@ -3,8 +3,8 @@
 import { promises as fs, watch, type FSWatcher } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { Machines, machinesFile, parseMachines, realClock, sshProcess, type Ssh } from './machines';
-import { ownTempRoot } from './files';
+import { Machines, editMachines, machinesFile, parseMachines, realClock, sshProcess, type MachineEdit, type Ssh } from './machines';
+import { ownTempRoot, writeReplacing } from './files';
 
 interface MachinesArgs {
   home?: string;
@@ -17,6 +17,8 @@ interface MachinesArgs {
 export interface OpenMachines {
   machines: Machines;
   reload: () => Promise<void>;
+  /** Adds a machine, changes the one of this name, or takes it off the list (null). */
+  save: (name: string, machine: MachineEdit | null) => Promise<void>;
   dispose: () => void;
 }
 
@@ -32,6 +34,15 @@ export function openMachines({ home = os.homedir(), ssh = sshProcess(), onChange
     for (const e of errors) log('warn', `${file}: ${e}`);
     machines.set(configs);
   };
+  const save = async (name: string, machine: MachineEdit | null): Promise<void> => {
+    const text = await fs.readFile(file, 'utf8').catch((e: NodeJS.ErrnoException) => {
+      if (e.code === 'ENOENT') return '';
+      throw e;
+    });
+    await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+    await writeReplacing(file, editMachines(text, { name, machine }), { mode: 0o600 });
+    await reload();
+  };
   let watcher: FSWatcher | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -46,6 +57,7 @@ export function openMachines({ home = os.homedir(), ssh = sshProcess(), onChange
   return {
     machines,
     reload,
+    save,
     dispose: () => {
       watcher?.close();
       clearTimeout(timer);

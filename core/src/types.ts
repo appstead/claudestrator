@@ -176,6 +176,15 @@ export interface PlanQuestion {
   followUp?: string;
 }
 
+/** What you changed in the PRs a task opens; what you left as it was made is not here. */
+export interface PrWish {
+  title?: string;
+  /** What the change is, at the top of each PR's description: the plan's summary unless you wrote another. */
+  summary?: string;
+  /** Opened as drafts or not (`policy.draftPrsOnly` opens only drafts, whatever this says). */
+  draft?: boolean;
+}
+
 export interface Finding {
   severity: Severity;
   repo?: string;
@@ -286,6 +295,8 @@ export type ParseResult<T> = { ok: true; value: T } | { ok: false; issues: strin
 export interface Gate {
   name: string;
   cmd: string;
+  /** `false`: it stays in the config and does not run. */
+  enabled?: boolean;
   dir?: string;
   when?: string;
   /** Seconds the check may run before it is stopped (1 to 86400); unset: the default of 15 minutes. */
@@ -701,7 +712,10 @@ export interface TaskState {
   instructions: TaskInstruction[];
   auto: boolean;
   pipeline: StoredPipeline;
+  /** The repos a plan may name: the configured ones when the task started, or those it was limited to. */
   knownRepos: string[];
+  /** The files attached to it, by their paths in its folder. */
+  files: string[];
   contextFiles: string[];
   gitMode: GitMode;
   effort: Record<string, Effort>;
@@ -743,6 +757,8 @@ export interface TaskState {
    * from there; the commits before are the earlier tasks'.
    */
   starts?: Record<string, string>;
+  /** How the task's PRs open, as you said when you confirmed the push. */
+  prWish?: PrWish;
   /** A pull request's review, once posted to it. */
   reviewPosted?: { url: string; inline: number };
   /** The findings of a pull request's review you left out of what is posted, or of what is fixed in a terminal. */
@@ -792,6 +808,8 @@ export interface AgentStoppedPayload {
   effort?: string | undefined;
   ctxPct?: number | undefined;
   tokens?: number | undefined;
+  /** How many files it wrote. */
+  files?: number | undefined;
   transcript?: string;
   [key: string]: unknown;
 }
@@ -815,6 +833,7 @@ export type OrchEvent = EventBase &
         auto: boolean;
         pipeline: StoredPipeline;
         knownRepos: string[];
+        files?: string[];
         contextFiles?: string[];
         gitMode?: GitMode;
         effort?: Record<string, Effort> | undefined;
@@ -861,7 +880,7 @@ export type OrchEvent = EventBase &
       }
     /** `omit`: posting a pull request's review or finishing it to fix it, the findings you left out (their ids, `<verdict>.<finding>`). */
     /** `split`: at the `split` question, the tasks the ticket's sub-tasks became, in `group`. */
-    | { type: 'checkpoint_answered'; id: string; option: string; feedback?: string; omit?: string[]; split?: { group: TaskGroup; children: string[] } }
+    | { type: 'checkpoint_answered'; id: string; option: string; feedback?: string; omit?: string[]; split?: { group: TaskGroup; children: string[] }; pr?: PrWish; model?: string }
     | ({ type: 'sandbox_widened'; agent: string; repo?: string } & Widening)
     /** The task's repos are on the branch its group's tasks share: the commit each was at then (`TaskState.starts`). */
     | { type: 'branch_joined'; branch: string; starts: Record<string, string> }

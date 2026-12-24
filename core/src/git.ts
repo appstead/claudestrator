@@ -6,8 +6,9 @@ import { spawn } from 'child_process';
 import { exists, ownTemp } from './files';
 import { ORCH_DIR, type StateLayout } from './state';
 import { branchName, sharedBranch } from './machine';
+import { cutPatch } from './patch';
 import type { Config, TaskState } from './types';
-import type { BlockedRepo as Blocked } from './wire';
+import type { BlockedRepo as Blocked, ChangedFile, FilePatch } from './wire';
 
 /** The environment child processes get. Set once by the extension (login-shell PATH etc.). */
 let childEnv: NodeJS.ProcessEnv = { ...process.env };
@@ -169,6 +170,31 @@ const HOST_GIT = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'
  * check's `when: src/` or the diff of a new file would miss it.
  */
 const paths = (stdout: string): string[] => stdout.split('\0').filter(Boolean);
+
+const FILE_STATE: Readonly<Record<string, ChangedFile['state']>> = { A: 'new', C: 'new', D: 'deleted', R: 'renamed' };
+
+/** `git diff --name-status -z` and `--numstat -z` of the same commits, as one list. */
+function filesOf(names: string, counts: string): ChangedFile[] {
+  const lines = new Map<string, [number | null, number | null]>();
+  const nums = counts.split('\0');
+  for (let i = 0; i < nums.length; i++) {
+    const [added, removed, file] = nums[i]!.split('\t');
+    if (removed === undefined) continue;
+    // A renamed file's two names follow its counts, each on its own.
+    const name = file || nums[(i += 2)]!;
+    lines.set(name, added === '-' ? [null, null] : [Number(added), Number(removed)]);
+  }
+  const out: ChangedFile[] = [];
+  const parts = names.split('\0');
+  for (let i = 0; i + 1 < parts.length; i++) {
+    const kind = parts[i]![0]!;
+    const from = kind === 'R' || kind === 'C' ? parts[++i] : undefined;
+    const path = parts[++i]!;
+    const [added, removed] = lines.get(path) ?? [null, null];
+    out.push({ path, state: FILE_STATE[kind] ?? 'changed', ...(kind === 'R' && from && { from }), added, removed });
+  }
+  return out;
+}
 
 /**
  * Submodules are not the task's: an agent commits nothing, so it never moves one, and a submodule at another commit
@@ -383,6 +409,19 @@ class GitRepo {
       if (r.code === 0) return paths(r.stdout).filter((f) => !isOwn(f));
     }
     return [];
+  }
+
+  /** The files a range of commits changes, with the lines each adds and removes. */
+  async filesIn(range: string): Promise<ChangedFile[]> {
+    const run = (what: string) => this.git('--no-pager', 'diff', what, '-z', '-M', '--no-ext-diff', range);
+    const [names, counts] = await Promise.all([run('--name-status'), run('--numstat')]);
+    return filesOf(names.stdout, counts.stdout).filter((f) => !isOwn(f.path));
+  }
+
+  /** What a range of commits changes in one file, as a patch. */
+  async filePatch(range: string, { path: file, from }: Pick<ChangedFile, 'path' | 'from'>): Promise<FilePatch> {
+    const { stdout } = await this.gitWith({ env: { GIT_LITERAL_PATHSPECS: '1' } }, '--no-pager', 'diff', '-M', '--no-textconv', '--no-ext-diff', '--no-color', range, '--', file, ...(from ? [from] : []));
+    return cutPatch(stdout);
   }
 
   /**
@@ -840,4 +879,4 @@ async function removeWorktrees({ workspace, layout, state, config, force = false
 }
 
 export type { ExecResult, ExecOptions, TaskRepo, Prepared, PrepareErrorCode, PrepareResult, StartPoint };
-export { nonInteractiveGit, HOST_GIT, AS_TEXT, OWNER_KEY, writeStagingDirs, exec, launch, setShim, setChildEnv, getChildEnv, GitRepo, branchAt, taskRepos, pushBase, worktreeOf, sharedStart, repoCheckout, prepareRepos, taskDiff, removeWorktrees, isOwn, atStart, SLOW_GIT_MS };
+export { filesOf, nonInteractiveGit, HOST_GIT, AS_TEXT, OWNER_KEY, writeStagingDirs, exec, launch, setShim, setChildEnv, getChildEnv, GitRepo, branchAt, taskRepos, pushBase, worktreeOf, sharedStart, repoCheckout, prepareRepos, taskDiff, removeWorktrees, isOwn, atStart, SLOW_GIT_MS };

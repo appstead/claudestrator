@@ -3,13 +3,13 @@
 // types, and the page (page/*.ts) reads replies through them, so the compiler catches a field renamed on one side.
 // The requests and the messages are here; what they carry is in wire-task.ts (tasks), wire-config.ts (the workspace)
 // and wire-settings.ts (the settings), all of it re-exported from here.
-import type { Checkpoint, Effort, Output, Pipeline, ScenarioStep, TaskState } from './types';
+import type { Checkpoint, Effort, Output, Pipeline, PrWish, ScenarioStep, TaskState } from './types';
 import type { Chip } from './pipeline';
 import type { SoundKind } from './sounds';
 import type { DiffLine } from './lines';
-import type { Account, AccountEntry, AddedRepo, AwakeChoice, AwakeTool, BackupRestoreResult, ConfigData, Deleted, DetectData, GateConfig, HealthSummary, McpData, Overview, PickedRepos, PluginCatalogView, PluginDetailsView, PluginPageOpen, PluginRunView, PluginUpdates, RepoGates, ReposData, SaveGroupParams, SaveInstructionParams, SaveScenarioParams, SetupParams, SkillScope, SkillView, StoredLimits, SyncRun } from './wire-config';
-import type { AtlassianUser, SettingsData, TelegramCode } from './wire-settings';
-import type { BlockedRepo, CommentResult, ComposerArgs, Live, Moved, PermissionRequest, Preview, ReviewStart, TaskScreen, TranscriptItem, WorktreeResult } from './wire-task';
+import type { Account, AccountEntry, AddedRepo, AwakeChoice, AwakeTool, BackupRestoreResult, ConfigData, Deleted, DetectData, GateConfig, HealthSummary, McpData, Overview, PickedRepos, PluginCatalogView, PluginDetailsView, PluginPageOpen, PluginRunView, PluginState, PluginUpdates, RepoGates, ReposData, SaveGroupParams, SaveInstructionParams, SaveScenarioParams, SetupParams, SkillScope, SkillView, StoredLimits, SyncRun } from './wire-config';
+import type { AtlassianUser, PhoneNews, SettingsData, TelegramCode } from './wire-settings';
+import type { AgentMessage, AttachedFile, BlockedRepo, CommentResult, ComposerArgs, FilePatch, Live, Moved, PermissionRequest, Preview, ReviewStart, TaskScreen, TranscriptItem, WorktreeResult } from './wire-task';
 
 export type * from './wire-task';
 export type * from './wire-config';
@@ -25,6 +25,8 @@ export interface Route {
   /** The finished task `compose` came from, whose tab closes once the new one starts. */
   closes?: string;
   scenario?: string | undefined;
+  /** The start screen as the app opens on it: passed by when you ticked Remember. */
+  launch?: boolean;
   /** A scenario's diagram to look at, not to edit (`scenario-diagram`). */
   view?: boolean;
   focus?: string;
@@ -34,6 +36,8 @@ export interface Route {
   /** A plugin's page (`plugin-page`): the plugin by its library file, and the page's id. */
   plugin?: string;
   page?: string;
+  /** What to show on it: an item of its news, by the plugin's own id. */
+  item?: string;
 }
 
 export interface Boot {
@@ -101,13 +105,13 @@ export interface Rpc {
    * lowercase, or `dir:<folder>`: `order` has the keys in the order you put them (the rest follow), `aliases` the
    * short names you gave them.
    */
-  accounts: { params: void; result: { current: Account; accounts: AccountEntry[]; signingIn: boolean; order: string[]; aliases: Record<string, string> } };
+  accounts: { params: void; result: { current: Account; accounts: AccountEntry[]; signingIn: boolean; order: string[]; aliases: Record<string, string>; limits: Record<string, StoredLimits>; kept: boolean } };
   setAccountOrder: { params: { order: string[] }; result: Void };
   /** An empty alias takes it off. */
   setAccountAlias: { params: { key: string; alias: string }; result: Void };
   /** Signs out of an account in each of its folders and leaves it off the lists, after you confirm; the folders stay. */
   removeAccount: { params: { dirs: string[] }; result: { removed: boolean } };
-  setAccount: { params: { dir?: string | null }; result: Account };
+  setAccount: { params: { dir?: string | null; keep?: boolean }; result: Account };
   claudeLogin: { params: void; result: Void };
   /** A new account: a folder of its own, chosen, and signed in to in a terminal. */
   addAccount: { params: void; result: Void };
@@ -125,7 +129,7 @@ export interface Rpc {
   openConfig: { params: { which: string }; result: Void };
   openFile: { params: { taskId?: string; file: string; preview?: boolean }; result: unknown };
   repos: { params: void; result: ReposData };
-  saveRepo: { params: { name?: string; oldName?: string; layer: { role?: string; path?: string; baseBranch?: string; gates?: GateConfig[] } }; result: Void };
+  saveRepo: { params: { name?: string; oldName?: string; layer: { role?: string; path?: string; baseBranch?: string; gates?: GateConfig[]; /** None: they stay as the config has them. */ worktreeSetup?: string[] } }; result: Void };
   removeRepo: { params: { name: string }; result: Void };
   pickRepos: { params: { forSetup?: boolean } | undefined; result: PickedRepos | null };
   pickWorkspace: { params: void; result: string | null };
@@ -153,6 +157,15 @@ export interface Rpc {
   /** A code to send the bot as `/start <code>`; whoever it answered before, it answers no more. */
   telegramPair: { params: void; result: TelegramCode };
   telegramUnpair: { params: void; result: Void };
+  /** Has the bot write about something by itself, or not. */
+  telegramNews: { params: { news: PhoneNews; on: boolean }; result: Void };
+  /** A message to the paired phone, to see that it arrives. */
+  telegramTest: { params: void; result: Void };
+  /** Adds one of your other machines, or changes the one named `was`; in machines.yaml. */
+  saveMachine: { params: { was?: string; machine: { name: string; ssh: string; workspace: string; cli?: string } }; result: Void };
+  removeMachine: { params: { name: string }; result: Void };
+  /** `gh auth switch` in a terminal, or `gh auth login` while no account is signed in. */
+  ghAccount: { params: void; result: Void };
   mcp: { params: { refresh?: boolean }; result: McpData };
   mcpLogin: { params: { name: string }; result: Void };
   /** Hides a server from the counts and warnings, or shows it again; kept on this machine. */
@@ -170,12 +183,14 @@ export interface Rpc {
   /** Where each repo of a task would start, and what it could start from instead. */
   repoStarts: { params: { taskId: string }; result: RepoStart[] };
   /** `at`: when the question the page showed was asked; another one asked since (a new plan) is not answered by it. */
-  answer: { params: { taskId: string; checkpointId: string; option: string; feedback?: string | undefined; at?: string | undefined; omit?: string[] | undefined; confirmed?: boolean | undefined }; result: Void };
+  answer: { params: { taskId: string; checkpointId: string; option: string; feedback?: string | undefined; at?: string | undefined; omit?: string[] | undefined; pr?: PrWish | undefined; model?: string | undefined; confirmed?: boolean | undefined }; result: Void };
   postReport: { params: { taskId: string }; result: CommentResult };
   retryComment: { params: { taskId: string; seq: number }; result: CommentResult };
-  message: { params: { taskId: string; text: string }; result: Void };
+  message: { params: { taskId: string } & AgentMessage; result: Void };
   permission: { params: { requestId: string; allow: boolean; message?: string | undefined }; result: Void };
   openDiff: { params: { taskId: string }; result: Void };
+  /** One file's part of the change a question is about: before a push, or before a review is posted. */
+  fileDiff: { params: { taskId: string; repo: string; file: string }; result: FilePatch };
   openRepo: { params: { taskId: string; repo: string }; result: Void };
   revealTask: { params: { taskId: string }; result: Void };
   /** Deletes a task after your yes: the computer's modal, or the phone's own dialog, which sends `confirmed`. */
@@ -207,8 +222,8 @@ export interface Rpc {
   /** Claude Code in a terminal, with Claudestrator in context: its agents as subagents, and the bridge to run tasks. */
   claudeTerminal: { params: void; result: Void };
   preview: { params: ComposerArgs; result: Preview };
-  /** `awake`: the task keeps the computer awake while it runs. */
-  start: { params: ComposerArgs & { awake?: AwakeChoice }; result: { taskId: string; created: boolean } };
+  /** `awake`: the task keeps the computer awake while it runs. `files`: its agents read them with the ticket. `later`: made, not run. */
+  start: { params: ComposerArgs & { awake?: AwakeChoice; files?: AttachedFile[]; later?: boolean }; result: { taskId: string; created: boolean } };
   /** The branches origin has in the configured repos, as last fetched: what the composer offers to start a task from. */
   startBranches: { params: void; result: string[] };
   /** Starts a scenario on every pull request `text` links to: what became of each. */
@@ -254,6 +269,8 @@ export interface Rpc {
   pluginDetails: { params: { name: string }; result: PluginDetailsView };
   installPlugin: { params: { from: 'catalog' | 'url'; value: string }; result: { added: string | null } };
   pluginUpdates: { params: void; result: PluginUpdates };
+  /** The listed libraries' pictures and whether their programs run, by file. */
+  pluginStates: { params: void; result: Record<string, PluginState> };
   updatePlugin: { params: { file: string }; result: { updated: boolean } };
   removeLibrary: { params: { file: string; scope: 'user' | 'project' }; result: { removed: boolean } };
   setLibraryEnabled: { params: { file: string; scope: 'user' | 'project'; enabled: boolean }; result: { changed: boolean } };
@@ -263,7 +280,11 @@ export interface Rpc {
   /** The reviews plugins run by themselves on this machine. */
   pluginRuns: { params: void; result: PluginRunView[] };
   /** A plugin's page: where its backend serves it (started if need be), or what you would allow to run first. */
-  pluginPage: { params: { file: string; page: string }; result: PluginPageOpen };
+  pluginPage: { params: { file: string; page: string; item?: string }; result: PluginPageOpen };
+  /** You did something in a plugin: what it has for you is asked again. */
+  pluginNews: { params: { file: string }; result: Void };
+  /** The end of what the plugin's program wrote to its log. */
+  pluginLog: { params: { file: string }; result: { text: string } };
   /** Lets a plugin's backend run, after the computer's own dialog says yes. */
   allowPluginBackend: { params: { file: string }; result: Void };
   /** A run's log from `from` (the `next` of the last look), or its end without it; `reset`: it started over. */

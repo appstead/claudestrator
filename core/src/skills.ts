@@ -98,7 +98,7 @@ The output decides what Claudestrator does with an agent, never its name:
 - \`verdict\`: read-only review of the combined diff. A blocker or major finding sends the work back to the code and tests steps of the affected repos, for at most \`limits.reviewRounds\` rounds.
 - \`readiness\`, \`audit\`: read-only reports; a scenario of them ends with the report, and nothing goes back to an agent.
 
-A scenario of code or tests agents delivers: Claudestrator itself commits, pushes once the user confirms, and opens draft PRs. A scenario of readiness or audit agents only reports. Do not mix the two kinds in one scenario. Without a \`plan\` agent, a delivery works in the repos the task names (\`--repos api,web\` in its text), else in every configured repo. A task starts from each repo's base unless its text says \`--base release/2.x\` (where origin has it), and its PRs go into that branch.
+A scenario of code or tests agents delivers: Claudestrator itself commits, pushes once the user confirms, and opens draft PRs. A scenario of readiness or audit agents only reports. Do not mix the two kinds in one scenario. \`--repos api,web\` in a task's text keeps it to those repos; without it a \`plan\` agent picks among all of them, and a delivery without one works in every configured repo. A task starts from each repo's base unless its text says \`--base release/2.x\` (where origin has it), and its PRs go into that branch.
 
 ### What an agent hands over
 
@@ -163,6 +163,10 @@ plugin:
 ~~~
 
 A plugin with a program of its own may bring pages to the dashboard (\`requires: [plugin-pages]\`): \`backend\`, a script in its folder that the editor's Node runs once the user allows it (\`{ script: dist/cli.js, args: [serve, --embed] }\`), and \`pages\`, up to six, each \`{ id, title, icon }\`, listed in the side rail under an item of their own: \`menu: { title: Git, icon: git }\` names it (without it, the plugin's name). The backend prints \`{"port": n, "token": "…"}\` as its first line, serves \`/?token=…&embed=1&page=<id>\` on 127.0.0.1, reads the workspace from \`CLAUDESTRATOR_WORKSPACE\` (and the command line from \`CLAUDESTRATOR_CLI\`), and stops when its stdin closes. Its page is told the theme with a \`claudestrator:theme\` message (send \`claudestrator:ready\` to have it again), and may post \`claudestrator:open-url\` or \`claudestrator:open-task\`. The editor never sees a key pressed in the page's frame: the page posts each \`keydown\` with Ctrl, Cmd or Alt, or of a function key, that it does not handle itself as \`claudestrator:keydown\` (\`key\`, \`code\`, \`keyCode\`, \`ctrlKey\`, \`metaKey\`, \`altKey\`, \`shiftKey\`, \`repeat\`), and the dashboard passes on a shortcut (Ctrl, Cmd or Alt, or a function key; not copy, paste, cut, undo, redo or select all) to the editor's keybindings.
+
+With \`&bar=1\` in its address the dashboard draws the page's header (the plugin's picture and title, its pages as tabs), so the page draws none of its own and names what else goes there: \`{ type: 'claudestrator:bar', items }\`, each item \`{ id, kind, label, title, icon }\` with \`kind\` \`button\` (\`primary\`, \`busy\`, \`disabled\`), \`menu\` (\`options: [{ id, label, on }]\`) or \`search\` (\`value\`); one used comes back as \`claudestrator:bar-used\` with \`id\` and \`value\`. While something is left to set up it posts \`{ type: 'claudestrator:setup', setup: { title, text, steps: [{ title, text, state: done | now | later, action: { id, label } }], actions: [{ id, label, icon }] } }\`, drawn in the page's place (\`claudestrator:setup-used\` with \`id\` when one is pressed), and \`setup: null\` once it is done. \`claudestrator:open-page\` with \`page\` goes to another page of the plugin. The address has \`&item=<id>\` when the page is opened at one thing.
+
+What the plugin has for the user shows in the rail, on Home and on the phone: the backend may answer \`GET /claudestrator/news\` (the token in the header \`x-claudestrator-token\`) with \`{ title, count, tone: you | run | plain, items: [{ page, id, title, text, action }] }\`, up to five items, \`you\` only when it waits for the user. It is asked about once a minute while the dashboard is open, so it answers from what it knows; the page posts \`claudestrator:news\` after a change to have it asked at once.
 
 \`readiness\` and \`audit\` are the built-in report scenarios: under them goes a list of agent names. \`<id>: false\` takes a built-in scenario out of the menu.
 
@@ -416,7 +420,7 @@ Logs and transcripts can be megabytes. Search them; do not read them whole: \`gr
 | review-limit | the review rounds are used up (\`limits.reviewRounds\`) with blocking findings left | the last round's \`reviews/\` |
 | protected-changes | an agent changed \`.claude/\`, \`.mcp.json\` or \`.vscode/\`, which no agent may write | \`stage_completed.protectedChanges\` |
 | hook-failure | the commit failed, mostly its git hook | \`commit_failed.output\` |
-| confirm-push | the work is committed and waits to be pushed | \`reviews/\`, the PR texts |
+| confirm-push | the work is committed and waits to be pushed; \`change\` sends it back to the developers with the user's words | \`reviews/\`, the PR texts |
 | post-review | a PR review waits to be posted | \`reviews/\` |
 | split | the Jira ticket has open sub-tasks (an epic: child issues): \`continue\` works on it alone, \`both\` makes them tasks of their own too (not started, in its group), \`close\` makes them tasks and closes it | \`intake_completed.subtasks\`, the ticket's \`## Sub-tasks\` |
 

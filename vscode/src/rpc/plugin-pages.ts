@@ -6,11 +6,13 @@ import * as vscode from 'vscode';
 
 import * as libraries from '../../../core/src/library';
 import { fileApprovals, PluginBackends, type BackendSpec } from '../../../core/src/plugin-backends';
-import type { PluginMenu, RpcHandlers } from '../../../core/src/wire';
+import { PluginNewsFeed } from '../../../core/src/plugin-news';
+import type { PluginMenu, PluginNews, RpcHandlers } from '../../../core/src/wire';
 import { pluginLauncher } from '../cli-install';
 import type { RpcContext } from './context';
 
 let backends: PluginBackends | null = null;
+let feed: PluginNewsFeed | null = null;
 
 /** One set of backends per host, stopped as the extension goes. */
 function backendsOf(ctx: RpcContext): PluginBackends {
@@ -30,11 +32,14 @@ function backendsOf(ctx: RpcContext): PluginBackends {
   ctx.context.subscriptions.push({
     dispose: () => {
       made.dispose();
-      if (backends === made) backends = null;
+      if (backends === made) backends = feed = null;
     },
   });
   return made;
 }
+
+/** The library files of the plugins whose program runs in this window. */
+const runningPlugins = (): Set<string> => backends?.running() ?? new Set();
 
 /** The plugin a page belongs to, when this project loads it and it has a backend. */
 async function specOf(ctx: RpcContext, file: string): Promise<BackendSpec> {
@@ -47,22 +52,28 @@ async function specOf(ctx: RpcContext, file: string): Promise<BackendSpec> {
   return { file: l.file, plugin: p.name, script: p.backend.script, args: p.backend.args };
 }
 
-/** The pages of the plugins this project loads, for the side rail: under its menu's item, or its name's. */
-async function pluginMenus(root: string | null): Promise<PluginMenu[]> {
-  if (!root) return [];
-  const libs = await libraries.listLibraries({ workspace: root }).catch(() => []);
+/**
+ * The plugins this project loads that have pages, for the side rail (each under its menu's title, or its name), and
+ * what they have for you as last heard: the overview is read again when that changes.
+ */
+async function pluginApps(ctx: RpcContext, root: string | null): Promise<{ pluginMenus: PluginMenu[]; pluginNews: Record<string, PluginNews> }> {
+  const libs = root ? await libraries.listLibraries({ workspace: root }).catch(() => []) : [];
   // One plugin's menu that cannot be made leaves that plugin out of the rail, not the whole overview.
-  return libs.flatMap((l): PluginMenu[] => {
+  const apps = libs.flatMap((l): { menu: PluginMenu; spec: BackendSpec }[] => {
     try {
       const p = l.plugin;
       if (!l.enabled || !p || p.missing.length || !p.backend || !p.pages.length) return [];
       const icon = p.menu?.icon;
       const pages = p.pages.map((pg) => ({ page: pg.id, title: pg.title, ...(pg.icon && { icon: pg.icon }) }));
-      return [{ file: l.file, plugin: p.name, title: p.menu?.title ?? p.name, ...(icon && { icon }), pages }];
+      return [{ menu: { file: l.file, scope: l.scope, plugin: p.name, title: p.menu?.title ?? p.name, ...(icon && { icon }), pages }, spec: { file: l.file, plugin: p.name, script: p.backend.script, args: p.backend.args } }];
     } catch {
       return [];
     }
   });
+  if (!apps.length) return { pluginMenus: [], pluginNews: {} };
+  const programs = backendsOf(ctx);
+  feed ??= new PluginNewsFeed({ ask: (spec) => programs.news(spec), changed: () => ctx.orch.fire() });
+  return { pluginMenus: apps.map((a) => a.menu), pluginNews: feed.of(apps.map((a) => a.spec)) };
 }
 
 /**
@@ -79,11 +90,15 @@ async function externalUrl(url: string): Promise<string> {
 
 function pluginPagesRpc(ctx: RpcContext) {
   return {
-    $pluginPage: async ({ file, page }: { file: string; page: string }) => {
-      const open = await backendsOf(ctx).open({ spec: await specOf(ctx, file), page });
+    $pluginPage: async ({ file, page, item }: { file: string; page: string; item?: string }) => {
+      const open = await backendsOf(ctx).open({ spec: await specOf(ctx, file), page, item });
       if (!('url' in open)) return open;
       return { url: await externalUrl(open.url) };
     },
+    $pluginNews: async ({ file }: { file: string }) => {
+      await feed?.refresh(await specOf(ctx, file));
+    },
+    $pluginLog: async ({ file }: { file: string }) => ({ text: backendsOf(ctx).log(file) }),
     $allowPluginBackend: async ({ file }: { file: string }) => {
       const spec = await specOf(ctx, file);
       await ctx.confirmRun({
@@ -95,4 +110,4 @@ function pluginPagesRpc(ctx: RpcContext) {
   } satisfies Partial<RpcHandlers>;
 }
 
-export { pluginPagesRpc, pluginMenus };
+export { pluginPagesRpc, pluginApps, runningPlugins };

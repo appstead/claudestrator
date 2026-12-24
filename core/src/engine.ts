@@ -20,7 +20,7 @@ import { legacyState, moveLegacyState, type MoveResult } from './state-move';
 import { Services, ServiceApprovals, processRunner, type ServiceRunner, type ServiceStatus } from './services';
 import { type PromptRepo, type StageReport } from './prompt';
 import { renderReport, jiraText } from './report';
-import type { Live, PendingService, PermissionRequest, RepoStart, RepoStatus } from './wire';
+import type { AgentMessage, Live, PendingService, PermissionRequest, RepoStart, RepoStatus } from './wire';
 import type { ClaudeRunner, ClaudeSession, SessionRequest, TurnResult } from './runner';
 import { type HookServer, type Decision, type ToolCall } from './hookserver';
 import { GITHUB_TOKENS } from './settings';
@@ -33,7 +33,7 @@ import type { Classified } from './intake';
 import type { AtlassianClient } from './atlassian';
 import type { StageSource } from './pipeline';
 import type { StartPoint } from './git';
-import type { BlockedRepo, CheckpointContext, CommentResult, ComposerArgs, Preview, Started, TranscriptItem } from './wire';
+import type { AttachedFile, BlockedRepo, CheckpointContext, CommentResult, ComposerArgs, FilePatch, Preview, Started, TranscriptItem } from './wire';
 import type { Checkpoint, Config, EventBody, EventOf, Pipeline, PlanMeta, PlanRepo, ProtectedChange, Source, Spec, Step, StepRef, TaskGroup, TaskInstruction, TaskState } from './types';
 import type { Holds } from './explain';
 import { SeenTasks, memorySeen } from './seen';
@@ -427,7 +427,7 @@ class Engine extends EventEmitter {
     return this.#composer.extras(args);
   }
 
-  start(args: ComposerArgs = {}): Promise<Started> {
+  start(args: ComposerArgs & { files?: AttachedFile[] } = {}): Promise<Started> {
     return this.#composer.start(args);
   }
 
@@ -532,7 +532,7 @@ class Engine extends EventEmitter {
     return this.#turns.emitter(taskId, key);
   }
 
-  progress(taskId: string, args: ProgressArgs): Pick<SessionRequest, 'onOutput' | 'onSession'> {
+  progress(taskId: string, args: ProgressArgs): Pick<SessionRequest, 'transcript' | 'onOutput' | 'onSession'> {
     return this.#turns.progress(taskId, args);
   }
 
@@ -832,8 +832,13 @@ class Engine extends EventEmitter {
     return this.#checkpoints.answer(taskId, checkpointId, option, args);
   }
 
-  sendMessage(taskId: string, text: string): void {
-    this.#turns.sendMessage(taskId, text);
+  /** One file's part of the change the task asks about. */
+  fileDiff(taskId: string, of: { repo: string; file: string }): Promise<FilePatch> {
+    return this.#checkpoints.fileDiff(taskId, of);
+  }
+
+  sendMessage(taskId: string, message: AgentMessage): void {
+    this.#turns.sendMessage(taskId, message);
   }
 
   /** Stops the running agent (if any) and the task; resuming later re-runs the same step. */

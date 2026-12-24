@@ -16,7 +16,7 @@ interface Invocation {
   key?: string;
   scenario?: string;
   effort?: Record<string, string>;
-  /** `--repos api,web`: the repos of a pipeline without a plan stage, which has no planner to name them. */
+  /** `--repos api,web`: the only repos the task may change; the planner picks among them, a pipeline without one works in each. */
   repos?: string[];
   /** `--base release/2.x`: the branch the task's branches start from (and its PRs go into), in each repo where origin has it. */
   base?: string;

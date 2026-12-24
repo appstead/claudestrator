@@ -1,6 +1,6 @@
 // What the host and the page say about the workspace (wire.ts): its config, agents, repos and gates, the account and
 // its limits, MCP servers, skills. Types only, like wire.ts: the page reads them too.
-import type { PageColors } from './colors';
+import type { PageColors, PageTheme } from './colors';
 import type { TaskWay } from './task-way';
 import type {
   Agent,
@@ -307,6 +307,8 @@ export type ConfigSummary =
       jiraProjects: string[];
       groups: TaskGroup[];
       instructions: TaskInstruction[];
+      /** What a task may spend before it pauses; 0: no budget. */
+      budgetUsd: number;
     }
   | { ok: false; errors: string[]; warnings: string[] };
 
@@ -337,6 +339,9 @@ export interface MachineTask {
 /** Another machine (`~/.claudestrator/machines.yaml`, the desktop app's), reached over ssh. */
 export interface MachineView {
   name: string;
+  /** Its host as ssh knows it, and the workspace folder there. */
+  ssh: string;
+  workspace: string;
   state: 'connecting' | 'connected' | 'unreachable';
   /** Why it is unreachable, as ssh or its engine said. */
   error: string | null;
@@ -362,6 +367,8 @@ export interface Overview {
   themeColor: string;
   /** Your own colour of the buttons (`claudestrator.buttonColor`), or empty. */
   buttonColor: string;
+  /** Dark or light (`claudestrator.theme`). */
+  theme: PageTheme;
   /** Which way a task's steps go on its screen (`claudestrator.taskWay`). */
   taskWay: TaskWay;
   limits: StoredLimits | null;
@@ -380,6 +387,8 @@ export interface Overview {
   machines: MachineView[] | null;
   /** The pages of the plugins this project loads, for the side rail: an item for each plugin. */
   pluginMenus: PluginMenu[];
+  /** What the plugins have for you, by library file: of those whose program you allowed, and that have any. */
+  pluginNews: Record<string, PluginNews>;
 }
 
 /** An agent in the agents page, without its (long) instructions. */
@@ -473,6 +482,12 @@ export interface PluginSettingView {
  */
 export interface CatalogPluginView {
   name: string;
+  /** What it is called here (Git, for githor). */
+  title: string;
+  /** What the machine must have for it (gh, Node.js 22). */
+  needs: string[];
+  /** What it adds, each with an icon of the page's. */
+  gets: { icon: string; text: string }[];
   description: string;
   repo: string;
   setup: string[];
@@ -506,6 +521,17 @@ export interface PluginCatalogView {
   online: boolean;
 }
 
+/** What the page shows of a listed library beside its manifest. */
+export interface PluginState {
+  /** Its picture, as a data: URI. */
+  icon: string | null;
+  /** What the catalog calls it, and whose it is there; null for one the catalog has not. */
+  title: string | null;
+  publisher: string | null;
+  /** Its program runs now, for its pages. */
+  running: boolean;
+}
+
 /** The libraries installed from git, by file: how many commits upstream has that the clone has not (null: not known now). */
 export type PluginUpdates = Record<string, { behind: number | null }>;
 
@@ -529,10 +555,30 @@ export interface PluginView {
 /** A plugin's pages, as the side rail lists them: an item of their own, the plugin by its library file, each page by its id. */
 export interface PluginMenu {
   file: string;
+  /** Whose list it is on: this workspace's or yours. */
+  scope: 'user' | 'project';
   plugin: string;
   title: string;
   icon?: string;
   pages: { page: string; title: string; icon?: string }[];
+}
+
+/** One thing a plugin has for you: a row on Home, which opens `page` at it (`id` is the plugin's own, given back to it). */
+export interface PluginNewsItem {
+  page: string;
+  id?: string;
+  title: string;
+  text?: string;
+  /** What its button says; it opens the page either way. */
+  action?: string;
+}
+
+/** What a plugin has for you: a line on what it is, how much, whose turn (`you`, `run`: it works), and the first of it. */
+export interface PluginNews {
+  title: string;
+  count: number;
+  tone: 'you' | 'run' | 'plain';
+  items: PluginNewsItem[];
 }
 
 /** What opening a plugin's page gives: where its backend serves it, or what you would allow to run first. */
@@ -565,7 +611,8 @@ export interface RepoGuess {
   baseBranch: string | undefined;
 }
 
-export type FoundRepo = RepoGuess & { name: string; path: string; dir: string };
+/** `lastCommit`: when its branch last got one; null when git cannot tell (no commits yet). */
+export type FoundRepo = RepoGuess & { name: string; path: string; dir: string; lastCommit: string | null };
 
 export interface PickedRepos {
   repos: (FoundRepo & { outside: boolean })[];
@@ -591,6 +638,8 @@ export interface RepoStatus {
 export interface GateConfig {
   name: string;
   cmd: string;
+  /** `false`: it stays in the config and does not run. */
+  enabled?: boolean;
   dir?: string;
   when?: string;
   /** Its own time limit, in seconds; none: the default of 15 minutes. */
@@ -607,6 +656,13 @@ export interface AddedRepo {
   gates?: GateConfig[] | undefined;
 }
 
+/** How a check went the last time it ran, in a task or by hand. */
+export interface LastCheck {
+  status: 'pass' | 'fail';
+  ms: number;
+  at: string;
+}
+
 export interface RepoView {
   name: string;
   role?: string;
@@ -615,6 +671,12 @@ export interface RepoView {
   gates: GateConfig[];
   status: RepoStatus | undefined;
   suggested: SuggestedGate[];
+  /** What it is made with, as its files say (Node.js, TypeScript). */
+  stack: string[];
+  /** The commands that ready a task's worktree of it, before the first step. */
+  worktreeSetup: string[];
+  /** By check: its last run. */
+  lastRuns: Record<string, LastCheck>;
   /** Its services as the config names them (without their variables, which may hold a password), and how each runs now. */
   services: { name: string; run: string; from: 'user' | 'project'; state: 'starting' | 'ready' | 'failed' | null }[];
   /** Those that Run checks now found waiting for your approval. */
@@ -625,6 +687,8 @@ export interface ContextFile {
   file: string;
   rel: string;
   exists: boolean;
+  /** About how many tokens each agent reads it as; none for a missing file. */
+  tokens?: number;
   ref: string;
 }
 

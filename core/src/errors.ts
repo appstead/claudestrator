@@ -7,10 +7,11 @@ import type { BlockedRepo } from './wire';
 /** What the engine itself refuses or fails at. */
 type OwnErrorCode =
   | 'agent_busy'
-  | 'agents_parallel'
   | 'already_running'
   | 'bad_base'
   | 'bad_effort'
+  | 'bad_file'
+  | 'bad_model'
   | 'bad_group'
   | 'bad_instruction'
   | 'bad_scenario'

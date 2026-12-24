@@ -174,6 +174,7 @@ function created(e: Ev<'task_created'>): TaskState {
     auto: e.auto,
     pipeline: e.pipeline,
     knownRepos: e.knownRepos,
+    files: e.files ?? [],
     contextFiles: e.contextFiles ?? [],
     gitMode: e.gitMode ?? 'branch',
     /** Effort chosen for this task only, per agent; it wins over the agents' configured effort. */
@@ -363,8 +364,10 @@ function checkpointAnswered(s: TaskState, e: Ev<'checkpoint_answered'>): Transit
       else advance({ s, from: cp.step!, at: e.at });
       break;
     case 'gate-failure':
-      if (e.option === 'retry') setNext({ s, step: cp.step!, mode: 'retry', feedback });
-      else {
+      if (e.option === 'retry') {
+        if (e.model) s.model = { ...s.model, [cp.step!.agent]: e.model };
+        setNext({ s, step: cp.step!, mode: 'retry', feedback });
+      } else {
         s.gateFailures.push(cp.step!);
         afterWork({ s, step: cp.step!, at: e.at });
       }
@@ -375,7 +378,7 @@ function checkpointAnswered(s: TaskState, e: Ev<'checkpoint_answered'>): Transit
     case 'review-limit':
       if (e.option === 'retry') {
         s.review.maxRounds += 1;
-        startFixRound(s, feedback);
+        startFixRound(s, { feedback });
       } else passReview(s);
       break;
     case 'protected-changes':
@@ -401,7 +404,11 @@ function checkpointAnswered(s: TaskState, e: Ev<'checkpoint_answered'>): Transit
       break;
     case 'confirm-push':
       if (e.option === 'local') finish(s, 'local');
-      else s.finishStep = 'publish';
+      else if (e.option === 'change') sendBack(s, feedback);
+      else {
+        if (e.pr) s.prWish = e.pr;
+        s.finishStep = 'publish';
+      }
       break;
     case 'post-review':
       // What you left out stays out of the post, and of what "Fix in terminal" asks to fix.
@@ -483,7 +490,7 @@ function openCheckpoint(s: TaskState, id: CheckpointId, { at, step, reason, bloc
   const jira = s.source.kind === 'jira';
   // A pull request from a fork is not pushed to from here: its fixes stay local.
   const fork = id === 'confirm-push' && Boolean(s.spec && s.spec.pr && s.spec.pr.fork);
-  const options = CHECKPOINT_OPTIONS[id].filter((o) => (jira || !JIRA_ONLY_OPTIONS.includes(o)) && !(fork && o === 'push'));
+  const options = CHECKPOINT_OPTIONS[id].filter((o) => (jira || !JIRA_ONLY_OPTIONS.includes(o)) && !(fork && o === 'push') && !(id === 'confirm-push' && o === 'change' && !changesCode(s)));
   const last = s.lastFailure;
   const repeated = Boolean(reason && last && last.id === id && (last.step && step ? sameStep(last.step, step) : !last.step && !step) && sameFailure(last.reason, reason));
   if (reason && RETRIED.includes(id)) s.lastFailure = { id, ...(step && { step }), reason };
@@ -772,17 +779,43 @@ function evaluateRound({ s, at, step }: EvaluateRoundArgs): void {
     openCheckpoint(s, 'review-limit', { at, reason: `the review has more ${over.join(' and ')} findings than the Loop allows, and its fix rounds fix only ${fixOf(loop).join(' and ')} findings: fix them yourself, raise the limit, or ship as it is` });
   } else if (yours) openCheckpoint(s, 'review-limit', { at, reason: `the blocking findings are about the repos' Claude Code or VS Code settings (${yours.join(', ')}), which no agent changes: make the change yourself, then retry for another review` });
   else if (s.review.emptyRounds >= MAX_EMPTY_ROUNDS) openCheckpoint(s, 'review-limit', { at, reason: `the diff was empty in ${s.review.emptyRounds} review rounds in a row: the agents changed nothing, so another fix round would not help` });
-  else if (s.review.round < s.review.maxRounds) startFixRound(s, null);
+  else if (s.review.round < s.review.maxRounds) startFixRound(s, { feedback: null });
   else openCheckpoint(s, 'review-limit', { at, reason: `round ${s.review.round} of ${s.review.maxRounds} still has more ${over.join(' and ')} findings than the Loop allows` });
 }
 
-function startFixRound(s: TaskState, feedback: string | null): void {
+/** The last step of the pass that changes code, or tests where none does: what you send back before the push goes there. */
+const changesCode = (s: TaskState): Step | undefined => {
+  const of = (output: Output) => passSteps(s).filter((p) => s.pipeline.stages[p.stage]!.output === output).pop();
+  return of('code') ?? of('tests');
+};
+
+/**
+ * The work goes back to its developers with your words, from the question whether to push it: a fix round in every repo,
+ * which the review reads after them; without a Loop, the step that changes the code and what follows it.
+ */
+function sendBack(s: TaskState, feedback: string | null): void {
+  s.phase = 'stages';
+  s.finishStep = null;
+  if (s.pipeline.reviewLoop) {
+    // The review reads the whole change again: what it leaves then is what goes into the PR.
+    s.review.openFindings = [];
+    s.review.maxRounds = Math.max(s.review.maxRounds, s.review.round + 1);
+    return startFixRound(s, { feedback, everyRepo: true });
+  }
+  s.review.verdicts = [];
+  const { stage } = changesCode(s)!;
+  const first = passSteps(s).find((p) => p.stage === stage)!;
+  if (first.repo) s.rerun = { stage, feedback };
+  setNext({ s, step: first, mode: 'retry', feedback });
+}
+
+function startFixRound(s: TaskState, { feedback, everyRepo = false }: { feedback: string | null; everyRepo?: boolean }): void {
   // A finding about a file no agent changes is yours: it sends no repo back (with only those, the review runs again).
   const findings = findingsToFix(mergedFindings(s.review.verdicts), s.pipeline.reviewLoop).filter((f) => f.yours !== true);
   const names = s.repos.map((r) => r.name);
   const targeted = findings.map((f) => f.repo);
   // A finding without a repo, or with one outside the plan, sends every repo back.
-  s.review.fixRepos = targeted.every((r) => r !== undefined && names.includes(r)) ? names.filter((n) => targeted.includes(n)) : names;
+  s.review.fixRepos = !everyRepo && targeted.every((r) => r !== undefined && names.includes(r)) ? names.filter((n) => targeted.includes(n)) : names;
   s.review.lastVerdicts = s.review.verdicts;
   s.review.verdicts = [];
   s.review.round += 1;
@@ -895,6 +928,9 @@ function sessionTotals(events: readonly OrchEvent[]): SessionTotals[] {
   return out;
 }
 const spentOf = (events: readonly OrchEvent[]): number => sessionTotals(events).reduce((n, x) => n + x.costUsd, 0);
+
+/** The plan the task goes by now: the last one its planner wrote, by its path in the task's folder. */
+const latestPlan = (s: TaskState): string | undefined => s.artifacts.filter((a) => a.output === 'plan').pop()?.path;
 
 const TASK_FILES = { events: 'events.ndjson', ticket: 'ticket.md', ticketJson: 'ticket.json', report: 'report.md' };
 
@@ -1053,4 +1089,4 @@ function branchName(s: TaskState): string | null {
 }
 
 export type { NextAction, RunAction, SessionTotals };
-export { bugFixSteps, MAX_EMPTY_ROUNDS, fixesPushed, reviewedVerdicts, waitsForFindings, groupSteps, groupPending, blockingQuestions, onlyHumanFindings, sessionTotals, spentOf, transition, replay, canPush, passSteps, editableFrom, stepRepos, nextAction, runOf, artifactPath, branchName, startsText, sharedBranch, sameStep, unknownRepos, TASK_FILES };
+export { latestPlan, bugFixSteps, MAX_EMPTY_ROUNDS, fixesPushed, reviewedVerdicts, waitsForFindings, groupSteps, groupPending, blockingQuestions, onlyHumanFindings, sessionTotals, spentOf, transition, replay, canPush, passSteps, editableFrom, stepRepos, nextAction, runOf, artifactPath, branchName, startsText, sharedBranch, sameStep, unknownRepos, TASK_FILES };

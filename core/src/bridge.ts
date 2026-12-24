@@ -108,7 +108,21 @@ function engineOps(engineOf: () => Engine | null): BridgeOps {
       const lines = await Promise.all(
         cards.map(async (c): Promise<TaskLine> => {
           const offer = await readOffer({ layout: e.layout, taskId: c.taskId });
-          return { taskId: c.taskId, title: c.title, scenario: c.scenarioLabel || c.scenario, status: c.status.label, state: c.status.key, updatedAt: c.updatedAt, ...(offer && { offeredTo: offer.to }) };
+          return {
+            taskId: c.taskId,
+            title: c.title,
+            scenario: c.scenarioLabel || c.scenario,
+            status: c.status.label,
+            state: c.status.key,
+            updatedAt: c.updatedAt,
+            ...(c.branch && { branch: c.branch, repos: c.repos }),
+            ...((c.source?.kind === 'jira' || c.source?.kind === 'linear') && { issue: c.source.label }),
+            ...(c.source?.kind === 'pr' && c.source.url && { reviews: c.source.url, rounds: c.maxRounds }),
+            ...(Object.keys(c.prs).length > 0 && { prs: c.prs }),
+            createdAt: c.createdAt,
+            steps: c.mini.map(({ label: _, agent, repo, ...s }) => ({ ...s, ...(agent && { agent }), ...(repo && { repo }) })),
+            ...(offer && { offeredTo: offer.to }),
+          };
         })
       );
       return lines.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
@@ -289,7 +303,8 @@ async function callTool({ ops, name, args }: CallToolArgs): Promise<string> {
     case 'list_scenarios':
       return json(await ops.scenarios());
     case 'list_tasks':
-      return json(await ops.tasks());
+      // The steps are for a page that draws them: a session asks `task_status` for those of the task it cares about.
+      return json((await ops.tasks()).map((t) => ({ ...t, steps: undefined })));
     case 'task_status':
       return json(await ops.task(str({ args, key: 'taskId' })!));
     case 'start_task': {

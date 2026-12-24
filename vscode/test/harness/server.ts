@@ -225,6 +225,7 @@ void (async () => {
   es.onmessage = (e) => window.dispatchEvent(new MessageEvent('message', { data: JSON.parse(e.data) }));
 </script>
 ${PAGE_SCRIPTS.map((name) => `<script src="/media/${name}"></script>`).join('')}
+<script>if (phone) document.write('<script src="/media/mini.js"><\\/script>');</script>
 </body></html>`;
 
   http

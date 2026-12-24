@@ -8,8 +8,9 @@ import { exists } from '../../../core/src/files';
 import * as libraries from '../../../core/src/library';
 import * as install from '../../../core/src/plugin-install';
 import * as details from '../../../core/src/plugin-details';
-import type { CatalogPluginView, PluginCatalogView, PluginDetailsView, PluginUpdates, RpcHandlers } from '../../../core/src/wire';
+import type { CatalogPluginView, PluginCatalogView, PluginDetailsView, PluginState, PluginUpdates, RpcHandlers } from '../../../core/src/wire';
 import type { RpcContext } from './context';
+import { runningPlugins } from './plugin-pages';
 
 /** How long what is new upstream is taken as known: a look at the Plugins page fetches no more often. */
 const UPDATES_MS = 10 * 60_000;
@@ -46,22 +47,27 @@ function pluginInstallRpc(ctx: RpcContext) {
 
   const listed = () => libraries.listLibraries({ workspace: ctx.root });
 
+  /** The listed libraries, each with the repository its folder was cloned from. */
+  const listedWithOrigin = async () => Promise.all((await listed()).map(async (lib) => ({ lib, origin: await install.originOf({ dir: path.dirname(lib.file) }).catch(() => null) })));
+  type Used = Awaited<ReturnType<typeof listedWithOrigin>>[number];
+  /** Whether a listed library is this plugin of the catalog: by its name, or by where it was cloned from. */
+  const isOf = (e: install.CatalogEntry, { lib, origin }: Used): boolean => lib.plugin?.name === e.name || (origin !== null && install.sameRepo(origin, e.repo));
+
   /**
    * The catalog's plugins as cards: whether this project lists one (its clone, a folder of yours cloned from its
    * repository, or a plugin of its name), or it is installed for another project; its publisher and its picture.
    */
   async function cards(entries: install.CatalogEntry[]): Promise<CatalogPluginView[]> {
-    const libs = await listed();
-    const origins = await Promise.all(libs.map((l) => install.originOf({ dir: path.dirname(l.file) }).catch(() => null)));
+    const uses = await listedWithOrigin();
     return Promise.all(
       entries.map(async (e) => {
-        const isListed = libs.some((l, i) => {
-          const origin = origins[i];
-          return l.plugin?.name === e.name || (origin !== null && origin !== undefined && install.sameRepo(origin, e.repo));
-        });
+        const isListed = uses.some((u) => isOf(e, u));
         const cloned = !isListed && (await exists(path.join(install.pluginsDir(), e.name, e.library)));
         return {
           name: e.name,
+          title: e.title ?? e.name,
+          needs: e.needs ?? [],
+          gets: e.gets ?? [],
           description: e.description,
           repo: e.repo,
           setup: e.setup.map((s) => s.join(' ')),
@@ -130,6 +136,18 @@ function pluginInstallRpc(ctx: RpcContext) {
         if (!cloned) await install.removeInstall({ dir }).catch(() => undefined);
         throw e;
       }
+    },
+
+    async $pluginStates(): Promise<Record<string, PluginState>> {
+      const [{ entries }, uses] = await Promise.all([install.readCatalog(), listedWithOrigin()]);
+      const running = runningPlugins();
+      const rows = uses.map(async (u): Promise<[string, PluginState]> => {
+        const { file } = u.lib;
+        const e = entries.find((x) => isOf(x, u));
+        const icon = e?.icon ? ((await details.folderIcon({ dir: path.dirname(file), icon: e.icon })) ?? (await iconOf(e))) : null;
+        return [file, { icon, title: e?.title ?? null, publisher: e ? (details.githubRepo(e.repo)?.owner ?? null) : null, running: running.has(file) }];
+      });
+      return Object.fromEntries(await Promise.all(rows));
     },
 
     /** The libraries of this project installed from git, with what is new upstream; looked at no more than every ten minutes. */

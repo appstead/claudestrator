@@ -1,7 +1,7 @@
 // What a window (or another client) and the background engine say to each other over its socket: one JSON message per
 // line. The first message is `hello` with the engine's token; until it is right, nothing else is read. A client of
 // another protocol may still ask an engine to drain: `hello` and `drain` keep their shape across protocols.
-import type { PermissionRequest, Started } from '../wire';
+import type { AgentMessage, PermissionRequest, Started } from '../wire';
 import type { TaskReport, WaitUntil } from '../bridge';
 import type { ScenarioChoice, TaskLine } from '../terminal';
 import type { Offer } from '../handoff-offer';
@@ -33,7 +33,7 @@ export interface DaemonCalls {
   /** Runs a task that was started, resumed or answered. */
   launch: { params: { taskId: string }; value: null };
   /** A message for the agent of a task the engine runs. */
-  message: { params: { taskId: string; text: string }; value: null };
+  message: { params: { taskId: string } & AgentMessage; value: null };
   /** The questions its agents wait on. */
   permissions: { params: Record<string, never>; value: PermissionRequest[] };
   /** Answers one; false when it no longer waits. */
@@ -111,7 +111,7 @@ const WAITS: readonly string[] = ['checkpoint', 'done', 'failed', 'stopped'];
 /** Each method's params, narrowed; an error says what is wrong. */
 const PARAMS: { [M in DaemonMethod]: (p: Obj) => DaemonCalls[M]['params'] | string } = {
   launch: (p) => (nonEmpty(p.taskId) ? { taskId: p.taskId } : 'taskId is missing'),
-  message: (p) => (!nonEmpty(p.taskId) ? 'taskId is missing' : !nonEmpty(p.text) ? 'text is missing' : { taskId: p.taskId, text: p.text }),
+  message: (p) => (!nonEmpty(p.taskId) ? 'taskId is missing' : !nonEmpty(p.text) ? 'text is missing' : p.key !== undefined && !nonEmpty(p.key) ? 'key is not an agent of the task' : { taskId: p.taskId, text: p.text, ...(p.key !== undefined && { key: p.key }) }),
   permissions: () => ({}),
   permissionReply: (p) => {
     if (!nonEmpty(p.requestId)) return 'requestId is missing';

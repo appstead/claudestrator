@@ -474,7 +474,7 @@ test('panel: the task screen says where its failure has a Fix in chat', async ()
   viewModule.detail = async () => shown;
   let checkpoint: { id: string; at: string } | null = { id: 'gate-failure', at: 'now' };
   const engine = {
-    svc: { exists: async () => true, state: async () => ({ checkpoint, pipeline: { stages: [], reviewLoop: null } }), readArtifact: async () => '' },
+    svc: { exists: async () => true, state: async () => ({ checkpoint, artifacts: [], pipeline: { stages: [], reviewLoop: null } }), readArtifact: async () => '' },
     checkpointContext: async () => ({ format: 'log', text: 'lint: 1 error' }),
   };
   const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { engine, health: { keepAwake: { of: (id: string) => (id === 'T-1' ? { until: null } : null) } }, terminals: { list: () => [] }, pendingPermissions: () => [] }, pipelineEdit: async () => null });
@@ -498,7 +498,7 @@ test('panel: a finished task whose screen is in view is no longer new; a hidden 
   viewModule.detail = async () => ({ status: { key: 'done' }, error: null, unseen: true });
   const seen: [string, string][] = [];
   const engine = {
-    svc: { exists: async () => true, state: async () => ({ status: 'done', updatedAt: '2026-11-30T10:00:00.000Z', checkpoint: null, pipeline: { stages: [], reviewLoop: null } }), readArtifact: async () => '' },
+    svc: { exists: async () => true, state: async () => ({ status: 'done', updatedAt: '2026-11-30T10:00:00.000Z', checkpoint: null, artifacts: [], pipeline: { stages: [], reviewLoop: null } }), readArtifact: async () => '' },
     seen: { see: (taskId: string, at: string) => void seen.push([taskId, at]) },
   };
   const view = { visible: false };
@@ -543,17 +543,21 @@ test('panel: the Repos page lists a repo’s services without their variables, a
   const waiting = [{ repo: 'api', name: 'db', run: 'docker compose up', inputs: [], reason: "the project's config names it", hash: 'h' }];
   const approved: string[] = [];
   const engine = {
+    layout: { gates: path.join(ws, 'gates') },
     repoStatus: async () => [],
     serviceStatus: () => [{ repo: 'api', name: 'db', state: 'ready', users: ['T-1'], log: '/x' }],
     serviceWaits: new Map([['checks:api', waiting]]),
     approveServices: async (taskId: string) => void approved.push(taskId),
   };
-  const config = { repos: { api: { name: 'api', path: 'api', baseBranch: 'main', gates: [], services: [service] } }, context: [], baseBranch: 'main', repoSets: {} };
+  fs.writeFileSync(path.join(ws, 'map.md'), 'x'.repeat(41));
+  const context = ['map.md', 'gone.md', '.'].map((f) => path.join(ws, f));
+  const config = { repos: { api: { name: 'api', path: 'api', baseBranch: 'main', gates: [], services: [service] } }, context, baseBranch: 'main', repoSets: {} };
   const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { root: ws, engine, config: async () => ({ ok: true, config }) } });
   const data = await p.rpc.$repos();
   const repo = data.repos[0]!;
   assert.deepEqual(repo.services, [{ name: 'db', run: 'docker compose up', from: 'project', state: 'ready' }]);
   assert.deepEqual(repo.servicesWaiting, waiting);
+  assert.deepEqual(data.context.map((f) => [f.rel, f.exists, f.tokens]), [['map.md', true, 11], ['gone.md', false, undefined], ['', true, undefined]], 'what each context file costs an agent, where that can be told');
   assert.doesNotMatch(JSON.stringify(data), /secret/, 'a variable may hold a password: it stays with the host');
   await p.rpc.$approveServices({ taskId: 'checks:api' });
   assert.deepEqual(approved, ['checks:api']);
@@ -642,6 +646,23 @@ test('panel: only an account the host found is chosen (a folder with settings.js
     await assert.rejects(() => p.rpc.$setAccount({ dir }), /not one of the Claude Code accounts/, dir);
   }
   assert.deepEqual(chosen, ['/home/me/.claude-2', '', null, undefined], 'nothing else was written');
+});
+
+test('panel: the start screen gets each account\'s limits, and is passed by where you had the account remembered', async () => {
+  const listed = [{ dir: '/h/.claude', label: 'default' }, { dir: '/h/.claude-2', label: 'work' }];
+  const p = integrationsPanel({ root: '/ws', accounts: { list: async () => listed, set: async () => undefined, limits: async (dir: string) => (dir === '/h/.claude' ? { at: 1 } : null) } });
+  const stored = new Map<string, unknown>();
+  Object.assign(p, { context: { globalState: { get: (k: string) => stored.get(k), update: async (k: string, v: unknown) => void stored.set(k, v) } } });
+  const first = await p.rpc.$accounts();
+  assert.deepEqual(first.limits, { '/h/.claude': { at: 1 } });
+  assert.equal(first.kept, false);
+  await p.rpc.$setAccount({ dir: '/h/.claude', keep: true });
+  await p.rpc.$setAccount({ dir: '/h/.claude-2' });
+  assert.equal((await p.rpc.$accounts()).kept, true, 'another account picked elsewhere leaves it');
+  Object.assign((p as unknown as { orch: object }).orch, { root: '/other' });
+  assert.equal((await p.rpc.$accounts()).kept, false, 'another workspace asks');
+  await p.rpc.$setAccount({ dir: '/h/.claude', keep: false });
+  assert.deepEqual([...stored.values()].filter(Boolean), []);
 });
 
 test('panel: Settings say whether Bitbucket has a token, from storage or the environment, without the token', async () => {
@@ -778,7 +799,7 @@ test("panel: the page's colours come with the overview and Settings as set, the 
   const keys = ['colors', 'themeColor', 'buttonColor'];
   try {
     for (const k of keys) settingValues.delete(k);
-    assert.deepEqual(await look(), ['custom', '#49629c', '#57ff97']);
+    assert.deepEqual(await look(), ['plum', '#49629c', '']);
     for (const [key, value] of [['colors', 'slate'], ['themeColor', '#143ca0'], ['buttonColor', '']]) await p.rpc.$updateSetting({ key: key!, value });
     assert.deepEqual(await look(), ['slate', '#143ca0', '']);
     for (const [key, value] of [['colors', 'violet'], ['themeColor', ''], ['buttonColor', 'red; x']]) await assert.rejects(p.rpc.$updateSetting({ key: key!, value }), /invalid setting/, key);
@@ -786,7 +807,7 @@ test("panel: the page's colours come with the overview and Settings as set, the 
     assert.equal(asked.length, 0, 'a colour lets nobody do anything');
     // Written by hand into settings.json.
     for (const k of keys) settingValues.set(k, 'url(https://x)');
-    assert.deepEqual(await look(), ['custom', '#49629c', '#57ff97']);
+    assert.deepEqual(await look(), ['plum', '#49629c', '']);
   } finally {
     for (const k of keys) settingValues.delete(k);
   }
@@ -968,7 +989,45 @@ test("panel: an answer from the page reaches the engine as the person's own, so 
     orch: { health: { ensureReady: async () => {} }, engine: { answer: async (a: unknown) => void calls.push(a) } },
   });
   await p.rpc.$answer({ taskId: 'T-1', checkpointId: 'confirm-push', option: 'push', at: 'A' });
-  assert.deepEqual(calls, [{ taskId: 'T-1', checkpointId: 'confirm-push', option: 'push', args: { feedback: undefined, at: 'A', omit: undefined, confirmed: true } }]);
+  assert.deepEqual(calls, [{ taskId: 'T-1', checkpointId: 'confirm-push', option: 'push', args: { feedback: undefined, at: 'A', omit: undefined, pr: undefined, model: undefined, confirmed: true } }]);
+});
+
+test('panel: a file of the change, a message for an agent and an attached file reach the engine and the editor', async () => {
+  const ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-attached-')));
+  fs.mkdirSync(path.join(ws, 'files'));
+  fs.writeFileSync(path.join(ws, 'files', 'mockup.png'), 'png');
+  const calls: unknown[] = [];
+  const p = integrationsPanel({
+    engine: { fileDiff: async (...a: unknown[]) => (calls.push(a), { patch: '+x', cut: false }), svc: { artifactFile: (_id: string, file: string) => path.join(ws, file) } },
+    sendMessage: async (...a: unknown[]) => void calls.push(a),
+  });
+  assert.deepEqual(await p.rpc.$fileDiff({ taskId: 'T-1', repo: 'api', file: 'a.ts' }), { patch: '+x', cut: false });
+  await p.rpc.$message({ taskId: 'T-1', text: 'use the lock' });
+  await p.rpc.$message({ taskId: 'T-1', text: 'you', key: 'dev-1' });
+  assert.deepEqual(calls, [['T-1', { repo: 'api', file: 'a.ts' }], ['T-1', { text: 'use the lock' }], ['T-1', { text: 'you', key: 'dev-1' }]]);
+
+  const ran: unknown[][] = [];
+  const execute = vscodeStub.commands.executeCommand;
+  vscodeStub.commands.executeCommand = async (...a: unknown[]) => void ran.push(a);
+  try {
+    await p.rpc.$openFile({ taskId: 'T-1', file: 'files/mockup.png' });
+    assert.deepEqual(ran, [['vscode.open', { fsPath: path.join(ws, 'files', 'mockup.png') }, { viewColumn: -2, preview: true }]], 'the editor picks what shows a picture');
+    await assert.rejects(p.rpc.$openFile({ taskId: 'T-1', file: 'files/gone.png' }), /gone\.png does not exist/);
+  } finally {
+    vscodeStub.commands.executeCommand = execute;
+  }
+});
+
+test('panel: a test message goes to the phone; the GitHub account is changed only where gh is', async () => {
+  const did: string[] = [];
+  const current = { gh: {} as { version?: string } };
+  const p = integrationsPanel({ telegram: { test: async () => void did.push('test') }, health: { current, ghAccount: () => void did.push('account') } });
+  await p.rpc.$telegramTest();
+  await assert.rejects(p.rpc.$ghAccount(), /GitHub CLI is not installed/);
+  assert.deepEqual(did, ['test']);
+  current.gh.version = '2.60';
+  await p.rpc.$ghAccount();
+  assert.deepEqual(did, ['test', 'account']);
 });
 
 test('panel: Run in a worktree reaches the engine with the branches picked, once Claude Code is ready', async () => {
@@ -1013,6 +1072,21 @@ test('panel: a check that is new or changed is saved only once you allow it; one
   }
 });
 
+test('panel: a check turned on and the commands of a worktree are asked about; one turned off is not, and the base of them all is not said again', async () => {
+  const { p, ws, asked } = confirmingPanel({ gates: { api: [{ name: 'test', cmd: 'npm test' }] }, answer: 'Allow' });
+  const text = () => fs.readFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'utf8');
+  try {
+    await p.rpc.$saveRepo({ name: 'api', layer: { gates: [{ name: 'test', cmd: 'npm test', enabled: false }, { name: 'e2e', cmd: 'npm run e2e', enabled: false }] } });
+    assert.equal(asked.length, 0, 'neither runs');
+    assert.match(text(), /enabled: false/);
+    await p.rpc.$saveRepo({ name: 'api', layer: { gates: [{ name: 'e2e', cmd: 'npm run e2e' }], worktreeSetup: ['npm ci'] } });
+    assert.deepEqual(asked.map((a) => a.detail.split('\n')[0]), ['npm run e2e', 'npm ci']);
+    assert.match(text(), /setup:\s+- npm ci/);
+  } finally {
+    delete vscodeStub.window.showWarningMessage;
+  }
+});
+
 test('panel: another Claude Code path is saved only once you allow it', async () => {
   const { p, asked, refreshed } = confirmingPanel({ gates: {}, answer: undefined });
   try {
@@ -1031,6 +1105,33 @@ test('panel: another Claude Code path is saved only once you allow it', async ()
   } finally {
     settingValues.delete('claudePath');
     delete vscodeStub.window.showWarningMessage;
+  }
+});
+
+test('panel: a machine is reached only after your yes to its address; a new folder there or its removal is said as it is', async () => {
+  const saved: unknown[] = [];
+  const list = [{ name: 'box', ssh: 'dev@box' }, { name: 'gpu', ssh: 'gpu' }];
+  const p = integrationsPanel({ machines: { list: () => list }, saveMachine: async (...args: unknown[]) => void saved.push(args) });
+  const asked: string[] = [];
+  let answer: string | undefined;
+  const { showWarningMessage } = vscodeStub.window;
+  vscodeStub.window.showWarningMessage = (async (message: string) => (asked.push(message), answer)) as typeof showWarningMessage;
+  try {
+    const machine = { name: 'mini', ssh: 'me@mini', workspace: '~/app' };
+    await assert.rejects(p.rpc.$saveMachine({ machine }), /Not saved/);
+    assert.deepEqual([asked, saved], [['Connect to me@mini?'], []]);
+    answer = 'Allow';
+    await p.rpc.$saveMachine({ machine });
+    await p.rpc.$saveMachine({ was: 'box', machine: { name: 'box', ssh: 'dev@box', workspace: '~/other' } });
+    assert.equal(asked.length, 2, 'the same address asks nothing');
+    await assert.rejects(p.rpc.$saveMachine({ was: 'box', machine: { ...machine, name: 'gpu' } }), /a machine named gpu already/);
+    await p.rpc.$removeMachine({ name: 'gpu' });
+    assert.equal(saved.length, 2, 'Allow is not Remove');
+    answer = 'Remove';
+    await p.rpc.$removeMachine({ name: 'gpu' });
+    assert.deepEqual(saved.at(-1), ['gpu', null]);
+  } finally {
+    vscodeStub.window.showWarningMessage = showWarningMessage;
   }
 });
 
@@ -1168,17 +1269,19 @@ test("panel: a plugin's pages are in the overview; its backend runs only after y
   fs.mkdirSync(bare, { recursive: true });
   fs.writeFileSync(path.join(bare, 'library.yaml'), 'plugin:\n  name: bare\n  requires: [plugin-pages]\n  backend: { script: cli.js }\n  pages:\n    - { id: home, title: Home }\n');
   // Says where it listens, with what it was told, and stays until its stdin closes.
-  fs.writeFileSync(path.join(lib, 'cli.js'), "process.stdout.write(JSON.stringify({ port: 4790, token: 'tok-abcdefghijklmnop', ws: process.env.CLAUDESTRATOR_WORKSPACE }) + '\\n'); process.stdin.resume(); process.stdin.on('end', () => process.exit(0));\n");
+  fs.writeFileSync(path.join(lib, 'cli.js'), "console.error('ready'); process.stdout.write(JSON.stringify({ port: 4790, token: 'tok-abcdefghijklmnop', ws: process.env.CLAUDESTRATOR_WORKSPACE }) + '\\n'); process.stdin.resume(); process.stdin.on('end', () => process.exit(0));\n");
   fs.writeFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'libraries: [../plugins/githor, ../plugins/bare]\n');
   const subscriptions: { dispose(): void }[] = [];
   t.after(() => subscriptions.forEach((d) => d.dispose()));
   const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { root: ws, background: { cliLauncher: () => null } }, context: { subscriptions } });
   const file = path.join(lib, 'library.yaml');
 
-  const { pluginMenus } = require('../src/rpc/plugin-pages') as typeof import('../src/rpc/plugin-pages');
-  assert.deepEqual(await pluginMenus(ws), [
-    { file, plugin: 'githor', title: 'Git', icon: 'git', pages: [{ page: 'pulls', title: 'Pull requests', icon: 'pr' }] },
-    { file: path.join(bare, 'library.yaml'), plugin: 'bare', title: 'bare', pages: [{ page: 'home', title: 'Home' }] },
+  const { pluginApps } = require('../src/rpc/plugin-pages') as typeof import('../src/rpc/plugin-pages');
+  assert.deepEqual(await pluginApps(p, null), { pluginMenus: [], pluginNews: {} }, 'no folder, no apps');
+  const { pluginMenus } = await pluginApps(p, ws);
+  assert.deepEqual(pluginMenus, [
+    { file, scope: 'project', plugin: 'githor', title: 'Git', icon: 'git', pages: [{ page: 'pulls', title: 'Pull requests', icon: 'pr' }] },
+    { file: path.join(bare, 'library.yaml'), scope: 'project', plugin: 'bare', title: 'bare', pages: [{ page: 'home', title: 'Home' }] },
   ], "each plugin's pages under its menu's item, or its name's");
 
   assert.deepEqual(await p.rpc.$pluginPage({ file, page: 'pulls' }), { approve: { plugin: 'githor', dir: lib, script: 'cli.js', args: ['serve'] } });
@@ -1189,19 +1292,56 @@ test("panel: a plugin's pages are in the overview; its backend runs only after y
   vscodeStub.window.showWarningMessage = async (m: string, _o: unknown, yes: string) => (asked.push(m), yes);
   await p.rpc.$allowPluginBackend({ file });
   assert.deepEqual(asked, ['Let the plugin githor run its program?', 'Let the plugin githor run its program?']);
-  assert.deepEqual(await p.rpc.$pluginPage({ file, page: 'pulls' }), { url: 'http://127.0.0.1:4790/?token=tok-abcdefghijklmnop&embed=1&page=pulls' });
+  assert.deepEqual(await p.rpc.$pluginPage({ file, page: 'pulls' }), { url: 'http://127.0.0.1:4790/?token=tok-abcdefghijklmnop&embed=1&bar=1&page=pulls' });
   // In VS Code Remote the frame reaches the backend through the port VS Code forwards to it.
   forwarded = (url) => url.replace(/^http:\/\/127\.0\.0\.1:4790\/?$/, 'http://localhost:61234/');
   try {
-    assert.deepEqual(await p.rpc.$pluginPage({ file, page: 'pulls' }), { url: 'http://localhost:61234/?token=tok-abcdefghijklmnop&embed=1&page=pulls' });
+    assert.deepEqual(await p.rpc.$pluginPage({ file, page: 'pulls' }), { url: 'http://localhost:61234/?token=tok-abcdefghijklmnop&embed=1&bar=1&page=pulls' });
     // Or under a path of the forwarder's own (code-server's /proxy/<port>/), the page's query kept as it is.
     forwarded = (url) => url.replace(/^http:\/\/127\.0\.0\.1:4790\/?$/, 'https://dev.example/proxy/4790/');
-    assert.deepEqual(await p.rpc.$pluginPage({ file, page: 'pulls' }), { url: 'https://dev.example/proxy/4790/?token=tok-abcdefghijklmnop&embed=1&page=pulls' });
+    assert.deepEqual(await p.rpc.$pluginPage({ file, page: 'pulls' }), { url: 'https://dev.example/proxy/4790/?token=tok-abcdefghijklmnop&embed=1&bar=1&page=pulls' });
   } finally {
     forwarded = (url) => url;
   }
 
+  assert.deepEqual(await p.rpc.$pluginPage({ file, page: 'pulls', item: 'api#12' }), { url: 'http://127.0.0.1:4790/?token=tok-abcdefghijklmnop&embed=1&bar=1&page=pulls&item=api%2312' }, 'at one thing in it');
+
+  // What it wrote to stderr, for the screen of an app that does not start.
+  assert.deepEqual(await p.rpc.$pluginLog({ file }), { text: 'ready' });
+  assert.deepEqual(await p.rpc.$pluginLog({ file: '/elsewhere/library.yaml' }), { text: '' });
+
   await assert.rejects(p.rpc.$pluginPage({ file: path.join(ws, 'other.yaml'), page: 'pulls' }), /lists no such plugin/);
+  await assert.rejects(p.rpc.$pluginNews({ file: path.join(ws, 'other.yaml') }), /lists no such plugin/);
+});
+
+test('panel: an app has news for the rail once its program is allowed, and the page is told when they change', async (t) => {
+  const ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-news-ws-')));
+  t.after(() => fs.rmSync(ws, { recursive: true, force: true }));
+  const lib = path.join(ws, 'plugins', 'githor');
+  fs.mkdirSync(lib, { recursive: true });
+  fs.mkdirSync(path.join(ws, '.claudestrator'));
+  fs.writeFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'libraries: [../plugins/githor]\n');
+  const file = path.join(lib, 'library.yaml');
+  fs.writeFileSync(file, 'plugin:\n  name: githor\n  requires: [plugin-pages]\n  backend: { script: cli.js }\n  pages:\n    - { id: pulls, title: Pull requests }\n');
+  fs.writeFileSync(path.join(lib, 'cli.js'), `
+    let n = 0;
+    require('http').createServer((req, res) => res.end(JSON.stringify({ title: ++n + ' to review', count: n, items: [{ page: 'pulls', id: 'api#1', title: 'Fix' }] })))
+      .listen(0, '127.0.0.1', function () { process.stdout.write(JSON.stringify({ port: this.address().port, token: 'tok-abcdefghijklmnop' }) + '\\n'); });
+    process.stdin.resume(); process.stdin.on('end', () => process.exit(0));`);
+  const subscriptions: { dispose(): void }[] = [];
+  t.after(() => subscriptions.forEach((d) => d.dispose()));
+  let told = 0;
+  const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { root: ws, background: { cliLauncher: () => null }, fire: () => void told++ }, context: { subscriptions } });
+  const { pluginApps } = require('../src/rpc/plugin-pages') as typeof import('../src/rpc/plugin-pages');
+  assert.deepEqual((await pluginApps(p, ws)).pluginNews, {});
+  vscodeStub.window.showWarningMessage = async (_m: string, _o: unknown, yes: string) => yes;
+  await p.rpc.$allowPluginBackend({ file });
+  await p.rpc.$pluginNews({ file });
+  assert.equal(told, 1);
+  const news = (await pluginApps(p, ws)).pluginNews[file];
+  assert.deepEqual([news?.title, news?.items], [`${news?.count} to review`, [{ page: 'pulls', title: 'Fix', id: 'api#1' }]]);
+  await p.rpc.$pluginNews({ file });
+  assert.equal(told, 2, 'the page did something in it: asked again at once');
 });
 
 /**
@@ -1257,7 +1397,7 @@ test('panel: a plugin of the catalog installs after your yes, where you say; it 
   vscodeStub.window.showWarningMessage = async (m: string, o: { detail: string }) => (asked.push({ m, detail: o.detail }), answer);
   vscodeStub.window.showInformationMessage = async (_m: string, _o: unknown, ...items: string[]) => items[items.length - 1];
 
-  assert.deepEqual(await p.rpc.$pluginCatalog(), { online: true, plugins: [{ name: 'kit', description: 'A kit of agents', repo: 'https://example.test/kit.git', setup: ['node make-lib.js'], installed: null, publisher: null, icon: null }] }, 'not on GitHub and not installed: no picture to read');
+  assert.deepEqual(await p.rpc.$pluginCatalog(), { online: true, plugins: [{ name: 'kit', title: 'kit', needs: [], gets: [], description: 'A kit of agents', repo: 'https://example.test/kit.git', setup: ['node make-lib.js'], installed: null, publisher: null, icon: null }] }, 'not on GitHub and not installed: no picture to read');
   const before = await p.rpc.$pluginDetails({ name: 'kit' });
   assert.deepEqual([before.readme, before.web, before.dir], [null, null, dir], 'nothing to read it from yet');
   await assert.rejects(p.rpc.$pluginDetails({ name: 'nope' }), /The plugin catalog has no nope/);
@@ -1280,6 +1420,7 @@ test('panel: a plugin of the catalog installs after your yes, where you say; it 
   assert.deepEqual([after.installed, after.readme, after.images, after.icon], ['listed', '# kit\n\n![shot](cs-img:0)', [shot], shot]);
   assert.match(after.updated ?? '', /^\d{4}-/);
   assert.equal((await p.rpc.$pluginCatalog()).plugins[0]!.icon, shot, 'its picture on its card, from the clone');
+  assert.deepEqual(await p.rpc.$pluginStates(), { [file]: { icon: shot, title: null, publisher: null, running: false } });
 
   assert.deepEqual(await p.rpc.$pluginUpdates(), { [file]: { behind: 0 } });
   const redrawn = Buffer.from('89504e470d0a1a0a00', 'hex');

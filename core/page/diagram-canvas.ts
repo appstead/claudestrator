@@ -13,6 +13,13 @@ interface FlowArgs {
   why: string;
 }
 
+interface BlockHeadArgs {
+  kind: 'parallel' | 'branch' | 'loop';
+  i: number;
+  ic: string;
+  text: string;
+}
+
 interface ItemHtmlArgs {
   d: DiagramDraft;
   i: number;
@@ -27,12 +34,12 @@ interface ArmArgs {
   at: number;
 }
 
-// The scenario diagram's canvas: the ticket, the steps and their blocks top to bottom, the arrows with their add menu,
-// and how it finishes. It draws the draft (diagram-model.ts) and keeps the arrows it drew, for the view to place by.
+// The scenario diagram's canvas: the ticket, the steps and their blocks left to right in as many rows as they take, the
+// arrows with their add menu, and how it finishes. It draws the draft (diagram-model.ts) and keeps the arrows it drew, for the view to place by.
 
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 const dgCanvas = (function () {
-  const { icon, esc, plural, agentColor, loopLimits } = window.CS;
+  const { icon, esc, plural, agentColor, agentAv, loopLimits } = window.CS;
   const { v, agentOf, outputLabel, kindOf, misfit, stageOf, blockEnd, PARALLEL_OUTPUTS, REPORTS, defaultWhen, describeWhen, approveWhy } = dgModel;
   const SCOPE_TEXT: Record<string, string> = { repo: 'per repo', repos: 'all repos', task: 'once' };
 
@@ -44,13 +51,13 @@ const dgCanvas = (function () {
   /** The last arrow of the main chain, before Finish, where the toolbar adds; -1 before anything is drawn. */
   const finishEdge = (n: number): number => edges.reduce((last, e, k) => (e.at === n && e.parallel === undefined && !e.when && !e.loop ? k : last), -1);
 
-  function edgeHtml(ctx: EdgeCtx, d: DiagramDraft, { label = '', end = false }: { label?: string; end?: boolean } = {}) {
+  function edgeHtml(ctx: EdgeCtx, d: DiagramDraft, { end = false }: { end?: boolean } = {}) {
     const i = edges.push(ctx) - 1;
     const open = v().adding === i;
     const between = ctx.at === 0 ? 'the ticket' : d.steps[ctx.at - 1]!.name;
     const and = ctx.at === d.steps.length ? 'Finish' : d.steps[ctx.at]!.name;
     const where = ctx.parallel !== undefined ? 'to this Parallel' : ctx.when ? `to this arm of the branch` : ctx.loop ? 'to the Loop' : `between ${between} and ${and}`;
-    return `<div class="dg-edge ${end ? 'dg-edge-end' : ''}" data-i="${i}">${label ? `<span class="chip small dg-edge-label">${esc(label)}</span>` : ''}
+    return `<div class="dg-edge ${end ? 'dg-edge-end' : ''}" data-i="${i}">
       <span class="menu-wrap dg-add-wrap ${open ? 'open' : ''}">
         <button class="dg-add" data-action="dg-add" data-i="${i}" title="Add a step here" aria-label="Add a step ${esc(where)}">${icon('plus')}</button>
         ${open ? addMenuHtml({ i, ctx, d, where }) : ''}
@@ -93,33 +100,32 @@ const dgCanvas = (function () {
     </div>`;
   }
 
+  const WIRE = '<div class="dg-wire"></div>';
+  const nodeText = (name: string, sub: string) => `<span class="dg-text"><b>${esc(name)}</b><span class="dg-node-sub">${esc(sub)}</span></span>`;
+
   function stepHtml(st: ScenarioStep, i: number) {
     const a = agentOf(st.name);
-    const stage = stageOf(st.name);
     const sel = v().sel;
     const on = sel.kind === 'step' && sel.i === i;
     if (!a) {
-      return `<div class="dg-node dg-step bad ${on ? 'selected' : ''}" data-action="dg-select" data-i="${i}" tabindex="0" draggable="true">
-        <div class="dg-node-head"><b>${esc(st.name)}</b></div><div class="dg-node-sub err">${icon('alert')}No such agent in config.yaml</div></div>`;
+      return `<div class="dg-node dg-step bad ${on ? 'selected' : ''}" data-action="dg-select" data-i="${i}" tabindex="0" draggable="true">${icon('alert')}${nodeText(st.name, 'no such agent')}</div>`;
     }
-    const model = st.model || a.model;
-    const effort = st.effort || a.effort || '';
-    const sub = a.enabled ? [stage ? SCOPE_TEXT[stage.scope] : '', model, effort].filter(Boolean).join(' · ') : 'turned off · skipped when it runs';
-    const note = (st.instructions || '').trim().split('\n')[0];
+    const scope = stageOf(st.name)?.scope;
+    const where = a.output === 'code' || a.output === 'tests' ? (SCOPE_TEXT[scope ?? ''] ?? outputLabel(a.output)) : a.output === 'verdict' ? 'the diff' : outputLabel(a.output);
+    const own = [st.model, st.effort].filter(Boolean).join(', ');
     const bad = st.parallel !== undefined && !PARALLEL_OUTPUTS.includes(a.output);
-    return `<div class="dg-node dg-step ${agentColor(a.color)} ${on ? 'selected' : ''} ${a.enabled ? '' : 'off'} ${bad ? 'bad' : ''}" data-action="dg-select" data-i="${i}" tabindex="0" draggable="true" aria-label="Step ${i + 1}: ${esc(st.name)}">
-      <div class="dg-node-head"><span class="adot"></span><b>${esc(st.name)}</b><span class="chip small">${esc(outputLabel(a.output))}</span></div>
-      <div class="dg-node-sub">${esc(sub)}</div>
-      ${note ? `<div class="dg-node-note">${icon(st.instructionsFile ? 'file' : 'text')}<span>${esc(note)}</span></div>` : ''}
-      ${bad ? `<div class="dg-node-sub err">${icon('alert')}writes ${esc(outputLabel(a.output))}: cannot run at once</div>` : ''}
-    </div>`;
+    const note = (st.instructions || '').trim();
+    const sub = !a.enabled ? 'turned off' : bad ? 'cannot run at once' : own ? `${where} · ${own}` : where;
+    const about = [`${st.name}: ${outputLabel(a.output)}`, [st.model || a.model, st.effort || a.effort || ''].filter(Boolean).join(', '), a.enabled ? '' : 'Turned off in Agents: a task skips it.', note].filter(Boolean).join('\n');
+    return `<div class="dg-node dg-step ${agentColor(a.color)} ${on ? 'selected' : ''} ${a.enabled ? '' : 'off'} ${bad ? 'bad' : ''}" data-action="dg-select" data-i="${i}" tabindex="0" draggable="true" aria-label="Step ${i + 1}: ${esc(st.name)}" title="${esc(about)}">${agentAv(a)}${nodeText(st.name, sub)}${note ? icon(st.instructionsFile ? 'file' : 'text', 'dg-note') : ''}</div>`;
   }
 
+  const approveSelected = (i: number) => { const s = v().sel; return s.kind === 'approve' && s.i === i; };
   const approveHtml = (st: ScenarioStep, i: number) =>
     st.approve
-      ? `<div class="dg-line short"></div><div class="dg-node dg-pill dg-approve ${v().sel.kind === 'approve' && (v().sel as { i: number }).i === i ? 'selected' : ''}" data-action="dg-approve" data-i="${i}" tabindex="0" title="The task waits for you here">${icon('user')}<b>You approve</b><span class="muted small dg-approve-text">${esc(st.approve.text || `what ${st.name} did`)}</span></div>`
+      ? `${WIRE}<div class="dg-node dg-approve ${approveSelected(i) ? 'selected' : ''}" data-action="dg-approve" data-i="${i}" tabindex="0" title="The task waits for you here">${icon('hand')}${nodeText('You approve', st.approve.text || `after ${st.name}`)}</div>`
       : '';
-  const approvalHtml = (st: ScenarioStep) => (stageOf(st.name)?.approval ? `<div class="dg-line short"></div><div class="dg-node dg-pill dg-derived" title="Made from the step's output: a plan waits for you before anything changes">${icon('user')}<b>You approve the plan</b><span class="grow"></span><span class="chip small">auto · after a plan</span></div>` : '');
+  const approvalHtml = (st: ScenarioStep) => (stageOf(st.name)?.approval ? `${WIRE}<div class="dg-node dg-derived" title="Made from the step's output: a plan waits for you before anything changes">${icon('hand')}${nodeText('You approve', 'the plan')}</div>` : '');
   const blockSelected = (type: string, i: number) => { const s = v().sel; return s.kind === 'block' && s.type === type && s.i === i; };
 
   /** Steps `from..to` with arrows between them (and after the last when `tail`), every arrow in `base`'s blocks. */
@@ -134,15 +140,16 @@ const dgCanvas = (function () {
     return html;
   }
 
+  const blockHead = ({ kind, i, ic, text }: BlockHeadArgs) => `<div class="dg-block-head" data-action="dg-block" data-kind="${kind}" data-i="${i}" role="button" tabindex="0">${icon(ic)}<span>${esc(text)}</span></div>`;
+
   /** One item of a chain: a step, a Parallel, a Branch or a Loop over steps `i..j`. */
   function itemHtml({ d, i, j, base, inLoop }: ItemHtmlArgs): string {
     const st = d.steps[i]!;
     if (st.loop && !inLoop) {
       const rounds = st.loop.rounds ?? v().c!.config.limits.reviewRounds;
       return `<div class="dg-loop dg-own ${blockSelected('loop', i) ? 'selected' : ''}">
-        <div class="dg-loop-head" data-action="dg-block" data-kind="loop" data-i="${i}" role="button" tabindex="0">${icon('refresh')}<b>Loop</b><span class="muted small">${esc(loopLimits(st.loop))} · up to ${plural(rounds, 'round')}</span><span class="grow"></span><span class="chip small">yours</span></div>
-        ${chainHtml(d, i, j, { ...base, loop: st.loop }, { inLoop: true, tail: true })}
-        <div class="dg-loop-foot">${icon('back')}over the limits → fix round</div>
+        ${blockHead({ kind: 'loop', i, ic: 'refresh', text: `Loop: ${loopLimits(st.loop)}, ${plural(rounds, 'round')} at most` })}
+        <div class="dg-chain">${chainHtml(d, i, j, { ...base, loop: st.loop }, { inLoop: true, tail: true })}</div>
       </div>${approveHtml(d.steps[j - 1]!, j - 1)}`;
     }
     if (st.when) {
@@ -151,41 +158,40 @@ const dgCanvas = (function () {
       const when = { on: st.when.on, if: st.when.if };
       const loop = base.loop ? { loop: base.loop } : {};
       const arm = ({ list, w, at }: ArmArgs) =>
-        `${list.map(([x, k], n) => stepHtml(x, k) + approveHtml(x, k) + (n < list.length - 1 ? edgeHtml({ at: k + 1, when: w, ...loop }, d) : '')).join('')}${edgeHtml({ at, when: w, ...loop }, d, { end: true })}`;
+        `<div class="dg-chain">${list.map(([x, k], n) => stepHtml(x, k) + approveHtml(x, k) + (n < list.length - 1 ? edgeHtml({ at: k + 1, when: w, ...loop }, d) : '')).join('')}${edgeHtml({ at, when: w, ...loop }, d, { end: true })}${list.length ? '' : '<span class="dg-nothing">goes on</span>'}</div>`;
       const yesEnd = yes.length ? yes[yes.length - 1]![1] + 1 : no.length ? no[0]![1] : i;
       return `<div class="dg-branch ${blockSelected('branch', i) ? 'selected' : ''}">
-        <div class="dg-branch-head" data-action="dg-block" data-kind="branch" data-i="${i}" role="button" tabindex="0">${icon('branch')}<b>Branch</b><span class="muted small">on ${esc(st.when.on)}</span></div>
-        <div class="dg-arms">
-          <div class="dg-arm"><span class="chip small dg-yes">${esc(describeWhen(when))}</span>${arm({ list: yes, w: when, at: yesEnd })}</div>
-          <div class="dg-arm"><span class="chip small">otherwise</span>${arm({ list: no, w: { ...when, else: true }, at: j })}</div>
-        </div>
+        ${blockHead({ kind: 'branch', i, ic: 'branch', text: `Branch: ${describeWhen(when)}?` })}
+        <div class="dg-arm"><span class="dg-arm-name">yes</span>${arm({ list: yes, w: when, at: yesEnd })}</div>
+        <div class="dg-arm"><span class="dg-arm-name">no</span>${arm({ list: no, w: { ...when, else: true }, at: j })}</div>
       </div>`;
     }
     if (st.parallel !== undefined) {
       const ctx = { ...base, parallel: st.parallel };
       return `<div class="dg-parallel ${blockSelected('parallel', i) ? 'selected' : ''}">
-        <div class="dg-parallel-head" data-action="dg-block" data-kind="parallel" data-i="${i}" role="button" tabindex="0">${icon('activity')}<b>Parallel</b><span class="muted small">${j - i > 1 ? 'they start together · the next step waits for all' : 'add another read-only agent with +'}</span></div>
-        <div class="dg-lanes">${d.steps.slice(i, j).map((x, k) => `<div class="dg-lane">${stepHtml(x, i + k)}</div>`).join('')}<div class="dg-lane dg-lane-add">${edgeHtml({ at: j, ...ctx }, d, { end: true })}</div></div>
+        ${blockHead({ kind: 'parallel', i, ic: 'activity', text: j - i > 1 ? 'Parallel' : 'Parallel: add another beside it' })}
+        <div class="dg-lanes">${d.steps.slice(i, j).map((x, k) => stepHtml(x, i + k)).join('')}${edgeHtml({ at: j, ...ctx }, d, { end: true })}</div>
       </div>${base.loop ? '' : approveHtml(d.steps[j - 1]!, j - 1)}`;
     }
     return stepHtml(st, i) + approvalHtml(st) + (inLoop ? '' : approveHtml(st, i));
   }
 
+  const derived = (ic: string, name: string, sub: string) => `<div class="dg-node dg-derived">${icon(ic)}${nodeText(name, sub)}</div>`;
+
   function flowHtml(d: DiagramDraft) {
     edges = [];
     const p = v().preview;
-    const sel = v().sel;
     const kind = kindOf(d.steps);
-    const start = `<div class="dg-node dg-pill ${sel.kind === 'start' ? 'selected' : ''}" data-action="dg-start" tabindex="0">${icon('inbox')}<b>Ticket</b><span class="grow"></span><span class="chip small">Jira · Confluence · text</span></div>`;
-    const finish = `<div class="dg-node dg-pill dg-finish">${icon('commit')}<b>Finish</b><span class="muted">${esc(!kind ? 'decided by the steps: PRs or a report' : REPORTS.includes(kind) ? `${kind} report` : 'commit → you confirm push → draft PRs')}</span></div>`;
+    const start = `<div class="dg-node dg-start ${v().sel.kind === 'start' ? 'selected' : ''}" data-action="dg-start" tabindex="0">${icon('inbox')}${nodeText('Ticket', 'Jira or words')}</div>`;
+    const finish = kind && REPORTS.includes(kind) ? derived('checklist', 'Report', kind) : [derived('commit', 'Commit', 'per repo'), derived('hand', 'You confirm', 'the push'), derived('pr', 'Draft PRs', 'linked')].join(WIRE);
     if (!d.steps.length) {
       const first = edges.push({ at: 0 }) - 1;
-      return `${start}<div class="dg-line"></div>
-        <div class="dg-first">
-          ${icon('plus', 'big')}<b>Add the first step</b>
+      const open = v().adding === first;
+      return `${start}${WIRE}<div class="dg-first">
+          <b>Add the first step</b>
           <span class="muted small">A scenario is written to config.yaml with its first step.</span>
-          <div class="row"><span class="menu-wrap dg-add-wrap ${v().adding === first ? 'open' : ''}"><button class="btn sm" data-action="dg-add" data-i="${first}">${icon('users')}Pick an agent</button>${v().adding === first ? addMenuHtml({ i: first, ctx: { at: 0 }, d, where: 'first' }) : ''}</span><button class="btn ghost sm" data-action="dg-create" data-i="${first}">${icon('plus')}Create agent</button></div>
-        </div><div class="dg-line"></div>${finish}`;
+          <div class="row"><span class="menu-wrap dg-add-wrap ${open ? 'open' : ''}"><button class="btn sm" data-action="dg-add" data-i="${first}">${icon('users')}Pick an agent</button>${open ? addMenuHtml({ i: first, ctx: { at: 0 }, d, where: 'after the ticket' }) : ''}</span><button class="btn ghost sm" data-action="dg-create" data-i="${first}">${icon('plus')}Create agent</button></div>
+        </div>`;
     }
     // The loop outputs make, where the scenario has none of its own: a frame over the top-level items it spans.
     const loop = p && p.pipeline.reviewLoop && !p.pipeline.reviewLoop.explicit ? p.pipeline.reviewLoop : null;
@@ -197,18 +203,17 @@ const dgCanvas = (function () {
     for (let i = 0; i < d.steps.length; ) {
       const j = blockEnd(d.steps, i, false);
       if (loop && i === loopFrom) frame = `<div class="dg-loop" title="Made from the steps' outputs: code is reviewed, and changes requested send it back">
-          <div class="dg-loop-head">${icon('refresh')}<b>Review loop</b><span class="muted small">until every reviewer approves · up to ${plural(loop.maxRounds, 'round')}</span><span class="grow"></span><span class="chip small">built from outputs</span></div>`;
+          <div class="dg-block-head">${icon('refresh')}<span>Repeat until the review passes, ${plural(loop.maxRounds, 'round')} at most</span></div><div class="dg-chain">`;
       const item = itemHtml({ d, i, j, base: {}, inLoop: false });
-      const own = d.steps[i]!.loop;
       if (frame !== null) {
         if (loopTo >= i && loopTo < j) {
-          html += `${frame}${item}<div class="dg-loop-foot">${icon('back')}changes requested → fix round</div></div>${edgeHtml({ at: j }, d, { label: 'approved' })}`;
+          html += `${frame}${item}</div></div>${edgeHtml({ at: j }, d)}`;
           frame = null;
         } else frame += item + edgeHtml({ at: j }, d);
-      } else html += item + edgeHtml({ at: j }, d, own ? { label: 'approved' } : {});
+      } else html += item + edgeHtml({ at: j }, d);
       i = j;
     }
-    if (frame !== null) html += `${frame}</div>`;
+    if (frame !== null) html += `${frame}</div></div>`;
     return html + finish;
   }
 

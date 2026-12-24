@@ -181,7 +181,7 @@ test('machine: a log written before findings were marked yours replays as it was
 // ---------- prompts and the push question ----------
 
 test('prompt: code, plan and review stages hear that the settings go to the user', () => {
-  const state = { taskId: 'T-1', spec: { title: 'x' }, instructions: [], source: { kind: 'text' } } as unknown as TaskState;
+  const state = { taskId: 'T-1', spec: { title: 'x' }, instructions: [], files: [], knownRepos: [], source: { kind: 'text' } } as unknown as TaskState;
   const run = (output: string): string => buildAgentPrompt({ state, next: { step: { stage: 0, agent: 'a', repo: 'api' }, mode: 'initial', round: 1, inputs: [], output, feedback: null } as unknown as RunAction, taskDir: '/ws/.orch/tasks/T-1', language: 'English', repoDir: '/ws/api' });
   assert.match(run('code'), /\.claude\/, \.mcp\.json, \.vscode\/\) are not yours to write.*make it with the Write or Edit tool all the same.*it is no blocker/);
   assert.match(run('tests'), /make it with the Write or Edit tool all the same/);

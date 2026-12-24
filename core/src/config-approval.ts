@@ -167,7 +167,8 @@ function looseningsOf(layers: Layer[]): Loosening[] {
   for (const [repo, layer] of Object.entries(project.config.repos ?? {})) {
     const known = (under.repos.get(repo)?.gates ?? []).map((g) => JSON.stringify(g));
     for (const gate of layer.gates ?? []) {
-      if (known.includes(JSON.stringify(gate))) continue;
+      // One turned off runs nothing: it asks when it is turned on.
+      if (gate.enabled === false || known.includes(JSON.stringify(gate))) continue;
       checks.push({
         layer: project,
         kind: 'check',

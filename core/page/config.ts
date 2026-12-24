@@ -5,7 +5,9 @@ type ConfigOk = Extract<ConfigData, { ok: true }>;
 
 interface AgentsView extends View {
   c: ConfigData | null;
-  open: Record<string, boolean>;
+  /** The agent whose settings you opened; null shows the first one's where there is room beside the list. */
+  picked: string | null;
+  /** The new agent's form, in the place of an agent's settings. */
   newOpen: boolean;
   load(): Promise<void>;
   render(): void;
@@ -21,6 +23,8 @@ interface RepoDraft {
   path: string;
   role: string;
   baseBranch: string;
+  /** The commands that ready a task's worktree, on one line. */
+  setup: string;
   gates: GateConfig[];
 }
 
@@ -29,13 +33,17 @@ interface ReposView extends View {
   drafts: Record<string, RepoDraft>;
   results: Record<string, RepoGates>;
   picked: PickedRepos | null;
-  /** Repos whose editor is open under their row (one with unsaved changes stays open). */
-  open: Record<string, boolean>;
+  /** Repos whose card is open (one with unsaved changes stays open); the first, until you open or close one. */
+  open: Record<string, boolean> | null;
+  /** The check whose command and conditions are being edited. */
+  editing: { repo: string; i: number } | null;
   load(): Promise<void>;
   draft(name: string): RepoDraft;
   render(): void;
-  repoRow(x: RepoView): string;
+  isOpen(name: string): boolean;
   repoCard(x: RepoView): string;
+  repoBody(x: RepoView): string;
+  checkRow(x: RepoView, g: GateConfig, i: number): string;
 }
 
 interface SettingsView extends View {
@@ -87,10 +95,21 @@ interface Views {
   mcp: McpView;
 }
 
-interface EffortOptionsArgs {
-  current: string | undefined;
-  actual: Effective;
-  supported: string[] | null;
+/** A row of Settings; `group`: it holds several controls, or buttons. */
+interface SetRowArgs {
+  title: string;
+  sub?: string;
+  control: string;
+  group?: boolean;
+}
+
+interface LimitChoiceArgs {
+  /** Where the config keeps it, with dots. */
+  path: string;
+  now: number | undefined;
+  usual: readonly number[];
+  text?: (n: number) => string;
+  none?: string;
 }
 
 interface ServerPatchArgs {
@@ -100,14 +119,21 @@ interface ServerPatchArgs {
   all: string[];
 }
 
-interface IntegrationHeadArgs {
+/** A card of "Where work comes from": what it connects, how it is now, and its settings once opened. */
+interface ConnectionArgs {
   key: string;
   glyph: string;
   name: string;
+  state: string;
+  connected: boolean;
+  /** Buttons beside the one that opens the settings. */
+  actions?: string;
+  /** Its settings, drawn while it is open; none for one set up elsewhere. */
+  body?: () => string;
 }
 
 (function () {
-  const { call, attempt, save, errorsHtml, toast, icon, esc, $, $$, plural, warnTip, OUTPUT_INFO, SCENARIO_INFO, agentColor, views, patch, outlineHtml, dur, ago, EFFORT_LABEL, EFFORT_HINT, ALL_EFFORTS, modelChoices, libraryMove, S, persist, servicesWaitHtml } = window.CS;
+  const { call, attempt, save, errorsHtml, toast, icon, esc, $, $$, plural, warnTip, OUTPUT_INFO, SCENARIO_INFO, agentColor, agentAv, phoneMay, okConfig, go, views, patch, dur, fmtTokens, tilde, ago, EFFORT_LABEL, EFFORT_HINT, ALL_EFFORTS, modelChoices, libraryMove, S, persist, servicesWaitHtml } = window.CS;
   const REPORT_SCENARIOS = ['readiness', 'audit'];
   const ALL_OUTPUTS: Output[] = ['plan', 'code', 'tests', 'verdict', 'readiness', 'audit'];
   const asEffort = (v: string) => ALL_EFFORTS.find((e) => e === v);
@@ -119,19 +145,6 @@ interface IntegrationHeadArgs {
    */
   const DESKTOP = window.__csHost === 'desktop';
   const SECRET_STORE = DESKTOP ? 'your system keychain' : "VS Code's secret storage";
-
-  /**
-   * Effort choices with the real default spelled out ("Default — medium"), limited to what the model supports.
-   * `actual` is what the agent runs with today, as the CLI reported it.
-   */
-  function effortOptions({ current, actual, supported }: EffortOptionsArgs) {
-    const levels = supported && supported.length ? ALL_EFFORTS.filter((e) => supported.includes(e) || e === current) : ALL_EFFORTS;
-    const def = actual.defaultEffort;
-    return [
-      `<option value="" ${!current ? 'selected' : ''}>${esc(def ? `Default — ${def}` : actual.model ? 'Default — no effort for this model' : 'Default (checking…)')}</option>`,
-      ...levels.map((e) => `<option value="${e}" ${e === current ? 'selected' : ''}>${esc(`${EFFORT_LABEL[e]} — ${EFFORT_HINT[e]}`)}</option>`),
-    ].join('');
-  }
 
   const warningsHtml = (warnings: readonly string[] | undefined) => (warnings && warnings.length ? `<div class="page-warn">${warnTip(warnings)}</div>` : '');
 
@@ -149,10 +162,12 @@ interface IntegrationHeadArgs {
 
   views.agents = {
     c: null,
-    open: {},
+    picked: null,
     newOpen: false,
     async enter() {
-      $('#view')!.innerHTML = `<div class="page agents-page" data-region="agents"></div>`;
+      $('#view')!.innerHTML = `<div class="split agents-page"><div class="split-main" data-region="agents"></div><aside class="split-side"><div class="split-body" data-region="agent-side"></div></aside></div>`;
+      this.picked = null;
+      this.newOpen = false;
       await this.load();
     },
     async load() {
@@ -181,51 +196,31 @@ interface IntegrationHeadArgs {
         return;
       }
       if (!c.ok) {
-        patch('agents', `<h1>${icon('users')}Agents & pipeline</h1>${errorsHtml(c.errors)}`);
+        patch('agents', `<h1>Agents</h1>${errorsHtml(c.errors)}`);
         return;
       }
-      const byName = Object.fromEntries(c.agents.map((a) => [a.name, a]));
-      const colors = Object.fromEntries(c.agents.map((a) => [a.name, a.color]));
-      const known = (names: readonly string[]) =>
-        names.flatMap((n) => {
-          const a = byName[n];
-          return a ? [a] : [];
-        });
-      const inPipeline = known(c.config.pipeline);
-      const pipelineNames = new Set(inPipeline.map((a) => a.name));
-      const scenarios = c.config.scenarios || {};
-      const removed = c.config.removedScenarios || [];
-      // Agents of the report scenarios have their own sections; everything else outside the pipeline is listed once,
-      // including the agents your own and your libraries' scenarios run.
-      const inReports = new Set(Object.values(scenarios).flat());
-      const others = c.agents.filter((a) => !pipelineNames.has(a.name) && !inReports.has(a.name));
-      const open = this.open;
-      const defaults = c.defaults;
+      const groups = agentGroups(c);
+      const all = groups.flatMap((g) => g.agents);
+      const picked = all.find((a) => a.name === this.picked);
+      const shown = this.newOpen ? null : (picked ?? all[0] ?? null);
+      const group = ({ title, sub, agents, order, missing }: AgentGroup) => `<section class="ag-group">
+          <h3>${esc(title)}${sub ? `<span class="muted small">${sub}</span>` : ''}</h3>
+          <div class="ag-list" ${order ? 'data-dropzone="pipeline"' : ''}>${agents.map((a) => agentRow({ a, on: a === shown, order: Boolean(order) })).join('')}</div>
+          ${(missing ?? []).map((m) => `<p class="muted small">${icon('info')}${esc(m)}</p>`).join('')}
+        </section>`;
       patch(
         'agents',
-        `<div class="page-head">
-          <div><h1>${icon('users')}Agents</h1>
-          <p class="lead">Every agent this project can run: its model, effort and instructions. What it <b>produces</b> decides how a task uses it: a <b>plan</b> waits for your approval, <b>code</b> runs per repo, <b>tests</b> across them, a <b>review</b> sends blocking findings back for a fix round. <a data-action="nav" data-name="scenarios">Scenarios</a> decide where each one runs.</p></div>
-          <div class="row"><button class="btn ghost" data-action="open-config">${icon('edit')}config.yaml</button><button class="btn" data-action="backup-save" title="Save agents, pipeline and scenarios to a file">${icon('download')}Save backup</button><button class="btn" data-action="backup-restore" title="Bring agents, pipeline and scenarios back from a backup file">${icon('upload')}Restore</button><button class="btn primary" data-action="agent-new-open">${icon('plus')}New agent</button></div>
-        </div>
-        <div class="card flow-card"><div class="flow-label muted small">A task goes through</div>${outlineHtml(c.outline, colors)}</div>
-        ${warningsHtml(c.warnings)}
-        ${this.newOpen ? newAgentForm(c) : ''}
-        <h3 class="section-title">In Deliver <span class="muted small">· in this order; drag to reorder</span></h3>
-        <div class="agent-list" data-dropzone="pipeline">
-          ${inPipeline.map((a, i) => agentCard(a, { index: i, total: inPipeline.length, open: Boolean(open[a.name]), defaults, libraries: c.libraries })).join('')}
-        </div>
-        <h3 class="section-title">Other scenarios</h3>
-        <p class="muted small">Read-only agents that end with a report instead of PRs. Pick the scenario in the task composer, or let your words pick it (“перевір готовність…”, “аудит…”).</p>
-        ${REPORT_SCENARIOS.filter((sc) => !removed.includes(sc)).map((sc) => {
-          const agents = known(scenarios[sc] || []);
-          return `<div class="scenario-block"><div class="sb-head">${icon(SCENARIO_INFO[sc]!.icon)}<b>${esc(SCENARIO_INFO[sc]!.label)}</b><span class="muted small">${esc(SCENARIO_INFO[sc]!.hint)}</span></div>
-            <div class="agent-list">${agents.length ? agents.map((a) => agentCard(a, { index: -1, total: 0, open: Boolean(open[a.name]), scenario: sc, defaults, libraries: c.libraries })).join('') : `<div class="muted small">No agent: add one that produces a ${esc(OUTPUT_INFO[sc]!.label)} report.</div>`}</div></div>`;
-        }).join('')}
-        ${others.length ? `<h3 class="section-title">Not in a pipeline</h3><p class="muted small">Agents that <a data-action="nav" data-name="scenarios">your scenarios</a> run, and agents not used yet.</p><div class="agent-list">${others.map((a) => agentCard(a, { index: -1, total: 0, open: Boolean(open[a.name]), defaults, libraries: c.libraries })).join('')}</div>` : ''}
-        <p class="muted small">Plugins, folders of agents and scenarios of their own, are added, turned off and removed on the <a data-action="nav" data-name="plugins">Plugins</a> page.</p>
-        <p class="muted small">Changes are saved to <code>.claudestrator/config.yaml</code> and apply to new tasks; a running task keeps the pipeline it started with, but picks up edited instructions for its next agent.</p>`
+        `<div class="page-head"><h1>Agents</h1>
+          <div class="row"><span class="menu-wrap"><button class="btn ghost" data-action="eff-menu">${icon('inbox')}Backup</button>
+              <div class="menu"><button data-action="backup-save" title="Agents, their order and the scenarios, in a file">${icon('download')}Save a backup</button><button data-action="backup-restore" title="Bring agents, their order and the scenarios back from a backup file">${icon('upload')}Restore from a file</button></div></span>
+            <button class="btn ghost" data-action="open-config">${icon('edit')}config.yaml</button><button class="btn primary" data-action="agent-new-open">${icon('plus')}New agent</button></div></div>
+          ${warningsHtml(c.warnings)}
+          ${groups.map(group).join('')}`
       );
+      patch('agent-side', this.newOpen ? newAgentForm(c) : shown ? agentPanel(shown, c) : '');
+      const side = $('.split-side')!;
+      side.classList.toggle('open', this.newOpen || Boolean(picked));
+      side.setAttribute('aria-label', this.newOpen ? 'New agent' : 'Agent settings');
     },
     async move(name, delta) {
       const list = [...this.pipeline()];
@@ -240,10 +235,30 @@ interface IntegrationHeadArgs {
       if (await save({ method: 'setPipeline', params: { pipeline: list }, ok: null })) this.load();
     },
     actions: {
-      'agent-toggle-open': (el) => {
+      'agent-pick': (el) => {
         const v = views.agents;
-        v.open = { ...v.open, [el.dataset.name]: !v.open[el.dataset.name] };
+        v.picked = el.dataset.name;
+        v.newOpen = false;
         v.render();
+        $('[data-region="agent-side"]')?.scrollTo(0, 0);
+      },
+      'agent-side-close': () => {
+        const v = views.agents;
+        v.picked = null;
+        v.newOpen = false;
+        v.render();
+      },
+      /** A choice of a row of them: the model, the effort, where it runs, the colour. An empty value is the default. */
+      'agent-set': async (el) => {
+        const { name, field, value } = el.dataset;
+        if (el.getAttribute('aria-pressed') === 'true') return;
+        const said = el.dataset.said || value;
+        if (await save({ method: 'updateAgent', params: { name, patch: { [field]: value || null } }, ok: field === 'color' ? null : `${name}: ${said}` })) views.agents.load();
+      },
+      'agent-scenario': (el) => {
+        S.ui.scEdit = el.dataset.id;
+        S.ui.scDraft = null;
+        void go({ name: 'scenarios' });
       },
       'agent-up': (el) => views.agents.move(el.dataset.name, -1),
       'agent-down': (el) => views.agents.move(el.dataset.name, 1),
@@ -302,19 +317,8 @@ interface IntegrationHeadArgs {
       'agent-model-custom': async (el) => {
         if (el.value.trim() && (await save({ method: 'updateAgent', params: { name: el.dataset.name, patch: { model: el.value.trim() } } }))) views.agents.load();
       },
-      'agent-runs': async (el) => {
-        const runs = el.value || null;
-        if (await save({ method: 'updateAgent', params: { name: el.dataset.name, patch: { runs } }, ok: `${el.dataset.name}: ${el.selectedOptions[0]?.textContent}` })) views.agents.load();
-      },
-      'agent-effort': async (el) => {
-        const effort = el.value || null;
-        if (await save({ method: 'updateAgent', params: { name: el.dataset.name, patch: { effort } }, ok: `${el.dataset.name}: ${effort ? `effort ${effort}` : 'default effort'}` })) views.agents.load();
-      },
       'agent-mcp': async (el) => {
         if (await save({ method: 'updateAgent', params: { name: el.dataset.name, patch: { mcp: el.checked } }, ok: `${el.dataset.name}: ${el.checked ? 'MCP servers on' : 'no MCP servers'}` })) views.agents.load();
-      },
-      'agent-color': async (el) => {
-        if (await save({ method: 'updateAgent', params: { name: el.dataset.name, patch: { color: el.value } }, ok: null })) views.agents.load();
       },
       'agent-field': async (el) => {
         const field = el.dataset.field;
@@ -333,7 +337,7 @@ interface IntegrationHeadArgs {
 
   // Drag and drop to reorder the pipeline.
   let dragName: string | null = null;
-  const dragCard = (e: Event) => (e.target instanceof Element ? e.target.closest<HTMLElement>('.agent-card[draggable="true"]') : null);
+  const dragCard = (e: Event) => (e.target instanceof Element ? e.target.closest<HTMLElement>('.ag-row[draggable="true"]') : null);
   document.addEventListener('dragstart', (e) => {
     const card = dragCard(e);
     if (!card) return;
@@ -343,7 +347,7 @@ interface IntegrationHeadArgs {
   });
   document.addEventListener('dragend', () => {
     dragName = null;
-    $$('.agent-card').forEach((c) => c.classList.remove('dragging', 'drop-before', 'drop-after'));
+    $$('.ag-row').forEach((c) => c.classList.remove('dragging', 'drop-before', 'drop-after'));
   });
   document.addEventListener('dragover', (e) => {
     const card = dragCard(e);
@@ -351,7 +355,7 @@ interface IntegrationHeadArgs {
     e.preventDefault();
     const r = card.getBoundingClientRect();
     const before = e.clientY < r.top + r.height / 2;
-    $$('.agent-card').forEach((c) => c.classList.remove('drop-before', 'drop-after'));
+    $$('.ag-row').forEach((c) => c.classList.remove('drop-before', 'drop-after'));
     card.classList.add(before ? 'drop-before' : 'drop-after');
   });
   document.addEventListener('drop', async (e) => {
@@ -369,90 +373,169 @@ interface IntegrationHeadArgs {
     if (await save({ method: 'setPipeline', params: { pipeline: list }, ok: null })) views.agents.load();
   });
 
-  interface AgentCardOptions {
-    index: number;
-    total: number;
-    open: boolean;
-    /** The report scenario the card is listed under, if any. */
-    scenario?: string;
-    defaults: DefaultsView | null;
-    libraries: LibraryView[];
-  }
-
   /** The library whose definition counts (the last one listed among the layers), by its name; none for the project's own. */
   const libraryOf = (layers: string[] | undefined): string | undefined => (layers || []).filter((l) => l.startsWith('library:')).map((l) => l.slice('library:'.length)).pop();
 
-  function libraryChip(lib: string | undefined, changedHere: boolean) {
-    if (!lib) return '';
-    return `<span class="chip small lib-chip" title="${esc(`From the plugin ${lib}${changedHere ? '; changed in this project' : ''}`)}">${icon('folder')}${esc(lib)}${changedHere ? ' ·  changed here' : ''}</span>`;
+  interface AgentGroup {
+    title: string;
+    /** Markup: what the agents of the group have in common. */
+    sub: string;
+    agents: AgentView[];
+    /** The agents run in this order, which you change by dragging. */
+    order?: true;
+    /** The report scenarios that have no agent. */
+    missing?: string[];
   }
 
-  function agentCard(a: AgentView, { index, total, open, scenario, defaults, libraries }: AgentCardOptions) {
-    const inPipeline = index >= 0;
-    const info = OUTPUT_INFO[a.output] || { label: a.output, hint: '' };
-    const reportAgent = REPORT_SCENARIOS.includes(a.output);
-    const choices = modelChoices(defaults);
-    const known = choices.some(([m]) => m === a.model);
-    const extra: [string, string][] = known ? [] : [[a.model, a.model]];
-    const models = [...choices, ...extra].map(([m, label]) => `<option value="${esc(m)}" ${m === a.model ? 'selected' : ''}>${esc(label)}</option>`).join('');
-    const act = a.actual;
-    const supported = defaults ? (defaults.models.find((m) => m.model === act.model || m.value === a.model)?.efforts ?? []) : null;
-    const lineage = a.lineage ?? [];
-    return `<article class="agent-card ${agentColor(a.color)} ${a.enabled ? '' : 'disabled'} ${open ? 'open' : ''}" data-name="${esc(a.name)}" draggable="${inPipeline}">
-      <div class="ac-top">
-        ${inPipeline ? `<span class="grip" title="Drag to reorder">${icon('grip')}</span><span class="ac-index">${index + 1}</span>` : ''}
-        <span class="adot big"></span>
-        <div class="ac-title">
-          <div class="ac-name">${esc(a.name)}<span class="out-badge out-${a.output}" title="${esc(info.hint)}">${esc(info.label)}</span>${libraryChip(libraryOf(a.layers), (a.layers || []).includes('project'))}${lineage.length > 1 ? `<span class="muted small">extends ${esc(lineage[lineage.length - 2])}</span>` : ''}${a.overridden ? '<span class="chip small" title="This workspace changes this agent">customized</span>' : ''}</div>
-          <div class="ac-desc muted">${esc(a.description)}</div>
-        </div>
-        <label class="switch" title="${a.enabled ? 'On: runs in every new task' : 'Off: skipped'}"><input type="checkbox" data-change="agent-enabled" data-name="${esc(a.name)}" ${a.enabled ? 'checked' : ''}><span class="track"></span></label>
-      </div>
-      <div class="ac-controls">
-        <label class="mini-field" title="Model">${icon('zap')}<select class="input sm" data-change="agent-model" data-name="${esc(a.name)}" aria-label="Model">${models}<option value="__custom">Other model id…</option></select><input class="input sm custom-model" hidden placeholder="claude-…" data-change="agent-model-custom" data-name="${esc(a.name)}"></label>
-        <label class="mini-field effort-field eff-${act.effort || 'none'} ${a.effort ? '' : 'is-default'}" title="${esc(`Reasoning effort (claude --effort). Runs at ${act.effort || 'the model default'}${a.effort ? '' : ', the default for this model and account'}.`)}">${icon('gauge')}<select class="input sm" data-change="agent-effort" data-name="${esc(a.name)}" aria-label="Effort">${effortOptions({ current: a.effort, actual: act, supported })}</select></label>
-        ${a.output === 'code' || a.output === 'tests' ? runsField(a) : ''}
-        <button class="btn sm" data-action="agent-instructions" data-name="${esc(a.name)}">${icon('edit')}Instructions</button>
-      </div>
-      <div class="ac-foot">
-        <button class="btn ghost sm" data-action="agent-toggle-open" data-name="${esc(a.name)}">${icon('gear')}${open ? 'Less' : 'More'}</button>
-        <span class="grow"></span>
-        ${inPipeline ? `<button class="icon-btn" data-action="agent-up" data-name="${esc(a.name)}" ${index === 0 ? 'disabled' : ''} title="Move up">${icon('up')}</button><button class="icon-btn" data-action="agent-down" data-name="${esc(a.name)}" ${index === total - 1 ? 'disabled' : ''} title="Move down">${icon('down')}</button>` : scenario ? '' : reportAgent ? `<button class="btn sm" data-action="agent-add-scenario" data-scenario="${a.output}" data-name="${esc(a.name)}">${icon('plus')}Add to ${esc(SCENARIO_INFO[a.output]!.label)}</button>` : `<button class="btn sm" data-action="agent-add" data-name="${esc(a.name)}">${icon('plus')}Add to pipeline</button>`}
-      </div>
-      ${open ? `<div class="ac-more">
-        <label class="field"><span>Description <span class="muted">(what the agent is for)</span></span><input class="input" data-change="agent-field" data-field="description" data-name="${esc(a.name)}" value="${esc(a.description)}"></label>
-        <div class="field-row two">
-          <label class="field"><span>Tools <span class="muted">(empty = all)</span></span><input class="input mono" data-change="agent-field" data-field="tools" data-name="${esc(a.name)}" value="${esc((a.tools || []).join(', '))}" placeholder="Read, Edit, Write, Grep, Glob, Bash"></label>
-          <label class="field"><span>Never allowed</span><input class="input mono" data-change="agent-field" data-field="disallowedTools" data-name="${esc(a.name)}" value="${esc((a.disallowedTools || []).join(', '))}" placeholder="WebFetch"></label>
-        </div>
-        <label class="check-line" title="Every MCP server adds its tool list to each turn. Off: this agent sees none."><input type="checkbox" data-change="agent-mcp" data-name="${esc(a.name)}" ${a.mcp === false ? '' : 'checked'}><span>MCP servers (Jira, Grafana, docs…) <span class="muted">turn off for agents that only work on the repo</span></span></label>
-        ${a.mcp === false ? '' : `<label class="field"><span>Only these MCP servers <span class="muted">(names as Integrations lists them, comma separated; empty = every one)</span></span><input class="input mono" data-change="agent-field" data-field="mcpServers" data-name="${esc(a.name)}" value="${esc((a.mcpServers || []).join(', '))}" placeholder="Atlassian, Grafana"></label>`}
-        <div class="field-row two">
-          <label class="field"><span>Color</span><select class="input" data-change="agent-color" data-name="${esc(a.name)}">${['red', 'blue', 'green', 'yellow', 'purple', 'orange', 'pink', 'cyan'].map((c) => `<option ${c === a.color ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
-          <div class="field"><span>Instructions come from</span><div class="sources">${a.instructionSources.map((s) => `<div class="mono small"><span class="chip small">${esc(s.mode)}</span> ${esc(s.source)}</div>`).join('') || '<span class="muted">nowhere</span>'}</div></div>
-        </div>
-        <details class="preview"><summary>Preview the instructions (${a.instructionsLength} chars)</summary><pre class="code-pre">${esc(a.instructionsPreview)}${a.instructionsLength > a.instructionsPreview.length ? '\n…' : ''}</pre></details>
-        <div class="row">
-          ${a.overridden ? `<button class="btn ghost sm" data-action="agent-reset" data-name="${esc(a.name)}">${icon('refresh')}Reset to default</button>` : ''}
-          ${inPipeline ? `<button class="btn ghost sm danger" data-action="agent-remove" data-name="${esc(a.name)}">${icon('x')}Remove from pipeline</button>` : ''}
-          ${scenario ? `<button class="btn ghost sm danger" data-action="agent-remove-scenario" data-scenario="${scenario}" data-name="${esc(a.name)}">${icon('x')}Remove from ${esc(SCENARIO_INFO[scenario]!.label)}</button>` : ''}
-          ${(a.layers || []).includes('project') ? libraryMove('agent', a.name, libraries) : ''}
-        </div>
-      </div>` : ''}
+  /** Every agent once: Deliver's in their order, the ones that report, the plugins', and the rest. */
+  function agentGroups(c: ConfigOk): AgentGroup[] {
+    const byName = new Map(c.agents.map((a) => [a.name, a]));
+    const known = (names: readonly string[]) => names.flatMap((n) => byName.get(n) ?? []);
+    const scenarios = c.config.scenarios || {};
+    const reports = REPORT_SCENARIOS.filter((sc) => !(c.config.removedScenarios || []).includes(sc));
+    const taken = new Set<string>();
+    const take = (agents: AgentView[]) => agents.filter((a) => !taken.has(a.name) && taken.add(a.name));
+    const deliver = take(known(c.config.pipeline));
+    const look = take(known([...new Set(Object.values(scenarios).flat())]));
+    const rest = take(c.agents);
+    const groups: AgentGroup[] = [
+      { title: 'Deliver a task', sub: 'they play in this order', agents: deliver, order: true },
+      { title: 'Look, change nothing', sub: 'they end with a report', agents: look, missing: reports.filter((sc) => !known(scenarios[sc] || []).length).map((sc) => `${SCENARIO_INFO[sc]!.label} has no agent: add one that writes a ${OUTPUT_INFO[sc]!.label} report.`) },
+      { title: 'From your plugins', sub: '', agents: rest.filter((a) => libraryOf(a.layers)) },
+      { title: 'Everyone else', sub: 'your <a data-action="nav" data-name="scenarios">scenarios</a> run them, or nothing does yet', agents: rest.filter((a) => !libraryOf(a.layers)) },
+    ];
+    return groups.filter((g) => g.agents.length || g.missing?.length);
+  }
+
+  /** What an agent runs with, as the CLI reported it: `Opus 5.6`, `high`. */
+  const modelOf = (a: AgentView) => a.actual.modelName || a.model;
+
+  function agentRow({ a, on, order }: { a: AgentView; on: boolean; order: boolean }) {
+    const lib = libraryOf(a.layers);
+    return `<article class="ag-row ${on ? 'on' : ''} ${a.enabled ? '' : 'off'}" data-name="${esc(a.name)}" draggable="${order && phoneMay('setPipeline')}">
+      <button class="ag-open" data-action="agent-pick" data-name="${esc(a.name)}"${on ? ' aria-current="true"' : ''}${order ? ' title="Open its settings; drag it to another place in the order"' : ''}>
+        ${agentAv(a, 'lg')}
+        <span class="ag-text"><b>${esc(a.name)}</b><span class="ag-desc">${esc(a.description)}</span></span>
+        <span class="ag-model">${esc(modelOf(a))}<br>${esc(lib ? `from ${lib}` : a.actual.effort || '')}</span>
+      </button>
+      <label class="switch" title="${a.enabled ? 'On: runs in every new task' : 'Off: skipped'}"><input type="checkbox" data-change="agent-enabled" data-name="${esc(a.name)}" aria-label="${esc(a.name)}" ${a.enabled ? 'checked' : ''}><span class="track"></span></label>
     </article>`;
+  }
+
+  interface ChoiceArgs {
+    a: AgentView;
+    field: 'model' | 'effort' | 'runs';
+    label: string;
+    /** `[value, label]`; an empty value is the default. */
+    choices: [string, string][];
+    value: string | null | undefined;
+  }
+
+  /** A setting of an agent as a row of choices; as words where the page may not change it (the phone). */
+  function choiceRow({ a, field, label, choices, value }: ChoiceArgs) {
+    if (!phoneMay('updateAgent')) return `<div>${esc(choices.find(([v]) => v === value)?.[1] ?? value ?? '')}</div>`;
+    return `<div class="segmented" role="group" aria-label="${label}">${choices.map(([v, l]) => `<button data-action="agent-set" data-name="${esc(a.name)}" data-field="${field}" data-value="${esc(v)}" data-said="${esc(l)}" aria-pressed="${v === value}">${esc(l)}</button>`).join('')}</div>`;
+  }
+
+  /** The families by name in a row; the default, the pinned versions and an id of your own in a list under it. */
+  function modelField(a: AgentView, defaults: DefaultsView | null) {
+    const choices = modelChoices(defaults);
+    const row = choices.filter(([v]) => /^[a-z]+$/.test(v) && v !== 'inherit').slice(0, 4);
+    const inRow = row.some(([v]) => v === a.model);
+    const rest = choices.filter((x) => !row.includes(x));
+    if (!inRow && !rest.some(([v]) => v === a.model)) rest.push([a.model, a.model]);
+    const select = `<select class="input sm side-more" data-change="agent-model" data-name="${esc(a.name)}" aria-label="Another model">${inRow ? '<option value="" selected>Another model…</option>' : ''}${rest.map(([v, l]) => `<option value="${esc(v)}" ${v === a.model ? 'selected' : ''}>${esc(l)}</option>`).join('')}<option value="__custom">A model by its id…</option></select><input class="input sm custom-model" hidden placeholder="claude-…" data-change="agent-model-custom" data-name="${esc(a.name)}" aria-label="Model id">`;
+    return `<div class="side-label">Model</div>${choiceRow({ a, field: 'model', label: 'Model', choices: row, value: a.model })}${phoneMay('updateAgent') ? select : ''}`;
+  }
+
+  function effortField(a: AgentView, defaults: DefaultsView | null) {
+    const act = a.actual;
+    const supported = defaults ? (defaults.models.find((m) => m.model === act.model || m.value === a.model)?.efforts ?? []) : ALL_EFFORTS;
+    if (!supported.length) return `<div class="side-label">Effort</div><p class="muted small">${esc(modelOf(a))} has no effort levels.</p>`;
+    const levels = ALL_EFFORTS.filter((e) => supported.includes(e) || e === a.effort);
+    const now = a.effort || act.defaultEffort || '';
+    const hint = now ? `${EFFORT_LABEL[now] ?? now}: ${EFFORT_HINT[now] ?? ''}${a.effort ? '' : ', the default for this model'}.` : 'The default for this model.';
+    const back = a.effort && phoneMay('updateAgent') ? ` <button class="link" data-action="agent-set" data-name="${esc(a.name)}" data-field="effort" data-value="" data-said="default effort">Use the default${act.defaultEffort ? `, ${esc(act.defaultEffort)}` : ''}</button>` : '';
+    return `<div class="side-label">Effort</div>${choiceRow({ a, field: 'effort', label: 'Effort', choices: levels.map((e) => [e, e === 'xhigh' ? 'X-high' : EFFORT_LABEL[e] ?? e]), value: a.effort || act.defaultEffort })}<p class="muted small">${esc(hint)}${back}</p>`;
   }
 
   /** Per repo or once across all repos, for code and tests agents; the output's default is no setting. */
   function runsField(a: AgentView) {
     const def = a.output === 'code' ? 'per-repo' : 'all-repos';
-    const label = { 'per-repo': 'Once per repo', 'all-repos': 'Once across all repos' };
-    const opt = (v: keyof typeof label) => `<option value="${v === def ? '' : v}" ${(a.runs || def) === v ? 'selected' : ''}>${label[v]}${v === def ? ' (default)' : ''}</option>`;
-    return `<label class="mini-field" title="Where it runs: once in each repo of the plan, one after another, or once with every repo of the plan in one session (it sees all the changes and the contracts between them)">${icon('repo')}<select class="input sm" data-change="agent-runs" data-name="${esc(a.name)}" aria-label="Runs">${opt('per-repo')}${opt('all-repos')}</select></label>`;
+    const now = a.runs || def;
+    const choices: [string, string][] = [['per-repo', 'Once per repo'], ['all-repos', 'Once for all']];
+    const hint = now === 'per-repo' ? 'A session in each repository of the plan.' : "One session with every repository of the plan: it sees all the changes and what they agree on.";
+    return `<div class="side-label">Runs</div>${choiceRow({ a, field: 'runs', label: 'Runs', choices: choices.map(([v, l]) => [v === def ? '' : v, l]), value: now === def ? '' : now })}<p class="muted small">${esc(hint)}</p>`;
+  }
+
+  function toolsField(a: AgentView) {
+    const never = a.disallowedTools ?? [];
+    const pills = (a.tools?.length ? a.tools : ['Every tool']).map((t) => `<span class="pill">${esc(t)}</span>`);
+    const mcp = a.mcp === false ? '' : `<span class="pill" title="${esc((a.mcpServers ?? []).join(', '))}">${icon('plug')}${a.mcpServers?.length ? plural(a.mcpServers.length, 'MCP server') : 'Every MCP server'}</span>`;
+    return `<div class="side-label">May use</div><div class="pills">${pills.join('')}${mcp}</div>
+      ${never.length ? `<p class="muted small">Never: ${esc(never.join(', '))}.</p>` : ''}
+      <details class="side-fold" data-key="agent-tools"><summary>Change what it may use</summary>
+        <label class="field"><span>Tools <span class="muted">(empty: every one)</span></span><input class="input mono" data-change="agent-field" data-field="tools" data-name="${esc(a.name)}" value="${esc((a.tools || []).join(', '))}" placeholder="Read, Edit, Write, Grep, Glob, Bash"></label>
+        <label class="field"><span>Never</span><input class="input mono" data-change="agent-field" data-field="disallowedTools" data-name="${esc(a.name)}" value="${esc(never.join(', '))}" placeholder="WebFetch"></label>
+        <label class="check-line" title="Every MCP server adds its tool list to each turn. Off: this agent sees none."><input type="checkbox" data-change="agent-mcp" data-name="${esc(a.name)}" ${a.mcp === false ? '' : 'checked'}><span>MCP servers <span class="muted">off for an agent that only works in the repository</span></span></label>
+        ${a.mcp === false ? '' : `<label class="field"><span>Only these servers <span class="muted">(as Integrations names them; empty: every one)</span></span><input class="input mono" data-change="agent-field" data-field="mcpServers" data-name="${esc(a.name)}" value="${esc((a.mcpServers || []).join(', '))}" placeholder="Atlassian, Grafana"></label>`}
+      </details>`;
+  }
+
+  /** The scenarios that run an agent: `[id, label]`. */
+  function playsIn(a: AgentView, c: ConfigOk): [string, string][] {
+    const reports = Object.entries(c.config.scenarios || {}).filter(([, names]) => names.includes(a.name)).map(([id]): [string, string] => [id, SCENARIO_INFO[id]?.label ?? id]);
+    const own = (okConfig()?.custom ?? []).filter((x) => views.home.scenarioAgents(x.id).some((y) => y.name === a.name)).map((x): [string, string] => [x.id, x.label]);
+    const deliver: [string, string][] = c.config.pipeline.includes(a.name) ? [['deliver', SCENARIO_INFO.deliver!.label]] : [];
+    return [...new Map([...deliver, ...reports, ...own])];
+  }
+
+  const AGENT_COLORS = ['blue', 'green', 'yellow', 'orange', 'red', 'pink', 'purple', 'cyan'];
+
+  /** An agent's settings, beside the list. */
+  function agentPanel(a: AgentView, c: ConfigOk) {
+    const name = esc(a.name);
+    const info = OUTPUT_INFO[a.output] || { label: a.output, hint: '' };
+    const order = c.config.pipeline;
+    const at = order.indexOf(a.name);
+    const lib = libraryOf(a.layers);
+    const own = (a.layers || []).includes('project');
+    const lineage = a.lineage ?? [];
+    const plays = playsIn(a, c);
+    const reports = REPORT_SCENARIOS.filter((sc) => (c.config.scenarios?.[sc] ?? []).includes(a.name));
+    const report = REPORT_SCENARIOS.includes(a.output);
+    const menu = [
+      at > 0 ? `<button data-action="agent-up" data-name="${name}">${icon('up')}Earlier in Deliver</button>` : '',
+      at !== -1 && at < order.length - 1 ? `<button data-action="agent-down" data-name="${name}">${icon('down')}Later in Deliver</button>` : '',
+      at === -1 && !report ? `<button data-action="agent-add" data-name="${name}">${icon('plus')}Add to Deliver</button>` : '',
+      report && !reports.includes(a.output) ? `<button data-action="agent-add-scenario" data-scenario="${a.output}" data-name="${name}">${icon('plus')}Add to ${esc(SCENARIO_INFO[a.output]!.label)}</button>` : '',
+      a.overridden ? `<button data-action="agent-reset" data-name="${name}">${icon('refresh')}Reset to its defaults</button>` : '',
+      at !== -1 ? `<button class="danger" data-action="agent-remove" data-name="${name}">${icon('x')}Remove from Deliver</button>` : '',
+      ...reports.map((sc) => `<button class="danger" data-action="agent-remove-scenario" data-scenario="${sc}" data-name="${name}">${icon('x')}Remove from ${esc(SCENARIO_INFO[sc]!.label)}</button>`),
+    ].join('');
+    const from = [lib ? `from the plugin ${lib}${own ? ', changed here' : ''}` : a.overridden ? 'changed in this workspace' : '', lineage.length > 1 ? `based on ${lineage[lineage.length - 2]}` : ''].filter(Boolean).join(' · ');
+    const text = a.instructionsPreview.trim();
+    return `<div class="side-head">${agentAv(a, 'xl')}<div class="grow"><h2>${name}</h2><p class="muted small">${esc(info.hint)}</p></div>
+        ${menu ? `<span class="menu-wrap"><button class="icon-btn" data-action="eff-menu" aria-label="More for ${name}" title="More">${icon('dots')}</button><div class="menu">${menu}</div></span>` : ''}
+        <button class="icon-btn side-x" data-action="agent-side-close" aria-label="Close" title="Close">${icon('x')}</button></div>
+      ${from ? `<p class="muted small side-from">${esc(from.charAt(0).toUpperCase() + from.slice(1))}</p>` : ''}
+      ${modelField(a, c.defaults)}
+      ${effortField(a, c.defaults)}
+      ${a.output === 'code' || a.output === 'tests' ? runsField(a) : ''}
+      <div class="side-label">Instructions<span class="grow"></span><button class="btn ghost sm" data-action="agent-instructions" data-name="${name}">${icon('edit')}Edit</button></div>
+      <details class="side-text" data-key="agent-text"><summary title="Show all of it">${esc(text.slice(0, 220))}${text.length > 220 ? '…' : ''}</summary><pre class="code-pre">${esc(a.instructionsPreview)}${a.instructionsLength > a.instructionsPreview.length ? '\n…' : ''}</pre></details>
+      ${toolsField(a)}
+      ${plays.length ? `<div class="side-label">Plays in</div>${plays.map(([id, label]) => `<button class="side-link" data-action="agent-scenario" data-id="${esc(id)}">${icon(SCENARIO_INFO[id]?.icon ?? 'wand')}<span class="grow">${esc(label)}</span>${icon('chevron', 'chev')}</button>`).join('')}` : ''}
+      <details class="side-fold" data-key="agent-more"><summary>Description, colour and sources</summary>
+        <label class="field"><span>Description <span class="muted">(what the agent is for)</span></span><input class="input" data-change="agent-field" data-field="description" data-name="${name}" value="${esc(a.description)}"></label>
+        <div class="field"><span>Colour</span><div class="ag-colors" role="group" aria-label="Colour">${AGENT_COLORS.map((x) => `<button class="${agentColor(x)}" data-action="agent-set" data-name="${name}" data-field="color" data-value="${x}" aria-pressed="${x === a.color}" aria-label="${x}" title="${x}"></button>`).join('')}</div></div>
+        <div class="field"><span>Instructions come from</span><div class="sources">${a.instructionSources.map((x) => `<div class="mono small"><span class="chip small">${esc(x.mode)}</span> ${esc(x.source)}</div>`).join('') || '<span class="muted">nowhere</span>'}</div></div>
+        ${own ? libraryMove('agent', a.name, c.libraries) : ''}
+      </details>`;
   }
 
   function newAgentForm(c: ConfigOk) {
-    return `<section class="card new-agent">
-      <h3>${icon('plus')}New agent</h3>
+    return `<div class="side-head"><div class="grow"><h2>New agent</h2></div><button class="icon-btn" data-action="agent-side-close" aria-label="Close" title="Close">${icon('x')}</button></div>
       <p class="muted small">Most custom agents extend an existing one, e.g. a <i>security</i> reviewer that extends <i>reviewer</i> with extra checks. It is added right after the agent it extends; one based on <i>verifier</i> or <i>auditor</i> joins that scenario.</p>
       <div class="field-row two">
         <label class="field"><span>Name</span><input id="na-name" class="input mono" placeholder="security-reviewer" spellcheck="false"></label>
@@ -464,26 +547,39 @@ interface IntegrationHeadArgs {
         <label class="field"><span>Model</span><select id="na-model" class="input"><option value="">same as base</option>${modelChoices(c.defaults).map(([m, l]) => `<option value="${esc(m)}">${esc(l)}</option>`).join('')}</select></label>
         <label class="field"><span>Effort</span><select id="na-effort" class="input"><option value="">same as base</option>${ALL_EFFORTS.map((e) => `<option value="${e}">${EFFORT_LABEL[e]} — ${EFFORT_HINT[e]}</option>`).join('')}</select></label>
       </div>
-      <div class="row end"><button class="btn ghost" data-action="agent-new-open">Cancel</button><button class="btn primary" data-action="agent-create">${icon('check')}Create & write instructions</button></div>
-    </section>`;
+      <div class="row end"><button class="btn ghost" data-action="agent-side-close">Cancel</button><button class="btn primary" data-action="agent-create">${icon('check')}Create and write its instructions</button></div>`;
   }
 
   // ---------- repos ----------
 
-  const isRepoField = (f: string): f is 'name' | 'path' | 'role' | 'baseBranch' => f === 'name' || f === 'path' || f === 'role' || f === 'baseBranch';
+  const isRepoField = (f: string): f is 'name' | 'path' | 'role' | 'baseBranch' | 'setup' => f === 'name' || f === 'path' || f === 'role' || f === 'baseBranch' || f === 'setup';
   const isGateField = (f: string): f is 'name' | 'cmd' | 'when' | 'dir' => f === 'name' || f === 'cmd' || f === 'when' || f === 'dir';
+
+  /** How long a check took, in words of its row. */
+  const took = (ms: number) => (ms < 1000 ? 'under 1 s' : ms < 60000 ? `${Math.round(ms / 1000)} s` : dur(ms));
+
+  /** What the config gets from a repo's form. The setup left as it was stays the list it is. */
+  const layerOfDraft = (d: RepoDraft, x: RepoView) => ({
+    path: d.path,
+    role: d.role,
+    baseBranch: d.baseBranch,
+    gates: d.gates,
+    worktreeSetup: d.setup === x.worktreeSetup.join(' && ') ? x.worktreeSetup : d.setup.trim() ? [d.setup.trim()] : [],
+  });
 
   views.repos = {
     r: null,
     drafts: {},
     results: {},
     picked: null,
-    open: {},
+    open: null,
+    editing: null,
     async enter() {
       $('#view')!.innerHTML = `<div class="page repos-page" data-region="repos"></div>`;
       this.drafts = {};
       this.results = {};
-      this.open = {};
+      this.open = null;
+      this.editing = null;
       await this.load();
     },
     async load() {
@@ -501,7 +597,7 @@ interface IntegrationHeadArgs {
       if (existing) return existing;
       const repo = this.r?.repos.find((x) => x.name === name);
       if (!repo) throw new Error(`No repo ${name}`);
-      const draft = { name: repo.name, path: repo.path, role: repo.role || '', baseBranch: repo.baseBranch, gates: repo.gates.map((g) => ({ ...g })) };
+      const draft = { name: repo.name, path: repo.path, role: repo.role || '', baseBranch: repo.baseBranch, setup: repo.worktreeSetup.join(' && '), gates: repo.gates.map((g) => ({ ...g })) };
       this.drafts[name] = draft;
       return draft;
     },
@@ -512,99 +608,118 @@ interface IntegrationHeadArgs {
         patch('repos', `<h1>${icon('repo')}Repos & checks</h1>${errorsHtml(r.errors)}`);
         return;
       }
+      const hasMap = r.context.some((f) => /workspace\.md$/.test(f.file));
       patch(
         'repos',
-        `<div class="page-head"><div><h1>${icon('repo')}Repos & checks</h1>
-          <p class="lead">The repositories agents may change, and the checks (gates) that must pass after an agent touches one. A red check goes back to the agent with its output, up to the attempt limit in Settings.</p></div>
-          <div class="row"><button class="btn" data-action="open-config">${icon('edit')}config.yaml</button><button class="btn" data-action="nav" data-name="sync" title="Pull the default branch into the repos you pick, then delete the branches it already holds">${icon('refresh')}Sync repos…</button><button class="btn primary" data-action="repo-pick">${icon('folder')}Add repository…</button></div></div>
+        `<div class="page-head"><div><h1>Repos & checks</h1>
+          <p class="lead">Agents may change these repositories and no others. After each change the checks run, and a red one goes back to the agent, up to the attempt limit in Settings.</p></div>
+          <div class="row"><button class="btn ghost" data-action="open-config">${icon('edit')}config.yaml</button><button class="btn primary" data-action="repo-pick" title="Pick a repository, several, or a folder of repositories, anywhere on disk">${icon('plus')}Add a repository</button></div></div>
         ${this.picked ? pickedCard(this.picked) : ''}
-        ${r.repos.length ? `<section class="card repo-table"><div class="rt-row rt-head" aria-hidden="true"><span>Repository</span><span>Checkout</span><span>Base</span><span>Checks</span><span></span></div>${r.repos.map((x) => this.repoRow(x)).join('')}</section>` : this.picked ? '' : `<div class="banner info">${icon('info')}<div class="grow">No repos configured yet. Without them, agents work in folders named by the plan, with no checks.</div><div class="banner-actions"><button class="btn sm primary" data-action="repo-pick">${icon('folder')}Add repository…</button></div></div>`}
-        ${r.detected.length ? `<section class="card detected"><h3>${icon('search')}Found in this workspace</h3>${r.detected.map((d, i) => `<label class="det-row"><input type="checkbox" class="det-check" data-i="${i}" checked><b>${esc(d.name)}</b><span class="muted mono small">${esc(d.path)}</span>${d.stack.map((s) => `<span class="chip small">${esc(s)}</span>`).join('')}<span class="muted small">${d.gates.length ? d.gates.map((g) => esc(g.name)).join(', ') : 'no checks found'}</span></label>`).join('')}<div class="row end"><button class="btn primary sm" data-action="repo-add-detected">${icon('plus')}Add selected</button></div></section>` : ''}
-        <section class="card context-card"><h3>${icon('doc')}What every agent reads first</h3>
-          <p class="muted small">A short workspace map (what each repo is, the contracts between them, the merge order) is the cheapest way to better plans.</p>
-          ${r.context.length ? r.context.map((f) => `<div class="ctx-row">${icon(f.exists ? 'doc' : 'alert')}<a class="path" data-action="ctx-open" data-path="${esc(f.file)}">${esc(f.rel)}</a>${f.exists ? '' : '<span class="badge tone-error">missing</span>'}<span class="grow"></span><button class="icon-btn" data-action="ctx-remove" data-file="${esc(f.file)}" title="Stop giving this to agents">${icon('x')}</button></div>`).join('') : '<div class="muted small">Nothing yet.</div>'}
-          <div class="row">${r.context.some((f) => /workspace\.md$/.test(f.file)) ? '' : `<button class="btn sm" data-action="ctx-map">${icon('wand')}Create workspace map</button>`}<button class="btn ghost sm" data-action="ctx-add">${icon('plus')}Add a file…</button></div>
-        </section>`
+        ${r.repos.length ? `<div class="rp-list">${r.repos.map((x) => this.repoCard(x)).join('')}</div>` : this.picked ? '' : `<div class="banner info">${icon('info')}<div>No repositories yet: add the first one, or pick from the ones found below. Agents have nothing to change until then.</div></div>`}
+        ${r.detected.length ? `<section class="card detected"><h3>${icon('search')}Found in this workspace</h3>${r.detected.map((d, i) => `<label class="det-row"><input type="checkbox" class="det-check" data-i="${i}" checked><b>${esc(d.name)}</b><span class="muted mono small">${esc(d.path)}</span>${d.stack.map((s) => `<span class="chip small">${esc(s)}</span>`).join('')}<span class="muted small">${d.gates.length ? `checks: ${d.gates.map((g) => esc(g.name)).join(', ')}` : 'no checks found'}</span></label>`).join('')}<div class="row end"><button class="btn primary sm" data-action="repo-add-detected">${icon('plus')}Add selected</button></div></section>` : ''}
+        <div class="rp-foot">
+          <section><h2>What every agent reads first</h2>
+            <p class="muted small">A short map of what each repository is and how they talk makes plans better and cheaper.</p>
+            ${r.context.map((f) => `<div class="ctx-row">${icon(f.exists ? 'doc' : 'alert')}<a class="path mono" data-action="ctx-open" data-path="${esc(f.file)}">${esc(f.rel)}</a>${f.exists ? '' : '<span class="badge tone-error">missing</span>'}<span class="grow"></span>${f.tokens === undefined ? '' : `<span class="muted small" title="About as many tokens each agent reads it as">${fmtTokens(f.tokens)} tokens</span>`}<button class="icon-btn" data-action="ctx-remove" data-file="${esc(f.ref)}" title="Stop including" aria-label="Stop including ${esc(f.rel)}">${icon('x')}</button></div>`).join('')}
+            <div class="row">${hasMap ? '' : `<button class="btn sm" data-action="ctx-map">${icon('wand')}Create workspace map</button>`}<button class="btn ghost sm" data-action="ctx-add">${icon('plus')}Add a file</button></div>
+          </section>
+          ${r.repos.length ? `<section><h2>Keep them in sync</h2>
+            <p class="muted small">Pull every base branch at once, then delete the branches it already holds. Repositories with uncommitted work are left alone.</p>
+            <button class="btn" data-action="nav" data-name="sync">${icon('refresh')}Sync ${plural(r.repos.length, 'repository', 'repositories')}</button>
+          </section>` : ''}
+        </div>`
       );
     },
-    /** A repo in the table: where it is, its checkout, its base, its checks and their last run; Edit opens its form under it. */
-    repoRow(x) {
-      const st = x.status;
-      const res = this.results[x.name];
-      const open = Boolean(this.open[x.name] || this.drafts[x.name]);
-      const state = !st?.exists ? '<span class="badge tone-error">folder missing</span>' : !st.isRepo ? '<span class="badge tone-error">not a git repo</span>' : `<span class="chip">${icon('branch')}${esc(st.branch || '?')}</span>${st.dirty ? `<span class="badge tone-warn">${plural(st.dirty, 'change')}</span>` : '<span class="badge tone-ok">clean</span>'}`;
-      const checks = x.gates.length
-        ? x.gates.map((g) => {
-            const r = res && res.results.find((y) => y.gate === g.name);
-            return `<span class="gate-chip ${r ? (r.status === 'pass' ? 'on' : r.status === 'fail' ? 'bad' : '') : ''}" title="${esc(g.cmd)}">${r ? icon(r.status === 'pass' ? 'check' : r.status === 'fail' ? 'x' : 'chevron') : ''}${esc(g.name)}</span>`;
-          }).join('')
-        : '<span class="muted small">no checks</span>';
-      return `<div class="rt-item ${open ? 'open' : ''}">
-        <div class="rt-row">
-          <div class="rt-repo"><b>${esc(x.name)}</b><span class="muted mono small">${esc(x.path)}</span>${x.role ? `<span class="muted small">${esc(x.role)}</span>` : ''}</div>
-          <div class="rt-state">${state}</div>
-          <div class="rt-base mono small"><span class="rt-label">base </span>${esc(x.baseBranch)}</div>
-          <div class="rt-checks">${checks}</div>
-          <div class="rt-actions">
-            <button class="btn ghost sm" data-action="repo-run" data-repo="${esc(x.name)}" ${x.gates.length && !this.drafts[x.name] ? '' : 'disabled'}>${icon('beaker')}Run checks</button>
-            <button class="btn ghost sm" data-action="repo-toggle" data-repo="${esc(x.name)}" aria-expanded="${open}">${icon('edit')}${open ? 'Close' : 'Edit'}</button>
-          </div>
-        </div>
-        ${open ? this.repoCard(x) : res && res.status !== 'pass' ? `<div class="rt-results">${gateResults(res)}</div>` : ''}
-      </div>`;
+    isOpen(name) {
+      return Boolean(this.drafts[name] || (this.open ? this.open[name] : this.r?.repos[0]?.name === name));
     },
+    /** A repo: what it is, its checkout and how its checks went; opened, its fields and its checks. */
     repoCard(x) {
-      const d = this.drafts[x.name];
-      const v = d || x;
       const st = x.status;
-      const dirty = Boolean(d);
+      const open = this.isOpen(x.name);
+      const on = x.gates.filter((g) => g.enabled !== false);
+      const red = on.filter((g) => x.lastRuns[g.name]?.status === 'fail').length;
+      const green = on.length > 0 && on.every((g) => x.lastRuns[g.name]?.status === 'pass');
+      const state = !st?.exists
+        ? '<span class="badge tone-error">folder missing</span>'
+        : !st.isRepo
+          ? '<span class="badge tone-error">not a git repo</span>'
+          : `<span class="chip small" title="${esc(st.last ? `Last commit: ${st.last}` : 'The branch checked out')}">${icon('branch')}${esc(st.branch || '?')}</span>${st.dirty ? `<span class="chip small tone-warn" title="In your checkout; a task's own worktree does not have them">${plural(st.dirty, 'uncommitted change')}</span>` : ''}${st.sync && st.sync.behind ? `<span class="chip small tone-warn" title="Against origin/${esc(x.baseBranch)}, as last fetched">${st.sync.behind} behind</span>` : ''}`;
+      const count = !on.length ? 'No checks' : red ? `${red} of ${plural(on.length, 'check')} red` : plural(on.length, 'check');
+      return `<section class="rp-card ${open ? 'open' : ''}">
+        <button class="rp-head" data-action="repo-toggle" data-repo="${esc(x.name)}" aria-expanded="${open}">
+          ${icon('repo')}<span class="rp-name"><b>${esc(x.name)}</b><span class="mono">${esc(tilde(st?.dir ?? x.path))}</span></span>
+          <span class="rp-tags">${x.stack.map((s) => `<span class="chip small">${esc(s)}</span>`).join('')}${state}</span>
+          <span class="rp-count ${red ? 'tone-error' : green ? 'tone-ok' : ''}" title="${red || green ? 'As they went the last time they ran' : ''}">${open && !red ? '' : count}</span>${icon('chevron')}
+        </button>
+        ${open ? this.repoBody(x) : ''}
+      </section>`;
+    },
+    repoBody(x) {
+      const d = this.drafts[x.name];
+      const v = d || { ...x, setup: x.worktreeSetup.join(' && ') };
+      const name = esc(x.name);
       const res = this.results[x.name];
+      const field = (f: 'name' | 'path' | 'role' | 'baseBranch' | 'setup', label: string, more = '') =>
+        `<label class="field rp-${f}"><span>${label}</span><input class="input ${f === 'role' || f === 'name' ? '' : 'mono'}" data-input="repo-field" data-repo="${name}" data-field="${f}" data-key="r-${f}-${name}" value="${esc(v[f] || '')}" spellcheck="${f === 'role'}" ${more}></label>`;
       const suggested = x.suggested.filter((g) => !v.gates.some((h) => h.name === g.name || h.cmd === g.cmd));
-      return `<article class="card repo-card ${dirty ? 'editing' : ''}">
-        <div class="rc-head">
-          <div class="rc-title">${icon('repo')}<input class="input inline lg" data-input="repo-field" data-repo="${esc(x.name)}" data-field="name" data-key="rn-${esc(x.name)}" value="${esc(v.name)}" spellcheck="false" aria-label="Repo name"></div>
-          <div class="rc-status">${!st?.exists ? '<span class="badge tone-error">folder missing</span>' : !st.isRepo ? '<span class="badge tone-error">not a git repo</span>' : `<span class="chip">${icon('branch')}${esc(st.branch || '?')}</span>${st.dirty ? `<span class="badge tone-warn">${plural(st.dirty, 'uncommitted change')}</span>` : '<span class="badge tone-ok">clean</span>'}${st.sync ? `<span class="muted small">↑${st.sync.ahead} ↓${st.sync.behind} vs origin/${esc(x.baseBranch)}</span>` : ''}${st.last ? `<span class="muted small" title="${esc(st.last.subject)}">${esc(st.last.hash)} · ${esc(st.last.when)}</span>` : ''}`}</div>
+      return `<div class="rp-body">
+        <div class="rp-fields">${field('role', 'Role', 'placeholder="What it is, for the planner: Public REST API"')}${field('baseBranch', 'Base branch')}${field('setup', 'Setup in a worktree', 'placeholder="npm ci" title="Runs in a task\'s new worktree before its first step"')}</div>
+        ${v.gates.map((g, i) => this.checkRow(x, g, i)).join('')}
+        ${v.gates.length ? '' : '<p class="rp-none muted small">No checks: agents get no automatic feedback in this repository.</p>'}
+        <div class="rp-actions">
+          <button class="btn ghost sm" data-action="gate-add" data-repo="${name}">${icon('plus')}Add a check</button>
+          ${suggested.map((g) => `<button class="gate-chip" data-action="gate-suggest" data-repo="${name}" data-name="${esc(g.name)}" data-cmd="${esc(g.cmd)}" title="Found in the repository: ${esc(g.cmd)}">${icon('plus')}${esc(g.name)}<code>${esc(g.cmd)}</code></button>`).join('')}
+          <span class="grow"></span>
+          ${d ? `<button class="btn ghost sm" data-action="repo-cancel" data-repo="${name}">Cancel</button><button class="btn primary sm" data-action="repo-save" data-repo="${name}">${icon('check')}Save</button>` : `<button class="btn sm" data-action="repo-run" data-repo="${name}" ${x.gates.some((g) => g.enabled !== false) ? '' : 'disabled'}>${icon('play')}Run them now</button>`}
         </div>
-        <div class="field-row three">
-          <label class="field"><span>Folder <span class="muted">(relative to the workspace, or an absolute path)</span></span><input class="input mono" data-input="repo-field" data-repo="${esc(x.name)}" data-field="path" data-key="rp-${esc(x.name)}" value="${esc(v.path)}"></label>
-          <label class="field"><span>Base branch</span><input class="input mono" data-input="repo-field" data-repo="${esc(x.name)}" data-field="baseBranch" data-key="rb-${esc(x.name)}" value="${esc(v.baseBranch)}"></label>
-          <label class="field"><span>Role <span class="muted">(helps the planner)</span></span><input class="input" data-input="repo-field" data-repo="${esc(x.name)}" data-field="role" data-key="rr-${esc(x.name)}" value="${esc(v.role || '')}" placeholder="e.g. Public REST API (NestJS)"></label>
-        </div>
-        <div class="gates">
-          <div class="gates-head"><b>Checks</b><span class="muted small">run in order after each code or tests step · <i>only if changed</i> skips a check unless a changed file starts with that prefix</span></div>
-          ${v.gates.length ? `<div class="gate-table"><div class="gt-row gt-head"><span>Name</span><span>Command</span><span>Only if changed</span><span>In folder</span><span></span></div>${v.gates
-            .map(
-              (g, i) => `<div class="gt-row">
-              <input class="input sm" data-input="gate-field" data-repo="${esc(x.name)}" data-i="${i}" data-field="name" data-key="g-${esc(x.name)}-${i}-n" value="${esc(g.name)}" placeholder="lint">
-              <input class="input sm mono" data-input="gate-field" data-repo="${esc(x.name)}" data-i="${i}" data-field="cmd" data-key="g-${esc(x.name)}-${i}-c" value="${esc(g.cmd)}" placeholder="npm run lint">
-              <input class="input sm mono" data-input="gate-field" data-repo="${esc(x.name)}" data-i="${i}" data-field="when" data-key="g-${esc(x.name)}-${i}-w" value="${esc(g.when || '')}" placeholder="src/">
-              <input class="input sm mono" data-input="gate-field" data-repo="${esc(x.name)}" data-i="${i}" data-field="dir" data-key="g-${esc(x.name)}-${i}-d" value="${esc(g.dir || '')}" placeholder=".">
-              <button class="icon-btn" data-action="gate-remove" data-repo="${esc(x.name)}" data-i="${i}" title="Remove">${icon('x')}</button>
-            </div>`
-            )
-            .join('')}</div>` : '<div class="muted small">No checks: agents get no automatic feedback in this repo.</div>'}
-          <div class="row">
-            <button class="btn ghost sm" data-action="gate-add" data-repo="${esc(x.name)}">${icon('plus')}Add check</button>
-            ${suggested.map((g) => `<button class="gate-chip" data-action="gate-suggest" data-repo="${esc(x.name)}" data-name="${esc(g.name)}" data-cmd="${esc(g.cmd)}" title="Add: ${esc(g.cmd)}">${icon('plus')}${esc(g.name)}<code>${esc(g.cmd)}</code></button>`).join('')}
-          </div>
-        </div>
-        ${x.services.length ? `<div class="gates svc-list">
-          <div class="gates-head"><b>Services</b><span class="muted small">start outside the sandbox before the checks and stop after them · named in config.yaml (repos.${esc(x.name)}.services)</span></div>
-          ${x.services.map((sv) => `<div class="svc-row"><code>${esc(sv.name)}</code><span class="mono small grow">${esc(sv.run)}</span><span class="chip small" title="${sv.from === 'user' ? 'Your own config: it runs as it is, unless the agents changed its files' : 'The project\'s config, which a commit can change: it runs once you let it'}">${sv.from === 'user' ? 'your config' : 'project config'}</span>${sv.state ? `<span class="badge tone-${sv.state === 'ready' ? 'ok' : sv.state === 'failed' ? 'error' : 'accent'}">${sv.state === 'ready' ? 'running' : sv.state}</span>` : ''}</div>`).join('')}
+        ${res && res.status !== 'pass' ? gateResults(res) : ''}
+        ${x.services.length ? `<div class="rp-services"><b>Services</b><span class="muted small">They start outside the sandbox before the checks and stop after them; config.yaml names them (repos.${name}.services).</span>
+          ${x.services.map((sv) => `<div class="svc-row"><code>${esc(sv.name)}</code><span class="mono small grow">${esc(sv.run)}</span><span class="chip small" title="${sv.from === 'user' ? 'Your own config: it runs as it is, unless the agents changed its files' : 'The project\'s config, which a commit can change: it runs once you approved it as it is'}">${sv.from === 'user' ? 'your config' : 'project config'}</span>${sv.state ? `<span class="badge ${sv.state === 'ready' ? 'tone-ok' : sv.state === 'failed' ? 'tone-error' : 'tone-warn'}">${sv.state}</span>` : ''}</div>`).join('')}
           ${x.servicesWaiting.length ? servicesWaitHtml(x.servicesWaiting, 'repo-approve-services', x.name) : ''}
         </div>` : ''}
-        ${res ? gateResults(res) : ''}
-        <div class="rc-actions">
-          ${dirty ? `<button class="btn primary sm" data-action="repo-save" data-repo="${esc(x.name)}">${icon('check')}Save</button><button class="btn ghost sm" data-action="repo-cancel" data-repo="${esc(x.name)}">Cancel</button>` : `<button class="btn sm" data-action="repo-run" data-repo="${esc(x.name)}" ${x.gates.length ? '' : 'disabled'}>${icon('beaker')}Run checks now</button>`}
-          <span class="grow"></span>
-          <button class="btn ghost sm danger" data-action="repo-remove" data-repo="${esc(x.name)}">${icon('trash')}Remove</button>
-        </div>
-      </article>`;
+        <details class="side-fold" data-key="repo-more-${name}"><summary>Its name and folder</summary>
+          <div class="rp-fields">${field('name', 'Name')}${field('path', 'Folder', 'title="From the workspace, or an absolute path"')}
+          <button class="btn ghost sm danger" data-action="repo-remove" data-repo="${name}">${icon('trash')}Remove it from the list</button></div>
+        </details>
+      </div>`;
+    },
+    /** A check: whether it runs, its command and its last run; edited, its fields. One without a name or a command is edited until it has both. */
+    checkRow(x, g, i) {
+      const at = `data-repo="${esc(x.name)}" data-i="${i}"`;
+      if ((this.editing && this.editing.repo === x.name && this.editing.i === i) || !g.name || !g.cmd) {
+        const input = (f: 'name' | 'cmd' | 'when' | 'dir', label: string, placeholder: string) =>
+          `<label class="field rp-${f}"><span>${label}</span><input class="input sm ${f === 'name' ? '' : 'mono'}" data-input="gate-field" ${at} data-field="${f}" data-key="g-${esc(x.name)}-${i}-${f}" value="${esc(g[f] || '')}" placeholder="${placeholder}" spellcheck="false"></label>`;
+        return `<div class="rp-check editing">${input('name', 'Name', 'lint')}${input('cmd', 'Command', 'npm run lint')}${input('when', 'Only if changed', 'src/')}${input('dir', 'In folder', '.')}<button class="icon-btn" data-action="gate-remove" ${at} title="Remove" aria-label="Remove the check ${esc(g.name)}">${icon('trash')}</button></div>`;
+      }
+      const on = g.enabled !== false;
+      const last = x.lastRuns[g.name];
+      const notes = [
+        ...(!on ? ['off'] : last ? [`${last.status === 'fail' ? 'red, ' : ''}${took(last.ms)} last time`] : []),
+        ...(g.when ? [`only if ${esc(g.when)} changed`] : []),
+        ...(g.dir ? [`in ${esc(g.dir)}`] : []),
+        ...(g.timeout ? [`${took(g.timeout * 1000)} at most`] : []),
+      ];
+      return `<div class="rp-check ${on ? '' : 'off'}">
+        <label class="switch"><input type="checkbox" data-change="gate-on" ${at} aria-label="Run ${esc(g.name)}" ${on ? 'checked' : ''}><span class="track"></span></label>
+        <b>${esc(g.name)}</b><code title="${esc(g.cmd)}">${esc(g.cmd)}</code>
+        <span class="rp-last ${on && last && last.status === 'fail' ? 'tone-error' : ''}" title="${last ? esc(`Ran ${ago(last.at)}`) : ''}">${notes.join(', ')}</span>
+        <button class="icon-btn" data-action="gate-edit" ${at} title="Edit" aria-label="Edit the check ${esc(g.name)}">${icon('edit')}</button>
+      </div>`;
     },
     actions: {
       'gate-add': (el) => {
-        views.repos.draft(el.dataset.repo).gates.push({ name: '', cmd: '' });
+        const v = views.repos;
+        const { gates } = v.draft(el.dataset.repo);
+        gates.push({ name: '', cmd: '' });
+        v.editing = { repo: el.dataset.repo, i: gates.length - 1 };
+        v.render();
+        $<HTMLInputElement>(`[data-key="g-${CSS.escape(el.dataset.repo)}-${gates.length - 1}-name"]`)?.focus();
+      },
+      'gate-edit': (el) => {
+        views.repos.editing = { repo: el.dataset.repo, i: +el.dataset.i };
         views.repos.render();
+        $<HTMLInputElement>(`[data-key="g-${CSS.escape(el.dataset.repo)}-${el.dataset.i}-cmd"]`)?.focus();
       },
       'gate-suggest': (el) => {
         views.repos.draft(el.dataset.repo).gates.push({ name: el.dataset.name, cmd: el.dataset.cmd });
@@ -612,10 +727,12 @@ interface IntegrationHeadArgs {
       },
       'gate-remove': (el) => {
         views.repos.draft(el.dataset.repo).gates.splice(+el.dataset.i, 1);
+        views.repos.editing = null;
         views.repos.render();
       },
       'repo-cancel': (el) => {
         delete views.repos.drafts[el.dataset.repo];
+        views.repos.editing = null;
         views.repos.render();
       },
       'repo-toggle': (el) => {
@@ -623,15 +740,23 @@ interface IntegrationHeadArgs {
         const name = el.dataset.repo;
         // A form with unsaved changes stays open: Cancel or Save closes it.
         if (v.drafts[name]) return;
-        v.open[name] = !v.open[name];
+        const open = v.isOpen(name);
+        v.open ??= Object.fromEntries((v.r?.repos ?? []).map((x) => [x.name, v.isOpen(x.name)]));
+        v.open[name] = !open;
+        if (v.editing?.repo === name) v.editing = null;
         v.render();
       },
       'repo-save': async (el) => {
         const v = views.repos;
-        const d = v.drafts[el.dataset.repo];
-        if (!d) return;
-        if (await save({ method: 'saveRepo', params: { name: d.name, oldName: el.dataset.repo, layer: d } })) {
-          delete v.drafts[el.dataset.repo];
+        const old = el.dataset.repo;
+        const d = v.drafts[old];
+        const x = v.r?.repos.find((y) => y.name === old);
+        if (!d || !x) return;
+        if (await save({ method: 'saveRepo', params: { name: d.name, oldName: old, layer: layerOfDraft(d, x) } })) {
+          delete v.drafts[old];
+          v.editing = null;
+          // Its card stays open under the name it has now.
+          v.open = { ...Object.fromEntries((v.r?.repos ?? []).map((y) => [y.name, v.isOpen(y.name)])), [d.name]: true };
           v.load();
         }
       },
@@ -651,9 +776,8 @@ interface IntegrationHeadArgs {
         el.disabled = false;
         el.innerHTML = label;
         if (r) views.repos.results[name] = r;
-        // Services that wait for your yes are read again with the repos, to show what they would run.
-        if (r && r.results.some((g) => g.gate === '(services)')) await views.repos.load();
-        else views.repos.render();
+        // How each went, and the services that wait for your yes, are read again with the repos.
+        if (r) await views.repos.load();
       },
       'repo-approve-services': async (el) => {
         const name = el.dataset.repo || '';
@@ -704,6 +828,29 @@ interface IntegrationHeadArgs {
         views.repos.load();
       },
     },
+    changes: {
+      'gate-on': async (el) => {
+        const v = views.repos;
+        const { repo: name } = el.dataset;
+        const x = v.r?.repos.find((y) => y.name === name);
+        if (!x) return;
+        const flip = (g: GateConfig): GateConfig => {
+          const { enabled: _, ...rest } = g;
+          return el.checked ? rest : { ...rest, enabled: false };
+        };
+        const draft = v.drafts[name];
+        // With other changes not saved yet, it waits for Save with them.
+        if (draft) {
+          draft.gates = draft.gates.map((g, i) => (i === +el.dataset.i ? flip(g) : g));
+          return v.render();
+        }
+        const d = v.draft(name);
+        delete v.drafts[name];
+        d.gates = d.gates.map((g, i) => (i === +el.dataset.i ? flip(g) : g));
+        if (await save({ method: 'saveRepo', params: { name, oldName: name, layer: layerOfDraft(d, x) }, ok: null })) await v.load();
+        else el.checked = !el.checked;
+      },
+    },
     inputs: {
       'repo-field': (el) => {
         const v = views.repos;
@@ -726,7 +873,7 @@ interface IntegrationHeadArgs {
   function pickedCard(p: PickedRepos) {
     return `<section class="card detected picked">
       <h3>${icon('folder')}Add ${plural(p.repos.length, 'repository', 'repositories')}</h3>
-      ${p.repos.map((d, i) => `<label class="det-row"><input type="checkbox" class="pick-check" data-i="${i}" checked><b>${esc(d.name)}</b><span class="muted mono small" title="${esc(d.dir)}">${esc(d.outside ? d.dir.replace(/^\/Users\/[^/]+/, '~') : d.path)}</span>${d.outside ? '<span class="chip small" title="Saved with its absolute path">outside the workspace</span>' : ''}${d.stack.map((s) => `<span class="chip small">${esc(s)}</span>`).join('')}<span class="muted small">${d.gates.length ? `checks: ${d.gates.map((g) => esc(g.name)).join(', ')}` : 'no checks found'}</span>${d.baseBranch ? `<span class="muted small">${icon('branch')}${esc(d.baseBranch)}</span>` : ''}</label>`).join('')}
+      ${p.repos.map((d, i) => `<label class="det-row"><input type="checkbox" class="pick-check" data-i="${i}" checked><b>${esc(d.name)}</b><span class="muted mono small" title="${esc(d.dir)}">${esc(d.outside ? tilde(d.dir) : d.path)}</span>${d.outside ? '<span class="chip small" title="Saved with its absolute path">outside the workspace</span>' : ''}${d.stack.map((s) => `<span class="chip small">${esc(s)}</span>`).join('')}<span class="muted small">${d.gates.length ? `checks: ${d.gates.map((g) => esc(g.name)).join(', ')}` : 'no checks found'}</span>${d.baseBranch ? `<span class="muted small">${icon('branch')}${esc(d.baseBranch)}</span>` : ''}</label>`).join('')}
       ${p.notRepos.length ? `<div class="muted small">${icon('info')}Not a git repository: ${p.notRepos.map(esc).join(', ')}</div>` : ''}
       <div class="row end"><button class="btn ghost sm" data-action="repo-pick-cancel">Cancel</button><button class="btn primary sm" data-action="repo-add-picked">${icon('plus')}Add selected</button></div>
     </section>`;
@@ -759,120 +906,71 @@ interface IntegrationHeadArgs {
   /** Whether a card of the Integrations page is open: each is folded to its name and status until you open it. */
   const integrationOpen = (key: string): boolean => Boolean(S.ui.integrationsOpen && S.ui.integrationsOpen[key]);
 
-  /** A card's name on the Integrations page, as the button that opens or folds the card. */
-  function integrationHead({ key, glyph, name }: IntegrationHeadArgs) {
-    const open = integrationOpen(key);
-    return `<h3><button class="integ-fold" data-action="integ-fold" data-key="${key}" aria-expanded="${open}" title="${open ? 'Fold' : 'Open its settings'}">${icon('chevron', 'chev')}${icon(glyph)}${esc(name)}</button></h3>`;
+  function connectionCard({ key, glyph, name, state, connected, actions = '', body }: ConnectionArgs) {
+    const open = Boolean(body) && integrationOpen(key);
+    const fold = body ? `<button class="btn ${connected || open ? 'ghost' : ''} sm" data-action="integ-fold" data-key="${key}" aria-expanded="${open}">${open ? 'Done' : connected ? 'Edit' : 'Connect'}</button>` : '';
+    return `<section class="in-card ${open ? 'open' : ''}" id="sec-${key}">
+      <div class="in-head"><span class="in-icon">${icon(glyph)}</span><div><h3>${esc(name)}</h3><span class="in-state ${connected ? 'on' : ''}">${esc(state)}</span></div></div>
+      ${open ? `<div class="in-body">${body!()}</div>` : ''}
+      <div class="in-actions">${actions}${fold}</div>
+    </section>`;
   }
 
-  /** Bitbucket Cloud, on the Integrations page: the API token its repos' pull requests are opened with. */
-  function bitbucketSection(s: SettingsData) {
+  /** GitHub: gh opens the pull requests, under the account it is signed in with. */
+  function githubCard(h: HealthSummary) {
+    const gh = h.checking ? null : h.gh;
+    return connectionCard({
+      key: 'github',
+      glyph: 'pr',
+      name: 'GitHub',
+      connected: Boolean(gh?.ok),
+      state: !gh ? 'Checking…' : gh.ok ? `gh${gh.account ? `, as ${gh.account}` : ''}` : gh.installed ? 'gh is not signed in' : 'gh is not installed',
+      actions: !gh ? '' : gh.installed ? `<button class="btn sm" data-action="gh-account" title="Opens a terminal with gh">${gh.ok ? 'Switch account' : 'Sign in'}</button>` : '<a class="btn sm" data-href="https://cli.github.com">Get gh</a>',
+    });
+  }
+
+  /** Bitbucket Cloud: the API token its repos' pull requests are opened with. */
+  function bitbucketCard(s: SettingsData) {
     const b = s.bitbucket;
-    const open = integrationOpen('bitbucket');
-    return `<section class="card settings-card integ-card" id="sec-bitbucket">${integrationHead({ key: 'bitbucket', glyph: 'pr', name: 'Bitbucket Cloud' })}
-      ${b.connected ? `<div class="tool-check ok">${icon('check')}<b>Opening pull requests</b><span>with the API token ${open ? 'below' : 'saved here'}, for repos whose origin is on bitbucket.org</span></div>` : `<div class="tool-check">${icon('info')}<b>Opening pull requests</b><span>not set up: needed only for repos on bitbucket.org (GitHub uses gh, GitLab glab)</span></div>`}
-      ${open ? `<p class="muted small">Bitbucket has no CLI like gh, so Claudestrator opens its pull requests over Bitbucket's API, with an Atlassian API token with Bitbucket's scopes (pull requests: read and write; repositories and your account: read). It is kept in ${SECRET_STORE}, and no agent gets it. Create one at <a data-href="https://id.atlassian.com/manage-profile/security/api-tokens">id.atlassian.com</a>.</p>
+    return connectionCard({
+      key: 'bitbucket',
+      glyph: 'merge',
+      name: 'Bitbucket',
+      connected: b.connected,
+      state: b.connected ? `API token of ${b.email || s.atlassian.email}` : 'Not connected',
+      actions: b.connected ? '<button class="btn sm" data-action="bb-test">Test</button>' : '',
+      body: () => `<p class="muted small">Needed only for repos on bitbucket.org. Bitbucket has no CLI like gh, so Claudestrator opens its pull requests over Bitbucket's API, with an Atlassian API token with Bitbucket's scopes (pull requests: read and write; repositories and your account: read). It is kept in ${SECRET_STORE}, and no agent gets it. Create one at <a data-href="https://id.atlassian.com/manage-profile/security/api-tokens">id.atlassian.com</a>.</p>
       <div class="field-row">
         <label class="field"><span>Email <span class="muted">empty = the Jira email</span></span><input id="bb-email" class="input" value="${esc(b.email)}" placeholder="${esc(s.atlassian.email || 'you@acme.com')}"></label>
         <label class="field"><span>API token ${b.hasToken ? '<span class="badge tone-ok">saved</span>' : b.fromEnv ? '<span class="chip small">from env</span>' : ''}</span><input id="bb-token" class="input mono" type="password" placeholder="${b.hasToken ? '•••••••• (leave empty to keep)' : 'paste the token'}"></label>
       </div>
-      <div class="row"><button class="btn primary sm" data-action="bb-save">${icon('check')}Save</button><button class="btn sm" data-action="bb-test" ${b.connected ? '' : 'disabled'}>${icon('zap')}Test connection</button>${b.hasToken ? `<button class="btn ghost sm danger" data-action="bb-forget">Forget token</button>` : ''}</div>` : ''}
-    </section>`;
+      <div class="row"><button class="btn primary sm" data-action="bb-save">Save</button>${b.hasToken ? '<button class="btn ghost sm danger" data-action="bb-forget">Forget token</button>' : ''}</div>`,
+    });
   }
 
-  /** What the Telegram bot's state says, as the card's status line: null when there is nothing wrong to say. */
-  function telegramTrouble(t: TelegramSettings, bot: string): string | null {
-    if (t.state === 'rejected') return 'Telegram does not know the saved token: copy it again from @BotFather';
-    if (t.state === 'conflict') return `Something else polls ${bot} (another computer, or another program with its token), so Claudestrator does not`;
-    return null;
-  }
-
-  /** What each tunnel needs before the phone reaches the dashboard. */
-  const TUNNEL_NEEDS: Record<TunnelChoice, string> = {
-    cloudflared: 'cloudflared must be installed (<code>brew install cloudflared</code>)',
-    ngrok: 'ngrok must be installed (<code>brew install ngrok</code>), up to date and signed in (<code>ngrok config add-authtoken</code>)',
-    ssh: 'your server must let <code>ssh</code> in with a key, and its web server must serve your address from the port below',
-  };
-
-  /** Your own server, for the ssh tunnel: where ssh goes, the address, the port; and what to set up there once. */
-  function serverFields(s: ServerTunnel) {
-    const host = (() => {
-      try {
-        return new URL(s.url).host;
-      } catch {
-        return 'cs.example.com';
-      }
-    })();
-    return `<div class="field-row three">
-        <label class="field"><span>SSH host <span class="muted">user@host, or a Host of ~/.ssh/config</span></span><input id="tg-ssh-host" class="input mono" value="${esc(s.host)}" placeholder="root@203.0.113.5"></label>
-        <label class="field"><span>Address</span><input id="tg-ssh-url" class="input mono" value="${esc(s.url)}" placeholder="https://cs.example.com"></label>
-        <label class="field"><span>Port on the server</span><input id="tg-ssh-port" class="input mono" type="number" min="1024" max="65535" value="${s.port}"></label>
-      </div>
-      <div class="row"><button class="btn primary sm" data-action="tg-ssh-save">${icon('check')}Save the server</button></div>
-      <p class="muted small">Claudestrator keeps <code>ssh -N -R 127.0.0.1:${s.port}:127.0.0.1:…</code> open to the server, and opens it again when it drops. ssh must let you in with a key, without a password: run <code>ssh ${esc(s.host || 'user@host')}</code> once in a terminal to accept the server's key. On the server, point the address's DNS at it, open ports 80 and 443, and let a web server with a certificate proxy the address to the port, e.g. Caddy (it gets the certificate itself):</p>
-      <pre class="log small">${esc(`${host} {\n  reverse_proxy 127.0.0.1:${s.port}\n}`)}</pre>
-      <p class="muted small">No domain? <code>&lt;your-ip-with-dashes&gt;.sslip.io</code> resolves to your server and gets a certificate too. The encryption ends on your server, so only you see what passes.</p>`;
-  }
-
-  /** Telegram, on the Integrations page: a bot that brings your tasks' questions to your phone, paired with you alone. */
-  function telegramSection(s: SettingsData) {
-    const t = s.telegram;
-    const open = integrationOpen('telegram');
-    const bot = t.bot ? `@${t.bot}` : 'the bot';
-    const trouble = t.hasToken ? telegramTrouble(t, bot) : null;
-    const status = !t.hasToken
-      ? `<div class="tool-check">${icon('info')}<b>Your phone</b><span>not set up: a Telegram bot of yours brings your tasks' questions to your phone, with the answers as buttons</span></div>`
-      : trouble
-        ? `<div class="tool-check bad">${icon('alert')}<b>Your phone</b><span>${esc(trouble)}</span></div>`
-        : t.paired
-          ? `<div class="tool-check ok">${icon('check')}<b>Your phone</b><span>${esc(bot)} answers ${esc(t.paired)}${t.state === 'elsewhere' ? ', from another Claudestrator window or the background engine' : ''}</span></div>`
-          : `<div class="tool-check">${icon('info')}<b>Your phone</b><span>${esc(bot)} is ready: pair your phone ${open ? 'below' : 'in its settings'}</span></div>`;
-    // The dashboard on the phone: known only to the process that polls the bot (another one serves it otherwise).
-    const app = t.hasToken && !trouble && t.paired && t.state === 'polling'
-      ? t.app
-        ? `<div class="tool-check ok">${icon('check')}<b>The dashboard on your phone</b><span>the menu button of ${esc(bot)} opens it, and each message has an Open button</span></div>`
-        : `<div class="tool-check">${icon('info')}<b>The dashboard on your phone</b><span>not reachable yet: ${TUNNEL_NEEDS[t.tunnel]}. What went wrong shows as a notice</span></div>`
-      : '';
-    const until = t.code ? new Date(t.code.expiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
-    const pairing = !t.hasToken
-      ? ''
-      : t.code
-        ? `<div class="banner info">${icon('send')}<div class="grow">Send ${esc(bot)} <code>/start ${esc(t.code.code)}</code> in Telegram, until ${esc(until)}${t.bot ? `, or <a data-href="https://t.me/${esc(t.bot)}?start=${esc(t.code.code)}">open it on this computer</a>` : ''}. Whoever sends it first is the one the bot answers.</div><div class="banner-actions"><button class="btn sm" data-action="tg-refresh">${icon('refresh')}Sent it</button></div></div>`
-        : `<div class="row"><button class="btn sm" data-action="tg-pair">${icon('send')}${t.paired ? 'Pair another phone' : 'Pair your phone'}</button>${t.paired ? `<button class="btn ghost sm danger" data-action="tg-unpair">Unpair ${esc(t.paired)}</button>` : ''}</div>`;
-    return `<section class="card settings-card integ-card" id="sec-telegram">${integrationHead({ key: 'telegram', glyph: 'send', name: 'Telegram' })}
-      ${status}${app}
-      ${open ? `<p class="muted small">In Telegram, send <code>/newbot</code> to <a data-href="https://t.me/BotFather">@BotFather</a> and paste the token it gives below; it is kept in ${SECRET_STORE}. Then pair your phone: the bot answers you alone. Its messages carry a task's title, its question and the agent's tool, never a plan, a diff or a command: they pass through Telegram's servers. The dashboard on the phone comes from this computer through the tunnel you choose below, and only you can sign in to it. Both run while Claudestrator does, here or in the background engine.</p>
-      <div class="field-row">
-        <label class="field"><span>Bot token ${t.hasToken ? '<span class="badge tone-ok">saved</span>' : ''}</span><input id="tg-token" class="input mono" type="password" placeholder="${t.hasToken ? '•••••••• (leave empty to keep)' : '123456789:AAH…'}"></label>
-      </div>
-      <div class="row"><button class="btn primary sm" data-action="tg-save">${icon('check')}Save</button>${t.hasToken ? `<button class="btn ghost sm danger" data-action="tg-forget">Forget token</button>` : ''}</div>
-      ${pairing}
-      <label class="field"><span>Tunnel to the phone <span class="muted">Telegram opens the dashboard only from an https address</span></span><select class="input" data-change="tg-tunnel">
-        <option value="cloudflared" ${t.tunnel === 'cloudflared' ? 'selected' : ''}>Cloudflare (cloudflared): no account, a new address on each start</option>
-        <option value="ngrok" ${t.tunnel === 'ngrok' ? 'selected' : ''}>ngrok: a free account, signed in once with ngrok config add-authtoken</option>
-        <option value="ssh" ${t.tunnel === 'ssh' ? 'selected' : ''}>Custom: your own server, over ssh</option>
-      </select></label>
-      ${t.tunnel === 'ssh' ? serverFields(t.server) : `<p class="muted small">The service ends the encryption at its servers, so what the dashboard shows passes through them readable. With ngrok's free plan the phone shows ngrok's warning page the first time: tap Visit Site.</p>`}` : ''}
-    </section>`;
-  }
-
-  /** Jira & Confluence, on the Integrations page: how tickets are read, the API token, the projects tasks may come from. */
-  function atlassianSection(s: SettingsData, c: ConfigData) {
+  /** Jira and Confluence: how tickets are read, the API token, the projects tasks may come from. */
+  function atlassianCard(s: SettingsData, c: ConfigData) {
     const cfg = c.ok ? c.config : null;
     const tag = projectTag(c);
-    const open = integrationOpen('atlassian');
-    return `<section class="card settings-card integ-card" id="sec-atlassian">${integrationHead({ key: 'atlassian', glyph: 'jira', name: 'Jira & Confluence' })}
-      ${s.atlassian.connected ? `<div class="tool-check ok">${icon('check')}<b>Reading tickets</b><span>with the API token ${open ? 'below' : 'saved here'} (Jira REST)</span></div>` : s.atlassian.mcp ? `<div class="tool-check ok">${icon('check')}<b>Reading tickets</b><span>through the MCP server “${esc(s.atlassian.mcp.server)}”, signed in with Claude Code. No token needed; a short read-only agent reads each issue (a few cents).</span></div>` : `<div class="tool-check bad">${icon('alert')}<b>Reading tickets</b><span>not set up: sign in to an Atlassian MCP server below, or add an API token</span></div>`}
-      ${open ? `<p class="muted small">An API token (optional with MCP) makes reading instant and free, and lets Claudestrator post Jira comments. It is kept in ${SECRET_STORE}. Create one at <a data-href="https://id.atlassian.com/manage-profile/security/api-tokens">id.atlassian.com</a>.</p>
+    const a = s.atlassian;
+    return connectionCard({
+      key: 'atlassian',
+      glyph: 'ticket',
+      name: 'Jira and Confluence',
+      connected: a.connected || Boolean(a.mcp),
+      state: a.connected ? a.site : a.mcp ? `Through the MCP server “${a.mcp.server}”` : 'Not connected',
+      actions: a.connected ? '<button class="btn sm" data-action="at-test">Test</button>' : '',
+      body: () => `${!a.connected && a.mcp ? '<p class="small">Tickets are read through the MCP server, signed in with Claude Code. No token is needed: a short read-only agent reads each issue (a few cents).</p>' : ''}
+      <p class="muted small">An API token${a.mcp ? ' (optional with MCP)' : ''} makes reading instant and free, and lets Claudestrator post Jira comments. It is kept in ${SECRET_STORE}. Create one at <a data-href="https://id.atlassian.com/manage-profile/security/api-tokens">id.atlassian.com</a>.</p>
       <div class="field-row three">
-        <label class="field"><span>Site</span><input id="at-site" class="input mono" value="${esc(s.atlassian.site)}" placeholder="acme.atlassian.net"></label>
-        <label class="field"><span>Email</span><input id="at-email" class="input" value="${esc(s.atlassian.email)}" placeholder="you@acme.com"></label>
-        <label class="field"><span>API token ${s.atlassian.hasToken ? '<span class="badge tone-ok">saved</span>' : s.atlassian.fromEnv ? '<span class="chip small">from env</span>' : ''}</span><input id="at-token" class="input mono" type="password" placeholder="${s.atlassian.hasToken ? '•••••••• (leave empty to keep)' : 'paste the token'}"></label>
+        <label class="field"><span>Site</span><input id="at-site" class="input mono" value="${esc(a.site)}" placeholder="acme.atlassian.net"></label>
+        <label class="field"><span>Email</span><input id="at-email" class="input" value="${esc(a.email)}" placeholder="you@acme.com"></label>
+        <label class="field"><span>API token ${a.hasToken ? '<span class="badge tone-ok">saved</span>' : a.fromEnv ? '<span class="chip small">from env</span>' : ''}</span><input id="at-token" class="input mono" type="password" placeholder="${a.hasToken ? '•••••••• (leave empty to keep)' : 'paste the token'}"></label>
       </div>
-      <div class="row"><button class="btn primary sm" data-action="at-save">${icon('check')}Save</button><button class="btn sm" data-action="at-test" ${s.atlassian.connected ? '' : 'disabled'}>${icon('zap')}Test connection</button>${s.atlassian.hasToken ? `<button class="btn ghost sm danger" data-action="at-forget">Forget token</button>` : ''}</div>
-      <label class="field"><span>Allowed Jira projects ${tag(['jira', 'allowedProjects'])}<span class="muted">empty = any</span></span><input class="input mono" data-change="set-list" data-path="jira.allowedProjects" value="${esc(cfg ? cfg.jira.allowedProjects.join(', ') : '')}" placeholder="CP, OPS"></label>
-      ${cfg ? intakeFields(c, cfg.intake) : ''}` : ''}
-    </section>`;
+      <div class="row"><button class="btn primary sm" data-action="at-save">Save</button>${a.hasToken ? '<button class="btn ghost sm danger" data-action="at-forget">Forget token</button>' : ''}</div>
+      <label class="field in-projects"><span>Allowed Jira projects ${tag(['jira', 'allowedProjects'])}<span class="muted">empty = any</span></span><input class="input mono" data-change="set-list" data-path="jira.allowedProjects" value="${esc(cfg ? cfg.jira.allowedProjects.join(', ') : '')}" placeholder="CP, OPS"></label>
+      ${cfg ? intakeFields(c, cfg.intake) : ''}`,
+    });
   }
 
   /**
@@ -900,26 +998,49 @@ interface IntegrationHeadArgs {
     key: 'themeColor' | 'buttonColor';
     name: string;
     value: string;
+    /** What the picker opens at while there is none. */
+    start: string;
   }
   /** A colour setting: picked from the palette, or typed as RGB or hex. */
-  const colourRow = ({ key, name, value }: ColourRowArgs) => `<div class="input-row colour-row">
-    <input type="color" aria-label="Pick ${esc(name)}" title="Pick a colour" data-input="try-color" data-change="set-color" data-key="${key}" value="${esc(value || window.CS.LOOK[key])}">
-    <input class="input mono" aria-label="${esc(name[0]!.toUpperCase() + name.slice(1))}, as RGB or hex" data-change="set-color" data-key="${key}" value="${esc(value ? rgbText(value) : '')}" placeholder="As in the colours above">
+  const colourRow = ({ key, name, value, start }: ColourRowArgs) => `<div class="input-row colour-row">
+    <input type="color" aria-label="Pick ${esc(name)}" title="Pick a colour" data-input="try-color" data-change="set-color" data-key="${key}" value="${esc(value || start)}">
+    <input class="input mono" aria-label="${esc(name[0]!.toUpperCase() + name.slice(1))}, as RGB or hex" data-change="set-color" data-key="${key}" value="${esc(value ? rgbText(value) : '')}" placeholder="As above">
     ${value !== window.CS.LOOK[key] ? `<button class="btn ghost" data-action="reset-color" data-key="${key}">Reset</button>` : ''}
   </div>`;
   const rgbText = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(', ');
 
   /** The sections of Settings, in their order on the page: the list on its left jumps to them. */
   const SETTINGS_SECTIONS: readonly (readonly [string, string])[] = [
+    ['look', 'Look'],
     ['general', 'How agents work'],
-    ...(DESKTOP ? ([['workspace', 'Claudestrator directory'], ['workdirs', 'Work directories']] as const) : ([['workspace', 'Workspace']] as const)),
     ['safety', 'Safety'],
+    ...(DESKTOP ? ([['workspace', 'Claudestrator directory'], ['workdirs', 'Work directories']] as const) : ([['workspace', 'Workspace']] as const)),
     ['claude', 'Claude Code'],
-    ['skills', 'Skills'],
-    ['appearance', 'Appearance'],
     ['notifications', 'Notifications'],
     ['config', 'Config files'],
   ];
+
+  /** A setting: what it is, a word on what it does, and its control at the right. One with a single control is its label. */
+  const setRow = ({ title, sub = '', control, group = false }: SetRowArgs) => {
+    const el = group ? 'div' : 'label';
+    return `<${el} class="st-row"><span class="st-text"><b>${title}</b>${sub ? `<span>${sub}</span>` : ''}</span><span class="st-control">${control}</span></${el}>`;
+  };
+  const toggle = (attrs: string, on: boolean) => `<span class="switch"><input type="checkbox" ${attrs} ${on ? 'checked' : ''}><span class="track"></span></span>`;
+  const choice = (attrs: string, options: readonly (readonly [string, string])[], now: string) => `<select class="input" ${attrs}>${options.map(([v, label]) => `<option value="${esc(v)}" ${v === now ? 'selected' : ''}>${esc(label)}</option>`).join('')}</select>`;
+  /** The usual numbers of a limit, with the one set now, and any other to type. `none` is what no limit is written as. */
+  function limitChoice({ path, now, usual, text = String, none }: LimitChoiceArgs) {
+    const numbers = [...new Set([...usual, ...(now === undefined ? [] : [now])])].sort((a, b) => a - b);
+    const options: [string, string][] = [...(none === undefined ? [] : [[none, 'No limit'] as [string, string]]), ...numbers.map((n) => [String(n), text(n)] as [string, string]), ['__other', 'Other…']];
+    return choice(`data-change="set-limit" data-path="${path}"`, options, now === undefined ? (none ?? '') : String(now));
+  }
+
+  /** Dark or light, as pictures of the page. With the editor's own colours only the editor decides. */
+  function themePicker(s: SettingsData) {
+    const themes: [PageLook['theme'], string][] = DESKTOP ? [['auto', 'Same as the system'], ['dark', 'Dark'], ['light', 'Light']] : [['auto', 'Same as the editor'], ['system', 'Same as the system'], ['dark', 'Dark'], ['light', 'Light']];
+    const now = s.colors === 'editor' ? 'auto' : s.theme;
+    return `<div class="st-themes" role="radiogroup" aria-label="Dark or light">${themes.map(([v, label]) => `<button class="st-theme" role="radio" aria-checked="${v === now}" data-action="pick-theme" data-value="${v}" ${s.colors === 'editor' && v !== 'auto' ? 'disabled' : ''}><span class="st-thumb ${v === 'auto' ? (DESKTOP ? 'system' : 'host') : v}" aria-hidden="true"><i></i></span><span>${label}</span></button>`).join('')}</div>
+      <p class="muted small">${s.colors === 'editor' ? "With the editor's own colours it is as dark as the editor's theme." : `High contrast always comes from your ${DESKTOP ? 'system' : 'editor'}.`}</p>`;
+  }
 
   /** "a, b and c". */
   const listed = (parts: string[]) => (parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts.join(''));
@@ -939,17 +1060,17 @@ interface IntegrationHeadArgs {
     const move = parts.length
       ? `<div class="banner warn">${icon('alert')}<div class="grow"><b>${head}</b> ${esc(listed(parts))}. Move takes them to the work directory, out of your repos.</div><div class="banner-actions"><button class="btn sm" data-action="move-state">Move</button></div></div>`
       : '';
-    return `<div class="field"><span>Tasks, their worktrees and logs <span class="muted">${inOrch ? 'in the workspace' : 'in the work directory, out of your repos'}</span></span>
-            <div class="input-row"><input class="input mono" value="${esc(root)}" readonly><button class="btn sm" data-action="reveal-state">${icon('folder')}Open</button></div></div>${move}`;
+    return `${setRow({ title: 'Tasks, worktrees and logs', sub: `${inOrch ? 'In the workspace' : 'In the work directory, outside your repositories'}: <code>${esc(tilde(root))}</code>`, control: '<button class="btn sm" data-action="reveal-state">Open</button>', group: true })}${move}`;
   }
 
   /** Where Claudestrator works from: in an editor, the folder with the repos; on the desktop, its own directory and the repos it works on. */
   function workspaceSections(s: SettingsData, cfg: ConfigOk['config'] | null) {
+    const from = s.workspaceFolderFrom === 'workspace' ? "set in this workspace's .vscode/settings.json" : s.workspaceFolder ? 'chosen here' : DESKTOP ? 'the default' : 'the first folder open in VS Code';
+    const pick = `${s.workspaceFolder ? `<button class="btn ghost sm" data-action="reset-workspace">${DESKTOP ? 'Use the default' : 'Use the open folder'}</button>` : ''}<button class="btn sm" data-action="pick-workspace">${icon('folder')}Browse</button>`;
+    const folder = `<code>${esc(tilde(s.root || ''))}</code>, ${from}`;
     if (!DESKTOP) {
-      return `<section class="card settings-card" id="sec-workspace"><h3>${icon('folder')}Workspace</h3>
-          <div class="field"><span>Folder with the repos and <code>.claudestrator/</code> <span class="muted">${s.workspaceFolderFrom === 'workspace' ? "set in this workspace's .vscode/settings.json" : s.workspaceFolder ? 'chosen here' : 'the first folder open in VS Code'}</span></span>
-            <div class="input-row"><input class="input mono" value="${esc(s.root || '')}" readonly><button class="btn sm" data-action="pick-workspace">${icon('folder')}Browse…</button>${s.workspaceFolder ? '<button class="btn ghost sm" data-action="reset-workspace">Use the open folder</button>' : ''}</div>
-            <small class="muted">Repositories can also live elsewhere: add them under Repos &amp; checks.</small></div>
+      return `<section class="st-section" id="sec-workspace"><h2>Workspace</h2>
+          ${setRow({ title: 'Folder', sub: `${folder}. Repositories can also live elsewhere: add them under Repos &amp; checks.`, control: pick, group: true })}
           ${stateField(s)}
         </section>`;
     }
@@ -957,38 +1078,55 @@ interface IntegrationHeadArgs {
     // A repo's path is relative to the directory unless it is absolute (one added from elsewhere on disk).
     const where = (p: string) => (/^([\\/]|[A-Za-z]:)/.test(p) || !root ? p : `${root}/${p}`);
     const repos = cfg ? Object.values(cfg.repos) : [];
-    return `<section class="card settings-card" id="sec-workspace"><h3>${icon('folder')}Claudestrator directory</h3>
-          <div class="field"><span>Where Claudestrator keeps its config, tasks, plans and reports <span class="muted">${s.workspaceFolderFrom === 'workspace' ? "set in this workspace's .vscode/settings.json" : s.workspaceFolder ? 'chosen here' : 'the default'}</span></span>
-            <div class="input-row"><input class="input mono" value="${esc(root)}" readonly><button class="btn sm" data-action="pick-workspace">${icon('folder')}Browse…</button>${s.workspaceFolder ? '<button class="btn ghost sm" data-action="reset-workspace">Use the default</button>' : ''}</div>
-            <small class="muted"><code>.claudestrator/config.yaml</code> is the config.</small></div>
+    return `<section class="st-section" id="sec-workspace"><h2>Claudestrator directory</h2>
+          ${setRow({ title: 'Folder', sub: `${folder}. It holds the config (<code>.claudestrator/config.yaml</code>), the tasks, plans and reports.`, control: pick, group: true })}
           ${stateField(s)}
         </section>
-        <section class="card settings-card" id="sec-workdirs"><h3>${icon('repo')}Work directories</h3>
+        <section class="st-section" id="sec-workdirs"><h2>Work directories</h2>
           <p class="muted small">The repositories Claudestrator sees and works in, anywhere on disk. Agents read them; a task changes only the ones its plan names.</p>
-          ${repos.length ? repos.map((r) => `<div class="tool-check ok">${icon('repo')}<b>${esc(r.name)}</b><span class="mono">${esc(where(r.path))}</span></div>`).join('') : `<p class="muted small">None yet: add the repositories (or a folder that holds them) agents should work in.</p>`}
-          <div class="row"><button class="btn sm" data-action="nav" data-name="repos">${icon('plus')}${repos.length ? 'Add or change…' : 'Add work directories…'}</button></div>
+          ${repos.map((r) => setRow({ title: esc(r.name), sub: `<code>${esc(tilde(where(r.path)))}</code>`, control: '', group: true })).join('') || '<p class="muted small">None yet: add the repositories (or a folder that holds them) agents should work in.</p>'}
+          <div class="row"><button class="btn sm" data-action="nav" data-name="repos">${icon('plus')}${repos.length ? 'Add or change' : 'Add work directories'}</button></div>
         </section>`;
   }
 
-  /** Where a skill can go, as the Skills section says it. */
   const SKILL_SCOPES = [
-    { scope: 'user', label: 'For me', hint: 'every project, in this account' },
-    { scope: 'project', label: 'This project', hint: 'its .claude/skills, for the team when committed' },
+    { scope: 'user', added: 'Added for you', add: 'Add for me', where: 'for me' },
+    { scope: 'project', added: 'Added to this project', add: 'Add to this project', where: 'from this project' },
   ] as const;
 
-  /** A skill, and in each skills folder whether it is there, with what to do about it. */
+  /** A skill for your own sessions: where it is added, its main button, and the rest of what can be done in a menu. */
   function skillHtml(k: SkillView) {
-    const place = ({ scope, label, hint }: (typeof SKILL_SCOPES)[number]) => {
-      const p = k[scope];
-      if (!p) return '';
-      const at = `data-name="${esc(k.name)}" data-scope="${scope}"`;
-      const state = p.state === 'current' ? `<span class="badge tone-ok">${icon('check')}Added</span>` : p.state === 'differs' ? `<span class="badge tone-warn" title="Not the version this Claudestrator brings: an older one, or changed by hand">${icon('alert')}Another version</span>` : '<span class="badge tone-muted">Not added</span>';
-      const actions = p.state === 'absent'
-        ? `<button class="btn sm primary" data-action="skill-add" ${at}>${icon('plus')}Add</button>`
-        : `${p.state === 'differs' ? `<button class="btn sm primary" data-action="skill-add" ${at} title="Replaces it with this version">${icon('refresh')}Update</button>` : ''}<button class="btn ghost sm" data-action="skill-open" ${at}>${icon('edit')}Open</button><button class="btn ghost sm" data-action="skill-remove" ${at}>${icon('trash')}Remove</button>`;
-      return `<div class="skill-place"><div class="skill-where"><b>${label}</b><span class="muted small">${hint}</span><code class="small" title="${esc(p.dir)}">${esc(p.dir.replace(/^\/Users\/[^/]+|^\/home\/[^/]+/, '~'))}</code></div>${state}<span class="skill-actions">${actions}</span></div>`;
-    };
-    return `<div class="skill-row"><div class="skill-head">${icon('sparkles')}<b>${esc(k.label)}</b><code class="small">${esc(k.name)}</code></div><p class="small">${esc(k.about)}</p>${SKILL_SCOPES.map(place).join('')}</div>`;
+    const places = SKILL_SCOPES.flatMap((p) => {
+      const at = k[p.scope];
+      return at ? [{ ...p, ...at, data: `data-name="${esc(k.name)}" data-scope="${p.scope}"` }] : [];
+    });
+    const there = places.filter((p) => p.state !== 'absent');
+    const old = there.filter((p) => p.state === 'differs');
+    const badges = there.map((p) => (p.state === 'current' ? `<span class="badge tone-ok" title="${esc(tilde(p.dir))}">${icon('check')}${p.added}</span>` : `<span class="badge tone-warn" title="${esc(`${tilde(p.dir)}: not the version this Claudestrator brings, an older one or changed by hand`)}">${icon('circle-alert')}Another version ${p.where}</span>`));
+    const main = old[0] ? `<button class="btn sm" data-action="skill-add" ${old[0].data} title="Replaces it with this version">Update</button>` : there[0] ? '' : `<button class="btn sm" data-action="skill-add" ${places[0]!.data}>Add</button>`;
+    const menu = places.map((p) =>
+      p.state === 'absent'
+        ? `<button data-action="skill-add" ${p.data}>${icon('plus')}${p.add}</button>`
+        : `${p.state === 'differs' ? `<button data-action="skill-add" ${p.data}>${icon('refresh')}Update ${p.where}</button>` : ''}<button data-action="skill-open" ${p.data}>${icon('edit')}Open what is ${p.scope === 'user' ? 'mine' : "this project's"}</button><button class="danger" data-action="skill-remove" ${p.data}>${icon('trash')}Remove ${p.where}</button>`
+    );
+    return `<div class="st-row st-skill" data-skill="${esc(k.name)}">${icon('sparkles')}<span class="st-text"><b>${esc(k.label)}</b><span title="${esc(k.about)}">${esc(k.about.split(/(?<=\.) (?=[A-Z])/)[0])}</span></span>
+      <span class="st-control">${badges.join('')}${main}<span class="menu-wrap"><button class="icon-btn" data-action="eff-menu" aria-label="More for ${esc(k.label)}" title="More">${icon('dots')}</button><div class="menu">${menu.join('')}</div></span></span></div>`;
+  }
+
+  /** The section whose heading was scrolled to last is the one the list marks. */
+  function markSection() {
+    if (!window.CS.onScreen(views.settings)) return;
+    const seen = $$('.st-section').filter((el) => el.getBoundingClientRect().top < 160).at(-1) ?? $('.st-section');
+    for (const b of $$('.st-nav button')) b.setAttribute('aria-current', String(`sec-${b.dataset.sec}` === seen?.id));
+  }
+  document.addEventListener('scroll', markSection, { capture: true, passive: true });
+
+  /** "Other…" of a choice: a field to type in takes its place. */
+  function typeInstead(el: FieldEl, field: string) {
+    el.insertAdjacentHTML('afterend', field);
+    const input = el.nextElementSibling;
+    el.remove();
+    if (input instanceof HTMLElement) input.focus();
   }
 
   views.settings = {
@@ -996,7 +1134,7 @@ interface IntegrationHeadArgs {
     c: null,
     k: null,
     async enter(route) {
-      $('#view')!.innerHTML = `<div class="page settings-page" data-region="settings"></div>`;
+      $('#view')!.innerHTML = `<div class="page st-page" data-region="settings"></div>`;
       await this.load();
       if (route.section) {
         const el = $(`#sec-${route.section}`);
@@ -1026,117 +1164,79 @@ interface IntegrationHeadArgs {
       const lang = cfg ? cfg.language : 'English';
       const langs = [...new Set([...c.languages, lang])];
       const tag = projectTag(c);
+      const p = cfg?.policy;
+      const lim = cfg?.limits;
+      const own = cfg?.git.mode === 'worktree';
+      const words = ({ change, path, value, placeholder }: Record<'change' | 'path' | 'value' | 'placeholder', string>) => `<input class="input mono" data-change="${change}" data-path="${path}" value="${esc(value)}" placeholder="${placeholder}">`;
       patch(
         'settings',
-        `<h1>${icon('gear')}Settings</h1>
+        `<div class="st-layout">
+        <div class="st-side"><h1>Settings</h1><nav class="st-nav" aria-label="Settings sections">${SETTINGS_SECTIONS.map(([id, label], i) => `<button data-action="settings-jump" data-sec="${id}" aria-current="${!i}">${label}</button>`).join('')}</nav></div>
+        <div class="st-sections">
         ${!c.ok ? errorsHtml(c.errors) : ''}
         ${warningsHtml(c.warnings)}
-        <div class="settings-layout">
-        <nav class="settings-nav" aria-label="Settings sections">${SETTINGS_SECTIONS.map(([id, label], i) => `<button class="nav-item ${i ? '' : 'active'}" data-action="settings-jump" data-sec="${id}"><span class="nav-label">${label}</span></button>`).join('')}</nav>
-        <div class="settings-sections">
-        <section class="card settings-card" id="sec-general"><h3>How agents work</h3>
-          <div class="field-row two">
-            <label class="field"><span>Language ${tag(['language'])}<span class="muted">of plans, reviews, questions and PR descriptions</span></span>
-              <select class="input" data-change="set-language">${langs.map((l) => `<option ${l === lang ? 'selected' : ''}>${esc(l)}</option>`).join('')}<option value="__other">Other…</option></select></label>
-            <label class="field"><span>Base branch ${tag(['baseBranch'])}<span class="muted">tasks branch off it; PRs target it</span></span><input class="input mono" data-change="set-value" data-path="baseBranch" value="${esc(cfg ? cfg.baseBranch : 'main')}"></label>
-          </div>
-          <div class="field"><span>Git ${tag(['git', 'mode'])}<span class="muted">for new tasks</span></span>
-            <div class="radio-cards">
-              <label class="radio-card ${cfg && cfg.git.mode === 'branch' ? 'on' : ''}"><input type="radio" name="gm" value="branch" data-change="set-git" ${cfg && cfg.git.mode === 'branch' ? 'checked' : ''}><b>${icon('branch')}Branch in your checkout</b><span>Your repos switch to the task branch; they must be clean. One task at a time.</span></label>
-              <label class="radio-card ${cfg && cfg.git.mode === 'worktree' ? 'on' : ''}"><input type="radio" name="gm" value="worktree" data-change="set-git" ${cfg && cfg.git.mode === 'worktree' ? 'checked' : ''}><b>${icon('folder')}Worktree per task</b><span>Each task gets its own copy in its project's folder, out of your repos. Your checkouts stay untouched; tasks run in parallel.</span></label>
-            </div>
-          </div>
-          <div class="field-row three">
-            <label class="field"><span>Review rounds ${tag(['limits', 'reviewRounds'])}</span><input class="input" type="number" min="0" max="20" data-change="set-number" data-path="limits.reviewRounds" value="${cfg ? cfg.limits.reviewRounds : 2}"><small class="muted">fix rounds before you are asked</small></label>
-            <label class="field"><span>Check attempts ${tag(['limits', 'gateAttempts'])}</span><input class="input" type="number" min="1" max="20" data-change="set-number" data-path="limits.gateAttempts" value="${cfg ? cfg.limits.gateAttempts : 3}"><small class="muted">red checks fed back to the agent</small></label>
-            <label class="field"><span>Budget per task, $ ${tag(['limits', 'budgetUsd'])}</span><input class="input" type="number" min="0" step="1" data-change="set-number" data-path="limits.budgetUsd" value="${cfg && cfg.limits.budgetUsd !== undefined ? cfg.limits.budgetUsd : ''}" placeholder="no limit"><small class="muted">the task stops when spent; 0: no limit</small></label>
-            <label class="field"><span>Tasks at once ${tag(['limits', 'parallelTasks'])}</span><input class="input" type="number" min="1" max="20" step="1" data-change="set-number" data-path="limits.parallelTasks" value="${cfg && cfg.limits.parallelTasks !== undefined ? cfg.limits.parallelTasks : ''}" placeholder="no cap"><small class="muted">more wait for you to resume them</small></label>
-          </div>
+        <section class="st-section" id="sec-look"><h2>Look</h2>
+          ${themePicker(s)}
+          ${setRow({ title: 'Colours', sub: 'The page and its buttons', control: choice('data-change="pick-colors" data-key="colors"', [['plum', 'Plum'], ['midnight', 'Midnight'], ['graphite', 'Graphite'], ['slate', 'Slate'], ['warm', 'Warm'], ['custom', 'Your own colour'], ...(DESKTOP ? [] : [['editor', "The editor's own"] as const])], s.colors) })}
+          ${s.colors === 'custom' ? setRow({ title: 'Your colour', sub: 'The page is drawn in shades of it, as dark or light as text needs to stay readable', control: colourRow({ key: 'themeColor', name: "the page's colour", value: s.themeColor, start: window.CS.LOOK.themeColor }), group: true }) : ''}
+          ${setRow({ title: 'Buttons', sub: 'RGB (61, 126, 255) or hex (#3d7eff). Empty: as in the colours above. What deletes or warns keeps its own colour', control: `${colourRow({ key: 'buttonColor', name: "the buttons' colour", value: s.buttonColor, start: window.CS.PALETTE_BUTTONS[s.colors] ?? '#f2eff6' })}<span class="button-sample" aria-hidden="true"><span class="btn sm primary">Start</span><span class="btn sm primary you">Approve</span><span class="btn sm">Edit</span></span>`, group: true })}
+        </section>
+
+        <section class="st-section" id="sec-general"><h2>How agents work</h2>
+          ${setRow({ title: `Language ${tag(['language'])}`, sub: 'Of plans, reviews, questions and pull requests', control: choice('data-change="set-language"', [...langs.map((l) => [l, l] as const), ['__other', 'Other…']], lang) })}
+          ${setRow({ title: `Where a task works ${tag(['git', 'mode'])}`, sub: own ? 'Its own copy of the repositories, so your checkout stays as it is and tasks run side by side' : 'Your checkouts switch to its branch; they must be clean, and one task works at a time', control: `<span class="segmented"><button data-action="set-git" data-value="worktree" aria-pressed="${own}">Own worktree</button><button data-action="set-git" data-value="branch" aria-pressed="${Boolean(cfg) && !own}">My checkout</button></span>`, group: true })}
+          ${setRow({ title: `Base branch ${tag(['baseBranch'])}`, sub: 'Tasks branch off it, and pull requests target it', control: words({ change: 'set-value', path: 'baseBranch', value: cfg ? cfg.baseBranch : 'main', placeholder: 'main' }) })}
+          ${setRow({ title: `Review rounds ${tag(['limits', 'reviewRounds'])}`, sub: 'Fixes before you are asked', control: limitChoice({ path: 'limits.reviewRounds', now: lim ? lim.reviewRounds : 2, usual: [0, 1, 2, 3, 4, 5] }) })}
+          ${setRow({ title: `Tries to fix a red check ${tag(['limits', 'gateAttempts'])}`, control: limitChoice({ path: 'limits.gateAttempts', now: lim ? lim.gateAttempts : 3, usual: [1, 2, 3, 4, 5] }) })}
+          ${setRow({ title: `Budget for a task ${tag(['limits', 'budgetUsd'])}`, sub: 'The task pauses when it is spent', control: limitChoice({ path: 'limits.budgetUsd', now: lim?.budgetUsd || undefined, usual: [5, 10, 25, 50, 100], text: (n) => `$${n}`, none: '0' }) })}
+          ${setRow({ title: `Tasks at once ${tag(['limits', 'parallelTasks'])}`, sub: 'More of them wait in line', control: limitChoice({ path: 'limits.parallelTasks', now: lim?.parallelTasks, usual: [1, 2, 3, 4, 6, 8], none: '' }) })}
+        </section>
+
+        <section class="st-section" id="sec-safety"><h2>Safety</h2>
+          <div class="st-always">${icon('shield')}<div><b>Always so, whatever you set here</b><p>Agents never commit, push, switch branches or run destructive git and rm commands. They edit only the repository of their step, never read your keys, publish nothing, and change nothing through MCP servers unless an agent's tools name the tool. Claudestrator never merges, never force-pushes, and pushes only after you confirm.</p></div></div>
+          ${setRow({ title: 'Ask me before every edit and command', sub: 'Otherwise the rules above decide', control: toggle('data-change="set-setting" data-key="askPermissions"', Boolean(s.askPermissions)) })}
+          ${setRow({ title: 'Open pull requests as drafts', control: toggle('data-change="set-bool" data-path="policy.draftPrsOnly"', !p || p.draftPrsOnly) })}
+          ${setRow({ title: 'Leave AI out of commits and pull requests', sub: 'No co-author lines, no “generated with”', control: toggle('data-change="set-bool" data-path="policy.forbidAiAttribution"', Boolean(p?.forbidAiAttribution)) })}
+          <h2 class="st-more">Sandbox</h2>
+          ${setRow({ title: 'Run commands in the sandbox', sub: "Agents' commands, checks and git hooks: they write only in the task's repositories, read no keys, and reach only the hosts below. On macOS, Linux and WSL2", control: toggle('data-change="set-bool" data-path="policy.sandbox"', !p || p.sandbox) })}
+          ${setRow({ title: 'Hosts they may reach', sub: "Besides npm, PyPI, Go, crates, RubyGems, Maven, Packagist and GitHub's downloads", control: words({ change: 'set-list', path: 'policy.network', value: p ? p.network.join(', ') : '', placeholder: 'npm.acme.corp, *.internal.example' }) })}
+          ${setRow({ title: 'Folders they may write', sub: 'Build caches, with commas between them', control: words({ change: 'set-paths', path: 'policy.writable', value: p ? p.writable.join(', ') : '', placeholder: '~/.cache/go-build, ~/.gradle/caches' }) })}
+          ${setRow({ title: 'Variables checks and git hooks still get', sub: "Ones that look like credentials are taken from them: name a test database's URL here", control: words({ change: 'set-list', path: 'policy.checkEnv', value: p ? p.checkEnv.join(', ') : '', placeholder: 'TEST_DATABASE_URL' }) })}
+          ${setRow({ title: 'Open local ports', sub: 'For tests that start a server. On macOS they then also reach every service listening on this computer', control: toggle('data-change="set-bool" data-path="policy.localPorts"', Boolean(p?.localPorts)) })}
+          ${setRow({ title: 'Widen it for a task without asking', sub: 'Only when an agent is blocked, for that task, and shown to you before the push. A host it reaches can be sent your code', control: toggle('data-change="set-bool" data-path="policy.autoWiden"', Boolean(p?.autoWiden)) })}
+          <h2 class="st-more">Changes to a repository's own Claude and VS Code settings</h2>
+          ${setRow({ title: 'When a task wants to change them', sub: 'Agents never write these files themselves (<code>.claude/</code>, <code>.mcp.json</code>, <code>.vscode/</code>): their hooks and servers run outside the sandbox', control: choice('data-change="set-value" data-path="policy.protectedChanges"', [['', 'Show me, I decide'], ['rules', 'Apply rules for agents, ask about the rest'], ['off', 'Only show me: I make them myself']], p && p.protectedChanges !== 'ask' ? p.protectedChanges : '') })}
         </section>
 
         ${workspaceSections(s, cfg)}
 
-        <section class="card settings-card" id="sec-safety"><h3>${icon('shield')}Safety</h3>
-          <p class="muted small">Always enforced: agents never commit, push, switch branches or run destructive git/rm commands, edit files only inside the repo of their step (never Claudestrator's config), never read your keys and credentials, publish nothing, and change nothing through MCP servers unless an agent's tools name the tool. Claudestrator itself never force-pushes, never merges PRs and pushes only after you confirm.</p>
-          <label class="check-line"><input type="checkbox" data-change="set-setting" data-key="askPermissions" ${s.askPermissions ? 'checked' : ''}><span><b>Ask me</b> before an agent edits a file or runs a command <span class="muted">(otherwise the rules above decide)</span></span></label>
-          <label class="check-line"><input type="checkbox" data-change="set-bool" data-path="policy.draftPrsOnly" ${!cfg || cfg.policy.draftPrsOnly ? 'checked' : ''}><span>Open PRs as drafts only</span></label>
-          <label class="check-line"><input type="checkbox" data-change="set-bool" data-path="policy.forbidAiAttribution" ${cfg && cfg.policy.forbidAiAttribution ? 'checked' : ''}><span>No AI attribution (co-author lines, "generated with") in commits and PRs</span></label>
-          <label class="check-line"><input type="checkbox" data-change="set-bool" data-path="policy.sandbox" ${!cfg || cfg.policy.sandbox ? 'checked' : ''}><span>Run the agents' commands, the checks and git hooks in the <b>sandbox</b> <span class="muted">(writes only in the step's repos, no keys or credentials, the network below only; macOS, Linux and WSL2)</span></span></label>
-          <label class="field"><span>Hosts commands may reach <span class="muted">besides npm, PyPI, Go, crates, RubyGems, Maven, Packagist and GitHub's downloads</span></span><input class="input mono" data-change="set-list" data-path="policy.network" value="${esc(cfg ? cfg.policy.network.join(', ') : '')}" placeholder="npm.acme.corp, *.internal.example"></label>
-          <label class="field"><span>Folders commands may also write <span class="muted">build caches, comma-separated</span></span><input class="input mono" data-change="set-paths" data-path="policy.writable" value="${esc(cfg ? cfg.policy.writable.join(', ') : '')}" placeholder="~/.cache/go-build, ~/.gradle/caches"></label>
-          <label class="check-line"><input type="checkbox" data-change="set-bool" data-path="policy.localPorts" ${cfg && cfg.policy.localPorts ? 'checked' : ''}><span>Let commands open <b>local ports</b> <span class="muted">(tests that start a server on 127.0.0.1; on macOS they then also reach every service listening on this machine)</span></span></label>
-          <label class="check-line"><input type="checkbox" data-change="set-bool" data-path="policy.autoWiden" ${cfg && cfg.policy.autoWiden ? 'checked' : ''}><span>Open the sandbox for a task <b>without asking</b> when an agent is blocked by it <span class="muted">(the hosts it names, build caches, local ports; for that task only, and shown before the push. A host it reaches can be sent your code)</span></span></label>
-          <label class="field"><span>Variables checks and git hooks still get <span class="muted">ones that look like credentials and are taken from them otherwise: a test database's URL with its password</span></span><input class="input mono" data-change="set-list" data-path="policy.checkEnv" value="${esc(cfg ? cfg.policy.checkEnv.join(', ') : '')}" placeholder="TEST_DATABASE_URL, TEST_REDIS_URL"></label>
-          <label class="field"><span>Changes agents make to a repo's Claude Code and VS Code settings <span class="muted">(.claude/, .mcp.json, .vscode/: no agent writes them, their hooks and servers run outside the sandbox)</span></span><select class="input" data-change="set-value" data-path="policy.protectedChanges">${(
-            [['', 'Show them to me, and apply them when I say so'], ['rules', 'Apply rules for agents (.claude/rules/*.md) at once, ask about the rest'], ['off', 'Only show them: I make them myself']] as const
-          ).map(([v, label]) => `<option value="${v}" ${(cfg ? cfg.policy.protectedChanges : 'ask') === (v || 'ask') ? 'selected' : ''}>${esc(label)}</option>`).join('')}</select></label>
-        </section>
-
-        <section class="card settings-card" id="sec-claude"><h3>${icon('bot')}Claude Code</h3>
-          <div class="tool-check ${claude && claude.ok ? 'ok' : 'bad'}">${icon(claude && claude.ok ? 'check' : 'alert')}<b>CLI</b><span>${esc(claude ? (claude.ok ? `${claude.version} · ${claude.path}` : claude.error || 'checking…') : 'checking…')}</span><button class="icon-btn" data-action="recheck" title="Check again">${icon('refresh')}</button></div>
-          <div class="field-row two">
-            <label class="field"><span>CLI path <span class="muted">empty = found on PATH</span></span><div class="input-row"><input class="input mono" data-change="set-setting" data-key="claudePath" value="${esc(s.claudePath || '')}" placeholder="${esc((claude && claude.path) || 'claude')}"><button class="btn sm" data-action="pick-claude">Browse…</button></div></label>
-            <label class="field"><span>Account agents run under <span class="muted">${esc(s.account.sourceText)}</span></span><select class="input" data-change="set-account">
-              <option value="" ${s.account.source !== 'setting' ? 'selected' : ''}>Automatic — now ${esc(s.account.email || s.account.label)} (follows ctx-man / VS Code, else ~/.claude)</option>
-              ${s.accounts.map((a) => `<option value="${esc(a.dir)}" ${s.account.source === 'setting' && a.current ? 'selected' : ''}>${esc(a.email || a.label)} — ${esc(a.label)}</option>`).join('')}
-            </select></label>
-          </div>
-          <div class="field"><span>Settings agents load</span>
-            <div class="row">${['user', 'project', 'local'].map((src) => `<label class="check-line inline"><input type="checkbox" data-change="set-sources" value="${src}" ${(s.settingSources || []).includes(src) ? 'checked' : ''}><span>${src}</span></label>`).join('')}</div>
-            <small class="muted"><b>project</b> brings each repo's CLAUDE.md and .claude rules. Leaving out <b>user</b> keeps your personal plugins and hooks out of the pipeline.</small>
-          </div>
-        </section>
-
-        <section class="card settings-card" id="sec-skills"><h3>${icon('sparkles')}Skills</h3>
-          <p class="muted small">Skills Claudestrator brings for Claude Code. Once added, your own Claude Code sessions (in a terminal, or the Claude Code extension) use one when its job comes up. The agents of tasks do not need them.</p>
+        <section class="st-section" id="sec-claude"><h2>Claude Code</h2>
+          ${setRow({ title: 'Command line', sub: !claude ? 'Checking…' : claude.ok ? `<span class="st-ok">Found</span>, version ${esc(claude.version)} in <code>${esc(tilde(claude.path ?? ''))}</code>${s.claudePath ? ', chosen here' : ''}` : `<span class="st-bad">Not ready</span>: ${esc(claude.error || 'not found')}`, control: `${s.claudePath ? '<button class="btn ghost sm" data-action="reset-claude">Use the one on PATH</button>' : ''}<button class="btn ghost sm" data-action="pick-claude">Choose another</button><button class="btn sm" data-action="recheck">Check again</button>`, group: true })}
+          ${setRow({ title: 'Account agents work under', sub: `${esc(s.account.email || s.account.label)}: ${esc(s.account.sourceText)}`, control: choice('data-change="set-account"', [['', 'Automatic'], ...s.accounts.map((a) => [a.dir, a.email && a.email !== a.label ? `${a.email} (${a.label})` : a.label] as const)], s.account.source === 'setting' ? (s.accounts.find((a) => a.current)?.dir ?? '') : '') })}
+          ${setRow({ title: 'Settings agents load', sub: 'Without yours, your own plugins and hooks stay out of tasks. The repository\'s bring its CLAUDE.md and rules', control: ([['user', 'Yours'], ['project', 'Repository'], ['local', 'Local']] as const).map(([src, label]) => `<label class="check-line inline"><input type="checkbox" data-change="set-sources" value="${src}" ${(s.settingSources || []).includes(src) ? 'checked' : ''}><span>${label}</span></label>`).join(''), group: true })}
+          <h2 class="st-more" id="sec-skills">Skills for your own sessions</h2>
+          <p class="muted small">Your own Claude Code sessions, in a terminal or the Claude Code extension, use one when its job comes up. The agents of tasks do not need them.</p>
           ${(this.k || []).map(skillHtml).join('')}
         </section>
 
-        <section class="card settings-card" id="sec-appearance"><h3>${icon('eye')}Appearance</h3>
-          <label class="field"><span>Colours</span>
-            <select class="input" data-change="set-setting" data-key="colors">
-              ${[['custom', 'Your own colour…'], ['graphite', 'Graphite'], ['slate', 'Slate'], ['warm', 'Warm'], ...(DESKTOP ? [] : [['editor', "Same as the editor's theme"]])].map(([v, l]) => `<option value="${v}" ${s.colors === v ? 'selected' : ''}>${l}</option>`).join('')}
-            </select>
-          </label>
-          ${s.colors === 'custom' ? `<div class="field"><span>Your colour</span>${colourRow({ key: 'themeColor', name: "the page's colour", value: s.themeColor })}<small class="muted">The page is drawn in shades of it. How bright they are is up to the dark or light theme, so that text stays readable.</small></div>` : ''}
-          <p class="muted small">Dark or light follows ${DESKTOP ? "your system's" : "the editor's"} theme.</p>
-          <div class="field"><span>Buttons</span>
-            ${colourRow({ key: 'buttonColor', name: "the buttons' colour", value: s.buttonColor })}
-            <div class="row button-sample" aria-hidden="true"><span class="btn sm primary">Start</span><span class="btn sm primary you">Approve plan</span><span class="btn sm">Edit</span></div>
-            <small class="muted">RGB (61, 126, 255) or hex (#3d7eff); empty: as in the colours above. The text on a button turns dark or light to stay readable. What deletes or warns keeps its own colour.</small>
-          </div>
+        <section class="st-section" id="sec-notifications"><h2>Notifications</h2>
+          ${setRow({ title: 'Tell me', control: choice('data-change="set-setting" data-key="notifications"', [['all', 'When a task needs me or ends'], ['needsYou', 'Only when a task needs me'], ['off', 'Never']], s.notifications ?? 'all') })}
+          ${setRow({ title: 'Sound', sub: 'Plays while the dashboard is open, also behind other windows, once you have clicked in it', control: choice('data-change="set-setting" data-key="sound"', [['all', 'When a task needs me or ends'], ['needsYou', 'Only when a task needs me'], ['off', 'No sound']], s.sound) })}
+          ${setRow({ title: 'On your phone', sub: 'Telegram writes about what you choose there', control: '<button class="btn sm" data-action="nav" data-name="phone">Phone &amp; machines</button>', group: true })}
         </section>
 
-        <section class="card settings-card" id="sec-notifications"><h3>${icon('bell')}Notifications</h3>
-          <select class="input" data-change="set-setting" data-key="notifications">
-            ${[['all', 'When a task needs you, finishes or fails'], ['needsYou', 'Only when a task needs you'], ['off', 'Never']].map(([v, l]) => `<option value="${v}" ${s.notifications === v ? 'selected' : ''}>${l}</option>`).join('')}
-          </select>
-          <label class="field"><span>Sound</span>
-            <select class="input" data-change="set-setting" data-key="sound">
-              ${[['off', 'No sound'], ['needsYou', 'When a task needs you'], ['all', 'When a task needs you or finishes']].map(([v, l]) => `<option value="${v}" ${s.sound === v ? 'selected' : ''}>${l}</option>`).join('')}
-            </select>
-          </label>
-          <p class="muted small">The dashboard plays it while it is open, also behind other windows, once you have clicked in it.</p>
-        </section>
-
-        <section class="card settings-card" id="sec-config"><h3>${icon('file')}Config files</h3>
-          <p class="muted small">Layers, each overriding the one before field by field: built-in defaults → your user config → this workspace's config.</p>
-          <div class="row"><button class="btn sm" data-action="open-config">${icon('edit')}Workspace config.yaml</button><button class="btn ghost sm" data-action="open-user-config">${icon('user')}User config.yaml</button></div>
+        <section class="st-section" id="sec-config"><h2>Config files</h2>
+          <p class="muted small">Each one overrides the one before, field by field: built in, yours, this workspace's.</p>
+          <div class="row"><button class="btn sm" data-action="open-user-config">${icon('edit')}Yours</button><button class="btn sm" data-action="open-config">${icon('edit')}This workspace's</button></div>
         </section>
         </div>
         </div>`
       );
+      markSection();
     },
     actions: {
       'reset-color': async (el) => {
         if (await save({ method: 'updateSetting', params: { key: el.dataset.key, value: window.CS.LOOK[el.dataset.key as keyof PageLook] } })) views.settings.load();
-      },
-      'pick-workspace': async () => {
-        const dir = await attempt('pickWorkspace');
-        if (!dir) return;
-        toast(`${DESKTOP ? 'Claudestrator directory' : 'Workspace'}: ${dir}`, 'ok');
-        await window.CS.loadOverview();
-        views.settings.load();
       },
       'reveal-state': () => attempt('revealState'),
       'move-state': async () => {
@@ -1151,6 +1251,18 @@ interface IntegrationHeadArgs {
         await attempt('updateSetting', { key: 'workspaceFolder', value: '' });
         await window.CS.loadOverview();
         views.settings.load();
+      },
+      'pick-theme': async (el) => {
+        if (!(await save({ method: 'updateSetting', params: { key: 'theme', value: el.dataset.value }, ok: null }))) return;
+        await window.CS.loadOverview();
+        views.settings.load();
+      },
+      'set-git': async (el) => {
+        const branch = el.dataset.value === 'branch';
+        if (await save({ method: 'setValue', params: { keyPath: ['git', 'mode'], value: branch ? undefined : 'worktree' }, ok: `New tasks use ${branch ? 'branches in your checkouts' : 'worktrees'}` })) views.settings.load();
+      },
+      'reset-claude': async () => {
+        if (await save({ method: 'updateSetting', params: { key: 'claudePath', value: '' } })) views.settings.load();
       },
       'pick-claude': async () => {
         await attempt('pickClaude');
@@ -1167,21 +1279,18 @@ interface IntegrationHeadArgs {
         if (r && r.removed) views.settings.load();
       },
       'settings-jump': (el) => {
-        for (const b of $$('.settings-nav .nav-item')) b.classList.toggle('active', b === el);
         $(`#sec-${el.dataset.sec}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       },
     },
     inputs: {
       // While the picker is open the page shows the colour; it is saved as the picker closes.
-      'try-color': (el) => (el.dataset.key === 'buttonColor' ? window.CS.setButtons(el.value) : window.CS.setColors({ colors: 'custom', themeColor: el.value, buttonColor: '' })),
+      'try-color': (el) => (el.dataset.key === 'buttonColor' ? window.CS.setButtons(el.value) : window.CS.setColors({ colors: 'custom', themeColor: el.value })),
     },
     changes: {
       'set-language': async (el) => {
         const value = el.value;
         if (value === '__other') {
-          el.insertAdjacentHTML('afterend', '<input class="input" data-change="set-value" data-path="language" placeholder="e.g. Czech" autofocus>');
-          const input = el.nextElementSibling;
-          if (input instanceof HTMLElement) input.focus();
+          typeInstead(el, '<input class="input" data-change="set-value" data-path="language" placeholder="e.g. Czech">');
           return;
         }
         if (await save({ method: 'setValue', params: { keyPath: ['language'], value: value === 'English' ? undefined : value } })) views.settings.load();
@@ -1190,9 +1299,10 @@ interface IntegrationHeadArgs {
         const keyPath = el.dataset.path.split('.');
         if (await save({ method: 'setValue', params: { keyPath, value: el.value.trim() || undefined } })) views.settings.load();
       },
-      'set-number': async (el) => {
+      'set-limit': async (el) => {
         const keyPath = el.dataset.path.split('.');
         const raw = el.value.trim();
+        if (raw === '__other') return typeInstead(el, `<input class="input" type="number" min="0" data-change="set-limit" data-path="${esc(el.dataset.path)}">`);
         const value = raw === '' ? undefined : Number(raw);
         if (value !== undefined && Number.isNaN(value)) return toast('Enter a number', 'warn');
         if (await save({ method: 'setValue', params: { keyPath, value } })) views.settings.load();
@@ -1209,12 +1319,16 @@ interface IntegrationHeadArgs {
         const value = el.value.split(',').map((p) => p.trim()).filter(Boolean);
         if (await save({ method: 'setValue', params: { keyPath: el.dataset.path.split('.'), value: value.length ? value : undefined } })) views.settings.load();
       },
-      'set-git': async (el) => {
-        if (await save({ method: 'setValue', params: { keyPath: ['git', 'mode'], value: el.value === 'branch' ? undefined : el.value }, ok: `New tasks use ${el.value === 'branch' ? 'branches in your checkouts' : 'worktrees'}` })) views.settings.load();
-      },
       'set-setting': async (el) => {
         const value = el.type === 'checkbox' ? el.checked : el.value.trim();
         if (await save({ method: 'updateSetting', params: { key: el.dataset.key, value } })) views.settings.load();
+      },
+      // A palette comes with its own buttons: a colour picked for the last one's would hide them.
+      'pick-colors': async (el) => {
+        const own = el.value !== 'custom' && (S.overview?.buttonColor ?? '') !== '';
+        if (!(await save({ method: 'updateSetting', params: { key: 'colors', value: el.value } }))) return;
+        if (own) await save({ method: 'updateSetting', params: { key: 'buttonColor', value: '' } });
+        views.settings.load();
       },
       'set-color': async (el) => {
         // Emptied, the buttons have the palette's colour again.
@@ -1237,14 +1351,43 @@ interface IntegrationHeadArgs {
   interface McpLabel {
     label: string;
     hint: string;
+    /** Its colour (`tone-…`) and icon. */
+    tone: string;
+    glyph: string;
   }
-  const MCP_INSTALLED: McpLabel = { label: 'Configured', hint: 'not checked yet, disabled, or waiting for approval' };
+  const MCP_INSTALLED: McpLabel = { label: 'Not checked yet', hint: 'Claude Code has it, and the check has not reached it', tone: 'warn', glyph: 'circle-alert' };
   const MCP_STATE: Record<string, McpLabel> = {
-    connected: { label: 'Connected', hint: 'working' },
+    connected: { label: 'Connected', hint: 'It answers', tone: 'ok', glyph: 'circle-check' },
     installed: MCP_INSTALLED,
-    needs_auth: { label: 'Needs sign-in', hint: 'the login expired or never happened' },
-    failed: { label: 'Error', hint: 'cannot connect' },
+    needs_auth: { label: 'Needs you to sign in', hint: 'The sign-in expired or never happened', tone: 'error', glyph: 'circle-x' },
+    failed: { label: 'Does not answer', hint: 'Claude Code cannot connect to it', tone: 'error', glyph: 'circle-x' },
   };
+  /** How a server is, in words: what keeps it from being checked comes before "not checked". */
+  function mcpState(x: McpServerView): McpLabel {
+    const st = MCP_STATE[x.state] ?? MCP_INSTALLED;
+    if (x.missing) return { ...st, label: 'Not loaded for this account', tone: 'warn', glyph: 'circle-alert' };
+    if (x.disabled) return { ...st, label: 'Off for this project' };
+    if (x.pending) return { ...st, label: 'Waits for your yes in Claude Code' };
+    return st;
+  }
+
+  /** What keeps servers from working, in one line over the page, with the sign-in to all that need one. */
+  function mcpWarning(servers: readonly McpServerView[]) {
+    const needs = servers.filter((x) => x.state === 'needs_auth');
+    const silent = servers.filter((x) => x.state === 'failed');
+    const bad = needs.length + silent.length;
+    if (!bad) return '';
+    const names = (list: readonly McpServerView[]) => esc(listed(list.map((x) => x.name)));
+    const text = [
+      needs.length ? `${names(needs)} ${needs.length === 1 ? 'needs' : 'need'} you to sign in.` : '',
+      silent.length ? `${names(silent)} ${silent.length === 1 ? 'does' : 'do'} not answer.` : '',
+      `Until then agents work without ${bad === 1 ? 'it' : 'them'}.`,
+    ].filter(Boolean);
+    const ask = needs.filter((x) => x.canLogin && !x.login);
+    const button = ask.length ? `<button class="btn primary sm" data-action="mcp-login-all">${ask.length === 1 ? 'Sign in' : ask.length === 2 ? 'Sign in to both' : `Sign in to all ${ask.length}`}</button>` : '';
+    return `<div class="in-warning">${icon('circle-alert')}<span class="grow">${text.join(' ')}</span>${button}</div>`;
+  }
+
   const MCP_ORDER: Record<string, number> = { failed: 0, needs_auth: 0, installed: 1, connected: 2 };
   const order = (x: McpServerView) => MCP_ORDER[x.state] ?? 3;
 
@@ -1282,20 +1425,13 @@ interface IntegrationHeadArgs {
       const servers = sorted.filter((x) => !m.hidden.includes(x.name));
       const hidden = sorted.filter((x) => m.hidden.includes(x.name));
       const hiddenOpen = Boolean(S.ui.mcpHiddenOpen);
-      const count = (st: string) => servers.filter((x) => x.state === st).length;
       patch(
         'mcp',
-        `<div class="page-head"><div><h1>${icon('plug')}Integrations</h1>
-          <p class="lead">Tickets, docs and tools the agents can reach: Jira and Confluence, and the MCP servers Claude Code loads for your account; Bitbucket, where pull requests open; and Telegram, which brings your tasks' questions to your phone. The check runs <code>claude mcp list</code>, which contacts every server.</p>
-          ${m.account ? `<div class="acc-line">${icon('user')}Account <b>${esc(m.account.email || m.account.label)}</b><span class="muted small">${esc(m.account.shownDir.replace(/^\/Users\/[^/]+/, '~'))} · ${esc(m.account.sourceText)}</span><button class="link small" data-action="open-account-menu">Switch account</button></div>` : ''}</div>
-          <div class="row"><span class="muted small">${m.checking ? '<span class="spinner xs"></span> checking…' : m.checkedAt ? `checked ${ago(m.checkedAt)}` : ''}</span><button class="btn" data-action="mcp-refresh" ${m.checking ? 'disabled' : ''}>${icon('refresh')}Check again</button></div></div>
-        ${this.s && this.c ? `<h3 class="section-title">Tickets</h3>${atlassianSection(this.s, this.c)}<h3 class="section-title">Pull requests</h3>${bitbucketSection(this.s)}<h3 class="section-title">Phone</h3>${telegramSection(this.s)}` : ''}
-        <h3 class="section-title">MCP servers</h3>
-        <div class="mcp-legend">
-          <span><span class="mcp-dot s-connected"></span>connected · ${count('connected')}</span>
-          <span><span class="mcp-dot s-installed"></span>configured, not checked · ${count('installed')}</span>
-          <span><span class="mcp-dot s-failed"></span>error or needs sign-in · ${count('failed') + count('needs_auth')}</span>
-        </div>
+        `<div class="page-head"><h1>Integrations</h1>
+          <div class="row"><span class="muted small">${m.checking ? '<span class="spinner xs"></span> Checking…' : m.checkedAt ? `Checked ${ago(m.checkedAt)}` : ''}</span><button class="btn" data-action="mcp-refresh" title="Runs claude mcp list, which contacts every server" ${m.checking ? 'disabled' : ''}>${icon('refresh')}Check again</button></div></div>
+        ${mcpWarning(servers)}
+        ${this.s && this.c ? `<h2>Where work comes from</h2><div class="in-cards">${atlassianCard(this.s, this.c)}${githubCard(this.s.health)}${bitbucketCard(this.s)}</div>` : ''}
+        <div class="in-title"><h2>MCP servers</h2>${m.account ? `<span class="muted small" title="${esc(`${tilde(m.account.shownDir)} · ${m.account.sourceText}`)}">What Claude Code loads for ${esc(m.account.email || m.account.label)} <button class="link small" data-action="open-account-menu">Switch account</button></span>` : ''}</div>
         ${m.error ? `<div class="banner error">${icon('alert')}<div class="grow"><b>The check failed.</b><pre class="log small">${esc(m.error)}</pre></div></div>` : ''}
         ${servers.length ? `<div class="mcp-list">${servers.map((x) => this.row(x, { checking: m.checking, hidden: false })).join('')}</div>` : hidden.length ? `<p class="muted small">Every server is hidden.</p>` : `<div class="empty-state">${icon('plug', 'big')}<h2>No MCP servers configured</h2><p>Add one in a terminal, e.g. <code>claude mcp add --transport http sentry https://mcp.sentry.dev/mcp</code>, then check again.</p></div>`}
         ${hidden.length ? `<button class="mcp-hidden-fold" data-action="mcp-hidden-fold" aria-expanded="${hiddenOpen}">${icon('chevron', 'chev')}<span>Hidden · ${hidden.length}</span><span class="muted small">their errors count in no warning; Show brings one back</span></button>
@@ -1313,7 +1449,7 @@ interface IntegrationHeadArgs {
         return `<button role="menuitemcheckbox" aria-checked="${on}" data-action="mcp-agent" data-server="${esc(server)}" data-agent="${esc(a.name)}">${on ? icon('check') : '<span class="ic"></span>'}<span class="${agentColor(a.color)}"><span class="adot"></span></span><span class="grow">${esc(a.name)}${a.enabled ? '' : ' <span class="muted small">off</span>'}</span><span class="muted small">${reach}</span></button>`;
       };
       return `<span class="menu-wrap mcp-agents" data-server="${esc(server)}">
-        <button class="btn ghost sm" data-action="eff-menu" aria-haspopup="menu" title="${esc(using.length ? `Used by ${using.map((a) => a.name).join(', ')}` : 'No agent uses it')}">${icon('users')}${label}<span class="sc-caret">▾</span></button>
+        <button class="btn ghost sm" data-action="eff-menu" aria-haspopup="menu" title="${esc(using.length ? `Used by ${using.map((a) => a.name).join(', ')}` : 'No agent uses it')}">${icon('users')}${label}${icon('chevron', 'sc-caret')}</button>
         <div class="menu mcp-agents-menu" role="menu">
           <div class="menu-title">Agents that use ${esc(server)}</div>
           ${c.agents.map(item).join('')}
@@ -1322,40 +1458,34 @@ interface IntegrationHeadArgs {
       </span>`;
     },
     row(x, { checking, hidden }) {
-      const st = MCP_STATE[x.state] || MCP_INSTALLED;
-      const detailText = x.disabled ? 'disabled for this project' : x.pending ? 'waiting for your approval in Claude Code' : x.detail && x.detail.toLowerCase() !== st.label.toLowerCase() ? x.detail : '';
-      const label = x.missing ? 'Not loaded' : st.label;
+      const st = mcpState(x);
       const plugin = x.name.startsWith('plugin:') ? x.name.split(':')[1] : null;
       const bad = !hidden && (x.state === 'failed' || x.state === 'needs_auth');
-      const login = x.login;
+      const why = x.detail && !x.disabled && !x.pending ? x.detail : st.hint;
+      const { login } = x;
       const opened = this.details[x.name];
-      return `<div class="mcp-row s-${x.state}">
+      const name = esc(x.name);
+      const sign = !x.canLogin ? '' : login ? `<button class="btn sm" data-action="mcp-show-login" data-name="${name}">Show terminal</button><button class="btn ghost sm" data-action="mcp-cancel" data-name="${name}">Cancel</button>` : `<button class="btn ${bad ? 'primary' : ''} sm" data-action="mcp-login" data-name="${name}">${x.state === 'connected' ? 'Sign in again' : 'Sign in'}</button>`;
+      return `<div class="mcp-row tone-${st.tone}">
         <div class="mcp-main">
-          <span class="mcp-dot s-${x.state} ${checking && x.state === 'installed' ? 'checking' : ''}" title="${esc(`${st.label}: ${st.hint}`)}"></span>
-          <span class="mcp-name">${esc(x.name)}</span>${plugin ? `<span class="muted small" title="Claude Code loads this server from an installed plugin; it is not part of this VS Code extension">from the Claude Code plugin “${esc(plugin)}”</span>` : ''}
-          <span class="chip small">${esc(x.scope)}</span>
-          ${x.transport ? `<span class="chip small mono">${esc(x.transport)}</span>` : ''}
-          ${x.target ? `<span class="mcp-target" title="${esc(x.target)}">${esc(x.target)}</span>` : ''}
-          <span class="mcp-state s-${x.state} ${x.missing ? 'missing' : ''}">${esc(label)}${detailText ? `<span class="muted"> · ${esc(detailText)}</span>` : ''}</span>
-          <span class="mcp-actions">
-            ${x.canLogin ? (login ? `<button class="btn sm" data-action="mcp-show-login" data-name="${esc(x.name)}">${icon('terminal')}Show terminal</button><button class="btn ghost sm" data-action="mcp-cancel" data-name="${esc(x.name)}">${icon('x')}Cancel</button>` : `<button class="btn ${bad ? 'primary' : 'ghost'} sm" data-action="mcp-login" data-name="${esc(x.name)}" title="Runs claude mcp login: the provider's sign-in page opens in your browser">${icon('key')}${x.state === 'connected' ? 'Sign in again' : 'Sign in'}</button>`) : ''}
-            ${this.agentsMenu(x.name)}
-            <button class="btn ghost sm" data-action="mcp-details" data-name="${esc(x.name)}">${icon(opened ? 'x' : 'info')}${opened ? 'Hide details' : 'Details'}</button>
-            <button class="btn ghost sm" data-action="mcp-hide" data-name="${esc(x.name)}" data-hidden="${hidden ? '0' : '1'}" title="${hidden ? 'Show it, and count its errors again' : 'Hide it: its errors count in no warning. The agents still have it.'}">${icon(hidden ? 'eye' : 'eyeOff')}${hidden ? 'Show' : 'Hide'}</button>
-          </span>
+          ${checking && x.state === 'installed' ? '<span class="spinner xs"></span>' : icon(st.glyph)}
+          <b class="mcp-name" title="${name}">${name}</b>
+          <span class="mcp-state" title="${esc(why)}">${esc(st.label)}</span>
+          <span class="mcp-target" title="${esc(x.target ?? '')}">${esc(x.target ?? '')}</span>
+          <span class="mcp-actions">${bad || login ? sign : ''}<button class="btn ghost sm" data-action="mcp-details" data-name="${name}" aria-expanded="${Boolean(opened)}">${opened ? 'Close' : 'Details'}</button></span>
         </div>
-        ${login ? `<div class="mcp-login"><span class="spinner xs"></span> A terminal is running <code>claude mcp login ${esc(x.name)}</code>. Finish the sign-in in the browser it opens; if the terminal asks for the redirect URL, paste it there. The list checks again when it is done.</div>` : ''}
-        ${opened ? `<pre class="log small">${esc(opened === true ? 'Loading…' : opened)}</pre>` : ''}
+        ${login ? `<div class="mcp-login"><span class="spinner xs"></span> A terminal is running <code>claude mcp login ${name}</code>. Finish the sign-in in the browser it opens; if the terminal asks for the redirect URL, paste it there. The list checks again when it is done.</div>` : ''}
+        ${opened ? `<div class="mcp-more">
+          <div class="row"><span class="chip small">${esc(x.scope)}</span>${x.transport ? `<span class="chip small mono">${esc(x.transport)}</span>` : ''}${plugin ? `<span class="muted small">Comes with the Claude Code plugin “${esc(plugin)}”</span>` : ''}${bad ? `<span class="small">${esc(why)}</span>` : ''}</div>
+          <pre class="log small">${esc(opened === true ? 'Loading…' : opened)}</pre>
+          <div class="row">${this.agentsMenu(x.name)}${bad || login ? '' : sign}<button class="btn ghost sm" data-action="mcp-hide" data-name="${name}" data-hidden="${hidden ? '0' : '1'}" title="${hidden ? 'Show it, and count its errors again' : 'Hide it: its errors count in no warning. The agents still have it.'}">${icon(hidden ? 'eye' : 'eyeOff')}${hidden ? 'Show' : 'Hide'}</button></div>
+        </div>` : ''}
       </div>`;
     },
     changes: {
       'set-list': async (el) => {
         const value = el.value.split(/[\s,]+/).filter(Boolean);
         if (await save({ method: 'setValue', params: { keyPath: el.dataset.path.split('.'), value: value.length ? value : undefined } })) views.mcp.load();
-      },
-      'tg-tunnel': async (el) => {
-        const via = el.value === 'ssh' ? 'your server' : el.value === 'ngrok' ? 'ngrok' : 'cloudflared';
-        if (await save({ method: 'updateSetting', params: { key: 'telegramTunnel', value: el.value }, ok: `The dashboard reaches your phone through ${via} now` })) views.mcp.load();
       },
       // The default (in data-key) is written as no setting at all.
       'set-intake': async (el) => {
@@ -1377,33 +1507,6 @@ interface IntegrationHeadArgs {
       'bb-forget': async () => {
         if (await save({ method: 'saveBitbucket', params: { email: $<HTMLInputElement>('#bb-email')!.value, token: '' }, ok: 'Token removed' })) views.mcp.load();
       },
-      'tg-save': async () => {
-        const token = $<HTMLInputElement>('#tg-token')!.value.trim();
-        if (!token) return toast('Paste the token @BotFather gave you', 'warn');
-        if (await save({ method: 'saveTelegram', params: { token } })) views.mcp.load();
-      },
-      'tg-forget': async () => {
-        if (await save({ method: 'saveTelegram', params: { token: '' }, ok: 'Token removed: the bot stops' })) views.mcp.load();
-      },
-      'tg-pair': async () => {
-        if (await save({ method: 'telegramPair', params: undefined, ok: null })) views.mcp.load();
-      },
-      'tg-unpair': async () => {
-        if (await save({ method: 'telegramUnpair', params: undefined, ok: 'The bot answers no one now' })) views.mcp.load();
-      },
-      'tg-refresh': async () => {
-        await views.mcp.load();
-      },
-      'tg-ssh-save': async () => {
-        const host = $<HTMLInputElement>('#tg-ssh-host')!.value.trim();
-        const url = $<HTMLInputElement>('#tg-ssh-url')!.value.trim();
-        const port = Number($<HTMLInputElement>('#tg-ssh-port')!.value);
-        for (const [key, value] of [['telegramTunnelHost', host], ['telegramTunnelUrl', url], ['telegramTunnelPort', port]] as const) {
-          if (!(await save({ method: 'updateSetting', params: { key, value }, ok: null }))) return;
-        }
-        toast('Saved: the tunnel to your server starts', 'ok');
-        views.mcp.load();
-      },
       'bb-test': async () => {
         const me = await attempt('testBitbucket');
         if (me) toast(`Bitbucket: connected as ${me.name}${me.email ? ` (${me.email})` : ''}`, 'ok');
@@ -1420,6 +1523,13 @@ interface IntegrationHeadArgs {
         if ((await attempt('mcpLogin', { name: el.dataset.name })) !== undefined) views.mcp.load();
         else el.disabled = false;
       },
+      'mcp-login-all': async (el) => {
+        el.disabled = true;
+        const m = views.mcp.m;
+        for (const x of m ? m.servers.filter((s) => s.state === 'needs_auth' && s.canLogin && !s.login && !m.hidden.includes(s.name)) : []) await attempt('mcpLogin', { name: x.name });
+        await views.mcp.load();
+      },
+      'gh-account': () => attempt('ghAccount'),
       'mcp-hide': async (el) => {
         if ((await attempt('setMcpHidden', { name: el.dataset.name, hidden: el.dataset.hidden === '1' })) === undefined) return;
         // The rail's warning and the nav badge count the shown servers only.

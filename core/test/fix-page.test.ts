@@ -23,8 +23,8 @@ function options(html: string, change: string): { values: string[]; selected: st
 test('fix page: a failure the task waits at gets Fix in chat next to its answers, with a model and an effort to pick', async () => {
   const { regions } = await taskScreen(hookFailure);
   const cp = regions['task-checkpoint']!;
-  const actions = cp.match(/<div class="cp-actions">([\s\S]*?)<span class="muted small kbd-hint">/)![1]!;
-  assert.match(actions, /data-option="retry"[\s\S]*data-option="stop"[\s\S]*data-action="fix-in-chat"/, 'after the answers, as one of the actions');
+  const actions = cp.match(/<div class="cp-actions">([\s\S]*)<\/section>/)![1]!;
+  assert.match(actions, /data-action="fix-in-chat"[\s\S]*data-option="retry"/, 'before the answers, as one of the actions');
   assert.match(actions, /<button class="btn" data-action="fix-in-chat"[^>]*>[\s\S]*?Fix in chat<span class="fix-pick muted"><\/span><\/button>/, 'the size of the answers next to it, and nothing picked yet');
   assert.match(actions, /class="btn split-caret" data-action="eff-menu"/, 'the caret opens the menu as every menu of the page does');
   assert.deepEqual(options(cp, 'fix-model'), { values: ['inherit', 'opus', 'sonnet', 'haiku'], selected: 'inherit' });
@@ -102,6 +102,7 @@ test('fix page: red checks that wait for services show what they would run, and 
   );
   assert.deepEqual(drawn, [[services, 'approve-services']], 'what the engine found, with the button the screen answers');
   assert.match(regions['task-checkpoint']!, /data-action="approve-services">waits<\/div><pre class="log error">FAIL api services/, 'above the red output');
+  assert.match(regions['task-form']!, /data-option="retry"[\s\S]*data-action="fix-in-chat"[\s\S]*data-option="continue"[\s\S]*data-option="stop"/, 'the answers beside it');
 
   await view.actions['approve-services']!({ classList: { add() {}, remove() {} } });
   const sentCalls = sent(calls) as [string, Record<string, unknown>][];
@@ -161,11 +162,12 @@ test('fix page: a review that asks whether to post it offers Fix in terminal too
     checkpointFull: { id: 'post-review', options: ['post', 'skip'], at: 'then' },
     checkpointContext: { format: 'markdown', text: 'x', review: { url: 'u', repo: 'api', head: 'feat/cap', items } },
   };
-  const box = (id: string, checked: boolean) => ({ checked, dataset: { id } });
+  const untick = (screen: Awaited<ReturnType<typeof taskScreen>>, ...ids: string[]) => ids.forEach((id) => screen.view.changes['rv-pick']!({ checked: false, dataset: { id } }));
   const button = { closest: () => null };
 
-  const one = await taskScreen(asks, { elements: { '.rv-pick': [box('0.0', true), box('1.0', false)] } });
-  assert.match(one.regions['task-checkpoint']!, /data-action="fix-review-terminal" title="Finish the review without posting it[^"]*">[\s\S]*?Fix in terminal<span class="review-fix-pick muted">opus · high<\/span>/);
+  const one = await taskScreen(asks);
+  untick(one, '1.0');
+  assert.match(one.regions['task-checkpoint']!, /data-action="fix-review-terminal" title="Finish the review without posting it[^"]*">[\s\S]*?Fix 1 in terminal<span class="review-fix-pick muted">opus · high<\/span>/);
   await one.view.actions['fix-review-terminal']!(button);
   assert.deepEqual(sent(one.calls), [
     ['answer', { taskId: 'api-pr-12', checkpointId: 'post-review', option: 'skip', at: 'then', omit: ['1.0'] }],
@@ -173,13 +175,14 @@ test('fix page: a review that asks whether to post it offers Fix in terminal too
   ]);
 
   const toasts: unknown[] = [];
-  const none = await taskScreen(asks, { elements: { '.rv-pick': [box('0.0', false)] }, shell: { toast: (...t: unknown[]) => toasts.push(t) } });
+  const none = await taskScreen(asks, { shell: { toast: (...t: unknown[]) => toasts.push(t) } });
+  untick(none, '0.0', '1.0');
   await none.view.actions['fix-review-terminal']!(button);
   assert.deepEqual(toasts, [['Tick the findings to fix', 'warn']]);
   assert.deepEqual(sent(none.calls), [], 'nothing ticked: nothing to fix, and the review still waits');
 
   const asked: string[] = [];
-  const refused = await taskScreen(asks, { elements: { '.rv-pick': [box('0.0', true)] }, shell: { attempt: async (method: string) => void asked.push(method) } });
+  const refused = await taskScreen(asks, { shell: { attempt: async (method: string) => void asked.push(method) } });
   await refused.view.actions['fix-review-terminal']!(button);
   assert.deepEqual(asked, ['answer'], 'an answer that did not go through opens no terminal');
 

@@ -186,6 +186,12 @@ async function pluginIcon({ entry, fetch = globalThis.fetch, run = machineRun, h
   return where ? pictureData({ where, fetch, budget: { left: MAX_IMAGE_BYTES } }) : null;
 }
 
+/** A plugin's picture from the folder it is used from, as a data: URI. */
+async function folderIcon({ dir, icon }: { dir: string; icon: string }): Promise<string | null> {
+  const where = resolvePicture(icon, { dir });
+  return where && pictureData({ where, fetch: globalThis.fetch, budget: { left: MAX_IMAGE_BYTES } });
+}
+
 /** What a plugin of the catalog shows in its popup. Whatever cannot be read is null: the popup shows the rest. */
 async function pluginDetails({ entry, fetch = globalThis.fetch, run = machineRun, home }: { entry: CatalogEntry; fetch?: typeof globalThis.fetch; run?: Run; home?: string }): Promise<PluginDetails> {
   const gh = githubRepo(entry.repo);
@@ -249,4 +255,4 @@ async function pluginDetails({ entry, fetch = globalThis.fetch, run = machineRun
 }
 
 export type { PluginDetails };
-export { githubRepo, readmeParts, resolvePicture, pluginIcon, pluginDetails };
+export { folderIcon, githubRepo, readmeParts, resolvePicture, pluginIcon, pluginDetails };

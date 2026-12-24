@@ -7,7 +7,7 @@ import * as path from 'path';
 import type { Engine } from '../../core/src/engine';
 import { daemonPaths, readInfo, type EngineHost } from '../../core/src/daemon/discovery';
 import type { FromDaemon, HostSettings, Secrets } from '../../core/src/daemon/protocol';
-import type { EngineEvent, PermissionRequest } from '../../core/src/wire';
+import type { AgentMessage, EngineEvent, PermissionRequest } from '../../core/src/wire';
 import { DaemonClient } from './daemon-client';
 import type { LauncherArgs } from './cli-install';
 import { CREDENTIAL_KEYS } from './credentials';
@@ -238,8 +238,8 @@ class BackgroundLink {
   }
 
   /** A message for the agent of a task the background engine runs. */
-  async send(taskId: string, text: string): Promise<void> {
-    await this.client!.call({ method: 'message', params: { taskId, text } });
+  async send(taskId: string, message: AgentMessage): Promise<void> {
+    await this.client!.call({ method: 'message', params: { taskId, ...message } });
   }
 
   /** Keeps the computer awake while the task runs there (0 minutes: no longer). */

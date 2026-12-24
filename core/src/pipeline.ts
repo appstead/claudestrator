@@ -31,7 +31,7 @@ interface OwnLoop {
 /** Whether a stage works in the plan's repos (and so the task branches, commits and opens PRs). */
 const onRepos = (st: { scope: Scope }): boolean => st.scope === 'repo' || st.scope === 'repos';
 
-/** A stage works in repos before any plan stage names them: the task names its repos itself (`--repos`). */
+/** A stage works in repos before any plan stage names them: the task names its repos itself (`--repos`), or works in all. */
 function reposBeforePlan(stages: readonly { scope: Scope; output: Output }[]): boolean {
   const firstPlan = stages.findIndex((st) => st.output === 'plan');
   const firstRepo = stages.findIndex(onRepos);

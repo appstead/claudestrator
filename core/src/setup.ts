@@ -2,6 +2,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { exists } from './files';
+import { git, machineRun } from './plugin-install';
 import type { FoundRepo, RepoGuess, SuggestedGate } from './wire';
 import type { RepoLayer } from './config';
 import type { Gate } from './types';
@@ -59,9 +60,16 @@ async function findRepos(workspace: string): Promise<FoundRepo[]> {
       while (names.has(name)) name = `${name}-2`;
       names.add(name);
       const rel = path.relative(workspace, dir) || '.';
-      return { name, path: rel.split(path.sep).join('/'), dir, ...(await describeRepo(dir)) };
+      const [guess, lastCommit] = await Promise.all([describeRepo(dir), lastCommitOf(dir)]);
+      return { name, path: rel.split(path.sep).join('/'), dir, ...guess, lastCommit };
     })
   );
+}
+
+/** When the branch checked out in a repo last got a commit. */
+async function lastCommitOf(dir: string): Promise<string | null> {
+  const r = await git({ run: machineRun, cwd: dir, args: ['log', '-1', '--format=%cI'] }).catch(() => null);
+  return (r && r.code === 0 && r.stdout.trim()) || null;
 }
 
 async function packageManager(dir: string): Promise<string> {
@@ -176,7 +184,7 @@ async function reposFromFolders({ root, folders, taken = { names: [], dirs: [] }
       names.add(name);
       const rel = path.relative(root, dir);
       const outside = rel.startsWith('..') || path.isAbsolute(rel);
-      repos.push({ name, path: outside ? dir : (rel || '.').split(path.sep).join('/'), dir, outside, ...(await describeRepo(dir)) });
+      repos.push({ name, path: outside ? dir : (rel || '.').split(path.sep).join('/'), dir, outside, ...(await describeRepo(dir)), lastCommit: await lastCommitOf(dir) });
     }
   }
   return { repos, notRepos };

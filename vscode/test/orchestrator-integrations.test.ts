@@ -122,13 +122,18 @@ test('telegram: a Telegram token is checked before it is kept; pairing makes a c
     await assert.rejects(orch.save('not a token'), /not a bot token/);
     assert.equal(secrets.size, 0, 'nothing kept');
     await assert.rejects(orch.pair(), /Save the bot token first/);
-    assert.deepEqual(await orch.settings(), { hasToken: false, bot: null, paired: null, code: null, state: null, app: null, tunnel: 'cloudflared', server: { host: '', url: '', port: 8787 } });
+    assert.deepEqual(await orch.settings(), { hasToken: false, bot: null, paired: null, code: null, state: null, app: null, tunnel: 'cloudflared', server: { host: '', url: '', port: 8787 }, news: ['needsYou', 'finished', 'permission'] });
 
     // As if saved: Telegram is not asked here.
     orch.token = '123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw0';
     const code = await orch.pair();
     assert.match(code.code, /^\d{6}$/);
     assert.deepEqual((await orch.settings()).code, code);
+    assert.equal(code.qr, null, 'no link while the bot has no name');
+    await orch.setNews('limit', true);
+    await orch.setNews('finished', false);
+    assert.deepEqual((await orch.settings()).code, code, 'the code stays');
+    await assert.rejects(orch.test(), /Pair your phone first/);
     const file = path.join(home, '.claudestrator', 'telegram.json');
     assert.equal((await fs.stat(file)).mode & 0o777, 0o600);
 
@@ -137,8 +142,19 @@ test('telegram: a Telegram token is checked before it is kept; pairing makes a c
     assert.equal((await orch.settings()).paired, null);
     await fs.writeFile(file, JSON.stringify({ paired: { botId: 123456789, userId: 42, chatId: 42, name: 'Ada' }, pending: null }));
     assert.equal((await orch.settings()).paired, 'Ada');
+    await orch.setNews('permission', false);
+    const { fetch } = globalThis;
+    const sent: unknown[] = [];
+    globalThis.fetch = (async (url: unknown, init: { body: string }) => (sent.push([String(url).split('/').at(-1), JSON.parse(init.body)]), new Response(JSON.stringify({ ok: true, result: {} })))) as typeof globalThis.fetch;
+    try {
+      await orch.test();
+    } finally {
+      globalThis.fetch = fetch;
+    }
+    assert.deepEqual(sent, [['sendMessage', { chat_id: 42, text: 'It works: what needs you in Claudestrator comes here.' }]]);
     await orch.unpair();
     assert.equal((await orch.settings()).paired, null);
+    assert.deepEqual((await orch.settings()).news, ['needsYou', 'finished'], 'what it writes about stays for the next phone');
 
     await orch.save('');
     assert.equal(orch.token, undefined);

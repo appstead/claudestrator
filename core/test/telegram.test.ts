@@ -6,7 +6,7 @@ import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 
 import { TelegramError, botIdOf, httpTelegram, parseUpdate, type TelegramApi } from '../src/remote/telegram';
-import { PairingFile, claim, newCode, pairedWith, type PairingState } from '../src/remote/pairing';
+import { PairingFile, claim, newCode, newsOf, pairedWith, parsePairing, type PairingState } from '../src/remote/pairing';
 import { TelegramBot, parseCommand, describeInput, type BotEngine, type BotOps } from '../src/remote/bot';
 import { TelegramRemote } from '../src/remote/remote';
 import { TUNNELS } from '../src/remote/tunnel';
@@ -490,6 +490,52 @@ test('bot: /tasks, /task with Stop, and /new with a scenario to pick', async () 
   await settle();
   assert.deepEqual(t.did.at(-1), 'start audit: Add a health endpoint');
   assert.match(String(t.api.last('editMessageText').params.text), /Started: T-2/);
+  t.bot.stop();
+});
+
+test('bot: /open gives the dashboard while its tunnel is up, and says why it cannot when it is not', async () => {
+  const t = setup();
+  t.api.text({ text: '/open' });
+  await settle();
+  assert.match(String(t.api.sent().at(-1)!.params.text), /not reachable from your phone now: its tunnel is not up/);
+  t.bot.setApp('https://x.trycloudflare.com');
+  t.api.text({ text: '/open' });
+  await settle();
+  const opened = t.api.sent().at(-1)!;
+  assert.equal(opened.params.text, 'The dashboard, on your phone:');
+  assert.deepEqual((opened.params.reply_markup as { inline_keyboard: unknown[][] }).inline_keyboard, [[{ text: 'Open', web_app: { url: 'https://x.trycloudflare.com' } }]]);
+  t.bot.stop();
+});
+
+test('pairing: what the bot writes about is kept when another phone is paired; until you choose, all but the limits', () => {
+  assert.deepEqual(newsOf({ paired: null, pending: null }), ['needsYou', 'finished', 'permission']);
+  const read = parsePairing({ paired: null, pending: { botId: BOT, code: '123456', expiresAt: 2 }, news: ['limit', 'gossip', 'finished'] });
+  assert.deepEqual(read.news, ['finished', 'limit'], 'only what the bot knows');
+  const r = claim({ state: read, botId: BOT, code: '123456', userId: 42, chatId: 42, name: 'Ada', now: 1 });
+  assert.equal(r.paired, true);
+  assert.deepEqual(r.state.news, ['finished', 'limit']);
+  assert.deepEqual(parsePairing({ news: [] }).news, [], 'nothing at all is a choice too');
+});
+
+test('bot: it writes only about what you chose, and tells of a limit almost used up once', async () => {
+  const t = setup();
+  const limits = (pct: number, resetsAt = 1_800_000_000) => t.bot.onEvent(WS, { name: 'limits', data: { fiveHour: { pct, resetsAt }, sevenDay: { pct: 10, resetsAt: 1_900_000_000 } } });
+  limits(95);
+  await t.bot.idle;
+  assert.equal(t.api.sent().length, 0, 'limits are off until you turn them on');
+
+  t.setState({ ...t.state(), news: ['limit'] });
+  t.bot.onEvent(WS, { name: 'finished', data: { taskId: 'T-1', state: {} as never } });
+  limits(89);
+  limits(92);
+  limits(96);
+  await t.bot.idle;
+  const said = t.api.sent().map((m) => String(m.params.text));
+  assert.equal(said.length, 1, 'not the finished task, and the window once');
+  assert.match(said[0]!, /^⚠️ 92% of the 5-hour limit is used; it starts again \w{3}.* \d\d:\d\d\.$/);
+  limits(91, 1_800_018_000);
+  await t.bot.idle;
+  assert.equal(t.api.sent().length, 2, 'the next window is another one');
   t.bot.stop();
 });
 

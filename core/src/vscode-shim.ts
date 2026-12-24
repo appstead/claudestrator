@@ -459,6 +459,7 @@ const commands = {
   executeCommand: async (command: string, ...args: unknown[]): Promise<void> => {
     const target = args[0] as Uri | undefined;
     if (command === 'markdown.showPreviewToSide' && target) await request('openFile', { path: target.fsPath, preview: true, beside: true });
+    else if (command === 'vscode.open' && target) await request('openFile', { path: target.fsPath, beside: true });
     else if (command === 'revealInExplorer' && target) await request('reveal', { path: target.fsPath, inOS: false });
     else if (command === 'revealFileInOS' && target) await request('reveal', { path: target.fsPath, inOS: true });
     else if (command !== 'setContext') console.error('[claudestrator] ignored command', command);

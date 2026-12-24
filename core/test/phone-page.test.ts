@@ -49,7 +49,7 @@ test('phone page: it may ask what the server told it at sign-in, and nothing whe
 });
 
 test('phone page: the controls of requests it may not ask are not drawn; the others, and a window\'s page, are', () => {
-  const html = '<div><button data-action="stop" data-id="T-1">Stop</button><button data-action="cleanup">Clean up</button><a data-action="open-artifact" data-file="x">x</a><button data-action="agent-add">Add</button></div>';
+  const html = '<div><button data-action="stop" data-id="T-1">Stop</button><button data-action="cleanup">Clean up</button><a data-action="open-artifact" data-file="x">x</a><button data-action="agent-add">Add</button><button data-action="agent-set">High</button></div>';
   assert.equal(gate('telegram', [...REMOTE_METHODS]).allowed(html), '<div><button data-action="stop" data-id="T-1">Stop</button></div>');
   assert.equal(gate('telegram', ['openFile', 'run']).allowed(html), '<div><button data-action="stop" data-id="T-1">Stop</button><a data-action="open-artifact" data-file="x">x</a></div>', 'one more request allowed, its controls drawn');
   assert.equal(gate('desktop').allowed(html), html);
@@ -68,7 +68,7 @@ test('phone page: a review that asks whether to post it keeps its answers on the
   assert.match(card, /fix-review-terminal/);
   const phone = gate('telegram', [...REMOTE_METHODS]).allowed(card);
   assert.doesNotMatch(phone, /fix-review-terminal/);
-  assert.match(phone, /data-option="post"[\s\S]*data-option="skip"/);
+  assert.match(phone, /data-option="skip"[\s\S]*data-option="post"/);
 });
 
 test("phone page: Settings' Open and Move of the tasks' folder are the computer's, not drawn on the phone", () => {
@@ -78,7 +78,7 @@ test("phone page: Settings' Open and Move of the tasks' folder are the computer'
 
 test("phone page: a menu left with nothing the phone may do is not shown, nor what opens it (the task's More, Fix in chat)", () => {
   const css = fs.readFileSync(path.join(__dirname, '..', '..', 'page', 'app.css'), 'utf8');
-  assert.match(css, /^body\.cs-phone \.menu-wrap:not\(:has\(\.menu \[data-action\]\)\) \{ display: none; \}$/m);
+  assert.match(css, /^body\.cs-phone \.menu-wrap:not\(\.acc-wrap\):not\(:has\(\.menu \[data-action\]\)\) \{ display: none; \}$/m);
   // What is left of the task's More on the phone: no control in the menu, only the button that opens it.
   const more = '<div class="menu-wrap"><button data-action="task-menu">…</button><div class="menu"><button data-action="open-diff">Diff</button><button data-action="reveal">Reveal</button><button data-action="cleanup">Clean up</button></div></div>';
   assert.doesNotMatch(gate('telegram', [...REMOTE_METHODS]).allowed(more), /data-action="(open-diff|reveal|cleanup)"/);

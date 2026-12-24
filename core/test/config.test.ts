@@ -608,3 +608,18 @@ test("config: a scenario's pr.push and pr.post are checked, and a project's that
   assert.notDeepEqual(validateConfigLayer({ scenarios: { fix: { label: 'Fix', pr: { post: 'everything' }, agents: [{ loop: { steps: ['developer', 'reviewer'] } }] } } }), []);
   assert.deepEqual(await loosenedBy(`scenarios:\n  fix:\n    label: Fix\n    pr: { post: summary, postWhen: auto }\n    agents:\n      - loop: { steps: [developer, reviewer] }\n`), [`the project's config (.claudestrator/config.yaml) posts a pull request's review to it without asking (its scenario "fix": pr.postWhen: auto)`]);
 });
+
+test('config edits: a repo saved from the page keeps what the page does not edit of its worktree, and a check turned off stays with its command', async () => {
+  const ws = workspace('repos:\n  api:\n    worktree:\n      copy: [.env.test]   # not in git\n      setup: [npm ci]\n    gates:\n      - { name: lint, cmd: npm run lint }\n');
+  const gates = [{ name: 'lint', cmd: 'npm run lint', enabled: false }];
+  await config.setRepo({ workspace: ws, name: 'api', layer: { gates } });
+  const read = async () => (await config.readProjectLayer(ws)).layer!.repos!.api!;
+  assert.deepEqual((await read()).worktree, { copy: ['.env.test'], setup: ['npm ci'] });
+  assert.deepEqual((await read()).gates, gates);
+  assert.match(projectText(ws), /copy: \[\.env\.test\] +# not in git/);
+
+  await config.setRepo({ workspace: ws, name: 'api', layer: { gates, worktree: { setup: ['make deps'] } } });
+  assert.deepEqual((await read()).worktree, { copy: ['.env.test'], setup: ['make deps'] });
+  await config.setRepo({ workspace: ws, name: 'api', layer: { gates, worktree: { setup: [] } } });
+  assert.deepEqual((await read()).worktree, { copy: ['.env.test'] }, 'no command left');
+});

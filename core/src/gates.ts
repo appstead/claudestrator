@@ -6,8 +6,9 @@ import { getChildEnv, GitRepo } from './git';
 import { writeReplacing } from './files';
 import { plainLauncher, type Launcher } from './sandbox';
 import { AGENT_ENV, credentialVars, GITHUB_TOKENS } from './settings';
-import type { RepoConfig } from './types';
-import type { GateResult, RepoGates } from './wire';
+import { isRecord } from './narrow';
+import type { Gate, RepoConfig } from './types';
+import type { GateCheck, GateResult, GateTry, LastCheck, RepoGates } from './wire';
 
 /** What an agent reads of a failing check: its last lines, a long line cut, all of it within a few KB. The log has it all. */
 const TAIL_LINES = 40;
@@ -210,6 +211,36 @@ function spawnShell({ file: bin, args, env }: Awaited<ReturnType<Launcher>>, { c
   });
 }
 
+/** The checks of a repo that run: all but the ones turned off (`enabled: false`). */
+const activeGates = (repo: RepoConfig): Gate[] => repo.gates.filter((g) => g.enabled !== false);
+
+const lastRunsFile = (dir: string, repo: string): string => path.join(dir, `${slug(repo)}.last.json`);
+
+/** How each check of a repo went the last time it ran, by its name (`rememberRuns`). */
+async function lastRuns(dir: string, repo: string): Promise<Record<string, LastCheck>> {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(await fs.promises.readFile(lastRunsFile(dir, repo), 'utf8'));
+  } catch {
+    return {};
+  }
+  const out: Record<string, LastCheck> = {};
+  for (const [gate, x] of Object.entries(isRecord(raw) ? raw : {})) {
+    if (isRecord(x) && (x.status === 'pass' || x.status === 'fail') && typeof x.ms === 'number' && typeof x.at === 'string') out[gate] = { status: x.status, ms: x.ms, at: x.at };
+  }
+  return out;
+}
+
+/** Keeps how a run's checks went, for the Repos page: `dir` is the state's folder of the checks' logs. A skipped one keeps its last run. */
+async function rememberRuns(dir: string, run: RepoGates): Promise<void> {
+  const ran = run.results.filter((r): r is GateResult & { status: 'pass' | 'fail'; ms: number } => r.ms !== undefined && r.status !== 'skipped');
+  if (!ran.length) return;
+  const at = new Date().toISOString();
+  const next = { ...(await lastRuns(dir, run.repo)), ...Object.fromEntries(ran.map((r) => [r.gate, { status: r.status, ms: r.ms, at }])) };
+  await fs.promises.mkdir(dir, { recursive: true });
+  await writeReplacing(lastRunsFile(dir, run.repo), `${JSON.stringify(next)}\n`);
+}
+
 /**
  * Runs a repo's gates. A repo without changes is skipped, and so is a gate whose `when` prefix matches
  * no changed file (unless `force`). Logs go to `logDir`. `onGate(name)` reports progress. `signal` stops the gate
@@ -245,7 +276,8 @@ async function runGates({ repo, dir, logDir, timeoutMs = 15 * 60000, force = fal
   if (!(await git.isRepo())) {
     return { repo: repo.name, status: 'fail', results: [{ repo: repo.name, gate: '(repo)', status: 'fail' }], summary: `FAIL ${repo.name}: not a git repo at ${dir}` };
   }
-  if (repo.gates.length === 0) return { repo: repo.name, status: 'skipped', results: [], summary: `SKIP ${repo.name}: no gates configured` };
+  const gates = activeGates(repo);
+  if (gates.length === 0) return { repo: repo.name, status: 'skipped', results: [], summary: `SKIP ${repo.name}: no gates configured` };
 
   const changed = await git.changedFiles(repo.baseBranch);
   if (changed.length === 0 && !force) return { repo: repo.name, status: 'skipped', results: [], summary: `SKIP ${repo.name}: no changes` };
@@ -257,7 +289,7 @@ async function runGates({ repo, dir, logDir, timeoutMs = 15 * 60000, force = fal
   }
   const results: GateResult[] = [];
   const lines: string[] = [];
-  for (const gate of repo.gates) {
+  for (const gate of gates) {
     if (signal && signal.aborted) {
       results.push({ repo: repo.name, gate: gate.name, status: 'skipped' });
       lines.push(`SKIP ${repo.name} ${gate.name}: the task was stopped`);
@@ -304,4 +336,47 @@ async function runGates({ repo, dir, logDir, timeoutMs = 15 * 60000, force = fal
 }
 
 export type { GateResult, RepoGates };
-export { changedUnder, plain, PLAIN_ENV, runGates, runShell, sandboxNote, tailOf, withoutCredentials };
+interface GateLine extends GateCheck {
+  cmd?: string;
+  log?: string;
+  output: string;
+}
+
+/** The checks a `gates_ran` event tells of, from its summary: `runGates` writes a line for each, a red one's output indented under it. */
+function gateLines(summary: string): GateLine[] {
+  const out: GateLine[] = [];
+  for (const line of summary.split('\n')) {
+    const m = /^(PASS|FAIL|SKIP) (\S+) (.+)$/.exec(line);
+    if (!m) {
+      const red = out[out.length - 1];
+      if (red && !red.ok) red.output += `${red.output && '\n'}${line.replace(/^ {4}/, '')}`;
+      continue;
+    }
+    const [repo, rest] = [m[2]!, m[3]!];
+    if (m[1] === 'SKIP') continue;
+    const ran = /^(.+?) \(exit [^;]*; cd \S+ && (.*)\) log: (.+)$/.exec(rest);
+    // What kept the services of a repo from starting is in the line itself.
+    const services = /^services: (.+)$/.exec(rest);
+    out.push({ repo, name: ran ? ran[1]! : services ? 'services' : rest, ok: m[1] === 'PASS', output: services ? services[1]! : '', ...(ran && { cmd: ran[2]!, log: ran[3]! }) });
+  }
+  return out;
+}
+
+/** How each check went the last time a task's steps ran it, from the summaries of their runs. */
+function checksOf(summaries: readonly string[]): GateCheck[] {
+  const last = new Map<string, GateCheck>();
+  for (const { repo, name, ok } of summaries.flatMap(gateLines)) last.set(`${repo} ${name}`, { repo, name, ok });
+  return [...last.values()];
+}
+
+/** Each try of a step at its checks: what passed, and what stayed red with its output. A try run again counts once. */
+function gateTries(runs: readonly { attempt: number; summary: string }[]): GateTry[] {
+  const tries = new Map<number, GateTry>();
+  for (const { attempt, summary } of runs) {
+    const lines = gateLines(summary);
+    tries.set(attempt, { attempt, passed: lines.filter((l) => l.ok).map((l) => l.name), red: lines.filter((l) => !l.ok).map(({ ok: _ok, ...l }) => l) });
+  }
+  return [...tries.values()];
+}
+
+export { activeGates, checksOf, gateTries, changedUnder, lastRuns, plain, PLAIN_ENV, rememberRuns, runGates, runShell, sandboxNote, tailOf, withoutCredentials };

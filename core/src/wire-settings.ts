@@ -1,6 +1,6 @@
 // What the host and the page say about the settings (wire.ts): the editor's, and the phone's (Telegram, its tunnel).
 // Types only, like wire.ts: the page reads them too.
-import type { PageColors } from './colors';
+import type { PageColors, PageTheme } from './colors';
 import type { SoundLevel } from './sounds';
 import type { Account, AccountEntry, HealthSummary } from './wire-config';
 
@@ -21,6 +21,8 @@ export interface SettingsData {
   themeColor: string;
   /** `claudestrator.buttonColor`: #rrggbb, or empty for the palette's. */
   buttonColor: string;
+  /** Dark or light (`claudestrator.theme`). */
+  theme: PageTheme;
   workspaceFolder: string | undefined;
   /** Where `workspaceFolder` is set: your user settings, or this workspace's own (`.vscode/settings.json`). */
   workspaceFolderFrom: 'user' | 'workspace' | null;
@@ -69,11 +71,18 @@ export interface TelegramSettings {
   app: string | null;
   tunnel: TunnelChoice;
   server: ServerTunnel;
+  /** What the bot writes about by itself. */
+  news: PhoneNews[];
 }
+
+/** What the bot can write about: a task's question, a task's end, a tool an agent asks to use, a limit almost used up. */
+export type PhoneNews = 'needsYou' | 'finished' | 'permission' | 'limit';
 
 export interface TelegramCode {
   code: string;
   expiresAt: number;
+  /** The link that sends the code, as a QR code for the phone's camera; null until the bot's name is known. */
+  qr: { side: number; path: string } | null;
 }
 
 export interface AtlassianUser {

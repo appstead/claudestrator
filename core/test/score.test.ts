@@ -107,7 +107,7 @@ test('task screen: a fix round says which one it is, and the runs of a step are 
   const { regions, view } = await taskScreen({ pipeline: PIPELINE, steps, maxRounds: 3 });
   assert.match(regions['task-way']!, /class="score-round">.*?Round 2 of 3</);
   view.actions['select-step']!({ dataset: { key: 'a1' } });
-  assert.match(regions['transcript-head']!, /class="tab active" data-action="select-step" data-key="a1">Round 1<.*data-key="a2">Round 2 <span class="run-now">now/s);
+  assert.match(regions.lanes!, /class="tab active" data-action="select-step" data-key="a1">Round 1<.*data-key="a2">Round 2 <span class="run-now">now/s);
 });
 
 /** The shell's helpers a card reads, as the page has them. */
@@ -131,7 +131,7 @@ test('task screen: a card says how its step ended: the time it took, the verdict
   assert.deepEqual(await line({}), ['[check] 5m', 'done']);
   assert.deepEqual(await line({ startedAt: undefined }), ['[check] done', 'done']);
   assert.deepEqual(await line({ gateRuns: [{ status: 'fail' }, { status: 'pass' }] }), ['[check] 5m', 'done'], 'the last run of the checks counts');
-  assert.deepEqual(await line({ gateRuns: [{ status: 'pass' }, { status: 'fail' }] }), ['[check] checks are red', 'done']);
+  assert.deepEqual(await line({ gateRuns: [{ status: 'pass' }, { status: 'fail' }] }), ['checks are red', 'done']);
   assert.deepEqual(await line({ verdict: { status: 'approved', blocking: 0 } }), ['[check] approved', 'done']);
   assert.deepEqual(await line({ verdict: { status: 'changes_requested', blocking: 2 } }), ['2 blockers', 'done'], 'no tick on a review that asks for changes');
   assert.deepEqual(await line({ audit: { findings: 1 } }), ['[check] 1 finding', 'done']);
@@ -161,7 +161,7 @@ test('task screen: your decisions say what was asked, and when you said yes', as
   assert.deepEqual(await human('gate-failed', 'waiting', { label: 'Red checks' }), ['Red checks', 'waits for you']);
   const [title, time] = await human('approve-plan', 'done', { endedAt: '2026-01-01T10:05:00Z' });
   assert.equal(title, 'Approved');
-  assert.match(time!, /^\d{1,2}:05/);
+  assert.match(time!, /^by you, \d{2}:05$/);
 });
 
 test('task screen: the way starts with what the task came from, by its name when it has one', async () => {
@@ -194,9 +194,9 @@ test('task screen: agents of one step past three are one card that says agents, 
 test('task screen: two tries of a step in one round are told apart by number, and one run has nothing to switch', async () => {
   const { regions, view } = await taskScreen({ pipeline: PIPELINE, steps: [ticket, run('planner', 'done', { key: 'p' }), run('tester', 'failed', { key: 't1' }), run('tester', 'done', { key: 't2' })] }, { shell: WORDS });
   view.actions['select-step']!({ dataset: { key: 't2' } });
-  assert.match(regions['transcript-head']!, /data-key="t1">Run 1<.*data-key="t2">Run 2</s);
+  assert.match(regions.lanes!, /data-key="t1">Run 1<.*data-key="t2">Run 2</s);
   view.actions['select-step']!({ dataset: { key: 'p' } });
-  assert.doesNotMatch(regions['transcript-head']!, /tabs runs/);
+  assert.doesNotMatch(regions.lanes!, /tabs runs/);
 });
 
 test('task screen: a task without steps has no way', async () => {

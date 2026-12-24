@@ -13,7 +13,7 @@ import { AtlassianClient } from '../src/atlassian';
 import * as view from '../src/view';
 import { TaskService } from '../src/store';
 import { workspaceLayout } from '../src/state';
-import { git, workspace, harness, only, runTask, previewOf, text, waitFor } from './helpers/e2e';
+import { git, workspace, harness, only, remoteSetup, runTask, previewOf, text, waitFor } from './helpers/e2e';
 import type { Engine, PermissionRequest } from '../src/engine';
 import type { Agent, Readiness } from '../src/types';
 import type { RunnerOptions } from '../src/runner';
@@ -593,24 +593,6 @@ test('engine: an audit finds bugs and bottlenecks, rates them and reports; a Jir
   }
 });
 
-/**
- * Repos of `ws` with a bare origin each, a pre-push hook in the first, and a gh that opens PRs (`gh pr edit` answers
- * with `edit`): what publishing needs.
- */
-function remoteSetup(ws: string, hook: string, { repos = ['api'], edit = 'exit 0' }: { repos?: string[]; edit?: string } = {}) {
-  for (const name of repos) {
-    const bare = path.join(ws, `${name}-remote.git`);
-    git(ws, 'init', '-q', '--bare', bare);
-    git(path.join(ws, name), 'remote', 'add', 'origin', bare);
-    git(path.join(ws, name), 'push', '-q', 'origin', 'main');
-  }
-  const api = path.join(ws, repos[0]!);
-  fs.writeFileSync(path.join(api, '.git', 'hooks', 'pre-push'), hook, { mode: 0o755 });
-  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-gh-'));
-  fs.writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\ncase "$1 $2" in "pr view") exit 1;; "pr create") echo "https://github.com/acme/$(basename "$PWD")/pull/7";; "pr edit") ${edit};; *) exit 0;; esac\n`, { mode: 0o755 });
-  return { remote: path.join(ws, `${repos[0]}-remote.git`), api, path: `${bin}${path.delimiter}${process.env.PATH}` };
-}
-
 test('engine: checks and git hooks get no credential of yours, and the pre-push hook runs once, before git pushes', async () => {
   const ws = workspace(['api'], `pipeline: [planner, developer]\nrepos:\n  api:\n    gates:\n      - { name: env, cmd: 'test -z "$ACME_DEPLOY_TOKEN" && test "$DATABASE_URL" = postgres://u:p@db/x && test "$CLAUDESTRATOR_AGENT" = 1' }\npolicy: { checkEnv: [DATABASE_URL] }\n`);
   const { remote, path: PATH } = remoteSetup(ws, '#!/bin/sh\necho "$1 $2 $(cat) token=${ACME_DEPLOY_TOKEN:-none}" >> "$FAKE_STATE/pre-push.log"\n');
@@ -947,7 +929,7 @@ test('engine: a scenario without a planner works in the repos the task names, on
   const h = await harness(ws, { FAKE_REPOS: 'api' });
   try {
     assert.match((await previewOf(h.engine, { text: 'Fix the typo --repos billing', scenario: 'hotfix' })).problem!, /--repos names repos this workspace does not have: billing \(configured: api, web\)/);
-    assert.match((await previewOf(h.engine, { text: 'Add a thing --repos api' })).problem!, /the planner names the repos/, 'deliver has a planner');
+    assert.equal((await previewOf(h.engine, { text: 'Add a thing --repos api' })).problem, undefined, 'deliver: the planner picks among them');
     assert.equal((await previewOf(h.engine, { text: 'Fix the typo --repos api', scenario: 'hotfix' })).problem, undefined);
 
     const { taskId } = await h.engine.start({ text: 'Fix the typo in the README --repos api --auto', scenario: 'hotfix' });
@@ -1038,8 +1020,8 @@ test('engine: a message to the agent is taken while it works, not while its chec
       const live = h.engine.live(taskId);
       return live && live.phase === 'gates';
     }, 60000);
-    assert.throws(() => h.engine.sendMessage(taskId, 'also rename X'), /not working right now/);
-    assert.equal((await view.detail(h.engine, taskId)).canMessage, false, 'the box says so too');
+    assert.throws(() => h.engine.sendMessage(taskId, { text: 'also rename X' }), /not working right now/);
+    assert.deepEqual((await view.detail(h.engine, taskId)).messageTo, [], 'the box says so too');
     const s = await run;
     assert.equal(s.checkpoint && s.checkpoint.id, 'confirm-push');
   } finally {
@@ -1098,11 +1080,17 @@ test('engine: a retried step is told why its attempt before failed', async () =>
     const { taskId } = await h.engine.start({ text: 'Add the feature', auto: true });
     let s = await runTask(h.engine, taskId);
     assert.equal(s.checkpoint && s.checkpoint.id, 'gate-failure');
-    await h.engine.answer({ taskId, checkpointId: 'gate-failure', option: 'retry' });
+    const ctx = await h.engine.checkpointContext(s, s.checkpoint!);
+    assert.deepEqual(ctx.tries!.map((t) => [t.attempt, t.red.map((c) => [c.name, c.cmd, c.output])]), [[1, [['lint', 'echo "lint: 1 error in src/a.ts"; exit 1', 'lint: 1 error in src/a.ts']]]]);
+    assert.equal(ctx.maxTries, 1);
+    assert.match(ctx.says!, /Changed feature\.txt/);
+    await h.engine.answer({ taskId, checkpointId: 'gate-failure', option: 'retry', args: { model: 'opus' } });
     s = await waitFor(async () => (h.engine.isRunning(taskId) ? null : await h.engine.svc.state(taskId)), 60000);
     const steps = (await view.detail(h.engine, taskId)).steps.filter((st) => st.agent === 'developer' && st.key);
     const prompt = text((await h.engine.svc.readTranscript({ taskId, key: steps[steps.length - 1]!.key! })).find((i) => i.type === 'prompt')!.text);
     assert.match(prompt, /Mode: retry: the previous attempt failed; why is below/);
+    assert.deepEqual(s.model, { developer: 'opus' }, 'the model you gave it to does it from here on');
+    assert.equal((await h.engine.checkpointContext(s, s.checkpoint!)).tries!.length, 1, 'its tries start anew');
     assert.match(prompt, /Why the previous attempt failed[^\n]*:\nChecks were still red after 1 attempt:\n[\s\S]*lint: 1 error in src\/a\.ts/);
   } finally {
     h.hooks.dispose();

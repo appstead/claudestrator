@@ -37,6 +37,12 @@ interface CatalogEntry extends GitSource {
   description: string;
   /** Its picture, relative to the repository: shown on its card and in its popup. */
   icon?: string;
+  /** What it is called here (Git, for githor). */
+  title?: string;
+  /** What the machine must have for it. */
+  needs?: string[];
+  /** What it adds, each with an icon of the page's. */
+  gets?: { icon: string; text: string }[];
 }
 
 interface ExecResult {
@@ -61,13 +67,16 @@ function parseCatalog(raw: unknown): CatalogEntry[] {
   if (!isRecord(raw) || !Array.isArray(raw.plugins)) throw new Error('the plugin catalog has no list of plugins');
   return raw.plugins.flatMap((p): CatalogEntry[] => {
     if (!isRecord(p)) return [];
-    const { name, description, repo, setup, library, icon } = p;
+    const { name, description, repo, setup, library, icon, title, needs, gets } = p;
     if (typeof name !== 'string' || !NAME.test(name) || typeof repo !== 'string' || !REPO.test(repo)) return [];
     if (!Array.isArray(setup) || !setup.every((s): s is string[] => Array.isArray(s) && s.length > 0 && s.every((w) => typeof w === 'string' && WORD.test(w)))) return [];
     const file = library === undefined ? 'library.yaml' : library;
     if (typeof file !== 'string' || !insideClone(file)) return [];
     const entry: CatalogEntry = { name, description: typeof description === 'string' ? description : '', repo, setup, library: file };
     if (typeof icon === 'string' && repoPicture(icon)) entry.icon = icon;
+    if (typeof title === 'string' && title) entry.title = title;
+    if (Array.isArray(needs)) entry.needs = needs.filter((n): n is string => typeof n === 'string');
+    if (Array.isArray(gets)) entry.gets = gets.flatMap((g) => (isRecord(g) && typeof g.icon === 'string' && /^[a-z]+$/.test(g.icon) && typeof g.text === 'string' ? [{ icon: g.icon, text: g.text }] : []));
     return [entry];
   });
 }
@@ -77,7 +86,9 @@ async function readCatalog({ fetch = globalThis.fetch }: { fetch?: typeof global
   try {
     const res = await fetch(CATALOG_URL, { signal: AbortSignal.timeout(CATALOG_MS) });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return { entries: parseCatalog(await res.json()), online: true };
+    // What this version says of a plugin stays where the catalog online says nothing of it.
+    const mine = new Map(parseCatalog(builtInCatalog).map(({ title, needs, gets, name }) => [name, { ...(title && { title }), ...(needs && { needs }), ...(gets && { gets }) }]));
+    return { entries: parseCatalog(await res.json()).map((e) => ({ ...mine.get(e.name), ...e })), online: true };
   } catch {
     return { entries: parseCatalog(builtInCatalog), online: false };
   }

@@ -8,10 +8,11 @@ import { TelegramRemote, type RemoteArgs } from '../../core/src/remote/remote';
 import { tunnelKind } from '../../core/src/remote/tunnel';
 import { workspaceOf, type PageOpener, type WorkspaceProvider } from '../../core/src/remote/hub';
 import { TelegramError, botIdOf, botTokenFrom, httpTelegram, parseMe } from '../../core/src/remote/telegram';
-import { PairingFile, newCode, pairedWith } from '../../core/src/remote/pairing';
+import { PairingFile, newCode, newsOf, pairedWith } from '../../core/src/remote/pairing';
 import type { BotEngine } from '../../core/src/remote/bot';
+import { qrPath } from '../../core/src/qr';
 import { which } from '../../core/src/env';
-import type { EngineEvent, ServerTunnel, TelegramCode, TelegramSettings, TunnelChoice } from '../../core/src/wire';
+import type { EngineEvent, PhoneNews, ServerTunnel, TelegramCode, TelegramSettings, TunnelChoice } from '../../core/src/wire';
 import type { HealthChecks } from './health';
 import { settings } from './settings';
 
@@ -158,8 +159,8 @@ class TelegramHost {
     const state = await new PairingFile(os.homedir()).read();
     const paired = botId === null ? null : pairedWith(state, botId);
     const p = state.pending;
-    const code = p && p.botId === botId && p.expiresAt > Date.now() ? { code: p.code, expiresAt: p.expiresAt } : null;
-    return { hasToken: Boolean(this.token), bot: this.remote?.me?.username ?? null, paired: paired ? paired.name : null, code, state: this.remote?.state ?? null, app: this.remote?.app ?? null, tunnel: this.tunnel(), server: this.server() };
+    const code = p && p.botId === botId && p.expiresAt > Date.now() ? this.#code(p) : null;
+    return { hasToken: Boolean(this.token), bot: this.remote?.me?.username ?? null, paired: paired ? paired.name : null, code, state: this.remote?.state ?? null, app: this.remote?.app ?? null, tunnel: this.tunnel(), server: this.server(), news: [...newsOf(state)] };
   }
 
   /** A code to send the bot; whoever it answered, it answers no more until the code is sent. */
@@ -167,12 +168,36 @@ class TelegramHost {
     const botId = this.token ? botIdOf(this.token) : null;
     if (botId === null) throw new Error('Save the bot token first');
     const pending = newCode({ botId, now: Date.now() });
-    await new PairingFile(os.homedir()).write({ paired: null, pending });
-    return { code: pending.code, expiresAt: pending.expiresAt };
+    const file = new PairingFile(os.homedir());
+    await file.write({ ...(await file.read()), paired: null, pending });
+    return this.#code(pending);
+  }
+
+  /** The code as the page shows it: with the link that sends it, for the phone's camera, once the bot's name is known. */
+  #code({ code, expiresAt }: { code: string; expiresAt: number }): TelegramCode {
+    const bot = this.remote?.me?.username;
+    return { code, expiresAt, qr: bot ? qrPath(`https://t.me/${bot}?start=${code}`) : null };
   }
 
   async unpair(): Promise<void> {
-    await new PairingFile(os.homedir()).write({ paired: null, pending: null });
+    const file = new PairingFile(os.homedir());
+    await file.write({ ...(await file.read()), paired: null, pending: null });
+  }
+
+  /** Has the bot write about something by itself, or not. */
+  async setNews(news: PhoneNews, on: boolean): Promise<void> {
+    const file = new PairingFile(os.homedir());
+    const state = await file.read();
+    const rest = newsOf(state).filter((n) => n !== news);
+    await file.write({ ...state, news: on ? [...rest, news] : rest });
+  }
+
+  /** A message to the paired phone, to see that it arrives. */
+  async test(): Promise<void> {
+    const botId = this.token ? botIdOf(this.token) : null;
+    const paired = botId === null ? null : pairedWith(await new PairingFile(os.homedir()).read(), botId);
+    if (!this.token || !paired) throw new Error('Pair your phone first');
+    await httpTelegram(this.token).call('sendMessage', { chat_id: paired.chatId, text: 'It works: what needs you in Claudestrator comes here.' });
   }
 
   /** What needs you goes to your phone too, from whichever process polls the bot. */

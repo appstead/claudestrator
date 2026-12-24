@@ -2,7 +2,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { AI_CREDIT } from './guard';
-import { sharedBranch } from './machine';
+import { latestPlan, sharedBranch } from './machine';
 import type { TaskGroup, TaskState } from './types';
 
 interface PrLabels {
@@ -20,13 +20,15 @@ interface PrLabels {
 const UK: PrLabels = { what: 'Що', why: 'Навіщо', repos: 'Порядок мерджу', related: "Пов'язані PR", gates: 'Гейти', findings: "Нотатки рев'ю", byHand: 'Перевірити вручну', none: 'немає', failed: 'червоні, відправлено за рішенням людини' };
 const EN: PrLabels = { what: 'What', why: 'Why', repos: 'Merge order', related: 'Related PRs', gates: 'Gates', findings: 'Review notes', byHand: 'To check by hand', none: 'none', failed: "red, shipped by a human's decision" };
 
+/** What a PR of the task says it changes, unless you wrote it: the plan's summary, or the ticket's title. */
+const prSummary = async (taskDir: string, state: TaskState): Promise<string> => (await planSummary(taskDir, state)) || (state.spec && state.spec.title) || '';
+
 /** The first section of the plan's Markdown (its summary, every line of it), for the PR body. */
 async function planSummary(taskDir: string, state: TaskState): Promise<string> {
-  const plans = state.artifacts.filter((a) => a.output === 'plan');
-  const plan = plans[plans.length - 1];
+  const plan = latestPlan(state);
   if (!plan) return '';
   try {
-    const text = await fs.promises.readFile(path.join(taskDir, plan.path), 'utf8');
+    const text = await fs.promises.readFile(path.join(taskDir, plan), 'utf8');
     const m = text.match(/(?:^|\n)##\s+[^\n]+\n+([\s\S]*?)(?=\n##\s|\n```json|$)/);
     return ((m && m[1]) || '').trim();
   } catch {
@@ -58,8 +60,8 @@ const prTitle = (state: TaskState, forbidAttribution = false): string => `${stat
 /** The title of the one PR the group's tasks share: the group's name and Jira key, not those of the task that opened it. */
 const groupPrTitle = ({ label, jira }: TaskGroup, forbidAttribution = false): string => `feat: ${((forbidAttribution ? withoutAttribution(label) : label).replace(/\s+/g, ' ').trim() || jira) ?? 'group'}${jira ? ` (${jira})` : ''}`;
 
-/** The title a task's PR opens with. */
-const openingTitle = (state: TaskState, forbidAttribution = false): string => (state.group && sharedBranch(state) ? groupPrTitle(state.group, forbidAttribution) : prTitle(state, forbidAttribution));
+/** The title a task's PR opens with, unless you wrote another. */
+const openingTitle = (state: TaskState, forbidAttribution = false): string => state.prWish?.title?.replace(/\s+/g, ' ').trim() || (state.group && sharedBranch(state) ? groupPrTitle(state.group, forbidAttribution) : prTitle(state, forbidAttribution));
 
 interface TaskSectionArgs {
   /** The PR's description as it is now; empty for a new PR. */
@@ -112,7 +114,7 @@ async function prBody({ state, repo, taskDir, language, prs = {}, forbidAttribut
   const failed = state.gateFailures.filter((g) => !g.repo || g.repo === repo);
   const findings = state.review.openFindings.filter((f) => !f.repo || f.repo === repo);
   const byHand = (state.forUser ?? []).filter((x) => !x.repo || x.repo === repo);
-  const summary = (await planSummary(taskDir, state)) || (state.spec && state.spec.title) || '';
+  const summary = state.prWish?.summary?.trim() || (await prSummary(taskDir, state));
   const listed = findings.slice(0, MAX_FINDINGS).map((f) => `- [${f.severity}] ${f.file ? `\`${f.file}${f.line ? `:${f.line}` : ''}\` ` : ''}${f.problem}${f.fix ? ` → ${f.fix}` : ''}`);
   if (findings.length > MAX_FINDINGS) listed.push(`- … ${findings.length - MAX_FINDINGS} more in the task's review`);
   const body = [
@@ -136,4 +138,4 @@ async function prBody({ state, repo, taskDir, language, prs = {}, forbidAttribut
 }
 
 export type { PrBodyArgs };
-export { commitSubject, prTitle, openingTitle, prBody, planSummary, withTaskSection };
+export { commitSubject, prTitle, openingTitle, prBody, prSummary, withTaskSection };

@@ -3,7 +3,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { publishes } from './protocol';
-import { branchName, onlyHumanFindings, reviewedVerdicts } from './machine';
+import { branchName, latestPlan, onlyHumanFindings, reviewedVerdicts, sameStep } from './machine';
 import { isInstructionsOnly } from './protected';
 import { AS_TEXT, pushBase, taskRepos } from './git';
 import { inGitMetadata } from './guard';
@@ -13,8 +13,11 @@ import { openSubtasks } from './engine-intake';
 import { EngineError } from './errors';
 import { wideningText } from './widen';
 import type { TaskService, DispatchResult } from './store';
-import type { CheckpointContext, CommentResult, PendingService } from './wire';
-import type { Checkpoint, Config, EventBody, EventOf, Spec, TaskGroup, TaskState } from './types';
+import { checksOf, gateTries } from './gates';
+import { cutPatch, splitPatch } from './patch';
+import { openingTitle, prSummary } from './pr';
+import type { CheckpointContext, CommentResult, FilePatch, PendingService } from './wire';
+import type { Checkpoint, Config, EventBody, EventOf, PrWish, Spec, TaskGroup, TaskState } from './types';
 import type { StateLayout } from './state';
 
 /**
@@ -26,6 +29,10 @@ export interface AnswerArgs {
   feedback?: string | undefined;
   at?: string | undefined;
   omit?: string[] | undefined;
+  /** With a push: how its PRs open. */
+  pr?: PrWish | undefined;
+  /** With another try at red checks: the model its agent goes on with, from here to the task's end. */
+  model?: string | undefined;
   confirmed?: boolean | undefined;
 }
 
@@ -54,7 +61,7 @@ export class Checkpoints {
    * Answers the open question. With `at` (when the question you saw was asked) it answers that one only: a page that
    * had not caught up with a new plan must not approve one you never read.
    */
-  async answer(taskId: string, checkpointId: string, option: string, { feedback, at, omit, confirmed = false }: AnswerArgs = {}): Promise<void> {
+  async answer(taskId: string, checkpointId: string, option: string, { feedback, at, omit, pr, model, confirmed = false }: AnswerArgs = {}): Promise<void> {
     let s = await this.ctx.svc.state(taskId);
     // What goes out of this machine is the user's to say: an answer that is not marked as theirs is refused, not applied.
     if (!confirmed && (publishes(checkpointId, option) || (s.checkpoint && publishes(s.checkpoint.id, option)))) {
@@ -70,7 +77,7 @@ export class Checkpoints {
       if (!split) throw new EngineError('split_failed', 'None of the sub-tasks became a task (the log says why): work on this ticket alone, or try again');
     }
     if (s.status === 'stopped' && s.checkpoint) s = (await this.ctx.dispatch(taskId, { type: 'resumed' })).state;
-    const r = await this.ctx.dispatch(taskId, { type: 'checkpoint_answered', id: checkpointId, option, ...(feedback && { feedback }), ...(checkpointId === 'post-review' && omit && omit.length && { omit }), ...(split && { split }) });
+    const r = await this.ctx.dispatch(taskId, { type: 'checkpoint_answered', id: checkpointId, option, ...(feedback && { feedback }), ...(checkpointId === 'post-review' && omit && omit.length && { omit }), ...(split && { split }), ...(checkpointId === 'confirm-push' && publishes(checkpointId, option) && pr && { pr }), ...(checkpointId === 'gate-failure' && option === 'retry' && model && { model }) });
     if (option === 'approve-post') {
       const ctx = await this.context(s, s.checkpoint);
       // Posted while the task goes on; how it went is in the task's log (`comment` never rejects).
@@ -98,9 +105,8 @@ export class Checkpoints {
         return { format: 'markdown', text: `${ask ? `**${ask}**\n\n` : ''}${texts.join('\n\n---\n\n')}`, ...(last && { file: last.path }) };
       }
       case 'approve-plan': {
-        const plans = s.artifacts.filter((a) => a.output === 'plan');
-        const last = plans[plans.length - 1];
-        return { format: 'markdown', text: await read(last && last.path), file: last && last.path };
+        const plan = latestPlan(s);
+        return { format: 'markdown', text: await read(plan), file: plan };
       }
       case 'review-limit': {
         const yours = onlyHumanFindings(s.review.verdicts, s.pipeline.reviewLoop);
@@ -126,10 +132,15 @@ export class Checkpoints {
         if (s.children) return { format: 'markdown', text: '', children: s.children };
         return { format: 'markdown', text: '', subtasks: s.spec ? openSubtasks(s.source, s.spec).map(({ key, summary, type }) => ({ key, summary, type })) : [] };
       case 'gate-failure': {
-        const gates = (await this.ctx.svc.events(s.taskId)).filter((e): e is EventOf<'gates_ran'> => e.type === 'gates_ran');
+        const events = await this.ctx.svc.events(s.taskId);
+        const step = cp.step!;
+        // Of the step's last run only: a retry starts its tries anew.
+        const from = events.map((e) => e.type === 'stage_started' && sameStep(e, step)).lastIndexOf(true);
+        const gates = events.slice(from + 1).filter((e): e is EventOf<'gates_ran'> => e.type === 'gates_ran' && sameStep(e, step));
         const g = gates[gates.length - 1];
+        const report = s.artifacts.filter((a) => sameStep(a, step)).pop();
         const services = this.ctx.serviceWaits.get(s.taskId);
-        return { format: 'log', text: g ? g.summary : cp.reason || '', ...(services && services.length && { services }) };
+        return { format: 'log', text: g ? g.summary : cp.reason || '', tries: gateTries(gates), maxTries: (await this.ctx.config()).limits.gateAttempts, says: await read(report?.path), ...(services && services.length && { services }) };
       }
       case 'confirm-push': {
         // Several git calls per repo, asked again on every refresh of the task screen; nothing they read changes while
@@ -141,6 +152,7 @@ export class Checkpoints {
         const repos: { name: string; branch: string | null; base: string; files: number; dir: string }[] = [];
         const secrets: NonNullable<CheckpointContext['secrets']> = [];
         const hooks: NonNullable<CheckpointContext['hooks']> = [];
+        const changes: NonNullable<CheckpointContext['changes']> = [];
         const branch = branchName(s) as string;
         for (const r of taskRepos({ workspace: this.ctx.workspace, layout: this.ctx.layout, state: s, config, names: s.repos.map((x) => x.name) })) {
           // What will be pushed is the task branch, whatever is checked out now.
@@ -149,6 +161,7 @@ export class Checkpoints {
           const range = `${await r.git.baseRef(from, branch)}..${branch}`;
           const log = await r.git.git('--no-pager', 'log', '--stat', '--format=%h %s', range);
           repos.push({ name: r.name, branch, base: r.target, files: files.length, dir: r.dir });
+          changes.push(...(await r.git.filesIn(range)).map((f) => ({ repo: r.name, ...f })));
           parts.push(`${r.name} (${branch} → ${r.target})\n${log.stdout.trim() || 'no commits'}`);
           // What the push would publish: a credential an agent wrote, or a hook that runs when you use git here.
           const hooksAt = await r.git.hooksDir();
@@ -157,7 +170,10 @@ export class Checkpoints {
           secrets.push(...scan.secrets.map((f) => ({ repo: r.name, ...f })));
           hooks.push(...scan.hooks.map((file) => ({ repo: r.name, file })));
         }
-        const value: CheckpointContext = { format: 'log', text: parts.join('\n\n'), repos, ...(secrets.length && { secrets }), ...(hooks.length && { hooks }), ...(s.forUser?.length && { forUser: s.forUser }), ...(s.widened && { widened: wideningText(s.widened) }) };
+        // A pull request's fixes go to it: none opens.
+        const opens = s.spec && s.spec.pr ? null : { title: openingTitle(s, config.policy.forbidAiAttribution), summary: await prSummary(this.ctx.svc.dir(s.taskId), s), draftOnly: config.policy.draftPrsOnly };
+        const checks = checksOf((await this.ctx.svc.events(s.taskId)).flatMap((e) => (e.type === 'gates_ran' ? [e.summary] : [])));
+        const value: CheckpointContext = { format: 'log', text: parts.join('\n\n'), repos, changes, ...(checks.length && { checks }), ...(opens && { pr: opens }), ...(secrets.length && { secrets }), ...(hooks.length && { hooks }), ...(s.forUser?.length && { forUser: s.forUser }), ...(s.widened && { widened: wideningText(s.widened) }) };
         this.ctx.questionContext.set(s.taskId, { id: cp.id, at: cp.at, value });
         return value;
       }
@@ -169,7 +185,7 @@ export class Checkpoints {
         const config = await this.ctx.config();
         const pr = s.spec!.pr!;
         const post = await this.ctx.reviewToPost(s, config);
-        const diff = await this.ctx.svc.readArtifact(s.taskId, `reviews/r${s.review.round}/diff.patch`).catch(() => '');
+        const diff = await this.#reviewed(s);
         // Each finding where it would go, for you to leave any out before it does.
         const items = placeFindings({ verdicts: reviewedVerdicts(s), diff, repo: pr.repo, dir: this.ctx.layout.worktree(s.taskId, pr.repo) }).map((i) => ({
           id: i.id,
@@ -182,7 +198,7 @@ export class Checkpoints {
           // One comment has no line comments.
           inline: i.inline && !post.single,
         }));
-        const value: CheckpointContext = { format: 'markdown', text: postPreview(post, pr.url), review: { url: pr.url, repo: pr.repo, head: pr.head, items, ...(post.single && { single: true as const }) } };
+        const value: CheckpointContext = { format: 'markdown', text: postPreview(post, pr.url), changes: splitPatch(diff).map(({ patch: _patch, ...f }) => ({ repo: pr.repo, ...f })), review: { url: pr.url, repo: pr.repo, head: pr.head, items, ...(post.single && { single: true as const }) } };
         this.ctx.questionContext.set(s.taskId, { id: cp.id, at: cp.at, value });
         return value;
       }
@@ -194,6 +210,26 @@ export class Checkpoints {
         return { format: 'log', text: `unknown question ${unhandled as string}` };
       }
     }
+  }
+
+  /** One file's part of the change the task asks about: what a push would send of it, or what the reviewers read. */
+  async fileDiff(taskId: string, { repo, file }: { repo: string; file: string }): Promise<FilePatch> {
+    const s = await this.ctx.svc.state(taskId);
+    if (s.checkpoint?.id === 'post-review') {
+      const change = splitPatch(await this.#reviewed(s)).find((f) => f.path === file);
+      return cutPatch(change?.patch ?? '');
+    }
+    const [r] = s.checkpoint?.id === 'confirm-push' && s.repos.some((x) => x.name === repo) ? taskRepos({ workspace: this.ctx.workspace, layout: this.ctx.layout, state: s, config: await this.ctx.config(), names: [repo] }) : [];
+    if (!r) throw new EngineError('stale_checkpoint', 'The task no longer asks about this change');
+    const branch = branchName(s) as string;
+    const range = `${await r.git.baseRef(await pushBase({ repo: r, state: s, branch }), branch)}..${branch}`;
+    const change = (await r.git.filesIn(range)).find((f) => f.path === file);
+    return change ? r.git.filePatch(range, change) : { patch: '', cut: false };
+  }
+
+  /** The diff the reviewers of the last round read. */
+  #reviewed(s: TaskState): Promise<string> {
+    return this.ctx.svc.readArtifact(s.taskId, `reviews/r${s.review.round}/diff.patch`).catch(() => '');
   }
 
   /** The context made for this very question, if it was. */

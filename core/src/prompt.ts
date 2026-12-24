@@ -1,6 +1,6 @@
 // The first user message of an agent run, and the report parsing that checks what it hands back.
 import * as path from 'path';
-import { fixOf } from './review-rules';
+import { findingsToFix, fixOf, mergedFindings } from './review-rules';
 import { parsePlanMeta, parseVerdict, parseReadiness, parseAudit, parseWork } from './protocol';
 import { deriveTaskId, sourceRef } from './intake';
 import { sharedBranch, type RunAction, startsText } from './machine';
@@ -123,7 +123,7 @@ const settlePrompt = (): string =>
 const SETTINGS_FILES = "A repo's Claude Code and VS Code settings (.claude/, .mcp.json, .vscode/)";
 
 function buildAgentPrompt({ state, next, taskDir, language, repoDir, workRepos, diffPath, prsPath, rerun, repos, pullRequest, failed, redChecks, sandboxed, autoWiden, checkEnv, memory }: PromptArgs): string {
-  const inputs = next.inputs.map((p) => path.resolve(taskDir, p));
+  const inputs = [...next.inputs, ...state.files].map((p) => path.resolve(taskDir, p));
   if (diffPath) inputs.push(diffPath);
   if (prsPath) inputs.push(prsPath);
   const lines = [
@@ -134,7 +134,10 @@ function buildAgentPrompt({ state, next, taskDir, language, repoDir, workRepos, 
     `Review round: ${next.round}.`,
   ];
   // What the fix round fixes is the Loop's to say (its `fix`): the rest of the findings stay as they are.
-  if (next.mode === 'fix') lines.push(`Fix the ${fixOf(state.pipeline.reviewLoop).join(' and ')} findings; leave the others.`);
+  if (next.mode === 'fix') {
+    const left = findingsToFix(mergedFindings(state.review.lastVerdicts), state.pipeline.reviewLoop).length;
+    lines.push(left || !next.feedback ? `Fix the ${fixOf(state.pipeline.reviewLoop).join(' and ')} findings; leave the others.` : 'The review passed. The user read the change before the push and sends it back: do what their feedback below asks in your part, and change nothing else. Where it asks nothing of your part, change nothing and say so.');
+  }
   if (rerun) lines.push('', 'An earlier run of this step was interrupted before it finished (stopped, or VS Code closed). Its repositories may already hold part of its work: look at git status and git diff first, keep what is right and finish the rest.');
   if (state.group) lines.push(`Part of the ${GROUP_TYPE[state.group.type]} "${state.group.label}"${state.group.jira ? ` (Jira ${state.group.jira})` : ''}.`);
   const shared = sharedBranch(state);
@@ -151,6 +154,10 @@ function buildAgentPrompt({ state, next, taskDir, language, repoDir, workRepos, 
   } else if (repos && repos.length) {
     lines.push('', 'Repositories (read them where they are; change nothing):', ...repos.map((r) => `- ${r.name} at ${r.dir} (base branch ${r.baseBranch})${r.role ? `: ${r.role}` : ''}`));
     if (next.output === 'plan') lines.push('Name the repos of your plan exactly as listed here.');
+  }
+  // A repo that is only there to read: the plan that names it is refused.
+  if (next.output === 'plan' && repos && state.knownRepos.length && repos.some((r) => !state.knownRepos.includes(r.name))) {
+    lines.push(`The user lets this task change ${state.knownRepos.join(', ')} only: plan no change in the other repositories, and say so when the task cannot be done without one.`);
   }
   if (pullRequest) {
     const at = repos && repos.find((r) => r.name === pullRequest.repo);

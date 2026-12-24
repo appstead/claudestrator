@@ -1144,8 +1144,17 @@ test('setup: repos two levels down are found, with the gates, stack, role and ba
     ['api', 'services/api', ['Python'], undefined, 'master'],
     ['web', 'web', ['Nuxt', 'TypeScript'], 'Storefront', 'trunk'],
   ]);
+  assert.equal(found[1]!.lastCommit, null, 'git cannot tell');
   assert.deepEqual(found[1]!.gates.map((g) => g.cmd), ['pnpm lint', 'pnpm typecheck', 'pnpm test']);
   assert.deepEqual(found[0]!.gates.map((g) => g.cmd), ['ruff check .', 'pytest -q']);
+});
+
+test('setup: a repo comes with when it last got a commit', async () => {
+  const ws = tmp('cs-ws-');
+  const env = { ...process.env, GIT_COMMITTER_DATE: '2020-05-01T10:00:00Z', GIT_AUTHOR_DATE: '2020-05-01T10:00:00Z' };
+  execFileSync('git', ['init', '-q'], { cwd: ws });
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'x'], { cwd: ws, env });
+  assert.equal(Date.parse((await findRepos(ws))[0]!.lastCommit!), Date.parse('2020-05-01T10:00:00Z'));
 });
 
 test('repos outside the workspace: picked folders, paths and the guard', async () => {

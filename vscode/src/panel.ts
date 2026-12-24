@@ -10,7 +10,7 @@ import { summarizeMcp } from '../../core/src/mcp';
 import * as cfg from '../../core/src/config';
 import { buildPipeline, fixedFlow, taskPipeline, fitsScenario } from '../../core/src/pipeline';
 import { editableFrom } from '../../core/src/machine';
-import { buttonColor, pageColors, themeColor } from '../../core/src/colors';
+import { buttonColor, pageColors, pageTheme, themeColor } from '../../core/src/colors';
 import { taskWay } from '../../core/src/task-way';
 import { soundFor, soundLevel, type SoundLevel } from '../../core/src/sounds';
 import { effectiveFor } from '../../core/src/defaults';
@@ -23,7 +23,7 @@ import { configRpc, openConfig } from './rpc/config';
 import { reposRpc, moveState } from './rpc/repos';
 import { settingsRpc } from './rpc/settings';
 import { skillsRpc } from './rpc/skills';
-import { pluginMenus, pluginPagesRpc } from './rpc/plugin-pages';
+import { pluginApps, pluginPagesRpc } from './rpc/plugin-pages';
 import { pluginInstallRpc } from './rpc/plugin-install';
 import { runsRpc } from './rpc/runs';
 import { settings } from './settings';
@@ -43,7 +43,7 @@ const OUTPUT_MS = 50;
  * transcript of stream.js, diagram.js the draft, canvas and right column of the three diagram-*.js before it). The JetBrains plugin builds its page from the same files (PageHtml.kt, `SCRIPTS`), and the
  * release script checks that it lists these, in this order.
  */
-const PAGE_SCRIPTS = ['markdown.js', 'stream.js', 'score.js', 'app.js', 'home.js', 'scenarios.js', 'setup.js', 'task.js', 'diagram-model.js', 'diagram-canvas.js', 'diagram-side.js', 'diagram.js', 'start.js', 'config.js', 'plugins.js', 'plugin-page.js'];
+const PAGE_SCRIPTS = ['markdown.js', 'stream.js', 'score.js', 'plan.js', 'change.js', 'app.js', 'home.js', 'newtask.js', 'tasks.js', 'scenarios.js', 'setup.js', 'transcript.js', 'lanes.js', 'task.js', 'diagram-model.js', 'diagram-canvas.js', 'diagram-side.js', 'diagram.js', 'start.js', 'config.js', 'phone.js', 'plugins.js', 'plugin-page.js'];
 
 /**
  * One page's session: its requests, answered over the orchestrator, and what it hears of the engine. The webview panel
@@ -260,6 +260,7 @@ class PageSession implements RpcContext {
       jiraProjects: c.jira.allowedProjects,
       groups: Object.values(c.groups),
       instructions: Object.values(c.instructions),
+      budgetUsd: c.limits.budgetUsd ?? 0,
     };
   }
 
@@ -300,6 +301,7 @@ class PageSession implements RpcContext {
       colors: pageColors(settings().get('colors')),
       themeColor: themeColor(settings().get('themeColor')),
       buttonColor: buttonColor(settings().get('buttonColor')),
+      theme: pageTheme(settings().get('theme')),
       taskWay: taskWay(settings().get('taskWay')),
       limits: await this.orch.accounts.limits(),
       account: await this.orch.accounts.current(),
@@ -310,7 +312,7 @@ class PageSession implements RpcContext {
       defaults: this.orch.health.defaults ? { models: this.orch.health.defaults.models, byModel: this.orch.health.defaults.byModel } : null,
       permissions: this.orch.pendingPermissions(),
       machines: this.orch.machines ? this.orch.machines.list() : null,
-      pluginMenus: await pluginMenus(this.root),
+      ...(await pluginApps(this, this.root)),
     };
   }
 

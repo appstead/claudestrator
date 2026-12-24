@@ -3,6 +3,7 @@
 import * as path from 'path';
 import { T, CONDITION, EFFORTS, GROUP_TYPES, OUTPUTS, type Check } from './protocol';
 import { MODEL_ID } from './fix';
+import { PHONE_NEWS } from './remote/pairing';
 import { realpathLoose } from './files';
 import type { Rpc } from './wire';
 
@@ -23,7 +24,7 @@ const stepBlocks = { 'parallel?': T.int(1), 'when?': obj({ on: T.str(1), if: CON
 const named = obj({ name: id });
 const byId = obj({ id });
 const task = obj({ taskId: id });
-const gate = obj({ name: T.str(1), cmd: T.str(1), 'dir?': T.str(), 'when?': T.str(), 'timeout?': T.int(1, 24 * 60 * 60) });
+const gate = obj({ name: T.str(1), cmd: T.str(1), 'enabled?': T.bool(), 'dir?': T.str(), 'when?': T.str(), 'timeout?': T.int(1, 24 * 60 * 60) });
 const addedRepo = obj({ name: T.str(1), path: T.str(1), 'role?': T.str(), 'baseBranch?': T.str(), 'stack?': T.arr(T.str()), 'gates?': T.arr(gate) });
 const composerShape = {
   'text?': T.str(),
@@ -31,6 +32,8 @@ const composerShape = {
   'no?': T.arr(T.str()),
   'key?': T.str(),
   'effort?': T.rec(T.str(), T.str()),
+  'model?': T.rec(T.str(1), T.str(1)),
+  'repos?': T.arr(T.str(1)),
   'scenario?': T.str(),
   'group?': T.str(),
   'groupOf?': T.str(1),
@@ -51,7 +54,7 @@ const PARAMS: { [M in keyof Rpc]: Check } = {
   health: obj({ 'refresh?': T.bool() }),
   detect: none,
   accounts: none,
-  setAccount: obj({ 'dir?': nullable(T.str()) }),
+  setAccount: obj({ 'dir?': nullable(T.str()), 'keep?': T.bool() }),
   claudeLogin: none,
   addAccount: none,
   setAccountOrder: obj({ order: T.arr(T.str(1, 320), 0, 100) }),
@@ -69,7 +72,7 @@ const PARAMS: { [M in keyof Rpc]: Check } = {
   openConfig: obj({ which: id }),
   openFile: obj({ 'taskId?': id, file: T.str(1), 'preview?': T.bool() }),
   repos: none,
-  saveRepo: obj({ 'name?': T.str(), 'oldName?': T.str(), layer: obj({ 'role?': T.str(), 'path?': T.str(), 'baseBranch?': T.str(), 'gates?': T.arr(gate) }) }),
+  saveRepo: obj({ 'name?': T.str(), 'oldName?': T.str(), layer: obj({ 'role?': T.str(), 'path?': T.str(), 'baseBranch?': T.str(), 'gates?': T.arr(gate), 'worktreeSetup?': T.arr(T.str(1)) }) }),
   removeRepo: named,
   pickRepos: (v, p) => (v === undefined ? [] : obj({ 'forSetup?': T.bool() })(v, p)),
   pickWorkspace: none,
@@ -90,6 +93,11 @@ const PARAMS: { [M in keyof Rpc]: Check } = {
   saveTelegram: obj({ token: T.str() }),
   telegramPair: none,
   telegramUnpair: none,
+  telegramNews: obj({ news: T.oneOf(PHONE_NEWS), on: T.bool() }),
+  telegramTest: none,
+  saveMachine: obj({ 'was?': id, machine: obj({ name: T.str(1, 40), ssh: T.str(1, 200), workspace: T.str(1), 'cli?': T.str() }) }),
+  removeMachine: named,
+  ghAccount: none,
   mcp: obj({ 'refresh?': T.bool() }),
   mcpLogin: named,
   setMcpHidden: obj({ name: T.str(1, 200), hidden: T.bool() }),
@@ -103,12 +111,13 @@ const PARAMS: { [M in keyof Rpc]: Check } = {
   stop: task,
   useWorktree: obj({ taskId: id, 'bases?': T.rec(T.str(1), T.str(1)) }),
   repoStarts: task,
-  answer: obj({ taskId: id, checkpointId: id, option: id, 'feedback?': T.str(), 'at?': T.str(1), 'omit?': T.arr(T.str(1)), 'confirmed?': T.bool() }),
+  answer: obj({ taskId: id, checkpointId: id, option: id, 'feedback?': T.str(), 'at?': T.str(1), 'omit?': T.arr(T.str(1)), 'pr?': obj({ 'title?': T.str(), 'summary?': T.str(), 'draft?': T.bool() }), 'model?': T.re(MODEL_ID, 'a model alias or id, e.g. opus'), 'confirmed?': T.bool() }),
   postReport: task,
   retryComment: obj({ taskId: id, seq: T.int(1) }),
-  message: obj({ taskId: id, text: T.str(1) }),
+  message: obj({ taskId: id, text: T.str(1), 'key?': id }),
   permission: obj({ requestId: id, allow: T.bool(), 'message?': T.str() }),
   openDiff: task,
+  fileDiff: obj({ taskId: id, repo: id, file: T.str(1) }),
   openRepo: obj({ taskId: id, repo: id }),
   revealTask: task,
   deleteTask: obj({ taskId: id, 'confirmed?': T.bool() }),
@@ -128,7 +137,7 @@ const PARAMS: { [M in keyof Rpc]: Check } = {
   syncDelete: obj({ runId: T.str(1), ids: T.arr(T.str(1), 1) }),
   syncResolve: obj({ runId: T.str(1), repo: T.str(1) }),
   preview: composer,
-  start: obj({ ...composerShape, 'awake?': awake }),
+  start: obj({ ...composerShape, 'awake?': awake, 'files?': T.arr(obj({ name: T.str(1), data: T.str() })), 'later?': T.bool() }),
   startBranches: none,
   startReviews: obj({ text: T.str(1, 20000), scenario: id, once: T.bool() }),
   setAwake: obj({ taskId: id, awake: nullable(awake) }),
@@ -162,6 +171,7 @@ const PARAMS: { [M in keyof Rpc]: Check } = {
   pluginDetails: obj({ name: T.str(1) }),
   installPlugin: obj({ from: T.oneOf(['catalog', 'url']), value: T.str(1) }),
   pluginUpdates: none,
+  pluginStates: none,
   updatePlugin: obj({ file: T.str(1) }),
   removeLibrary: obj({ file: T.str(1), scope: T.oneOf(['user', 'project']) }),
   setLibraryEnabled: obj({ file: T.str(1), scope: T.oneOf(['user', 'project']), enabled: T.bool() }),
@@ -170,7 +180,9 @@ const PARAMS: { [M in keyof Rpc]: Check } = {
   resetPluginSetting: obj({ file: T.str(1), path: T.str(1) }),
   moveToLibrary: obj({ library: T.str(1), 'agents?': T.arr(T.str(1)), 'scenarios?': T.arr(T.str(1)) }),
   pluginRuns: none,
-  pluginPage: obj({ file: T.str(1), page: T.re(/^[a-z][a-z0-9-]*$/, 'a page id') }),
+  pluginPage: obj({ file: T.str(1), page: T.re(/^[a-z][a-z0-9-]*$/, 'a page id'), 'item?': T.str(1, 300) }),
+  pluginNews: obj({ file: T.str(1) }),
+  pluginLog: obj({ file: T.str(1) }),
   allowPluginBackend: obj({ file: T.str(1) }),
   pluginRunLog: obj({ id: T.str(1), from: nullable(T.int(0)) }),
   stopPluginRun: obj({ id: T.str(1) }),
@@ -202,8 +214,8 @@ function parsePageRequest(msg: unknown): Parsed | null {
  * the computer. The page hides what it cannot ask (`body.cs-phone`, app.css).
  */
 const REMOTE_METHODS: ReadonlySet<keyof Rpc> = new Set<keyof Rpc>([
-  'boot', 'view', 'overview', 'health', 'detect', 'config', 'settings', 'skills', 'checkAwake', 'configSnapshots', 'setAccount',
-  'task', 'transcript', 'run', 'stop', 'useWorktree', 'repoStarts', 'answer', 'message', 'permission', 'setAwake', 'postReport', 'retryComment', 'editPipeline',
+  'boot', 'view', 'overview', 'health', 'detect', 'config', 'settings', 'skills', 'checkAwake', 'configSnapshots', 'pluginStates', 'setAccount',
+  'task', 'transcript', 'run', 'stop', 'useWorktree', 'repoStarts', 'answer', 'fileDiff', 'message', 'permission', 'setAwake', 'postReport', 'retryComment', 'editPipeline',
   'preview', 'start', 'startBranches', 'previewScenario', 'offerTask', 'deleteTask',
 ]);
 

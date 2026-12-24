@@ -6,6 +6,10 @@
 
 interface StartView extends View {
   data: Rpc['accounts']['result'] | null;
+  /** The key of the tile you picked; null: the one in use. */
+  picked: string | null;
+  /** Whether the app passes this screen by from now on, in this workspace. */
+  keep: boolean;
   /** The key of the tile whose alias is being written, or null. */
   editing: string | null;
   load(): Promise<void>;
@@ -25,16 +29,8 @@ interface SwappedArgs {
 }
 
 (function () {
-  const { call, attempt, icon, esc, $, $$, views, go, patch, LOGO, accountKey } = window.CS;
+  const { call, attempt, icon, esc, $, $$, views, go, patch, LOGO, accountKey, tilde, meter, resetIn } = window.CS;
 
-  /** Each account keeps one of the agents' hues, picked by its key: the same tile looks the same every time. */
-  const HUES = ['blue', 'green', 'purple', 'orange', 'cyan', 'pink', 'yellow', 'red'];
-  const hueOf = (key: string) => {
-    let h = 0;
-    for (const ch of key) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
-    return `c-${HUES[h % HUES.length]}`;
-  };
-  const home = (dir: string) => dir.replace(/^(\/Users|\/home)\/[^/]+/, '~');
   const ALIAS_MAX = 40;
 
   /** A Claude account, which may be signed in to in more than one config folder (~/.claude and ~/.claude-work). */
@@ -49,13 +45,15 @@ interface SwappedArgs {
     current: boolean;
     loggedIn: boolean | undefined;
     plan: string | undefined;
+    /** Its limits as last seen; undefined when nothing ran under it here. */
+    limits: StoredLimits | undefined;
   }
 
   /**
    * One tile per account: the folders of one email together; a folder whose email is not known yet is a tile of its
    * own. A tile works under the folder in use now, else one signed in to, else the first.
    */
-  function tilesOf(entries: readonly AccountEntry[], aliases: Readonly<Record<string, string>>): AccountTile[] {
+  function tilesOf(entries: readonly AccountEntry[], aliases: Readonly<Record<string, string>>, limits: Readonly<Record<string, StoredLimits>>): AccountTile[] {
     const groups = new Map<string, AccountEntry[]>();
     for (const e of entries) {
       const key = accountKey(e);
@@ -63,7 +61,7 @@ interface SwappedArgs {
     }
     return [...groups].map(([key, list]) => {
       const pick = list.find((e) => e.current) ?? list.find((e) => e.loggedIn) ?? list[0]!;
-      return { key, name: pick.email || pick.label, alias: aliases[key] || undefined, dir: pick.dir, dirs: list.map((e) => e.dir), current: list.some((e) => e.current), loggedIn: pick.loggedIn, plan: list.find((e) => e.plan)?.plan };
+      return { key, name: pick.email || pick.label, alias: aliases[key] || undefined, dir: pick.dir, dirs: list.map((e) => e.dir), current: list.some((e) => e.current), loggedIn: pick.loggedIn, plan: list.find((e) => e.plan)?.plan, limits: list.map((e) => limits[e.dir]).sort((a, b) => (b?.at ?? 0) - (a?.at ?? 0))[0] };
     });
   }
 
@@ -87,10 +85,16 @@ interface SwappedArgs {
   }
 
   /** The tiles as they show now, in order. */
-  const shown = (d: Rpc['accounts']['result']) => ordered(tilesOf(d.accounts, d.aliases), d.order);
+  const shown = (d: Rpc['accounts']['result']) => ordered(tilesOf(d.accounts, d.aliases, d.limits), d.order);
   const tileByKey = (key: string | undefined) => {
     const d = views.start.data;
     return d && key ? shown(d).find((t) => t.key === key) : undefined;
+  };
+
+  /** The tile Continue takes: the one you picked, else the one in use, else the first. */
+  const chosen = (d: Rpc['accounts']['result']): AccountTile | undefined => {
+    const tiles = shown(d);
+    return tiles.find((t) => t.key === views.start.picked) ?? tiles.find((t) => t.current) ?? tiles[0];
   };
 
   /** Puts the tiles in this order, at once on the page, and has the host keep it. */
@@ -160,13 +164,9 @@ interface SwappedArgs {
     });
   }
 
-  function accountTile(a: AccountTile, editing: boolean) {
+  function accountTile(a: AccountTile, { editing, on }: { editing: boolean; on: boolean }) {
     const shownName = a.alias || a.name;
-    const state = a.loggedIn === undefined ? '' : a.loggedIn ? `<span class="acc-state ok">Signed in</span>` : `<span class="acc-state warn">Signed out · sign in</span>`;
-    const more = a.dirs.length > 1 ? ` +${a.dirs.length - 1}` : '';
-    const meta = [a.plan ? a.plan[0]!.toUpperCase() + a.plan.slice(1) : '', `${home(a.dir)}${more}`].filter(Boolean).join(' · ');
-    const avatar = `<span class="acc-avatar ${hueOf(a.key)}" aria-hidden="true">${esc(shownName.charAt(0).toUpperCase())}</span>`;
-    const email = a.alias ? `<span class="acc-email">${esc(a.name)}</span>` : '';
+    const avatar = `<span class="acc-avatar" aria-hidden="true">${esc(shownName.charAt(0).toUpperCase())}</span>`;
     if (editing) {
       return `<div class="acc-tile editing" data-key="${esc(a.key)}">
         <div class="acc-main">
@@ -176,20 +176,28 @@ interface SwappedArgs {
         </div>
       </div>`;
     }
+    const more = a.dirs.length > 1 ? ` +${a.dirs.length - 1}` : '';
+    const who = [a.plan ? a.plan[0]!.toUpperCase() + a.plan.slice(1) : '', a.alias ? a.name : `${tilde(a.dir)}${more}`].filter(Boolean).join(', ');
+    const row = (label: string, w: LimitWindow | undefined) => (w ? `<span class="acc-limit"><span>${label}</span>${meter(w.pct)}<span>${w.pct}%</span></span>` : '');
+    const resets = a.limits?.fiveHour?.resetsAt;
+    const use = a.loggedIn === false
+      ? '<span class="acc-state warn">Signed out</span><span class="acc-meta wrap">Continue signs you in first.</span>'
+      : a.limits && (a.limits.fiveHour || a.limits.sevenDay)
+        ? `${row('Session', a.limits.fiveHour)}${row('Week', a.limits.sevenDay)}${resets ? `<span class="acc-meta">Session resets in ${resetIn(resets)}</span>` : ''}`
+        : '<span class="acc-meta wrap">Its limits show once agents run under it.</span>';
     const title = [a.name, ...a.dirs.map((d) => `${d}${d === a.dir ? ' (used)' : ''}`), 'Drag onto another to swap them, or Alt+← →'].join('\n');
-    return `<div class="acc-tile ${a.current ? 'current' : ''}" data-key="${esc(a.key)}" draggable="true">
-      <button class="acc-main" data-action="start-pick" data-dir="${esc(a.dir)}" ${a.current ? 'aria-current="true"' : ''} title="${esc(title)}">
+    return `<div class="acc-tile ${on ? 'on' : ''}" data-key="${esc(a.key)}" draggable="true">
+      <button class="acc-main" data-action="start-pick" data-key="${esc(a.key)}" aria-pressed="${on}" title="${esc(title)}">
         ${avatar}
         <span class="acc-name">${esc(shownName)}</span>
-        ${email}
-        <span class="acc-meta">${esc(meta)}</span>
-        ${state}
-        ${a.current ? '<span class="acc-inuse">In use</span>' : ''}
+        <span class="acc-meta">${esc(who)}</span>
+        <span class="acc-use">${use}</span>
       </button>
-      <span class="acc-tools">
-        <button class="icon-btn" data-action="start-rename" data-key="${esc(a.key)}" title="${a.alias ? 'Rename' : 'Give it a short name'}" aria-label="Alias for ${esc(a.name)}">${icon('edit')}</button>
-        <button class="icon-btn" data-action="start-remove" data-key="${esc(a.key)}" title="Sign out and remove" aria-label="Sign out of ${esc(a.name)} and remove it">${icon('trash')}</button>
-      </span>
+      <span class="menu-wrap acc-tools"><button class="icon-btn" data-action="eff-menu" aria-haspopup="menu" aria-label="More for ${esc(a.name)}" title="More">${icon('dots')}</button>
+        <div class="menu" role="menu">
+          <button data-action="start-rename" data-key="${esc(a.key)}">${icon('edit')}${a.alias ? 'Rename' : 'Give it a short name'}</button>
+          <button class="danger" data-action="start-remove" data-key="${esc(a.key)}">${icon('trash')}Sign out and remove</button>
+        </div></span>
     </div>`;
   }
 
@@ -203,20 +211,27 @@ interface SwappedArgs {
       </div>`;
     }
     return `<button class="acc-tile add ${alone ? 'alone' : ''}" data-action="start-add">
-      <span class="acc-avatar" aria-hidden="true">${icon('plus')}</span>
-      <span class="acc-name">Add account</span>
-      <span class="acc-meta">Sign in to Claude</span>
+      ${icon('plus')}
+      <span>Add an account</span>
     </button>`;
   }
 
   views.start = {
     data: null,
     editing: null,
-    async enter() {
+    picked: null,
+    keep: true,
+    async enter(route) {
       this.editing = null;
+      this.picked = null;
       $('#view')!.innerHTML = `<div class="start" data-region="start"><div class="loading"><div class="spinner"></div></div></div>`;
       listen($('[data-region="start"]')!);
-      await this.load();
+      const data = await call('accounts');
+      // You had it remember the account here, and it can be worked under: nothing to ask.
+      if (route.launch && data.kept && data.accounts.some((a) => a.current && a.loggedIn !== false)) return go({ name: 'home' });
+      this.data = data;
+      this.keep = data.kept || Boolean(route.launch);
+      this.render();
       // Whether each account is signed in is known once Claude Code was found (the checks run when first needed);
       // the tiles say so as soon as they are done, and again when the sign-in states come in (a `changed`).
       void call('health', {}).then(() => this.load(), () => undefined);
@@ -233,24 +248,30 @@ interface SwappedArgs {
       const d = this.data;
       if (!d) return;
       const first = !d.accounts.length;
+      const pick = chosen(d);
       patch(
         'start',
-        `${first ? '' : `<button class="btn ghost sm start-back" data-action="go-home" title="Back to the tasks, under the account in use">${icon('back')}Tasks</button>`}
+        `${first ? '' : `<button class="btn ghost sm start-back" data-action="go-home" title="Back, under the account in use">${icon('back')}Back</button>`}
         <span class="logo start-logo">${LOGO}</span>
-        <h1>${first ? 'Welcome to Claudestrator' : 'Choose an account'}</h1>
-        <p class="start-sub">${first ? 'Sign in to a Claude account to start. Agents run under it, and its usage limits show in the side rail.' : 'Agents run under the account you choose. Switch any time from the account menu in the side rail.'}</p>
-        <div class="start-tiles">${shown(d).map((t) => accountTile(t, t.key === this.editing)).join('')}${addTile(d.signingIn, first)}</div>
-        <p class="start-foot">Accounts are read from Claude Code's config folders: ~/.claude, ~/.claude-*</p>`
+        <h1>${first ? 'Welcome to Claudestrator' : 'Who is working today?'}</h1>
+        <p class="start-sub">${first ? 'Sign in to a Claude account to start. Agents work under it.' : 'Agents use the account you pick. You can switch at any time.'}</p>
+        <div class="start-tiles">${shown(d).map((t) => accountTile(t, { editing: t.key === this.editing, on: t === pick || t.key === pick?.key })).join('')}${addTile(d.signingIn, first)}</div>
+        ${pick ? `<button class="btn primary lg start-go" data-action="start-go">Continue as ${esc(pick.alias || pick.name)}</button>
+        <label class="start-keep"><input type="checkbox" class="tick" data-change="start-keep" ${this.keep ? 'checked' : ''}><span>Remember for this workspace</span></label>` : ''}`
       );
     },
     actions: {
+      'start-pick': (el) => {
+        views.start.picked = el.dataset.key ?? null;
+        views.start.render();
+      },
       // A signed-in account: work under it. A signed-out one is signed in to first, here.
-      'start-pick': async (el) => {
+      'start-go': async () => {
         const v = views.start;
-        const account = v.data && v.data.accounts.find((a) => a.dir === el.dataset.dir);
-        if (!account) return;
-        if ((await attempt('setAccount', { dir: account.dir })) === undefined) return;
-        if (account.loggedIn === false) {
+        const tile = v.data && chosen(v.data);
+        if (!tile) return;
+        if ((await attempt('setAccount', { dir: tile.dir, keep: v.keep })) === undefined) return;
+        if (tile.loggedIn === false) {
           await attempt('claudeLogin');
           return v.load();
         }
@@ -283,6 +304,9 @@ interface SwappedArgs {
       },
     },
     changes: {
+      'start-keep': (el) => {
+        views.start.keep = el.checked;
+      },
       // Enter (or leaving the field) keeps the alias; an empty one takes it off.
       'start-alias': (el) => {
         const v = views.start;

@@ -175,7 +175,7 @@ function onMenu(action: MenuAction): void {
     case 'go':
       return openWindow({ name: action.screen });
     case 'newTask':
-      return openWindow({ name: 'home', compose: '' });
+      return openWindow({ name: 'newtask' });
     case 'command':
       openWindow();
       return toEngine({ type: 'command', command: action.command });
@@ -241,5 +241,6 @@ function finishQuit(): void {
 const clickThrough = acceptFirstMouse();
 if (clickThrough) console.error('[desktop] the first click on the window only brings it forward:', clickThrough);
 
-// The app opens on Start: which Claude account the agents run under (the first time, only the tile that adds one).
-openWindow({ name: 'start' });
+// The app opens on Start: which Claude account the agents run under (the first time, only the tile that adds one),
+// unless you had it remember the account for this workspace.
+openWindow({ name: 'start', launch: true });

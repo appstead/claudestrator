@@ -37,6 +37,20 @@ test('a message with buttons asks the host, and returns the button picked', asyn
   assert.deepEqual(h.calls, [{ method: 'showMessage', params: { level: 'warning', message: 'Remove "api"?', modal: true, detail: 'Only the config entry.', items: ['Remove'] } }]);
 });
 
+test('the commands a host can do are asked of it; the others are left', async () => {
+  const h = fakeHost();
+  const file = shim.Uri.file('/ws/files/mockup.png');
+  await shim.commands.executeCommand('vscode.open', file, { preview: true });
+  await shim.commands.executeCommand('markdown.showPreviewToSide', file);
+  await shim.commands.executeCommand('revealFileInOS', file);
+  await shim.commands.executeCommand('setContext', 'a', 1);
+  assert.deepEqual(h.calls, [
+    { method: 'openFile', params: { path: '/ws/files/mockup.png', beside: true } },
+    { method: 'openFile', params: { path: '/ws/files/mockup.png', preview: true, beside: true } },
+    { method: 'reveal', params: { path: '/ws/files/mockup.png', inOS: true } },
+  ]);
+});
+
 test('a setting written by the engine goes to the host, then reads back and tells the listeners', async () => {
   const h = fakeHost();
   shim.setSettings({ 'claudestrator.notifications': 'all' }, []);

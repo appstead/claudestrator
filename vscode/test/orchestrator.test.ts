@@ -130,6 +130,33 @@ test('orchestrator: a question of a replaced engine\'s agent is listed and answe
   assert.deepEqual(old.stopped, ['OLD-1']);
 });
 
+test('orchestrator: a machine is written down only once your machines are reached, as an open dashboard does', async () => {
+  const orch = orchestratorFor('/nowhere');
+  try {
+    await assert.rejects(orch.saveMachine('studio', null), /reaches no other machine/);
+    assert.equal(orch.machines, null);
+    orch.reachMachines();
+    await assert.rejects(orch.saveMachine('studio', null), /no machine named studio/, 'the list is read now');
+    assert.ok(orch.machines);
+  } finally {
+    orch.dispose();
+  }
+});
+
+test('orchestrator: a message goes to the engine that runs the task: this one, a replaced one, else the background one', async () => {
+  const sent: unknown[][] = [];
+  const speaks = (name: string, running: string[]) => Object.assign(engine(running, []).e, { sendMessage: async (...a: unknown[]) => void sent.push([name, ...a]) });
+  const background = backgroundLink({ client: { call: async (r: unknown) => void sent.push(['background', r]) } });
+  const make = (link: typeof background) => Object.assign(Object.create(Orchestrator.prototype) as InstanceType<typeof Orchestrator>, { engine: speaks('here', ['T-1']), retired: [speaks('old', ['T-2'])], background: link });
+  const orch = make(background);
+  await orch.sendMessage('T-1', { text: 'a' });
+  await orch.sendMessage('T-2', { text: 'b' });
+  await orch.sendMessage('T-3', { text: 'c', key: 'dev-1' });
+  assert.deepEqual(sent, [['here', 'T-1', { text: 'a' }], ['old', 'T-2', { text: 'b' }], ['background', { method: 'message', params: { taskId: 'T-3', text: 'c', key: 'dev-1' } }]]);
+  await make(backgroundLink({})).sendMessage('T-3', { text: 'd' });
+  assert.deepEqual(sent.at(-1), ['here', 'T-3', { text: 'd' }], 'with no background engine this one answers what became of the task');
+});
+
 test("orchestrator: the background engine's agents' questions are listed with this window's, answered there, and gone when it goes", async () => {
   const ask = (requestId: string, taskId: string) => ({ requestId, taskId, agent: 'developer', tool: 'Write', input: {}, at: 0 }) as PermissionRequest;
   const here = engine(['T-1'], [ask('r-here', 'T-1')]);
@@ -433,6 +460,21 @@ test('orchestrator: closing the window lets the computer sleep; a tool that does
   assert.match(said[0]!.message, new RegExp(`${tool.name} did not start, so the computer may sleep`));
   await until(() => !broken.health.keepAwake.holding, 'nothing held');
   broken.dispose();
+});
+
+test('orchestrator: the GitHub account changes in a terminal: a switch between two, a sign-in otherwise; the tools are checked after', () => {
+  const orch = orchestratorFor('/nowhere');
+  let checked = 0;
+  orch.health.refresh = async () => (checked++, null as never);
+  terminals.length = 0;
+  orch.health.current = { claude: { ok: true }, git: {}, glab: {}, gh: { ok: true, several: true } };
+  orch.health.ghAccount();
+  orch.health.current = { claude: { ok: true }, git: {}, glab: {}, gh: { ok: false } };
+  orch.health.ghAccount();
+  assert.deepEqual(terminals.map((t) => t.sent), [['gh auth switch'], ['gh auth login']]);
+  for (const fn of [...closeListeners]) fn(terminals[0]!);
+  assert.equal(checked, 1);
+  orch.dispose();
 });
 
 test('orchestrator: Install… types the command into a terminal for you to run, and looks for the tool again when it closes', async () => {

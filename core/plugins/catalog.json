@@ -2,7 +2,16 @@
   "plugins": [
     {
       "name": "cchand",
+      "title": "Cloud",
       "description": "Your Claude Code sessions on your laptops and servers: send one to a server, answer it there, bring it back or move it to another laptop.",
+      "needs": ["Node.js 22", "OpenSSH"],
+      "gets": [
+        { "icon": "list", "text": "Every Claude Code session of yours in one list" },
+        { "icon": "send", "text": "Send a session to a server, and bring it back" },
+        { "icon": "message", "text": "Answer it from here or from your phone" },
+        { "icon": "server", "text": "Servers added over SSH" },
+        { "icon": "menu", "text": "A Cloud app in your rail" }
+      ],
       "repo": "https://github.com/appstead/cchand.git",
       "setup": [["npm", "ci"], ["npm", "run", "build"]],
       "library": "library.yaml",
@@ -10,7 +19,16 @@
     },
     {
       "name": "githor",
+      "title": "Git",
       "description": "Git across the repositories of the workspace, with AI agents: pull requests and checkouts, reviews and fixes of failed checks.",
+      "needs": ["git", "gh", "Node.js 22"],
+      "gets": [
+        { "icon": "pr", "text": "Pull requests of every repository in one list" },
+        { "icon": "branch", "text": "Your checkouts side by side" },
+        { "icon": "review", "text": "Reviews started from a pull request" },
+        { "icon": "beaker", "text": "Agents that fix failed checks" },
+        { "icon": "menu", "text": "A Git app in your rail" }
+      ],
       "repo": "https://github.com/appstead/githor.git",
       "setup": [["npm", "ci"], ["npm", "run", "build"]],
       "library": "library.yaml",
@@ -18,7 +36,16 @@
     },
     {
       "name": "jiraffe",
+      "title": "Jira",
       "description": "A Jira board with AI agents: columns, cards and filters as in Jira, and the empty fields of each card, which agents fill for you to review.",
+      "needs": ["Node.js 22"],
+      "gets": [
+        { "icon": "list", "text": "Your board: columns, cards and filters as in Jira" },
+        { "icon": "user", "text": "My work across projects" },
+        { "icon": "edit", "text": "Agents that fill a card’s empty fields for you to review" },
+        { "icon": "play", "text": "A task started from a card" },
+        { "icon": "menu", "text": "A Jira app in your rail" }
+      ],
       "repo": "https://github.com/appstead/jiraffe.git",
       "setup": [["npm", "ci"], ["npm", "run", "build"]],
       "library": "library.yaml",
@@ -26,7 +53,16 @@
     },
     {
       "name": "prowl",
+      "title": "Reviews",
       "description": "Local PR review: reviewers, a fixer that pushes to the PR, one comment. Starts by itself when a pull request is opened.",
+      "needs": ["gh", "jq", "Node.js 18"],
+      "gets": [
+        { "icon": "zap", "text": "A review starts by itself when a pull request is opened" },
+        { "icon": "users", "text": "Reviewers side by side: general, security, tests" },
+        { "icon": "edit", "text": "A fixer that pushes to the pull request" },
+        { "icon": "message", "text": "One comment with the result" },
+        { "icon": "menu", "text": "A Reviews app in your rail" }
+      ],
       "repo": "https://github.com/appstead/prowl.git",
       "setup": [["bash", "install.sh", "--shared", "."]],
       "library": "library.yaml",

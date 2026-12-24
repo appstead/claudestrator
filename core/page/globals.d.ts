@@ -1,5 +1,5 @@
 // What the dashboard scripts share. They are plain scripts loaded one after the other (markdown.js, stream.js, score.js, app.js,
-// home.js, scenarios.js, setup.js, task.js, diagram-model.js, diagram-canvas.js, diagram-side.js, diagram.js, start.js, config.js), not modules: markdown.js,
+// home.js, tasks.js, scenarios.js, setup.js, task.js, diagram-model.js, diagram-canvas.js, diagram-side.js, diagram.js, start.js, config.js), not modules: markdown.js,
 // stream.js and score.js set functions on `window`, app.js publishes the shell API on `window.CS`, the diagram-*.js scripts each a
 // `const` the next ones read (dgModel, dgCanvas, dgSide), and the views register themselves there. The page is built from HTML strings and DOM events.
 // What the host sends comes through the types of src/wire.ts.
@@ -10,6 +10,7 @@ type MachineView = import('../src/wire').MachineView;
 type MachineTask = import('../src/wire').MachineTask;
 type DefaultsView = import('../src/wire').DefaultsView;
 type Chip = import('../src/pipeline').Chip;
+type AttachedFile = import('../src/wire').AttachedFile;
 type FlowItem = import('../src/flow').FlowItem;
 type FlowNode = import('../src/flow').FlowNode;
 type Status = import('../src/wire').Status;
@@ -51,7 +52,9 @@ type PluginCatalogView = import('../src/wire').PluginCatalogView;
 type PluginDetailsView = import('../src/wire').PluginDetailsView;
 type CatalogPluginView = import('../src/wire').CatalogPluginView;
 type PluginUpdates = import('../src/wire').PluginUpdates;
+type PluginState = import('../src/wire').PluginState;
 type PluginMenu = import('../src/wire').PluginMenu;
+type PluginPageOpen = import('../src/wire').PluginPageOpen;
 type PluginPageOpen = import('../src/wire').PluginPageOpen;
 type PluginSettingView = import('../src/wire').PluginSettingView;
 type ReviewStart = import('../src/wire').ReviewStart;
@@ -68,6 +71,7 @@ type GateConfig = import('../src/wire').GateConfig;
 type SettingsData = import('../src/wire').SettingsData;
 type TelegramSettings = import('../src/wire').TelegramSettings;
 type TunnelChoice = import('../src/wire').TunnelChoice;
+type PhoneNews = import('../src/wire').PhoneNews;
 type ServerTunnel = import('../src/wire').ServerTunnel;
 type SkillView = import('../src/wire').SkillView;
 type McpData = import('../src/wire').McpData;
@@ -113,7 +117,7 @@ type Attempted<R> = (R extends void ? true : R) | undefined;
 type DataKey =
   | 'name' | 'id' | 'repo' | 'path' | 'i' | 'j' | 'field' | 'file' | 'preview' | 'tab' | 'url' | 'pipe' | 'tool' | 'since'
   | 'sev' | 'scenario' | 'level' | 'kind' | 'dir' | 'allow' | 'text' | 'seq' | 'runs' | 'option' | 'cmd' | 'key' | 'action'
-  | 'change' | 'input' | 'href' | 'q';
+  | 'change' | 'input' | 'href' | 'q' | 'news' | 'lane' | 'lanes' | 'model' | 'page' | 'value';
 interface WithData {
   readonly dataset: Readonly<Record<DataKey, string>>;
 }
@@ -132,6 +136,10 @@ interface Draft {
   auto: boolean;
   key: string;
   effort: Record<string, string>;
+  /** The models of this task's agents, by name; one not here plays as configured. */
+  model: Record<string, string>;
+  /** The only repos the task may change; empty: every one. */
+  repos: string[];
   scenario: string;
   /** The id of the group the task goes into; empty for none. */
   group: string;
@@ -162,21 +170,25 @@ interface ExtraEdit {
   oneBranch: boolean;
 }
 
-/** Small interface state that survives a reload: which groups are folded, which scenario is being edited. */
+/** Small interface state that survives a reload: which groups are folded, which scenario is open. */
 interface UiState {
+  /** The scenario picked on the Scenarios page. */
   scEdit?: string | null;
+  /** How it shows there: its diagram (unless you chose otherwise) or its agents as chips. */
+  scForm?: 'diagram' | 'list';
   /** A new scenario not saved yet: it reaches config.yaml with its first agent. */
   scDraft?: { label: string; description: string } | null;
   /** The Scenarios page lists the earlier versions of config.yaml. */
   scVersions?: boolean;
   extraEdit?: ExtraEdit | null;
-  showAllDone?: boolean;
-  /** The Tasks page lists the finished tasks too (they are always in the rail's tree). */
-  showFinished?: boolean;
-  /** The rest of the composer's options is on screen. */
-  composerMore?: boolean;
-  /** A plugin's item in the rail opened by hand, by plugin name; the rest are folded, as they are until you open them. */
-  menuOpen?: Record<string, boolean>;
+  /** The first run was put off: Home no longer opens on it. */
+  setupSkipped?: boolean;
+  /** All tasks: which of them it lists, what they are grouped by, and the groups folded by hand, by key. */
+  tasksShow?: 'all' | 'attention' | 'running' | 'stopped' | 'done';
+  tasksBy?: 'group' | 'status' | 'none';
+  tasksFolded?: Record<string, boolean>;
+  /** Setup and the plugins that have a tab over the screen, each at the page it was last on. */
+  screenTabs?: ScreenTab[] | undefined;
   /** The rail is folded to its icons (a wide panel; a narrow one opens it as a sheet anyway). */
   railCollapsed?: boolean;
   /** A scenario diagram's right column is hidden: the canvas takes the width. */
@@ -203,7 +215,6 @@ interface UiState {
   treeFilter?: string;
   /** The tasks with a tab over the screen, in the order they got one. */
   taskTabs?: string[];
-  taskTab?: string;
   pipeEdit?: boolean;
   /** The task screen says why the task is where it is (the header's Why?). */
   whyOpen?: boolean;
@@ -218,8 +229,14 @@ interface UiState {
   [flag: string]: unknown;
 }
 
-/** The page's colours: which palette, what `custom` is made of, and your own colour of the buttons. */
-type PageLook = Pick<Overview, 'colors' | 'themeColor' | 'buttonColor'>;
+/** A tab of a screen that is no task: Setup, or a plugin's pages. */
+interface ScreenTab {
+  key: string;
+  route: Route;
+}
+
+/** The page's look: which palette, what `custom` is made of, your own colour of the buttons, and dark or light. */
+type PageLook = Pick<Overview, 'colors' | 'themeColor' | 'buttonColor' | 'theme'>;
 
 interface AppState {
   route: Route;
@@ -338,6 +355,7 @@ interface CSApi {
   ago(iso: string | undefined | null): string;
   clock(t: string | number | Date): string;
   dur(ms: number): string;
+  tilde(dir: string): string;
   money(n: number): string;
   fmtTokens(n: number | undefined | null): string;
   resetIn(unix: number | undefined | null): string;
@@ -362,6 +380,9 @@ interface CSApi {
   sevCounts(counts: Record<string, number>): string;
   loopLimits(rule: Pick<LoopRule, 'until' | 'fix'> | undefined): string;
   agentColor(c: string | undefined | null): string;
+  /** An agent's picture: what it produces, in its colour. `size`: `lg` in lists, `xl` over its settings. */
+  agentAv(a: { output: string; color?: string | undefined }, size?: 'lg' | 'xl'): string;
+  OUTPUT_ICON: Record<string, string>;
   S: AppState;
   views: Views;
   pipeRowHtml(id: string, opts: PipeRowOptions): string;
@@ -381,15 +402,35 @@ interface CSApi {
   /** Services that wait for your yes to run outside the sandbox, with the button (`action`) that lets them. */
   servicesWaitHtml(list: PendingService[], action: string, repo?: string): string;
   loadOverview(): Promise<Overview>;
+  /** Gets a plugin from the catalog or a repository once you allow it; whether it was added. */
+  /** A plugin's picture, or its menu's icon, as the rail and its tab show it. */
+  menuMark(m: PluginMenu): string;
+  /** The account the agents work under, over its menu, and its limits. */
+  accountFoot(o: Overview | null): string;
+  /** The phone: its bar, drawn as the rail is (mini.ts). */
+  drawPhone(): void;
+  /** How much a plugin has for you, as a count; nothing when it has none. */
+  newsBadge(file: string): string;
+  installPlugin(from: 'catalog' | 'url', value: string): Promise<boolean>;
+  /** A plugin's picture, or its initial. */
+  pluginIcon(p: { name: string; icon: string | null }, size?: 'md' | 'lg'): string;
   LOOK: PageLook;
+  PALETTE_BUTTONS: Partial<Record<PageLook['colors'], string>>;
   hexOf(text: string): string | null;
-  setColors(look: PageLook): void;
+  setColors(look: Pick<PageLook, 'colors' | 'themeColor'>): void;
   setButtons(hex: string): void;
   closeTab(taskId: string): void;
   autosize(ta: HTMLElement | null): void;
   shake(el: HTMLElement | null): void;
   refreshSoon(): void;
   /** The menu that keeps the computer awake while a task runs; its actions are `<scope>-awake` and `<scope>-awake-hours`. */
+  /** Draws the options of the task being written on the screen that shows them. */
+  drawDraft(): void;
+  /** A repo in or out of the task being written. */
+  pickRepo(name: string): void;
+  /** Takes a screen's tab away, without leaving the screen. */
+  dropScreen(key: string): void;
+  emptyDraft(): Draft;
   awakeMenu(opts: { scope: 'draft' | 'task'; choice: AwakeChoice | null; until?: number | null }): string;
   /** A pick of that menu (`off`, `run` or minutes) as a choice. */
   awakePick(v: string | undefined): AwakeChoice | null;
@@ -411,6 +452,18 @@ interface CSApi {
   homeHealth(h: HealthSummary | null | undefined): string;
   /** After a scenario changed: the screen that shows scenarios draws them again. */
   scRefresh(): void;
+  /** The tasks of another machine, each with what it can be asked (home.ts); the phone's page shows them too. */
+  machineTasks(m: MachineView): string;
+  /** The bell over the screen, with what waits for you and what is new under it (tasks.ts). */
+  newsMenu(o: Overview): string;
+  /** The sections of Setup this host has. */
+  SETUP: { name: string; label: string; icon: string; group: string; phone: boolean }[];
+  /** How a group of finished tasks is headed, by its kind. */
+  SECTION_LOOK: Record<Exclude<TaskSection['kind'], 'active'>, { prefix: string; icon: string }>;
+  /** What can be done with a task, under a "…". */
+  taskActions(t: Card): string;
+  /** What the editor's right-click menu on a task gets (`data-vscode-context`). */
+  taskMenu(t: Card): string;
   /** Whether the screen is the one shown: one left while it loaded does not draw over the next. */
   onScreen(v: View): boolean;
   boot(): Promise<void>;
@@ -422,6 +475,69 @@ interface LiveTexts {
   take(key: string, item: TranscriptItem): void;
   /** Its text so far: '' before its first words, null when the page missed its start, undefined when it writes none. */
   writing(key: string): string | null | undefined;
+}
+
+/** A plan in its parts (plan.ts), each as Markdown. */
+interface PlanParts {
+  summary: string;
+  /** What changes in each repo, in the plan's order: what it says before its list, its steps, and what comes after. */
+  repos: { name: string; intro: string; steps: string[]; after: string }[];
+  /** Its other sections, headings and all: contracts, the test plan, what is out of scope. */
+  rest: string;
+}
+
+/** An agent's transcript as HTML (transcript.ts). */
+interface Transcripts {
+  /** A transcript as it was read, and the calls in it that still wait for their result. `cwd`: the folder its files are named from. */
+  itemsHtml(items: TranscriptItem[], cwd: string | undefined): { html: string; open: Map<string, Extract<TranscriptItem, { type: 'tool_use' }>> };
+  /** One more item, under what is shown already. */
+  nextHtml(item: TranscriptItem, cwd: string | undefined): string;
+  /** What came of a tool call, at the end of its line. */
+  stateHtml(use: Extract<TranscriptItem, { type: 'tool_use' }>, result: Extract<TranscriptItem, { type: 'tool_result' }>): string;
+  resultHtml(result: Extract<TranscriptItem, { type: 'tool_result' }>): string;
+}
+
+/** One card: whose it is, and the transcript in it. */
+interface LaneSpec {
+  /** The transcript's key, or for a step that has not run what else tells its card apart. */
+  id: string;
+  key?: string | undefined;
+  cwd: string | undefined;
+  head: string;
+  foot: string;
+  /** What stands in place of a transcript with nothing in it. */
+  empty: string;
+}
+
+/** The agents' cards on the task screen (lanes.ts). */
+interface Lanes {
+  /** Another task's screen: the cards of the one before are forgotten. */
+  open(taskId: string): void;
+  draw(specs: LaneSpec[]): Promise<void>;
+  /** An item pushed for a step: on its card, when it has one (whether it does). */
+  take(key: string, item: TranscriptItem): boolean;
+  waiting(text: string): string;
+}
+
+type ChangedFile = import('../src/wire').ChangedFile;
+type FilePatch = import('../src/wire').FilePatch;
+type GateTry = import('../src/wire').GateTry;
+type RepoFile = NonNullable<import('../src/wire').CheckpointContext['changes']>[number];
+
+/** What a push would send, drawn (change.ts). */
+interface ChangeFilesArgs {
+  changes: readonly RepoFile[];
+  repos: readonly { name: string; base: string }[];
+  open: Pick<RepoFile, 'repo' | 'path'> | undefined;
+  icon: (name: string) => string;
+}
+interface ChangePatchArgs {
+  file: RepoFile;
+  patch: FilePatch | { error: string } | undefined;
+}
+interface ChangeView {
+  files: (args: ChangeFilesArgs) => string;
+  patch: (args: ChangePatchArgs) => string;
 }
 
 /** What a task's way is drawn from (score.ts). */
@@ -473,12 +589,13 @@ interface TelegramWebApp {
   initData: string;
   initDataUnsafe: { start_param?: string };
   colorScheme: 'light' | 'dark';
-  themeParams: Record<string, string | undefined>;
   ready(): void;
   expand(): void;
   disableVerticalSwipes?: () => void;
   setBackgroundColor?: (color: string) => void;
   setHeaderColor?: (color: string) => void;
+  setBottomBarColor?: (color: string) => void;
+  BackButton?: { show(): void; hide(): void; onClick(fn: () => void): void };
   onEvent(event: 'themeChanged', fn: () => void): void;
   openLink(url: string): void;
   showConfirm(message: string, callback: (ok: boolean) => void): void;
@@ -500,6 +617,10 @@ interface Window {
   escapeHtml: (s: unknown) => string;
   renderMarkdown: (text: string, images?: readonly string[]) => string;
   stripJsonBlock: (text: string) => string;
+  changes: ChangeView;
+  planParts: (text: string, repos: readonly string[]) => PlanParts | null;
+  transcripts: Transcripts;
+  lanes: Lanes;
   liveTexts: () => LiveTexts;
   loadedEdge: (items: TranscriptItem[]) => LoadedEdge;
   scoreOf: (args: ScoreArgs) => Score;

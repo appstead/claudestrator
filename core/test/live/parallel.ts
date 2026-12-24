@@ -96,7 +96,7 @@ async function main(): Promise<void> {
     const run = engine.run(taskId).catch((e: Error) => e);
 
     // Both reviewers at work: two sessions of the task, each in its turn.
-    const both = await until(() => (engine.sessions.get(taskId)?.length ?? 0) === 2 && engine.tracker.inTurn(taskId), 6 * 60000);
+    const both = await until(() => (engine.sessions.get(taskId)?.length ?? 0) === 2 && engine.tracker.inTurn(taskId).length > 0, 6 * 60000);
     check({ name: 'both reviewers work at once', ok: both, detail: `${engine.sessions.get(taskId)?.length ?? 0} sessions` });
     if (!both) throw new Error(`the group did not start: ${JSON.stringify(engine.lastError(taskId))}`);
     const shares = started.filter((x) => REVIEWERS.includes(x.agent));

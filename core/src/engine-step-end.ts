@@ -4,7 +4,7 @@ import * as path from 'path';
 import { artifactPath, branchName, sharedBranch, unknownRepos } from './machine';
 import { humanFinding } from './protected';
 import { GitRepo, taskRepos } from './git';
-import { runGates, type RepoGates } from './gates';
+import { activeGates, rememberRuns, runGates, type RepoGates } from './gates';
 import { parseStageReport, type StageReport } from './prompt';
 import { widened, wideningFor } from './widen';
 import type { TurnResult } from './runner';
@@ -59,7 +59,7 @@ export class StepEnd {
     const { taskId, step, stage, label, key, state, repoDir, workRepos } = run;
     let { config } = run;
     // The repos whose checks run after this step: its own, or every repo a `repos` stage worked in.
-    const targets = (stage.scope === 'repo' ? [{ name: step.repo as string, dir: repoDir }] : workRepos).filter((r): r is { name: string; dir: string } => Boolean(r.dir && config.repos[r.name] && config.repos[r.name]!.gates.length));
+    const targets = (stage.scope === 'repo' ? [{ name: step.repo as string, dir: repoDir }] : workRepos).filter((r): r is { name: string; dir: string } => Boolean(r.dir && config.repos[r.name] && activeGates(config.repos[r.name]!).length));
     if (!targets.length) return 'none';
     // A pull request that is not yours is someone else's code: its checks (its scripts) do not run on this machine.
     const pr = state.spec && state.spec.pr;
@@ -99,6 +99,7 @@ export class StepEnd {
               env: services.env,
             })
           );
+          await rememberRuns(this.ctx.layout.gates, runs[runs.length - 1]!);
           if (await this.ctx.stopped(taskId)) return null;
         }
       } finally {
@@ -172,6 +173,9 @@ export class StepEnd {
     if (!r.ok || !r.plan) return r;
     const unknown = unknownRepos(state, r.plan.repos);
     if (unknown.length) {
+      // Ones the workspace has, but not for this task: you limited it to some.
+      const kept = unknown.filter((name) => config.repos[name]);
+      if (kept.length) return { ok: false, error: `the plan changes repos the user keeps out of this task (${kept.join(', ')}); it may change only ${state.knownRepos.join(', ')}` };
       const known = state.knownRepos.length ? `name them as configured: ${state.knownRepos.join(', ')}` : 'name them by their folders in the workspace';
       return { ok: false, error: `the plan names repos this workspace does not have (${unknown.join(', ')}); ${known}` };
     }

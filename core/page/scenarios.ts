@@ -1,5 +1,5 @@
-// Scenarios: the scenarios as tiles, the one being edited in a panel over them, the libraries this project uses and
-// the earlier versions of config.yaml. Registers `views.scenarios` on window.CS (app.js).
+// Scenarios: the list of them, and beside it the one picked: its agents as chips to edit (its diagram is diagram.ts, with
+// the list and the head from here), a new one's first agent, or the earlier versions of config.yaml. Registers `views.scenarios` on window.CS (app.js).
 
 interface CustomDef {
   id: string;
@@ -8,7 +8,14 @@ interface CustomDef {
   agents: ScenarioStep[];
 }
 
-/** The scenarios as tiles; the one in `S.ui.scEdit` (Edit as list in its menu) in a panel over them, with its editor. */
+/** What the head of a scenario offers beside its two forms. */
+interface ScenarioHeadArgs {
+  form: 'diagram' | 'list';
+  /** No task can start with it as it is. */
+  broken?: boolean;
+}
+
+/** The scenarios, and the one in `S.ui.scEdit` beside them. */
 interface ScenariosView extends View {
   /** The libraries this project uses, for the page's own section. */
   libs: LibraryView[];
@@ -16,6 +23,9 @@ interface ScenariosView extends View {
   versions: { project: Snapshot[]; user: Snapshot[] } | null;
   /** What restoring each would change, by `scope/name`, once you asked. */
   diffs: Record<string, DiffLine[]>;
+  /** The column of scenarios, `sel` marked; the diagram's view shows it too. */
+  listHtml(sel: string | null): string;
+  headHtml(id: string, args: ScenarioHeadArgs): string;
   versionsHtml(): string;
   load(): Promise<void>;
   render(): void;
@@ -38,29 +48,27 @@ interface Views {
 }
 
 (function () {
-  const { $, EFFORT_LEVELS, S, SCENARIO_INFO, agentColor, ago, attempt, call, esc, icon, libraryMove, loadOverview, modelChoices, okConfig, patch, pipeDragging, pipeRowHtml, plural, scInfo, scRefresh, toast, views } = window.CS;
+  const { $, EFFORT_LEVELS, S, SCENARIO_INFO, agentAv, ago, attempt, call, esc, icon, libraryMove, loadOverview, modelChoices, okConfig, patch, pipeDragging, pipeRowHtml, scInfo, scRefresh, toast, views } = window.CS;
 
   /** Whether an agent with this output can join a pipeline of this scenario. */
   const fitsScenario = (output: string, sc: string) => (sc === 'deliver' ? output !== 'readiness' && output !== 'audit' : output === sc);
 
-  /**
-   * A scenario's ⋮ menu: its diagram to look at; with `list`, its agents to edit as chips in the panel over the tiles;
-   * as a diagram to edit (your own and a library's; a built-in one as a copy, which leaves it as it is); with `use`, a
-   * new task with it; with `remove`, Delete (never Deliver's).
-   */
-  function scenarioMenu(id: string, { use = false, list = false, remove = false }: { use?: boolean; list?: boolean; remove?: boolean } = {}) {
+  /** Where a scenario comes from, and where a change to it is kept. */
+  function originOf(id: string): { text: string; lib: string } {
+    const source = okConfig()?.custom.find((x) => x.id === id)?.source;
+    const lib = source?.startsWith('library:') ? source.slice('library:'.length) : '';
+    if (lib) return { lib, text: `From the plugin ${lib}. Your changes stay in this workspace.` };
+    if (!source || source === 'built-in') return { lib, text: 'Built in. Your changes stay in this workspace.' };
+    return { lib, text: source === 'user' ? 'Yours, in all your projects.' : 'Yours, kept in this workspace.' };
+  }
+
+  /** What else a scenario can do: another place for it, or away with it (never Deliver). */
+  function scenarioMenu(id: string, libs: LibraryView[]) {
     const x = scInfo(id);
-    const edit = x.custom
-      ? `<button role="menuitem" data-action="nav-diagram" data-id="${esc(id)}">${icon('edit')}<span class="sc-text"><b>Edit as diagram</b><span class="muted small">Its steps on a canvas, with instructions per step</span></span></button>`
-      : `<button role="menuitem" data-action="diagram-copy" data-id="${esc(id)}">${icon('edit')}<span class="sc-text"><b>Edit a copy as diagram</b><span class="muted small">${esc(`A new scenario with these steps; ${x.label} stays as it is`)}</span></span></button>`;
-    return `<span class="menu-wrap sc-more"><button class="icon-btn" data-action="eff-menu" aria-haspopup="menu" aria-label="${esc(`More for ${x.label}`)}" title="More">${icon('kebab')}</button>
-      <div class="menu sc-more-menu" role="menu">
-        <button role="menuitem" data-action="sc-view-diagram" data-id="${esc(id)}">${icon('eye')}<span class="sc-text"><b>View as diagram</b><span class="muted small">Its steps, blocks and approvals on a canvas, to look at</span></span></button>
-        ${list ? `<button role="menuitem" data-action="sc-edit" data-id="${esc(id)}">${icon('list')}<span class="sc-text"><b>Edit as list</b><span class="muted small">Its agents in order as chips, with their models and effort</span></span></button>` : ''}
-        ${edit}
-        ${use ? `<button role="menuitem" data-action="sc-use" data-id="${esc(id)}">${icon('play')}<span class="sc-text"><b>Use in a new task</b></span></button>` : ''}
-        ${remove && id !== 'deliver' ? `<button role="menuitem" class="danger" data-action="sc-delete" data-id="${esc(id)}">${icon('trash')}<span class="sc-text"><b>Delete</b><span class="muted small">${x.custom ? 'Its agents stay' : 'Out of the menu; it can be brought back here'}</span></span></button>` : ''}
-      </div></span>`;
+    const move = okConfig()?.custom.find((sc) => sc.id === id)?.source === 'project' ? libraryMove('scenario', id, libs) : '';
+    const remove = id === 'deliver' ? '' : `<button role="menuitem" class="danger" data-action="sc-delete" data-id="${esc(id)}">${icon('trash')}<span class="sc-text"><b>Delete</b><span class="muted small">${x.custom ? 'Its agents stay' : 'Out of the menu; it can be brought back here'}</span></span></button>`;
+    if (!move && !remove) return '';
+    return `<span class="menu-wrap"><button class="icon-btn" data-action="eff-menu" aria-haspopup="menu" aria-label="${esc(`More for ${x.label}`)}" title="More">${icon('dots')}</button><div class="menu sc-more-menu" role="menu">${move}${remove}</div></span>`;
   }
 
   views.scenarios = {
@@ -68,7 +76,7 @@ interface Views {
     versions: null,
     diffs: {},
     async enter() {
-      $('#view')!.innerHTML = '<div class="page scenarios-page" data-region="scenarios-page"></div>';
+      $('#view')!.innerHTML = '<div class="sc-split"><div class="sc-list" data-region="sc-list"></div><div class="sc-main" data-region="scenarios-page"></div></div>';
       await this.load();
     },
     async load() {
@@ -77,6 +85,45 @@ interface Views {
       this.versions = versions;
       this.diffs = {};
       this.render();
+    },
+    listHtml(sel) {
+      const c = okConfig();
+      if (!c) return '';
+      const item = (id: string) => {
+        const x = scInfo(id);
+        const lib = originOf(id).lib;
+        const agents = views.home.scenarioAgents(id).filter((a) => a.enabled);
+        return `<button class="sc-row ${id === sel ? 'on' : ''}" data-action="sc-open" data-id="${esc(id)}"${id === sel ? ' aria-current="true"' : ''}>
+          <span class="sc-row-head">${icon(x.icon)}<b>${esc(x.label)}</b>${lib ? `<span class="sc-from">${esc(lib)}</span>` : ''}</span>
+          <span class="sc-row-hint">${esc(x.hint)}</span>
+          <span class="sc-row-agents">${agents.map((a) => `<span title="${esc(a.name)}">${agentAv(a)}</span>`).join('') || '<span class="muted small">no agents yet</span>'}</span>
+        </button>`;
+      };
+      const removed = c.removedScenarios || [];
+      return `<div class="sc-list-top"><h1>Scenarios</h1>
+          <span class="menu-wrap"><button class="btn primary sm" data-action="eff-menu" aria-haspopup="menu">${icon('plus')}New</button>
+            <div class="menu sc-new-menu" role="menu">
+              <button role="menuitem" data-action="nav-diagram">${icon('branch')}<span class="sc-text"><b>Diagram</b><span class="muted small">Steps on a canvas: instructions per step, Parallel, Branch, Loop and You approve.</span></span></button>
+              <button role="menuitem" data-action="sc-new">${icon('list')}<span class="sc-text"><b>List</b><span class="muted small">Agents in order, as chips. Approvals and the review loop are added from their outputs.</span></span></button>
+            </div></span>
+          <span class="menu-wrap"><button class="icon-btn" data-action="eff-menu" aria-haspopup="menu" aria-label="More" title="More">${icon('dots')}</button>
+            <div class="menu" role="menu"><button role="menuitem" data-action="open-config">${icon('edit')}Open config.yaml</button><button role="menuitem" data-action="sc-versions" title="config.yaml as it was before the dashboard's last changes: see what changed, and go back">${icon('clock')}Earlier versions</button></div></span></div>
+        ${views.home.scenarioIds().map(item).join('')}
+        ${removed.length ? `<div class="sc-removed"><span class="muted small">Removed; click one to bring it back</span>${removed.map((r) => { const label = SCENARIO_INFO[r.id]?.label ?? r.label; return `<button class="btn ghost sm" data-action="sc-restore" data-id="${esc(r.id)}" data-label="${esc(label)}" title="${esc(SCENARIO_INFO[r.id]?.hint ?? r.description ?? '')}">${icon('refresh')}${esc(label)}</button>`; }).join('')}</div>` : ''}`;
+    },
+    headHtml(id, { form, broken = false }) {
+      const x = scInfo(id);
+      const tab = (f: 'diagram' | 'list', action: string, label: string) => `<button data-action="${action}" data-id="${esc(id)}" aria-pressed="${f === form}">${label}</button>`;
+      const edit = x.custom
+        ? `<button class="btn" data-action="nav-diagram" data-id="${esc(id)}">${icon('edit')}Edit</button>`
+        : `<button class="btn" data-action="diagram-copy" data-id="${esc(id)}" title="${esc(`A new scenario with these steps; ${x.label} stays as it is`)}">${icon('edit')}Edit a copy</button>`;
+      return `<div class="sc-head">
+          <div class="grow"><h2>${esc(x.label)}</h2><p class="muted small">${esc(originOf(id).text)}</p></div>
+          <div class="segmented" role="group" aria-label="Show it as">${tab('diagram', 'sc-view-diagram', 'Diagram')}${tab('list', 'sc-edit', 'List')}</div>
+          ${form === 'diagram' ? edit : ''}
+          <button class="btn" data-action="sc-use" data-id="${esc(id)}" ${broken ? 'disabled' : ''}>${icon('play')}Use in a new task</button>
+          ${scenarioMenu(id, this.libs)}
+        </div>`;
     },
     versionsHtml() {
       if (!S.ui.scVersions || !this.versions) return '';
@@ -92,8 +139,8 @@ interface Views {
       };
       const part = ({ scope, label, list }: PartArgs) => (list.length ? `<h4 class="sc-list-head">${label}</h4>${list.map((s) => row(scope, s)).join('')}` : '');
       const none = !v.project.length && !v.user.length;
-      return `<section class="card sc-versions">
-          <div class="row"><h3 class="grow">${icon('clock')}Earlier versions of config.yaml</h3><button class="icon-btn" data-action="sc-versions" aria-label="Close">${icon('x')}</button></div>
+      return `<section class="sc-versions">
+          <div class="sc-head"><h2 class="grow">Earlier versions of config.yaml</h2><button class="icon-btn" data-action="sc-versions" aria-label="Close">${icon('x')}</button></div>
           <p class="muted small">Kept as the dashboard changes the config: the version before a change, at most one every 15 minutes, the last 48. <b>Changes</b> shows what restoring one would change in the config as it is now; <b>Restore</b> puts the whole file back, keeping the one it replaces as a version too. This project's are in <code>config-snapshots</code> of its tasks' folder (Settings → Workspace), yours in <code>~/.claudestrator/config-snapshots</code>.</p>
           ${none ? '<p class="muted">None yet: the first is kept with the next change made here.</p>' : `${part({ scope: 'project', label: "This project's", list: v.project })}${part({ scope: 'user', label: 'Yours (all your projects)', list: v.user })}`}
         </section>`;
@@ -110,74 +157,26 @@ interface Views {
       const c = okConfig();
       if (!c) {
         const errors = o.config && !o.config.ok ? o.config.errors : [];
-        return void patch('scenarios-page', `<h1>${icon('wand')}Scenarios</h1><div class="banner error">${icon('alert')}<div><b>The config has errors, so scenarios cannot be shown.</b><ul>${errors.map((e) => `<li>${esc(e)}</li>`).join('')}</ul></div><button class="btn sm" data-action="open-config">Open config.yaml</button></div>`);
+        return void patch('scenarios-page', `<h1>Scenarios</h1><div class="banner error">${icon('alert')}<div><b>The config has errors, so scenarios cannot be shown.</b><ul>${errors.map((e) => `<li>${esc(e)}</li>`).join('')}</ul></div><button class="btn sm" data-action="open-config">Open config.yaml</button></div>`);
       }
       // A chip being dragged keeps its row until it is dropped.
       if (pipeDragging('scenario')) return;
-      const origin = (id: string) => {
-        const own = c.custom.find((x) => x.id === id);
-        if (!own || own.source === 'built-in') return '<span class="chip small" title="Comes with Claudestrator">built-in</span>';
-        const lib = own.source && own.source.startsWith('library:') ? own.source.slice('library:'.length) : '';
-        return lib ? `<span class="chip small lib-chip" title="${esc(`From the plugin ${lib}`)}">${icon('folder')}${esc(lib)}</span>` : '<span class="chip small" title="Defined in this project\'s or your own config.yaml">yours</span>';
-      };
       const ids = views.home.scenarioIds();
-      // The panel over the tiles: a scenario's agents to edit (Edit as list in its menu), or a new one's first agent.
-      if (S.ui.scEdit && !ids.includes(S.ui.scEdit)) S.ui.scEdit = null;
-      const sel = S.ui.scDraft ? null : S.ui.scEdit ?? null;
-      const tile = (id: string) => {
-        const x = scInfo(id);
-        const agents = views.home.scenarioAgents(id).filter((a) => a.enabled);
-        const on = id === sel;
-        return `<div class="sc-tile ${on ? 'selected' : ''}"${on ? ' aria-current="true"' : ''}>
-          <div class="sc-tile-head">${icon(x.icon)}<b>${esc(x.label)}</b>${origin(id)}</div>
-          <span class="muted small sc-tile-hint">${esc(x.hint)}</span>
-          <span class="sc-entry-agents">${agents.length ? agents.map((a) => `<span class="${agentColor(a.color)}" title="${esc(a.name)}"><span class="adot"></span></span>`).join('') : ''}<span class="muted small">${agents.length ? plural(agents.length, 'agent') : 'no agents yet'}</span></span>
-          ${scenarioMenu(id, { use: true, list: true, remove: true })}
-        </div>`;
-      };
-      const detail = (id: string) => {
-        const x = scInfo(id);
-        return `<div class="sc-detail-head">
-            <span class="sc-card-icon">${icon(x.icon)}</span>
-            <div class="sc-card-title"><h2>${esc(x.label)}</h2>${origin(id)}<span class="muted small">${esc(x.hint)}</span></div>
-            <div class="sc-card-actions">
-              <button class="btn sm" data-action="sc-use" data-id="${esc(id)}" title="Start a task with ${esc(x.label)}">${icon('play')}Use in a new task</button>
-              ${c.custom.find((sc) => sc.id === id)?.source === 'project' ? libraryMove('scenario', id, this.libs) : ''}
-              ${scenarioMenu(id, { remove: true })}
-              <button class="icon-btn" data-action="sc-close" aria-label="Close" title="Close (Esc)">${icon('x')}</button>
-            </div>
-          </div>
-          ${this.editorHtml(id)}`;
-      };
-      const removed = c.removedScenarios || [];
-      const panel = S.ui.scDraft ? this.draftHtml() : sel ? detail(sel) : '';
+      if (!S.ui.scEdit || !ids.includes(S.ui.scEdit)) S.ui.scEdit = ids[0] ?? null;
+      const other = Boolean(S.ui.scDraft || S.ui.scVersions);
+      const sel = other ? null : S.ui.scEdit;
+      patch('sc-list', this.listHtml(sel));
       patch(
         'scenarios-page',
-        `<div class="page-head">
-          <div><h1>${icon('wand')}Scenarios</h1>
-          <p class="lead">What a task is for, and which agents do it in what order. Pick one in the task composer, or let your words pick it. ⋮ on a scenario shows it as a diagram and edits it.</p></div>
-          <div class="row"><button class="btn ghost" data-action="open-config">${icon('edit')}config.yaml</button><button class="btn ghost" data-action="sc-versions" aria-expanded="${S.ui.scVersions ? 'true' : 'false'}" title="config.yaml as it was before the dashboard's last changes: see what changed, put one back">${icon('clock')}Earlier versions</button><button class="btn" data-action="backup-save" title="Save this project's agents, pipeline and scenarios to a file">${icon('download')}Save backup</button><button class="btn" data-action="backup-restore" title="Bring agents, pipeline and scenarios back from a backup file; ones with the same name are replaced">${icon('upload')}Restore</button><span class="menu-wrap split-btn"><button class="btn primary" data-action="sc-new">${icon('plus')}New scenario</button><button class="btn primary split-caret" data-action="eff-menu" aria-haspopup="menu" aria-label="New scenario as a list or a diagram">▾</button>
-            <div class="menu sc-new-menu" role="menu">
-              <button role="menuitem" data-action="sc-new">${icon('list')}<span class="sc-text"><b>List</b><span class="muted small">Agents in order, as chips. Approvals and the review loop are added from their outputs.</span></span></button>
-              <button role="menuitem" data-action="nav-diagram">${icon('branch')}<span class="sc-text"><b>Diagram <span class="chip small">new</span></b><span class="muted small">Steps on a canvas: instructions per step, Parallel, Branch, Loop and You approve.</span></span></button>
-            </div></span></div>
-        </div>
-        ${this.versionsHtml()}
-        ${panel ? `<section class="card sc-detail sc-panel ${S.ui.scDraft ? 'sc-draft' : ''}">${panel}</section>` : ''}
-        <div class="sc-tiles">${ids.map(tile).join('')}</div>
-        ${removed.length ? `<div class="sc-removed"><h4 class="sc-list-head">Removed</h4>${removed.map((r) => { const label = SCENARIO_INFO[r.id]?.label ?? r.label; return `<button class="btn ghost sm" data-action="sc-restore" data-id="${esc(r.id)}" data-label="${esc(label)}" title="${esc(SCENARIO_INFO[r.id]?.hint ?? r.description ?? '')}">${icon('refresh')}Bring back ${esc(label)}</button>`; }).join('')}</div>` : ''}
-        <p class="muted small">Saved to <code>.claudestrator/config.yaml</code>: new tasks run the new order, running tasks keep theirs (change those on the task screen). A change to a plugin's scenario is kept in this project's config; the plugin stays as it is. Plugins are added, turned off and removed on the <a data-action="nav" data-name="plugins">Plugins</a> page.</p>`
+        S.ui.scVersions ? this.versionsHtml() : S.ui.scDraft ? `<div class="sc-draft">${this.draftHtml()}</div>` : sel ? `${this.headHtml(sel, { form: 'list' })}${this.editorHtml(sel)}` : ''
       );
     },
     draftHtml() {
       const d = S.ui.scDraft;
       const c = okConfig();
       if (!d || !c) return '';
-      return `<div class="sc-detail-head">
-            <span class="sc-card-icon">${icon('wand')}</span>
-            <div class="sc-card-title"><h2>${esc(d.label)}</h2><span class="chip small">not saved yet</span><span class="muted small">It is saved to config.yaml when you add its first agent.</span></div>
-            <div class="sc-card-actions"><button class="btn sm" data-action="sc-draft-cancel">${icon('x')}Cancel</button></div>
-          </div>
+      return `<div class="sc-head"><div class="grow"><h2>${esc(d.label)}</h2><p class="muted small">Not saved yet: it is saved to config.yaml when you add its first agent.</p></div>
+            <button class="btn ghost" data-action="sc-draft-cancel">Cancel</button></div>
           <div class="pipe-editor sc-editor">
             <div class="sc-fields">
               <label class="field"><span>Name</span><input class="input" data-change="scd-label" value="${esc(d.label)}" maxlength="60" placeholder="e.g. Hotfix"></label>

@@ -72,10 +72,10 @@ test('watchdog: how long a task in a turn has been quiet is its liveliest sessio
     tracker.touch({ taskId: 'T-1', key: '0002-appsec-reviewer', at: now - 2 * 60000 });
     tracker.touch({ taskId: 'T-10', key: '0001-developer', at: now - 1000 });
     assert.equal(tracker.quietFor('T-1', now), null, 'no turn runs: nothing is quiet');
-    tracker.turnStarted('T-1');
-    tracker.turnStarted('T-1');
+    tracker.turnStarted('T-1', '0001-reviewer');
+    tracker.turnStarted('T-1', '0002-appsec-reviewer');
     assert.equal(tracker.quietFor('T-1', now), 2 * 60000, 'the one that showed a sign last; T-10 is another task');
-    tracker.turnStarted('T-2');
+    tracker.turnStarted('T-2', '0001-developer');
     assert.equal(tracker.quietFor('T-2', now), null, 'a turn with no sign recorded yet');
   } finally {
     h.hooks.dispose();

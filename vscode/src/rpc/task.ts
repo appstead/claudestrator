@@ -9,6 +9,7 @@ import { exists } from '../../../core/src/files';
 import { outline } from '../../../core/src/pipeline';
 import { flowOf } from '../../../core/src/flow';
 import { taskRepos, taskDiff } from '../../../core/src/git';
+import { latestPlan } from '../../../core/src/machine';
 import { publishes } from '../../../core/src/protocol';
 import { openable } from '../../../core/src/requests';
 import { fixProblem } from '../../../core/src/fix';
@@ -79,10 +80,10 @@ function taskRpc(ctx: RpcContext) {
       return r.ok && !r.empty ? { ...r, outline: outline(r.pipeline, { pr: r.source.kind === 'pr' }) } : r;
     },
 
-    async $start({ awake, ...p }: Rpc['start']['params']) {
-      await ensureClaude();
+    async $start({ awake, later, ...p }: Rpc['start']['params']) {
+      if (!later) await ensureClaude();
       const r = await ctx.engine.start(p);
-      ctx.engine.launch(r.taskId);
+      if (!later) ctx.engine.launch(r.taskId);
       if (awake) ctx.orch.setAwake(r.taskId, awake);
       return r;
     },
@@ -163,6 +164,7 @@ function taskRpc(ctx: RpcContext) {
       if (!(await engine.svc.exists(taskId))) throw Object.assign(new Error(`${taskId} was deleted`), { code: 'no_task' });
       const state = await engine.svc.state(taskId);
       const detail = await view.detail(engine, taskId);
+      const planFile = latestPlan(state);
       const context = state.checkpoint ? await engine.checkpointContext(state, state.checkpoint) : null;
       const problem = fixProblem({ status: detail.status.key, error: detail.error, checkpoint: state.checkpoint, checkpointText: context ? context.text : '' });
       // Its screen in view: a finished task's result is no longer new (the page reads this again as the task changes).
@@ -173,6 +175,7 @@ function taskRpc(ctx: RpcContext) {
         ...(state.checkpoint && context && { checkpointContext: context, checkpointFull: state.checkpoint }),
         fix: problem ? problem.source : null,
         ticket: await engine.svc.readArtifact(taskId, 'ticket.md'),
+        planText: planFile ? await engine.svc.readArtifact(taskId, planFile) : '',
         pipelineEdit: await ctx.pipelineEdit(state),
         flow: flowOf(state),
         awake: ctx.orch.health.keepAwake.of(taskId),
@@ -210,11 +213,15 @@ function taskRpc(ctx: RpcContext) {
       return ctx.engine.repoStarts(taskId);
     },
 
-    async $answer({ taskId, checkpointId, option, feedback, at, omit }: Rpc['answer']['params']) {
+    async $answer({ taskId, checkpointId, option, feedback, at, omit, pr, model }: Rpc['answer']['params']) {
       await ctx.orch.health.ensureReady();
       // The page is the person's own: its button is the yes. The phone's page reaches this only after the server asked
       // for `confirmed` (core/src/remote/server.ts), and the engine refuses a publishing answer without it for every other caller.
-      await ctx.engine.answer({ taskId, checkpointId, option, args: { feedback, at, omit, confirmed: true } });
+      await ctx.engine.answer({ taskId, checkpointId, option, args: { feedback, at, omit, pr, model, confirmed: true } });
+    },
+
+    async $fileDiff({ taskId, ...of }: Rpc['fileDiff']['params']) {
+      return ctx.engine.fileDiff(taskId, of);
     },
 
     async $postReport({ taskId }: { taskId: string }) {
@@ -227,8 +234,8 @@ function taskRpc(ctx: RpcContext) {
       return ctx.engine.retryComment(taskId, seq);
     },
 
-    async $message({ taskId, text }: { taskId: string; text: string }) {
-      await ctx.orch.sendMessage(taskId, text);
+    async $message({ taskId, text, key }: Rpc['message']['params']) {
+      await ctx.orch.sendMessage(taskId, { text, ...(key !== undefined && { key }) });
     },
 
     async $permission({ requestId, allow, message }: Rpc['permission']['params']) {
@@ -240,6 +247,8 @@ function taskRpc(ctx: RpcContext) {
       if (!taskId && !(await openable(abs, await openableRoots()))) throw new Error(`${file} is outside the workspace and its repos; open it yourself if you need it`);
       if (!(await exists(abs))) throw new Error(`${path.basename(abs)} does not exist (yet)`);
       const uri = vscode.Uri.file(abs);
+      // An attached file may be a picture: the editor picks what shows it.
+      if (taskId && file.startsWith('files/')) return vscode.commands.executeCommand('vscode.open', uri, { viewColumn: vscode.ViewColumn.Beside, preview: true });
       // An agent's report that would load images from the web opens as text: the preview would fetch them.
       if (preview && abs.endsWith('.md')) {
         if (!view.loadsRemote(await fs.promises.readFile(abs, 'utf8').catch(() => ''))) return vscode.commands.executeCommand('markdown.showPreviewToSide', uri);

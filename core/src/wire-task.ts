@@ -124,7 +124,7 @@ export interface Card {
   createdAt: string;
   updatedAt: string;
   progress: { done: number; total: number };
-  mini: { kind: string; agent: string | undefined; repo: string | undefined; label: string | undefined; status: string }[];
+  mini: { kind: string; agent: string | undefined; repo: string | undefined; label: string | undefined; status: string; round?: number; findings?: number; startedAt?: string }[];
 }
 
 // ---------- one task ----------
@@ -187,6 +187,8 @@ export interface StepItem {
   effort?: string;
   ctxPct?: number;
   tokens?: number;
+  /** How many files it wrote so far. */
+  files?: number;
 }
 
 type ReportSummary = { agent: string; text: string; artifact: string };
@@ -237,6 +239,18 @@ export interface FeedEvent {
   artifact?: string;
 }
 
+/**
+ * What became of a review's finding: a fix round took it up (`fixed`; `again`: a later review found it still there),
+ * works on it now (`fixing`), did what it could until the review reads it again (`made`) or has it ahead (`next`); it is
+ * `left` as it is (the Loop fixes no finding of its severity), yours to settle (`yours`), or `open`: no round took it up.
+ */
+export type FindingState = 'fixed' | 'again' | 'fixing' | 'made' | 'next' | 'left' | 'yours' | 'open';
+
+export interface ReviewRound {
+  round: number;
+  findings: (Finding & { agents: string[]; state: FindingState })[];
+}
+
 /** Everything the task screen shows, before the checkpoint and ticket the panel adds. */
 export type TaskDetail = Omit<Card, 'result'> & {
   /** Why it is where it is: what it waits for, what holds it back, what a Resume would run into. Main reason first. */
@@ -251,10 +265,14 @@ export type TaskDetail = Omit<Card, 'result'> & {
   effort: Record<string, Effort>;
   model: Record<string, string>;
   instructions: TaskInstruction[];
+  /** The files attached to it, by their paths in its folder. */
+  attached: string[];
   pipeline: StoredPipeline;
   plan: PlanMeta | null;
   spec: { title: string; acceptanceCriteria: string[]; links: SpecLink[] } | null;
   openFindings: Finding[];
+  /** What each review round found, and what became of it: oldest first. */
+  reviews: ReviewRound[];
   result: Result | null;
   comments: TaskComment[];
   answers: Answer[];
@@ -263,9 +281,17 @@ export type TaskDetail = Omit<Card, 'result'> & {
   files: { path: string; size: number; mtime: number }[];
   taskDir: string;
   permissions: PermissionRequest[];
-  canMessage: boolean;
-  liveUsage: (UsageItem & { key: string }) | null;
+  /** The agents a message reaches now, by their transcripts' keys: those working on a turn. */
+  messageTo: string[];
+  /** The context, tokens and cost of each session that runs now, by its transcript's key. */
+  liveUsage: Record<string, UsageItem>;
 };
+
+/** A message for a task's agents: for the one whose transcript is `key`; without it, for every one working now. */
+export interface AgentMessage {
+  text: string;
+  key?: string | undefined;
+}
 
 /** A finding of a pull request's review, as the question before it is posted lists it. */
 export interface ReviewItemView {
@@ -294,17 +320,59 @@ export interface PendingService {
   hash: string;
 }
 
+/** A file two commits differ in, and by how many lines; none for one that is not text. */
+export interface ChangedFile {
+  path: string;
+  state: 'new' | 'changed' | 'deleted' | 'renamed';
+  /** What a renamed file was called. */
+  from?: string;
+  added: number | null;
+  removed: number | null;
+}
+
+/** A repo's check, by its name, and whether it passed. */
+export interface GateCheck {
+  repo: string;
+  name: string;
+  ok: boolean;
+}
+
+/** One try of a step at its repo's checks. */
+export interface GateTry {
+  attempt: number;
+  /** The names of the checks that passed. */
+  passed: string[];
+  /** The end of each red one's output; `log` has all of it, of the last try. */
+  red: { repo: string; name: string; cmd?: string; log?: string; output: string }[];
+}
+
+/** One file's change as a patch; `cut`: too long, so only its start. */
+export interface FilePatch {
+  patch: string;
+  cut: boolean;
+}
+
 export interface CheckpointContext {
   format: 'markdown' | 'log';
   text: string;
   /** Red checks that wait for your approval of the services they need. */
   services?: PendingService[];
+  /** Red checks: every try of the step at them, how many it had, and what its agent said in the end. */
+  tries?: GateTry[];
+  maxTries?: number;
+  says?: string;
   /** After a split: the tasks the ticket's sub-tasks became. */
   children?: string[];
   /** Before a split: the ticket's open sub-tasks, which become tasks if you say so. */
   subtasks?: { key: string; summary: string; type: string }[];
   file?: string | undefined;
   repos?: { name: string; branch: string | null; base: string; files: number; dir: string }[];
+  /** Before a push: every file it would send, by repo. Before a review is posted: every file its reviewers read. */
+  changes?: (ChangedFile & { repo: string })[];
+  /** Before a push: how the repos' checks went the last time they ran. */
+  checks?: GateCheck[];
+  /** Before a push that opens PRs: how each would open, for you to change. `draftOnly`: `policy.draftPrsOnly`. */
+  pr?: { title: string; summary: string; draftOnly: boolean };
   /** Before a push: what looks like a credential in what it would publish. */
   secrets?: (SecretFinding & { repo: string })[];
   /** Before a push: what the agents left to you (a check that could not run here, a choice they made). */
@@ -347,6 +415,8 @@ export type TaskScreen = TaskDetail & {
   /** Where the screen shows a failure Claude Code can be asked to fix ("Fix in chat"), or null. */
   fix: FixSource | null;
   ticket: string;
+  /** The plan as its planner wrote it last; empty until there is one. */
+  planText: string;
   pipelineEdit: PipelineEdit | null;
   /** The pipeline as its diagram draws it: where each step is, the branch taken, the round of the loop. */
   flow: FlowItem[];
@@ -370,6 +440,13 @@ export interface WorktreeResult {
   error?: string;
 }
 
+/** A file attached to a task, as the page sends it. */
+export interface AttachedFile {
+  name: string;
+  /** Its bytes, in base64. */
+  data: string;
+}
+
 /** What the composer sends to start a task or preview one. */
 export interface ComposerArgs {
   text?: string;
@@ -377,6 +454,10 @@ export interface ComposerArgs {
   no?: string[];
   key?: string | undefined;
   effort?: Record<string, string>;
+  /** The model of an agent for this task alone, by agent; the others keep theirs. */
+  model?: Record<string, string>;
+  /** The only repos the task may change (`--repos` in the text says the same); without them, any configured one. */
+  repos?: string[] | undefined;
   scenario?: string | undefined;
   /** The id of the group the task belongs to. */
   group?: string | undefined;

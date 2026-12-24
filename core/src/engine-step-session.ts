@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { contentAfter, isProtectedFile, refusedSettings } from './protected';
 import { inside } from './guard';
+import { activeGates } from './gates';
 import { atStart, taskRepos } from './git';
 import { memoryLeftBehind } from './memory';
 import { runOf, sameStep } from './machine';
@@ -59,7 +60,7 @@ export interface StepSessionsContext extends Logs, Emits {
   guardListening(): Promise<void>;
   addSession(taskId: string, session: ClaudeSession): void;
   turnOf(taskId: string, session: Pick<ClaudeSession, 'turn' | 'interrupt'>, by: { key: string; step: Step }): Promise<TurnResult>;
-  progress(taskId: string, args: ProgressArgs): Pick<SessionRequest, 'onOutput' | 'onSession'>;
+  progress(taskId: string, args: ProgressArgs): Pick<SessionRequest, 'transcript' | 'onOutput' | 'onSession'>;
   stopped(taskId: string): Promise<boolean>;
   pause(taskId: string, ms: number): Promise<boolean>;
   ensureSandbox(config: Config): Promise<void>;
@@ -126,8 +127,8 @@ export class StepSessions {
 
   /**
    * The repos a step's agent reads besides the ones it writes: a planner names the repos its plan works in, and
-   * readiness and audit agents read them, so each gets every configured repo, where it is (also outside the workspace
-   * folder), by the name the plan must use; a pull request's reviewers read its repo where its head is checked out.
+   * readiness and audit agents read them, so each gets every configured repo (a report only those the task was limited to), where it is (also outside the
+   * workspace folder), by the name the plan must use; a pull request's reviewers read its repo where its head is checked out.
    */
   async readRepos(run: StepRun): Promise<PromptRepo[]> {
     const { state, config, stage, step, taskId } = run;
@@ -135,7 +136,7 @@ export class StepSessions {
     const prRepo = pr && config.repos[pr.repo];
     const repos: PromptRepo[] =
       REPORT_OUTPUTS.has(stage.output) || stage.output === 'plan'
-        ? Object.values(config.repos).map((r) => ({ name: r.name, dir: path.resolve(this.ctx.workspace, r.path), baseBranch: r.baseBranch, ...(r.role && { role: r.role }) }))
+        ? Object.values(config.repos).filter((r) => stage.output === 'plan' || !state.knownRepos.length || state.knownRepos.includes(r.name)).map((r) => ({ name: r.name, dir: path.resolve(this.ctx.workspace, r.path), baseBranch: r.baseBranch, ...(r.role && { role: r.role }) }))
         : pr
           ? [{ name: pr.repo, dir: this.ctx.layout.worktree(taskId, pr.repo), baseBranch: pr.base, ...(prRepo && prRepo.role && { role: prRepo.role }) }]
           : [];
@@ -182,7 +183,7 @@ export class StepSessions {
     // The folders the agent's own config names come on top of the stage's repos: a report agent writes only there.
     const allowWrite = [...writeRoots, ...(agent.writable ?? [])];
     const sandboxed = config.policy.sandbox && agent.sandbox !== false;
-    const gated = (stage.scope === 'repo' ? [step.repo] : workRepos.map((r) => r.name)).some((n) => n && config.repos[n] && config.repos[n]!.gates.length);
+    const gated = (stage.scope === 'repo' ? [step.repo] : workRepos.map((r) => r.name)).some((n) => n && config.repos[n] && activeGates(config.repos[n]!).length);
     // An agent in a sandbox that cannot start has every command refused, and plans or codes blind: it fails here first.
     if (gated || sandboxed) await this.ctx.ensureSandbox(config);
     const runsOutside = await this.ctx.runsOutside(writeRoots);

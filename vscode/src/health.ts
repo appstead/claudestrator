@@ -134,13 +134,27 @@ class HealthChecks {
   installAwake(): void {
     const command = this.awakeTool && this.awakeTool.install;
     if (!command) throw new Error('There is nothing to install here');
-    const terminal = vscode.window.createTerminal({ name: 'Install systemd-inhibit', iconPath: new vscode.ThemeIcon('coffee') });
+    this.#inTerminal({ name: 'Install systemd-inhibit', icon: 'coffee', command, closed: () => void this.checkAwake() });
+  }
+
+  /**
+   * Opens a terminal where gh changes the account pull requests open under: a switch between the ones signed in, or a
+   * sign-in while there are not two. The tools are checked again when the terminal closes.
+   */
+  ghAccount(): void {
+    const command = this.current?.gh.several ? 'gh auth switch' : 'gh auth login';
+    this.#inTerminal({ name: 'GitHub account', icon: 'github', command, closed: () => void this.refresh() });
+  }
+
+  /** Types a command into a terminal of its own, for you to answer what it asks; `closed` runs once you close it. */
+  #inTerminal({ name, icon, command, closed }: { name: string; icon: string; command: string; closed: () => void }): void {
+    const terminal = vscode.window.createTerminal({ name, iconPath: new vscode.ThemeIcon(icon) });
     terminal.show();
     terminal.sendText(command);
     const sub = vscode.window.onDidCloseTerminal((t) => {
       if (t !== terminal) return;
       owner.dispose();
-      void this.checkAwake();
+      closed();
     });
     const owner = this.#args.own(() => sub.dispose());
   }

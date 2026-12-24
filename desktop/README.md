@@ -34,7 +34,7 @@ Tasks keep running while the window is closed: on macOS the app stays in the Doc
 
 ## Other machines
 
-Tasks that run on your other machines show on Tasks too, under *Other machines*: each machine's state, its tasks, the question one waits at (with what it asks), and its answers, Stop and Resume. List them in `~/.claudestrator/machines.yaml`; the app reads it again as it changes.
+Tasks that run on your other machines show on Tasks too, under *Other machines*: each machine's state, its tasks, the question one waits at (with what it asks), and its answers, Stop and Resume. Add them in Setup → Phone & machines, or list them in `~/.claudestrator/machines.yaml`; the app reads it again as it changes.
 
 ~~~yaml
 machines:

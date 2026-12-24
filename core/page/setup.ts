@@ -10,16 +10,13 @@ interface SetupRepo extends Omit<FoundRepo, 'gates'> {
 
 interface SetupView extends View {
   repos: SetupRepo[];
+  /** The plugins of the catalog this project has not, and the ones picked. */
+  apps: CatalogPluginView[];
+  picked: Set<string>;
+  toggleApp(name: string): void;
   prefs: { language: string; gitMode: GitMode; map: boolean };
   render(): void;
   create(): Promise<void>;
-}
-
-interface ToolArgs {
-  ok: boolean | undefined;
-  name: string;
-  text: string | undefined;
-  fix?: string | undefined;
 }
 
 // Merged into the Views of globals.d.ts: the compiler sees `views.setup` as a SetupView.
@@ -29,10 +26,43 @@ interface Views {
 }
 
 (function () {
-  const { $, S, attempt, call, esc, go, icon, loadOverview, onScreen, toast, views } = window.CS;
+  const { $, LOGO, S, agentAv, attempt, call, esc, go, icon, loadOverview, onScreen, patch, plural, tilde, toast, views } = window.CS;
+
+  /** A repo with no commit for this long is offered unticked. */
+  const STALE_MS = 365 * 24 * 3600 * 1000;
+  const yearsSince = (iso: string | null): number => (iso ? Math.floor((Date.now() - Date.parse(iso)) / STALE_MS) : 0);
+
+  /** The way of a task in a picture: a plan, code in two repos side by side, a review. */
+  const wayHtml = (): string => {
+    const box = (output: string, label: string, cls = '') => `<span class="fr-box ${cls}">${agentAv({ output, color: { plan: 'blue', code: 'green', verdict: 'orange' }[output] })}<b>${label}</b>${cls === 'done' ? icon('check') : ''}</span>`;
+    return `<div class="fr-way" aria-hidden="true">${box('plan', 'Plan', 'done')}<span class="fr-pair">${box('code', 'api', 'on')}${box('code', 'web', 'on')}</span>${box('verdict', 'Review', 'later')}</div>`;
+  };
+
+  /** What is found of the tools, in a line: what is missing comes with how to get it. */
+  function toolsHtml(h: HealthSummary | null | undefined): { ok: boolean; title: string; text: string } {
+    if (!h || h.checking) return { ok: false, title: 'Looking for Claude Code', text: 'Checking the tools…' };
+    const fix = {
+      claude: 'Install it from <a data-action="open-url" data-url="https://docs.claude.com/en/docs/claude-code/setup">docs.claude.com</a> or set its path in Settings.',
+      git: 'Agents work in git repositories: install it first.',
+    };
+    if (!h.claude.ok) return { ok: false, title: 'Claude Code is not ready', text: `${esc(h.claude.error || '')}. ${fix.claude}` };
+    if (!h.git.ok) return { ok: false, title: 'Git is not found', text: fix.git };
+    const who = S.overview?.account.email || S.overview?.account.label || '';
+    const forges = [
+      h.gh.ok ? `GitHub CLI${h.gh.account ? ` as ${esc(h.gh.account)}` : ''}` : '',
+      h.glab.ok ? `GitLab CLI${h.glab.account ? ` as ${esc(h.glab.account)}` : ''}` : '',
+    ].filter(Boolean);
+    const lacks = [
+      h.gh.ok ? '' : 'To open pull requests on GitHub, run <code>gh auth login</code>.',
+      h.glab.ok || !h.glab.installed ? '' : 'For GitLab, run <code>glab auth login</code>.',
+    ].filter(Boolean);
+    return { ok: true, title: 'Claude Code is ready', text: [`${who ? `Signed in as ${esc(who)}. ` : ''}${['Git', ...forges].join(' and ')} ${forges.length ? 'are' : 'is'} here too.`, ...lacks].join(' ') };
+  }
 
   views.setup = {
     repos: [],
+    apps: [],
+    picked: new Set(),
     prefs: { language: 'English', gitMode: 'branch', map: false },
     async enter() {
       await loadOverview();
@@ -46,66 +76,60 @@ interface Views {
       }
       const detected = await call('detect');
       if (!onScreen(views.setup)) return;
-      this.repos = detected.repos.map((r) => ({ ...r, on: true, gates: r.gates.map((g) => ({ ...g, on: true })) }));
+      this.repos = detected.repos.map((r) => ({ ...r, on: !yearsSince(r.lastCommit), gates: r.gates.map((g) => ({ ...g, on: true })) }));
       this.prefs = { language: 'English', gitMode: 'branch', map: this.repos.length > 1 };
+      this.picked = new Set();
+      $('#view')!.innerHTML = `<div class="first-run"><section class="fr-pitch"><span class="logo">${LOGO}</span><h1>Give a task to a team, not to a chat</h1><p>One agent plans, others write code in each repository, others review. You approve the plan and the push.</p>${wayHtml()}</section><section class="fr-steps" data-region="setup"></section></div>`;
+      this.render();
+      const catalog = await call('pluginCatalog').catch(() => null);
+      if (!onScreen(views.setup)) return;
+      this.apps = (catalog?.plugins ?? []).filter((p) => p.installed !== 'listed');
+      this.render();
+    },
+    toggleApp(name) {
+      if (!this.picked.delete(name)) this.picked.add(name);
+      this.render();
+    },
+    refresh() {
       this.render();
     },
     render() {
-      const o = S.overview;
-      const h = o!.health;
-      const repoRows = this.repos.length
-        ? this.repos
-            .map(
-              (r, i) => `<div class="setup-repo ${r.on ? '' : 'off'}">
-          <label class="sr-check"><input type="checkbox" data-change="setup-repo" data-i="${i}" ${r.on ? 'checked' : ''}></label>
-          <div class="sr-main">
-            <div class="sr-title"><input class="input inline" data-input="setup-name" data-i="${i}" value="${esc(r.name)}" spellcheck="false" aria-label="Repo name">${r.path !== r.name ? `<span class="muted mono small" title="${esc(r.dir || r.path)}">${esc(String(r.path).replace(/^\/Users\/[^/]+/, '~'))}</span>` : ''}${r.outside ? '<span class="chip small">outside the workspace</span>' : ''}${r.stack.map((s) => `<span class="chip">${esc(s)}</span>`).join('')}${r.baseBranch ? `<span class="muted small">${icon('branch')}${esc(r.baseBranch)}</span>` : ''}</div>
-            <div class="sr-gates">${r.gates.length ? r.gates.map((g, j) => `<button class="gate-chip ${g.on ? 'on' : ''}" data-action="setup-gate" data-i="${i}" data-j="${j}" title="${esc(g.cmd)}">${icon(g.on ? 'check' : 'x')}${esc(g.name)}<code>${esc(g.cmd)}</code></button>`).join('') : '<span class="muted small">No checks found. Add them later under Repos & checks.</span>'}</div>
-          </div>
-        </div>`
-            )
-            .join('')
-        : `<div class="banner info">${icon('info')}<div>No git repositories found in ${esc(o!.rootName)}. Add them from anywhere on disk below, or continue: agents then work in folders named by the plan.</div></div>`;
-      const tool = ({ ok, name, text, fix }: ToolArgs) => `<div class="tool-check ${ok ? 'ok' : 'bad'}">${icon(ok ? 'check' : 'alert')}<b>${name}</b><span>${esc(text || '')}</span>${!ok && fix ? `<span class="fix">${fix}</span>` : ''}</div>`;
-      $('#view')!.innerHTML = `
-        <div class="page narrow setup">
-          <h1>${icon('wand')}Set up ${esc(o!.rootName)}</h1>
-          <p class="lead">Three quick choices. Everything ends up in <code>.claudestrator/config.yaml</code>, which you can edit here later or commit for your team.</p>
-          <section class="card step-card"><div class="step-no">1</div><div class="step-body">
-            <h3>Tools</h3>
-            ${h && !h.checking ? `${tool({ ok: h.claude.ok, name: 'Claude Code CLI', text: h.claude.ok ? h.claude.version : h.claude.error, fix: 'Install it from <a data-action="open-url" data-url="https://docs.claude.com/en/docs/claude-code/setup">docs.claude.com</a> or set its path in Settings.' })}
-            ${tool({ ok: h.git.ok, name: 'Git', text: h.git.version })}
-            ${tool({ ok: h.gh.ok, name: 'GitHub CLI', text: h.gh.ok ? `logged in${h.gh.account ? ` as ${h.gh.account}` : ''}` : h.gh.error, fix: 'Optional: needed only to open PRs and read GitHub issues. Run <code>gh auth login</code>.' })}
-            ${tool({ ok: h.glab.ok, name: 'GitLab CLI', text: h.glab.ok ? `logged in${h.glab.account ? ` as ${h.glab.account}` : ''}` : h.glab.error, fix: 'Optional: needed only for repos and issues on GitLab. Run <code>glab auth login</code>.' })}` : '<div class="muted">Checking…</div>'}
-          </div></section>
-          <section class="card step-card"><div class="step-no">2</div><div class="step-body">
-            <h3>Repositories agents may change</h3>
-            <p class="muted small">Each check (gate) runs after an agent changes the repo. If one fails, the agent gets the output and fixes it.</p>
-            <div class="setup-repos">${repoRows}</div>
-            <div class="row"><button class="btn sm" data-action="setup-pick">${icon('folder')}Add a repository from disk…</button><span class="muted small">any folder on this laptop; a folder with several repos works too</span></div>
-          </div></section>
-          <section class="card step-card"><div class="step-no">3</div><div class="step-body">
-            <h3>How agents work</h3>
-            <div class="field-row">
-              <label class="field"><span>Language of plans, reviews and PR descriptions</span>
-                <select class="input" data-change="setup-lang">${o!.languages.map((l) => `<option ${l === this.prefs.language ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
-            </div>
-            <div class="radio-cards">
-              <label class="radio-card ${this.prefs.gitMode === 'branch' ? 'on' : ''}"><input type="radio" name="gitmode" value="branch" data-change="setup-git" ${this.prefs.gitMode === 'branch' ? 'checked' : ''}><b>${icon('branch')}Branch in your checkout</b><span>Agents switch your repos to the task branch. Simple; your repos must be clean, one task at a time.</span></label>
-              <label class="radio-card ${this.prefs.gitMode === 'worktree' ? 'on' : ''}"><input type="radio" name="gitmode" value="worktree" data-change="setup-git" ${this.prefs.gitMode === 'worktree' ? 'checked' : ''}><b>${icon('folder')}Separate worktree per task</b><span>Each task gets its own copy in its project's folder, out of your repos. Your checkouts are never touched; tasks can run in parallel.</span></label>
-            </div>
-            <label class="check-line"><input type="checkbox" data-change="setup-map" ${this.prefs.map ? 'checked' : ''}><span>Create a workspace map (<code>.claudestrator/workspace.md</code>) every agent reads first: what each repo is and the contracts between them</span></label>
-          </div></section>
-          <div class="setup-actions">
-            <button class="btn ghost" data-action="go-home">Not now</button>
-            <button class="btn primary lg" data-action="setup-create">${icon('check')}Create configuration</button>
-          </div>
-        </div>`;
+      const o = S.overview!;
+      if (o.hasConfig) return;
+      const step = ({ mark, title, text, body = '' }: { mark: string; title: string; text: string; body?: string }) => `<div class="fr-step">${mark}<div class="grow"><h2>${title}</h2><p>${text}</p>${body}</div></div>`;
+      const n = (k: number) => `<span class="fr-no">${k}</span>`;
+      const tools = toolsHtml(o.health);
+      const repo = (r: SetupRepo, i: number) => {
+        const on = r.gates.filter((g) => g.on).map((g) => g.name);
+        const old = yearsSince(r.lastCommit);
+        const what = old ? `last commit ${plural(old, 'year')} ago` : [r.stack[0], on.length ? `checks: ${on.join(', ')}` : 'no checks'].filter(Boolean).join(', ');
+        return `<div class="fr-repo ${r.on ? '' : 'off'}"><input type="checkbox" class="tick" data-change="setup-repo" data-i="${i}" aria-label="Agents may change ${esc(r.name)}" ${r.on ? 'checked' : ''}>
+          <details data-key="repo-${esc(r.dir)}"><summary><b>${esc(r.name)}</b><span>${esc(what)}</span>${icon('chevron', 'chev')}</summary>
+            <label class="field"><span>Name</span><input class="input sm" data-input="setup-name" data-i="${i}" value="${esc(r.name)}" spellcheck="false"></label>
+            <p class="muted small"><span class="mono">${esc(tilde(r.dir))}</span>${r.baseBranch ? `, from ${esc(r.baseBranch)}` : ''}</p>
+            <div class="fr-gates">${r.gates.length ? r.gates.map((g, j) => `<button class="gate-chip ${g.on ? 'on' : ''}" data-action="setup-gate" data-i="${i}" data-j="${j}" aria-pressed="${g.on}">${icon(g.on ? 'check' : 'x')}${esc(g.name)}<code>${esc(g.cmd)}</code></button>`).join('') : '<span class="muted small">No checks found. Add them later under Repos & checks.</span>'}</div>
+          </details></div>`;
+      };
+      const app = (p: CatalogPluginView) => `<button class="fr-app" role="checkbox" aria-checked="${this.picked.has(p.name)}" data-action="setup-app" data-name="${esc(p.name)}" title="${esc(p.description)}">${window.CS.pluginIcon({ name: p.title, icon: p.icon })}<span class="tick-mark" aria-hidden="true">${icon('check')}</span><b>${esc(p.title)}</b></button>`;
+      const { language, gitMode, map } = this.prefs;
+      const way = (value: GitMode, ic: string, title: string, text: string) => `<label class="radio-card ${gitMode === value ? 'on' : ''}"><input type="radio" name="gitmode" value="${value}" data-change="setup-git" ${gitMode === value ? 'checked' : ''}><b>${icon(ic)}${title}</b><span>${text}</span></label>`;
+      patch('setup', `<h1>Set up ${esc(o.rootName)}</h1>
+        ${step({ mark: tools.ok ? `<span class="fr-no ok">${icon('check')}</span>` : n(1), title: tools.title, text: tools.text })}
+        ${step({ mark: n(2), title: 'Which repositories may agents change?', text: this.repos.length ? 'Found in this folder. Their checks run after an agent changes them.' : `No git repositories in ${esc(o.rootName)}. Add one, or go on: agents then work in the folders the plan names.`, body: `<div class="fr-repos">${this.repos.map(repo).join('')}</div><button class="btn ghost sm" data-action="setup-pick">${icon('plus')}Add one from elsewhere</button>` })}
+        ${this.apps.length ? step({ mark: n(3), title: 'What do you work with?', text: 'Each one adds an app to your rail. You can do it later.', body: `<div class="fr-apps">${this.apps.map(app).join('')}</div>` }) : ''}
+        <details class="fr-more" data-key="how"><summary>${icon('chevron', 'chev')}How agents work</summary>
+          <label class="field"><span>Language of plans, reviews and pull requests</span><select class="input" data-change="setup-lang">${o.languages.map((l) => `<option ${l === language ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
+          <div class="radio-cards">${way('branch', 'branch', 'In your checkout', 'Agents switch your repositories to the task’s branch. They must be clean, one task at a time.')}${way('worktree', 'folder', 'In a copy of its own', 'Each task gets its own copies, out of your repositories. Tasks can run side by side.')}</div>
+          <label class="check-line"><input type="checkbox" data-change="setup-map" ${map ? 'checked' : ''}><span>Make a workspace map every agent reads first: what each repository is and how they talk (<code>.claudestrator/workspace.md</code>)</span></label>
+        </details>
+        <div class="fr-do"><button class="btn primary lg" data-action="setup-create">Open the workspace</button><button class="btn ghost lg" data-action="setup-skip">Skip</button></div>`);
     },
     async create() {
       const repos = this.repos.filter((r) => r.on).map((r) => ({ name: r.name, path: r.path, role: r.role, baseBranch: r.baseBranch, stack: r.stack, gates: r.gates.filter((g) => g.on).map(({ name, cmd }) => ({ name, cmd })) }));
       const r = await attempt('setup', { repos, language: this.prefs.language, gitMode: this.prefs.gitMode, map: this.prefs.map });
       if (!r) return;
+      // Each is asked about in the host's own dialog: what it clones and runs, and who gets it.
+      for (const name of this.picked) await window.CS.installPlugin('catalog', name);
       toast('Workspace is set up. Describe your first task.', 'ok');
       go({ name: 'home', compose: '' });
     },

@@ -45,7 +45,7 @@ interface WorkspaceProvider {
 const workspaceOf = (root: string): Workspace => ({ id: crypto.createHash('sha256').update(root).digest('hex').slice(0, 12), name: path.basename(root) || root });
 
 /** The events the bot tells: the rest stays with the folder's own windows. */
-const BOT_EVENTS: ReadonlySet<EngineEvent['name']> = new Set(['permission', 'permissionDone', 'checkpoint', 'finished']);
+const BOT_EVENTS: ReadonlySet<EngineEvent['name']> = new Set(['permission', 'permissionDone', 'checkpoint', 'finished', 'limits']);
 
 const HUB_PROTOCOL = 2;
 const CALL_MS = 60_000;

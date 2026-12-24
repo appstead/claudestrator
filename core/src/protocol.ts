@@ -5,7 +5,7 @@
 import type { Audit, AuditFinding, CheckpointId, Effort, Finding, GroupType, IntakeSettings, JsonObject, OrchEvent, Output, ParseResult, PlanMeta, Readiness, ReadinessValue, ReadinessVerdict, ReportSeverity, Runs, Scenario, Severity, CriterionStatus, WorkReport, TestBug, Widening } from './types';
 
 import { PROTECTED_MODES } from './protected';
-import { BUTTON_COLOR, PAGE_COLORS, THEME_COLOR } from './colors';
+import { BUTTON_COLOR, PAGE_COLORS, PAGE_THEMES, THEME_COLOR } from './colors';
 import { TASK_WAYS } from './task-way';
 import { SOUND_LEVELS } from './sounds';
 import { SERVER_URL, SSH_HOST } from './remote/tunnel';
@@ -60,7 +60,7 @@ const CHECKPOINT_OPTIONS: Record<CheckpointId, string[]> = {
   'review-limit': ['continue', 'retry', 'stop'],
   'protected-changes': ['apply', 'retry', 'skip', 'stop'],
   'hook-failure': ['retry', 'stop'],
-  'confirm-push': ['push', 'push-comment', 'local'],
+  'confirm-push': ['push', 'push-comment', 'change', 'local'],
   'post-review': ['post', 'skip'],
   split: ['continue', 'both', 'close'],
 };
@@ -349,6 +349,7 @@ const SETTINGS: Record<string, Check> = {
   notifications: T.oneOf(['all', 'needsYou', 'off']),
   sound: T.oneOf(SOUND_LEVELS),
   colors: T.oneOf(PAGE_COLORS),
+  theme: T.oneOf(PAGE_THEMES),
   themeColor: T.re(THEME_COLOR, 'a colour as #rrggbb'),
   buttonColor: T.re(BUTTON_COLOR, 'a colour as #rrggbb, or empty'),
   taskWay: T.oneOf(TASK_WAYS),
@@ -398,7 +399,7 @@ const SERVICE = T.obj({
 });
 const SERVICE_NAME = T.re(/^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/, 'a service name is letters, digits, ".", "_" and "-", e.g. db');
 
-const GATE = T.obj({ name: T.str(1), cmd: T.str(1), 'dir?': T.re(/^(?![\\/~]|[A-Za-z]:)(?!(?:.*[\\/])?\.\.(?:[\\/]|$)).+$/, 'dir is a folder of the repo, from its root (packages/web), never an absolute path, ~ or ..'), 'when?': T.re(/^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[^*?[\]{}]+$/, 'when is a folder or file of the repo, from its root (src/ or package.json), without patterns'), 'timeout?': T.int(1, 24 * 60 * 60) });
+const GATE = T.obj({ name: T.str(1), cmd: T.str(1), 'enabled?': T.bool(), 'dir?': T.re(/^(?![\\/~]|[A-Za-z]:)(?!(?:.*[\\/])?\.\.(?:[\\/]|$)).+$/, 'dir is a folder of the repo, from its root (packages/web), never an absolute path, ~ or ..'), 'when?': T.re(/^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[^*?[\]{}]+$/, 'when is a folder or file of the repo, from its root (src/ or package.json), without patterns'), 'timeout?': T.int(1, 24 * 60 * 60) });
 /** A task's worktree of a repo: files of the repo copied from your checkout, and the commands that make the rest. */
 const WORKTREE = T.obj({
   'copy?': T.arr(T.re(/^(?![\\/~]|[A-Za-z]:)(?!(?:.*[\\/])?\.\.(?:[\\/]|$)).+$/, 'copy names files or folders of the repo, from its root (.env.test), never an absolute path, ~ or ..')),

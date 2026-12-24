@@ -1,4 +1,4 @@
-// A custom scenario drawn as a diagram: the ticket, its steps top to bottom, the approvals and the review loop the
+// A custom scenario drawn as a diagram: the ticket, its steps left to right, the approvals and the review loop the
 // steps' outputs make, and how it finishes. Changes stay on the page until Save writes them to config.yaml as the
 // scenario's `agents:`, the same list the Scenarios page edits as chips. This is the view: what you do on it changes the
 // draft (diagram-model.ts), which diagram-canvas.ts draws and diagram-side.ts shows in the right column.
@@ -27,6 +27,9 @@ interface DiagramView extends View {
   /** What its menu adds: a step, the first agent of a new Parallel, or the first step of a new Branch. */
   addMode: 'agent' | 'parallel' | 'branch';
   query: string;
+  /** The draft as it was before each change (undo), and before each undo (redo), as JSON. */
+  undo: string[];
+  redo: string[];
   draft(): DiagramDraft;
   load(): Promise<void>;
   render(): void;
@@ -35,6 +38,8 @@ interface DiagramView extends View {
   renderHead(): void;
   change(fn: (d: DiagramDraft) => void, opts?: { side?: boolean; route?: boolean }): void;
   save(): Promise<boolean>;
+  /** Steps back (or forward again) by one change. */
+  step(from: 'undo' | 'redo'): Promise<void>;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
@@ -51,10 +56,10 @@ interface UiState {
 }
 
 (function () {
-  const { call, attempt, toast, icon, esc, $, plural, views, patch, debounce, persist, go, S, loadOverview, scInfo } = window.CS;
+  const { call, attempt, toast, icon, esc, $, $$, plural, views, patch, debounce, persist, go, S, loadOverview, scInfo } = window.CS;
   const { v, agentOf, asEffort, fromConfig, fresh, problems, sameWhen, blockEnd, placed, blockOf, newParallel, CONDITIONS, conditionOf, defaultWhen, approveWhy } = dgModel;
   const { flowHtml, edgeCtx, finishEdge } = dgCanvas;
-  const { sideHtml } = dgSide;
+  const { sideHtml, routeHtml } = dgSide;
   const ZOOMS = [0.5, 0.67, 0.8, 0.9, 1, 1.1, 1.25];
 
   views['scenario-diagram'] = {
@@ -65,23 +70,31 @@ interface UiState {
     adding: null,
     addMode: 'agent',
     query: '',
+    undo: [],
+    redo: [],
     draft() {
       if (!S.ui.diagram) S.ui.diagram = this.c ? fresh(this.c) : { id: null, label: 'New scenario', description: '', steps: [], intake: {}, dirty: false };
       return S.ui.diagram;
     },
     async enter(route) {
-      $('#view')!.innerHTML = `<div class="page dg-page">
-        <div data-region="dg-head"></div>
-        <div class="dg-layout">
-          <div class="dg-canvas" tabindex="-1">
-            <div class="dg-bar"><div class="dg-toolbar"><span class="muted small">Add</span><button class="btn ghost sm" data-action="dg-add" data-i="-1" title="Add an agent at the end">${icon('users')}Agent</button><button class="btn ghost sm" data-action="dg-approve-add" data-i="-1" title="The task waits for you after the selected step, or after the last one">${icon('user')}You approve</button><button class="btn ghost sm" data-action="dg-add" data-i="-1" data-kind="parallel" title="A new Parallel at the end: read-only agents that start together">${icon('activity')}Parallel</button><button class="btn ghost sm" data-action="dg-add" data-i="-1" data-kind="branch" title="A new Branch at the end: steps that run only when an earlier result holds">${icon('branch')}Branch</button><button class="btn ghost sm" data-action="dg-loop-on" title="Choose which steps run again, and how many rounds">${icon('refresh')}Loop</button></div>
-            <div class="dg-zoom"><button class="icon-btn" data-action="dg-zoom" data-level="-1" aria-label="Zoom out">−</button><span class="small" data-region="dg-zoom">100%</span><button class="icon-btn" data-action="dg-zoom" data-level="1" aria-label="Zoom in">${icon('plus')}</button><button class="btn ghost sm" data-action="dg-fit">${icon('eye')}Fit</button><button class="icon-btn" data-action="dg-side-toggle" aria-controls="dg-side" data-tip-below data-region="dg-side-toggle"></button></div></div>
-            <div class="dg-flow" data-region="dg-flow"></div>
+      // Looked at, it stands beside the list of scenarios; edited, it has the page.
+      const looking = Boolean(route.view);
+      const board = `<div class="dg-layout">
+          <div class="dg-board">
+            <div class="dg-canvas" tabindex="-1"><div class="dg-flow" data-region="dg-flow"></div><div class="dg-route" data-region="dg-route"></div></div>
+            <div class="dg-bar"><div class="dg-toolbar" role="toolbar" aria-label="Add a step: click, or drag onto a wire"><button class="btn sm" draggable="true" data-tool="agent" data-action="dg-add" data-i="-1" title="Add an agent at the end, or drag it onto a wire">${icon('users')}Agent</button><button class="btn sm" draggable="true" data-tool="approve" data-action="dg-approve-add" data-i="-1" title="The task waits for you after the selected step, after the last one, or on the wire you drop it on">${icon('hand')}You approve</button><button class="btn sm" draggable="true" data-tool="parallel" data-action="dg-add" data-i="-1" data-kind="parallel" title="Read-only agents that start together: at the end, or on the wire you drop it on">${icon('activity')}Parallel</button><button class="btn sm" draggable="true" data-tool="branch" data-action="dg-add" data-i="-1" data-kind="branch" title="Steps that run only when an earlier result holds: at the end, or on the wire you drop it on">${icon('branch')}Branch</button><button class="btn sm" draggable="true" data-tool="loop" data-action="dg-loop-on" data-i="-1" title="Choose which steps run again, and how many rounds">${icon('refresh')}Loop</button></div>
+            <div class="dg-toolbar" data-region="dg-undo"></div>
+            <span class="grow"></span>
+            <div class="dg-zoom"><button class="icon-btn" data-action="dg-zoom" data-level="-1" aria-label="Zoom out">−</button><span class="small" data-region="dg-zoom">100%</span><button class="icon-btn" data-action="dg-zoom" data-level="1" aria-label="Zoom in">${icon('plus')}</button><button class="btn ghost sm" data-action="dg-fit">Fit</button><button class="icon-btn" data-action="dg-side-toggle" aria-controls="dg-side" data-tip-below data-region="dg-side-toggle"></button></div></div>
           </div>
           <div class="dg-side" id="dg-side" data-region="dg-side"></div>
-        </div>
-        <div class="dg-foot muted small" data-region="dg-foot"></div>
-      </div>`;
+        </div>`;
+      $('#view')!.innerHTML = `<div class="sc-split ${looking ? '' : 'alone'}">${looking ? '<div class="sc-list" data-region="sc-list"></div>' : ''}<div class="sc-main dg-page"><div data-region="dg-head"></div>${board}</div></div>`;
+      resized.disconnect();
+      const canvas = $('.dg-canvas');
+      if (canvas) resized.observe(canvas);
+      this.undo = [];
+      this.redo = [];
       // A reload comes back to the diagram it left, with its changes; another scenario starts over ("New scenario"
       // clears it before it comes here). Looking at one puts the changes of the one being edited aside, and opening
       // that one to edit again brings them back.
@@ -104,7 +117,7 @@ interface UiState {
       const [data] = await Promise.all([call('config'), loadOverview()]);
       this.c = data.ok ? data : null;
       if (!this.c) {
-        patch('dg-head', `<h1>${icon('branch')}Scenario diagram</h1><div class="banner error">${icon('alert')}<div><b>The config has errors, so the diagram cannot be drawn.</b>${data.ok ? '' : `<ul>${data.errors.map((e) => `<li>${esc(e)}</li>`).join('')}</ul>`}</div><button class="btn sm" data-action="open-config">Open config.yaml</button></div>`);
+        patch('dg-head', `<h1>Scenarios</h1><div class="banner error">${icon('alert')}<div><b>The config has errors, so the diagram cannot be drawn.</b>${data.ok ? '' : `<ul>${data.errors.map((e) => `<li>${esc(e)}</li>`).join('')}</ul>`}</div><button class="btn sm" data-action="open-config">Open config.yaml</button></div>`);
         return;
       }
       const route = S.route.scenario;
@@ -141,6 +154,7 @@ interface UiState {
       void this.load();
     },
     leave() {
+      resized.disconnect();
       this.adding = null;
     },
     render() {
@@ -155,55 +169,37 @@ interface UiState {
       const d = this.draft();
       const errors = problems(d).length;
       if (d.readonly) {
-        const x = scInfo(d.id || '');
-        patch(
-          'dg-head',
-          `<div class="dg-head">
-            <button class="btn ghost sm" data-action="dg-back">${icon('back')}Scenarios</button>
-            <span class="dg-head-sep"></span>
-            <h1>${icon('branch')}<span class="dg-title">${esc(d.label)}</span></h1>
-            <span class="chip small">view only</span>
-            ${errors ? `<span class="chip small dg-problems">${icon('alert')}${plural(errors, 'problem')}</span>` : ''}
-            <span class="grow"></span>
-            ${x.custom ? `<button class="btn sm" data-action="nav-diagram" data-id="${esc(d.id || '')}" title="The same diagram, to change">${icon('edit')}Edit as diagram</button>` : `<button class="btn sm" data-action="diagram-copy" data-id="${esc(d.id || '')}" title="${esc(`A new scenario with these steps; ${d.label} stays as it is`)}">${icon('edit')}Edit a copy</button>`}
-            <button class="btn primary sm" data-action="sc-use" data-id="${esc(d.id || '')}" ${errors || !d.steps.length ? 'disabled' : ''}>${icon('play')}Use in a new task</button>
-          </div>
-          <p class="muted small dg-lead">${esc(d.description || 'No description.')}</p>`
-        );
-        const loop = this.preview?.pipeline.reviewLoop;
-        patch('dg-foot', `<span>${icon('activity')}${plural(d.steps.filter((st) => agentOf(st.name)?.enabled).length, 'step')} that run${loop ? ` · up to ${plural(loop.maxRounds, 'review round')}` : ''}</span><span class="grow"></span><span>${icon('eye')}View only: click a step to see its settings; nothing here changes the scenario</span>`);
+        patch('sc-list', views.scenarios.listHtml(d.id));
+        patch('dg-head', views.scenarios.headHtml(d.id || '', { form: 'diagram', broken: errors > 0 || !d.steps.length }));
         return;
       }
+      const state = !d.id ? 'Not saved yet' : d.dirty ? 'Changes not saved' : 'Saved to config.yaml';
       patch(
         'dg-head',
-        `<div class="dg-head">
-          <button class="btn ghost sm" data-action="dg-back">${icon('back')}Scenarios</button>
-          <span class="dg-head-sep"></span>
-          <h1>${icon('branch')}<span class="dg-title">${esc(d.label || 'New scenario')}</span></h1>
-          <span class="chip small">diagram</span>
-          ${d.dirty || !d.id ? `<span class="chip small dg-unsaved">${d.id ? 'unsaved changes' : 'not saved yet'}</span>` : ''}
-          ${errors ? `<span class="chip small dg-problems">${icon('alert')}${plural(errors, 'problem')}</span>` : ''}
-          <span class="grow"></span>
-          ${d.id ? `<button class="btn ghost sm" data-action="dg-list" title="The same scenario as chips on the Scenarios page">${icon('list')}List view</button>` : ''}
-          <button class="btn sm" data-action="dg-use" ${d.id && !d.dirty && !errors ? '' : 'disabled title="Save it first"'}>${icon('play')}Use in a new task</button>
-          <button class="btn primary sm" data-action="dg-save" ${d.steps.length && (d.dirty || !d.id) && !errors ? '' : 'disabled'} title="${!d.steps.length ? 'Add a step first: an empty scenario writes nothing' : errors ? 'Fix the problems in Route check first' : 'Write it to .claudestrator/config.yaml (Ctrl+S)'}">${icon('check')}Save</button>
-        </div>
-        <p class="muted small dg-lead">${esc(d.description || (d.id ? 'No description.' : 'Saved with its first step: a scenario you leave empty writes nothing to config.yaml.'))}</p>`
+        `<div class="sc-head">
+          <button class="icon-btn" data-action="dg-back" aria-label="Back to the scenarios" title="Back to the scenarios">${icon('back')}</button>
+          <div class="grow"><h2>${esc(d.label || 'New scenario')}</h2><p class="muted small"><span class="${d.dirty || !d.id ? 'dg-unsaved' : ''}">${state}</span>${errors ? ` · <span class="dg-problems">${plural(errors, 'problem')}</span>` : ''}</p></div>
+          ${d.id ? '<div class="segmented" role="group" aria-label="Show it as"><button aria-pressed="true">Diagram</button><button data-action="dg-list" aria-pressed="false">List</button></div>' : ''}
+          <button class="btn" data-action="dg-use" ${d.id && !d.dirty && !errors ? '' : 'disabled title="Save it first"'}>${icon('play')}Try it on a task</button>
+          <button class="btn primary" data-action="dg-save" ${d.steps.length && (d.dirty || !d.id) && !errors ? '' : 'disabled'} title="${!d.steps.length ? 'Add a step first: an empty scenario writes nothing' : errors ? 'Fix the problems under the diagram first' : 'Write it to .claudestrator/config.yaml (Ctrl+S)'}">Save</button>
+        </div>`
       );
-      const runs = d.steps.filter((st) => agentOf(st.name)?.enabled).length;
-      const loop = this.preview?.pipeline.reviewLoop;
-      patch('dg-foot', `<span>${icon('activity')}${plural(runs, 'step')} that run${loop ? ` · up to ${plural(loop.maxRounds, 'review round')}` : ''}</span><span class="grow"></span><span>Saved to .claudestrator/config.yaml as the scenario's <code>agents:</code></span>`);
+      patch('dg-undo', (['undo', 'redo'] as const).map((k) => `<button class="icon-btn" data-action="dg-${k}" aria-label="${k === 'undo' ? 'Undo' : 'Redo'}" title="${k === 'undo' ? 'Undo (Ctrl+Z)' : 'Redo (Ctrl+Shift+Z)'}" ${this[k].length ? '' : 'disabled'}>${icon(k)}</button>`).join(''));
     },
     renderFlow() {
       patch('dg-flow', flowHtml(this.draft()));
       const flow = $('.dg-flow');
-      if (flow) flow.style.transform = this.zoom === 1 ? '' : `scale(${this.zoom})`;
+      if (flow) flow.style.zoom = String(this.zoom);
       patch('dg-zoom', `${Math.round(this.zoom * 100)}%`);
+      patch('dg-route', routeHtml(this.draft()));
+      turnWires();
     },
     renderSide() {
       const d = this.draft();
+      // Only looked at, the scenario itself is in the head: the panel comes with what you click.
+      $('.dg-layout')?.classList.toggle('side-none', Boolean(d.readonly) && this.sel.kind === 'scenario');
       // A disabled fieldset: every field and button in it only shows.
-      patch('dg-side', d.readonly ? `<fieldset class="dg-view-side" disabled>${sideHtml(d)}</fieldset>` : sideHtml(d));
+      patch('dg-side', d.readonly ? `<button class="icon-btn dg-side-x" data-action="dg-deselect" aria-label="Close">${icon('x')}</button><fieldset class="dg-view-side" disabled>${sideHtml(d)}</fieldset>` : sideHtml(d));
     },
     /**
      * Applies a change to the draft and draws it; the right column only when `side` (typing there keeps it), the route
@@ -212,6 +208,11 @@ interface UiState {
     change(fn, { side = true, route = true } = {}) {
       const d = this.draft();
       if (d.readonly) return;
+      // Typing in one field is one change.
+      const typed = side || route ? '' : (document.activeElement as HTMLElement | null)?.dataset.input ?? '';
+      if (!typed || typed !== lastTyped) this.undo.push(JSON.stringify(d));
+      lastTyped = typed;
+      this.redo = [];
       fn(d);
       d.dirty = true;
       persist();
@@ -225,6 +226,20 @@ interface UiState {
         this.renderFlow();
         this.renderSide();
       }, 120);
+    },
+    async step(from) {
+      const was = this[from].pop();
+      if (was === undefined || this.draft().readonly) return;
+      const now = this.draft();
+      this[from === 'undo' ? 'redo' : 'undo'].push(JSON.stringify(now));
+      const back = JSON.parse(was) as DiagramDraft;
+      // Saved in between, it has its id, and config.yaml has another version than this one.
+      S.ui.diagram = { ...back, id: now.id, dirty: back.dirty || !now.dirty };
+      lastTyped = '';
+      this.sel = { kind: 'scenario' };
+      persist();
+      await refreshPreview();
+      this.render();
     },
     async save() {
       const d = this.draft();
@@ -243,6 +258,8 @@ interface UiState {
     },
     actions: {
       'dg-select': (el) => select({ kind: 'step', i: Number(el.dataset.i) }),
+      'dg-undo': () => v().step('undo'),
+      'dg-redo': () => v().step('redo'),
       'dg-start': () => select({ kind: 'start' }),
       'dg-deselect': () => select({ kind: 'scenario' }),
       'dg-add': (el) => {
@@ -403,9 +420,13 @@ interface UiState {
       'dg-list': () => {
         const d = v().draft();
         S.ui.scEdit = d.id;
+        S.ui.scForm = 'list';
         leaveTo({ name: 'scenarios' });
       },
-      'dg-back': () => leaveTo({ name: 'scenarios' }),
+      'dg-back': () => {
+        S.ui.scEdit = v().draft().id ?? S.ui.scEdit ?? null;
+        leaveTo({ name: 'scenarios' });
+      },
       'dg-side-toggle': () => {
         S.ui.dgSideCollapsed = !S.ui.dgSideCollapsed;
         persist();
@@ -416,9 +437,13 @@ interface UiState {
         const canvas = $('.dg-canvas');
         const flow = $('.dg-flow');
         if (!canvas || !flow) return;
-        const h = flow.scrollHeight;
-        const fit = Math.min(1, (canvas.clientHeight - 80) / Math.max(1, h));
-        setZoom(ZOOMS.filter((z) => z <= fit).pop() ?? ZOOMS[0]!);
+        // Smaller, it also has fewer rows: each zoom is tried as it would be drawn.
+        const fits = [...ZOOMS].reverse().find((z) => {
+          if (z > 1) return false;
+          flow.style.zoom = String(z);
+          return canvas.scrollHeight <= canvas.clientHeight;
+        });
+        setZoom(fits ?? ZOOMS[0]!);
       },
     },
     inputs: {
@@ -499,6 +524,18 @@ interface UiState {
         }),
     },
   };
+
+  /** The field the last change was typed in, '' for any other change. */
+  let lastTyped = '';
+
+  /** A wire at the end of a row turns down to the next one. */
+  function turnWires() {
+    for (const wire of $$('.dg-flow :is(.dg-edge, .dg-wire)')) {
+      const next = wire.nextElementSibling;
+      wire.classList.toggle('turn', next instanceof HTMLElement && next.offsetTop > wire.offsetTop + wire.offsetHeight);
+    }
+  }
+  const resized = new ResizeObserver(() => turnWires());
 
   /**
    * A scenario to look at: your own or a library's as config.yaml has it, a built-in one by its agents in their order
@@ -648,6 +685,11 @@ interface UiState {
       void view.save();
       return;
     }
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z' && !typing(e.target)) {
+      e.preventDefault();
+      void view.step(e.shiftKey ? 'redo' : 'undo');
+      return;
+    }
     if (e.key === 'Escape') {
       if (view.adding !== null) {
         view.adding = null;
@@ -659,11 +701,12 @@ interface UiState {
     const n = view.draft().steps.length;
     const sel = view.sel;
     const at = sel.kind === 'step' ? sel.i : sel.kind === 'start' ? -1 : null;
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    const forward = e.key === 'ArrowDown' || e.key === 'ArrowRight';
+    if (forward || e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
       e.preventDefault();
-      const next = at === null ? -1 : Math.max(-1, Math.min(n - 1, at + (e.key === 'ArrowDown' ? 1 : -1)));
+      const next = at === null ? -1 : Math.max(-1, Math.min(n - 1, at + (forward ? 1 : -1)));
       select(next === -1 ? { kind: 'start' } : { kind: 'step', i: next });
-      $<HTMLElement>(next === -1 ? '.dg-pill[data-action="dg-start"]' : `.dg-step[data-i="${next}"]`)?.focus();
+      $<HTMLElement>(next === -1 ? '.dg-start' : `.dg-step[data-i="${next}"]`)?.focus();
     } else if ((e.key === 'Delete' || e.key === 'Backspace') && sel.kind === 'step') {
       e.preventDefault();
       removeStep(sel.i);
@@ -671,8 +714,17 @@ interface UiState {
   });
 
   let dragFrom: number | null = null;
+  /** What is dragged in from the bar under the canvas. */
+  let dragTool: HTMLElement | null = null;
   const clearDrop = () => document.querySelectorAll('.dg-edge.drop').forEach((x) => x.classList.remove('drop'));
   document.addEventListener('dragstart', (e) => {
+    const tool = e.target instanceof Element && here() ? e.target.closest<HTMLElement>('.dg-toolbar [data-tool]') : null;
+    if (tool) {
+      dragTool = tool;
+      e.dataTransfer!.effectAllowed = 'copy';
+      e.dataTransfer!.setData('text/plain', tool.dataset.tool ?? '');
+      return;
+    }
     const node = e.target instanceof Element ? e.target.closest<HTMLElement>('.dg-step[draggable="true"]') : null;
     if (!node || !here()) return;
     if (v().draft().readonly) return void e.preventDefault();
@@ -682,12 +734,13 @@ interface UiState {
     e.dataTransfer!.setData('text/plain', node.dataset.i ?? '');
   });
   document.addEventListener('dragend', () => {
-    if (dragFrom === null) return;
+    if (dragFrom === null && !dragTool) return;
     dragFrom = null;
+    dragTool = null;
     clearDrop();
     document.querySelectorAll('.dg-step.dragging').forEach((x) => x.classList.remove('dragging'));
   });
-  const edgeAt = (e: DragEvent) => (dragFrom === null || !(e.target instanceof Element) ? null : e.target.closest<HTMLElement>('.dg-edge'));
+  const edgeAt = (e: DragEvent) => ((dragFrom === null && !dragTool) || !(e.target instanceof Element) ? null : e.target.closest<HTMLElement>('.dg-edge'));
   document.addEventListener('dragover', (e) => {
     const edge = edgeAt(e);
     if (!edge) return;
@@ -698,6 +751,17 @@ interface UiState {
   document.addEventListener('drop', (e) => {
     const edge = edgeAt(e);
     const from = dragFrom;
+    if (edge && dragTool) {
+      e.preventDefault();
+      const tool = dragTool;
+      dragTool = null;
+      clearDrop();
+      // What a click on it does at the end, on this wire.
+      tool.dataset.i = edge.dataset.i;
+      tool.click();
+      tool.dataset.i = '-1';
+      return;
+    }
     if (!edge || from === null) return;
     e.preventDefault();
     dragFrom = null;

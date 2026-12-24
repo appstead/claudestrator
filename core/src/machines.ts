@@ -27,6 +27,9 @@ export interface MachineConfig {
   cli: string;
 }
 
+/** A machine as the page gives it: without a `cli`, it keeps the one it has. */
+export type MachineEdit = Omit<MachineConfig, 'cli'> & { cli?: string };
+
 export const DEFAULT_CLI = '~/.local/bin/claudestrator';
 
 /** Where the machines are listed. */
@@ -63,6 +66,34 @@ export function parseMachines(text: string): { machines: MachineConfig[]; errors
     machines.push({ name, ssh: str('ssh'), workspace, cli });
   });
   return { machines, errors };
+}
+
+/**
+ * machines.yaml with one more machine, or one changed (`name` as it has it) or without it (`machine` null): the rest of
+ * the file, comments and mistakes included, stays as you wrote it. What would not be read back is an error.
+ */
+export function editMachines(text: string, { name, machine }: { name: string; machine: MachineEdit | null }): string {
+  const doc = YAML.parseDocument(text);
+  if (doc.errors[0]) throw new Error(`machines.yaml is not YAML: ${doc.errors[0].message}`);
+  if (doc.contents !== null && !YAML.isMap(doc.contents)) throw new Error('machines.yaml does not hold a list of machines');
+  const before = doc.get('machines');
+  if (before !== undefined && before !== null && !YAML.isSeq(before)) throw new Error('machines.yaml: machines is not a list');
+  const list = YAML.isSeq(before) ? before : new YAML.YAMLSeq();
+  if (list !== before) doc.set('machines', list);
+  const at = list.items.findIndex((m) => YAML.isMap(m) && m.get('name') === name);
+  if (!machine) {
+    if (at === -1) throw new Error(`no machine named ${name}`);
+    list.delete(at);
+    return doc.toString();
+  }
+  const item = at === -1 ? doc.createNode({}) : (list.items[at] as YAML.YAMLMap);
+  for (const key of ['name', 'ssh', 'workspace'] as const) item.set(key, machine[key]);
+  if (machine.cli) item.set('cli', machine.cli);
+  if (at === -1) list.add(item);
+  const out = doc.toString();
+  const read = parseMachines(out);
+  if (!read.machines.some((m) => m.name === machine.name && m.ssh === machine.ssh)) throw new Error(read.errors.find((e) => e.startsWith(`${machine.name || 'machine'}`)) ?? read.errors.at(-1) ?? 'That machine cannot be read back');
+  return out;
 }
 
 /** A path for the machine's shell: `~/` stays its home, the rest is quoted. */
@@ -182,7 +213,7 @@ class Machine {
     readonly config: MachineConfig,
     private readonly deps: { ssh: Ssh; clock: Clock; socketDir: string; changed: () => void }
   ) {
-    this.view = { name: config.name, state: 'connecting', error: null, retryAt: null, tasks: [] };
+    this.view = { name: config.name, ssh: config.ssh, workspace: config.workspace, state: 'connecting', error: null, retryAt: null, tasks: [] };
     void this.#connect();
   }
 

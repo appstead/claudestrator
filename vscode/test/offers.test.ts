@@ -13,7 +13,7 @@ const task = (taskId: string, offeredTo: string | null) => ({ taskId, title: tas
 function scene(results: Record<string, TakeResult | Error> = {}) {
   const did: string[] = [];
   const logs: string[] = [];
-  let views: MachineView[] = [{ name: 'droplet', state: 'connected', error: null, retryAt: null, tasks: [task('T-1', 'laptop'), task('T-2', 'thinkpad'), task('T-3', null)] }];
+  let views: MachineView[] = [{ name: 'droplet', ssh: 'box', workspace: '~/app', state: 'connected', error: null, retryAt: null, tasks: [task('T-1', 'laptop'), task('T-2', 'thinkpad'), task('T-3', null)] }];
   const machines = {
     list: () => views,
     offer: async ({ machine, taskId, to }: { machine: string; taskId: string; to: string }) => void did.push(`offer ${machine} ${taskId} to ${to}`),
@@ -66,7 +66,7 @@ test('offers: Bring here has the machine offer the task to this one, then takes 
 
 test('offers: one no longer offered is forgotten, so an offer of it again is taken in again', async () => {
   const s = scene({ 'T-1': new Error('ssh: connection reset') });
-  const views = (offeredTo: string | null): MachineView[] => [{ name: 'droplet', state: 'connected', error: null, retryAt: null, tasks: [task('T-1', offeredTo)] }];
+  const views = (offeredTo: string | null): MachineView[] => [{ name: 'droplet', ssh: 'box', workspace: '~/app', state: 'connected', error: null, retryAt: null, tasks: [task('T-1', offeredTo)] }];
   s.taker.scan();
   await settle();
   s.set(views(null));

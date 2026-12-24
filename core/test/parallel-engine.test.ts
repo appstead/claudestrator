@@ -123,25 +123,48 @@ test('engine: a session of a parallel group that ends leaves the others their tu
     const session = () => ({ turn: () => new Promise<{ ok: boolean; report: string }>((resolve) => ends.push(resolve)), interrupt: async () => {} });
     const first = engine.turnOf('T-1', session(), { key: '0006-reviewer', step: { agent: 'reviewer' } });
     const second = engine.turnOf('T-1', session(), { key: '0007-security', step: { agent: 'security' } });
-    assert.ok(engine.tracker.inTurn('T-1'));
+    assert.deepEqual(engine.tracker.inTurn('T-1'), ['0006-reviewer', '0007-security']);
     ends[0]!({ ok: true, report: '' });
     await first;
-    assert.ok(engine.tracker.inTurn('T-1'), 'security still works on its turn');
+    assert.deepEqual(engine.tracker.inTurn('T-1'), ['0007-security'], 'security still works on its turn');
     ends[1]!({ ok: true, report: '' });
     await second;
-    assert.equal(engine.tracker.inTurn('T-1'), false);
+    assert.deepEqual(engine.tracker.inTurn('T-1'), []);
 
     engine.tracker.output({ taskId: 'T-1', key: '0006-reviewer', item: { type: 'turn_end', ok: true, costUsd: 0.5, turns: 1 }, at: 1 });
     engine.tracker.output({ taskId: 'T-1', key: '0007-security', item: { type: 'turn_end', ok: true, costUsd: 0.25, turns: 1 }, at: 1 });
     engine.tracker.output({ taskId: 'T-1', key: '0007-security', item: { type: 'usage', model: undefined, effort: undefined, ctxTokens: 1, tokens: 1, costUsd: 0.25 }, at: 1 });
     engine.tracker.sessionEnded('T-1', '0006-reviewer');
     assert.equal(engine.tracker.cost('T-1'), 0.25, 'its cost goes; the other one\'s stays');
-    assert.equal(engine.tracker.usage('T-1')!.key, '0007-security');
+    assert.deepEqual(Object.keys(engine.tracker.usage('T-1')), ['0007-security']);
     assert.equal(engine.tracker.lastActivity('T-1', '0007-security'), 1);
     engine.tracker.sessionEnded('T-1', '0007-security');
     assert.equal(engine.tracker.cost('T-1'), 0);
-    assert.equal(engine.tracker.usage('T-1'), null);
+    assert.deepEqual(engine.tracker.usage('T-1'), {});
     assert.equal(engine.tracker.holds('T-1'), false);
+  } finally {
+    h.hooks.dispose();
+  }
+});
+
+test('engine: a message goes to one agent of a parallel group, or to every one at work', async () => {
+  const ws = workspace(['api'], SCENARIO);
+  const h = await harness(ws, { FAKE_REPOS: 'api' });
+  try {
+    const engine = h.engine;
+    const got: string[] = [];
+    const session = (key: string) => ({ req: { transcript: key }, send: (text: string) => got.push(`${key}: ${text}`) }) as unknown as Parameters<typeof engine.addSession>[1];
+    assert.throws(() => engine.sendMessage('T-1', { text: 'hi' }), /No agent is running/);
+    for (const key of ['0006-reviewer', '0007-security', '0008-audit']) engine.addSession('T-1', session(key));
+    engine.tracker.turnStarted('T-1', '0006-reviewer');
+    engine.tracker.turnStarted('T-1', '0007-security');
+
+    engine.sendMessage('T-1', { text: 'read pay.ts', key: '0007-security' });
+    assert.deepEqual(got.splice(0), ['0007-security: read pay.ts']);
+    engine.sendMessage('T-1', { text: 'be brief' });
+    assert.deepEqual(got.splice(0), ['0006-reviewer: be brief', '0007-security: be brief'], 'the one between turns gets none');
+    assert.throws(() => engine.sendMessage('T-1', { text: 'x', key: '0008-audit' }), /not working right now/);
+    assert.deepEqual(got, []);
   } finally {
     h.hooks.dispose();
   }
