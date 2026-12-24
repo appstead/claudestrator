@@ -644,7 +644,7 @@ interface ConnectionArgs {
         ? '<span class="badge tone-error">folder missing</span>'
         : !st.isRepo
           ? '<span class="badge tone-error">not a git repo</span>'
-          : `<span class="chip small" title="${esc(st.last ? `Last commit: ${st.last}` : 'The branch checked out')}">${icon('branch')}${esc(st.branch || '?')}</span>${st.dirty ? `<span class="chip small tone-warn" title="In your checkout; a task's own worktree does not have them">${plural(st.dirty, 'uncommitted change')}</span>` : ''}${st.sync && st.sync.behind ? `<span class="chip small tone-warn" title="Against origin/${esc(x.baseBranch)}, as last fetched">${st.sync.behind} behind</span>` : ''}`;
+          : `<span class="chip small" title="${esc(st.last ? `Last commit: ${st.last}` : 'The branch checked out')}">${icon('branch')}${esc(st.branch || '?')}</span>${st.dirty ? `<span class="chip small tone-warn" title="In your checkout; a task's own worktree does not have them">${plural(st.dirty, 'uncommitted change')}</span>` : ''}${st.dirtyError ? `<span class="chip small tone-warn" title="${esc(st.dirtyError)}">git status failed</span>` : ''}${st.sync && st.sync.behind ? `<span class="chip small tone-warn" title="Against origin/${esc(x.baseBranch)}, as last fetched">${st.sync.behind} behind</span>` : ''}`;
       const count = !on.length ? 'No checks' : red ? `${red} of ${plural(on.length, 'check')} red` : plural(on.length, 'check');
       return `<section class="rp-card ${open ? 'open' : ''}">
         <button class="rp-head" data-action="repo-toggle" data-repo="${esc(x.name)}" aria-expanded="${open}">

@@ -216,6 +216,17 @@ test("git: the submodules' pointers stay out of the commit also where .gitignore
   assert.equal(git(api, 'diff', '--cached', '--name-only'), '.gitignore\nfeature.txt');
 });
 
+test('git: a git status that fails is an error, not a clean checkout, and a task is not started over it', async () => {
+  const ws = workspace(['api'], '');
+  const api = path.join(ws, 'api');
+  fs.writeFileSync(path.join(api, 'wip.txt'), 'mine');
+  fs.writeFileSync(path.join(api, '.git', 'index'), 'broken');
+  const failed = (e: { code?: string; message: string }): boolean => e.code === 'git_failed' && e.message.includes(api) && /git status, exit 128.*index/s.test(e.message);
+  await assert.rejects(new GitRepo(api).dirty(), failed);
+  await assert.rejects(prepareRepos({ workspace: ws, layout: workspaceLayout(ws), state: task(['api'], 'branch'), config }), failed);
+  assert.equal(git(api, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main', 'left where it was');
+});
+
 test('git: the diff shows a file as it is, whatever .gitattributes says of it', async () => {
   const ws = workspace(['api'], 'repos:\n  api: {}\n');
   const dir = path.join(ws, 'api');

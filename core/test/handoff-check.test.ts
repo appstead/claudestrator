@@ -48,6 +48,16 @@ test('handoff check: work not committed yet is listed, to go as a commit of its 
   assert.deepEqual(r.repos[0]!.unsaved, ['bets.txt', 'notes.txt']);
 });
 
+test('handoff check: a repo whose changes git cannot list is held up, not handed over as if it had none', async () => {
+  const { ws, dir } = onBranch();
+  fs.writeFileSync(path.join(dir, 'notes.txt'), 'wip\n');
+  fs.writeFileSync(path.join(dir, '.git', 'index'), 'broken');
+  const state = task();
+  const r = await checkSource({ state, repos: reposOf(ws, state) });
+  assert.deepEqual([r.blocks.map((b) => [b.code, b.repo]), r.repos], [[['git_failed', 'api']], []]);
+  assert.match(r.blocks[0]!.message, /^api: git could not say what is not committed/);
+});
+
 test('handoff check: a credential in the work not committed stops it, said by file and kind and never by value', async () => {
   const { ws, dir } = onBranch();
   fs.writeFileSync(path.join(dir, 'deploy.sh'), `export AWS_ACCESS_KEY_ID=${AWS_KEY}\n`);

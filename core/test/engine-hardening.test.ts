@@ -7,7 +7,7 @@ import * as os from 'os';
 import * as path from 'path';
 
 import { Engine, type EngineOptions } from '../src/engine';
-import { CLI_FLAGS, harness, only, runTask, waitFor, workspace } from './helpers/e2e';
+import { CLI_FLAGS, git, harness, only, runTask, waitFor, workspace } from './helpers/e2e';
 import type { PermissionRequest } from '../src/wire';
 import { workspaceLayout } from '../src/state';
 
@@ -148,6 +148,48 @@ test('engine: an answer that sends something out is refused unless the user conf
     // Keeping it local sends nothing out: no confirmation needed.
     await h.engine.answer({ taskId, checkpointId: 'confirm-push', option: 'local' });
     assert.equal((await waitFor(async () => (h.engine.isRunning(taskId) ? null : await h.engine.svc.state(taskId)))).outcome, 'local');
+  } finally {
+    h.hooks.dispose();
+  }
+});
+
+test('engine: changes git cannot list or stage stop the commit with its error, and nothing half done is committed', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async () => {
+  const ws = workspace(['api', 'web'], 'pipeline: [planner, developer]\nrepos:\n  api: {}\n  web: {}\n');
+  const api = path.join(ws, 'api');
+  const h = await harness(ws, { FAKE_REPOS: 'api' });
+  try {
+    const { taskId } = await h.engine.start({ text: 'Add the feature' });
+    await runTask(h.engine, taskId);
+    // Before the commit: something staged by an earlier try, and a file git cannot read.
+    const dispatch = h.engine.svc.dispatch.bind(h.engine.svc);
+    let spoil: (() => void) | null = () => {
+      fs.writeFileSync(path.join(api, 'half.txt'), 'half\n');
+      git(api, 'add', 'half.txt');
+      fs.writeFileSync(path.join(api, 'locked.txt'), 'x', { mode: 0 });
+    };
+    h.engine.svc.dispatch = async (id, body) => {
+      const r = await dispatch(id, body);
+      if (body.type === 'stage_completed' && body.agent === 'developer') spoil?.();
+      return r;
+    };
+    await h.engine.answer({ taskId, checkpointId: 'approve-plan', option: 'approve' });
+    await waitFor(() => !h.engine.isRunning(taskId));
+    const said = (): string => String(h.engine.lastError(taskId)?.message);
+    assert.match(said(), /^api: the changes could not be staged, so nothing was committed \(git add, exit 128\):[\s\S]*locked\.txt/);
+    assert.equal(git(api, 'log', '-1', '--format=%s'), 'init');
+    spoil = null;
+
+    fs.rmSync(path.join(api, 'locked.txt'));
+    const index = fs.readFileSync(path.join(api, '.git', 'index'));
+    fs.writeFileSync(path.join(api, '.git', 'index'), 'broken');
+    await assert.rejects(h.engine.run(taskId), /git could not say what is not committed/);
+    assert.equal(only(await h.engine.svc.events(taskId), 'committed').length, 0, 'not "committed" with nothing in it');
+    const status = (await h.engine.repoStatus()).map((r) => [r.name, r.dirty, /git status/.test(r.dirtyError ?? '')]);
+    assert.deepEqual(status, [['api', undefined, true], ['web', 0, false]], 'the Repos page says it of that repo and shows the others');
+
+    fs.writeFileSync(path.join(api, '.git', 'index'), index);
+    assert.equal((await runTask(h.engine, taskId)).checkpoint?.id, 'confirm-push');
+    assert.equal(git(api, 'status', '--porcelain'), '');
   } finally {
     h.hooks.dispose();
   }

@@ -631,6 +631,8 @@ export interface RepoStatus {
   isRepo: boolean;
   branch?: string | null;
   dirty?: number;
+  /** Why git could not say what is not committed; `dirty` is then not there. */
+  dirtyError?: string;
   last?: { hash: string | undefined; subject: string | undefined; when: string | undefined } | null;
   sync?: { ahead: number | undefined; behind: number | undefined } | null;
 }

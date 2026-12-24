@@ -1,8 +1,10 @@
 // Git for the orchestrator: async everywhere (gates and fetches take seconds, the extension host must stay
-// responsive), with every read degrading to a safe answer when git fails.
+// responsive), with every read degrading to a safe answer when git fails. What has not been committed has none ("nothing"
+// would lose it), so `dirty` fails instead.
 import * as fs from 'fs';
 import * as path from 'path';
 import { spawn } from 'child_process';
+import { EngineError } from './errors';
 import { exists, ownTemp } from './files';
 import { ORCH_DIR, type StateLayout } from './state';
 import { branchName, sharedBranch } from './machine';
@@ -243,13 +245,13 @@ const AS_TEXT = ['--text', '--no-textconv', '--no-ext-diff'];
 const OWN = [`${ORCH_DIR}/`, '.claudestrator/'];
 const isOwn = (file: string): boolean => OWN.some((p) => file === p.slice(0, -1) || file.startsWith(p));
 const EXCLUDE = OWN.map((p) => `:(exclude)${p.slice(0, -1)}`);
-
-/** The folder Claude Code stages its atomic writes in, made in a `.claude/` folder. */
 /**
  * The same for `git add`, as patterns that name no folder outright: it takes a pathspec that does, an excluding one too,
  * for a request to add the folder, and exits 1 over one `.gitignore` holds although it staged the rest.
  */
 const EXCLUDE_FROM_ADD = OWN.flatMap((p) => [`:(exclude)[.]${p.slice(1, -1)}`, `:(exclude)[.]${p.slice(1)}*`]);
+
+/** The folder Claude Code stages its atomic writes in, made in a `.claude/` folder. */
 const WRITE_STAGING = '.cc-writes';
 
 /** Of what `git ls-files --directory` lists, the `.cc-writes/` folders, relative and without the slash. */
@@ -328,7 +330,6 @@ class GitRepo {
     return r.code === 0 ? r.stdout.trim() : null;
   }
 
-  /** `git status --porcelain` lines (`XY path`): uncommitted and untracked work. */
   /**
    * Removes the empty folders Claude Code leaves for its atomic writes: `.cc-writes`, which it makes in the `.claude/` of
    * each folder a session starts or `cd`s into (and again before its next sandboxed command). Git ignores them, but a
@@ -353,8 +354,14 @@ class GitRepo {
     return removed;
   }
 
+  /**
+   * `git status --porcelain` lines (`XY path`): uncommitted and untracked work. Throws when git cannot tell (a broken
+   * index, a timeout): taken for a clean tree, the work would be left out of the commit, or lost with its worktree.
+   */
   async dirty(): Promise<string[]> {
-    const entries = paths((await this.git('status', '--porcelain', '-z', NO_SUBMODULES)).stdout);
+    const r = await this.git('status', '--porcelain', '-z', NO_SUBMODULES);
+    if (r.code !== 0) throw new EngineError('git_failed', `git could not say what is not committed in ${this.dir} (git status, exit ${r.code}): ${r.stderr.trim()}`);
+    const entries = paths(r.stdout);
     const out: string[] = [];
     for (let i = 0; i < entries.length; i++) {
       const e = entries[i]!;

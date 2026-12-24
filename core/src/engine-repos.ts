@@ -250,14 +250,15 @@ export class Repos {
   async repoStatus(): Promise<RepoStatus[]> {
     const config = await this.ctx.config();
     // Each repo's git calls at once, and the repos at once: the Repos page waits for the slowest repo, not their sum.
+    // One whose changes git cannot list says so on its own row, and the others are shown.
     return Promise.all(
       Object.values(config.repos).map(async (repo): Promise<RepoStatus> => {
         const dir = path.resolve(this.ctx.workspace, repo.path);
         const git = new GitRepo(dir);
         const [there, isRepo] = await Promise.all([exists(dir), git.isRepo()]);
         if (!isRepo) return { name: repo.name, dir, exists: there, isRepo };
-        const [branch, dirty, last, sync] = await Promise.all([git.branch(), git.dirty(), git.lastCommit(), git.aheadBehind(repo.baseBranch)]);
-        return { name: repo.name, dir, exists: there, isRepo, branch, dirty: dirty.length, last, sync };
+        const [branch, dirty, last, sync] = await Promise.all([git.branch(), git.dirty().then((d) => ({ dirty: d.length }), (e: Error) => ({ dirtyError: e.message })), git.lastCommit(), git.aheadBehind(repo.baseBranch)]);
+        return { name: repo.name, dir, exists: there, isRepo, branch, ...dirty, last, sync };
       })
     );
   }
