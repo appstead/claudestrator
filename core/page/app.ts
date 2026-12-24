@@ -493,7 +493,20 @@ interface HealthItemArgs {
    */
   const drawable = (html: string): string => allowed(html).replace(/<a (?=[^>]*\bdata-(?:action|href)=)(?![^>]*\btabindex=)/g, '<a tabindex="0" role="link" ');
 
-  /** Replaces a region's content only when it changed; keeps the focused element, its caret, the open menu and each open `details` with a `data-key`. */
+  /**
+   * What is typed in a field with a `data-draft` and not saved yet, by that name: a region drawn anew gives it back to
+   * the field (`patch`). It is kept here only, in no region's HTML and no stored state: it may be a token.
+   */
+  const typed = new Map<string, string>();
+  /** A region is being drawn: Chrome tells of a change of the focused field it takes away, half typed as it is. */
+  let drawing = false;
+  /** Forgets what is typed in the fields whose draft's name starts so; the ones on screen show what they were drawn with. */
+  function dropTyped(prefix: string) {
+    for (const name of [...typed.keys()]) if (name.startsWith(prefix)) typed.delete(name);
+    for (const f of $$<HTMLInputElement>(`[data-draft^="${CSS.escape(prefix)}"]`)) f.value = f.defaultValue;
+  }
+
+  /** Replaces a region's content only when it changed; keeps the focused element, its caret, what is typed in a `data-draft` field, the open menu and each open `details` with a `data-key`. */
   function patch(name: string | HTMLElement, markup: string) {
     const el = typeof name === 'string' ? $(`[data-region="${name}"]`) : name;
     if (!el) return false;
@@ -522,9 +535,15 @@ interface HealthItemArgs {
     const opener = (w: HTMLElement) => (w.querySelector('[data-action]') || w).outerHTML;
     const open = new Set($$('.menu-wrap.open', el).map(opener));
     const unfolded = new Set($$<HTMLDetailsElement>('details[data-key]', el).filter((d) => d.open).map((d) => d.dataset.key));
+    drawing = true;
     el.innerHTML = html;
+    drawing = false;
     rendered.set(el, html);
     tick(el);
+    for (const f of $$<HTMLInputElement>('[data-draft]', el)) {
+      const text = typed.get(f.dataset.draft!);
+      if (text !== undefined) f.value = text;
+    }
     if (open.size) for (const w of $$('.menu-wrap', el)) if (open.has(opener(w))) w.classList.add('open');
     for (const d of $$<HTMLDetailsElement>('details[data-key]', el)) if (unfolded.has(d.dataset.key)) d.open = true;
     if (key) {
@@ -1284,6 +1303,9 @@ interface HealthItemArgs {
   /** What a card leaves out of a request, set apart from what it shows. */
   const cutMark = (n: string | number) => `<span class="cut" title="Not shown here">…+${n} chars</span>`;
 
+  /** The draft of why a request is denied: there from "Deny with a reason…" until the request is answered. */
+  const whyOf = (requestId: string | undefined) => `why:${requestId}`;
+
   /**
    * The request as the agent made it. A long one comes cut, ending in "…+N chars" (the engine keeps 2000 characters of a
    * command; the card 300 of other input): the mark stands apart, so what you allow is plainly not all of it.
@@ -1303,6 +1325,7 @@ interface HealthItemArgs {
         <button class="btn sm" data-action="perm" data-id="${p.requestId}" data-allow="0">${icon('x')}Deny</button>
         <button class="btn ghost sm" data-action="perm-why" data-id="${p.requestId}">Deny with a reason…</button>
       </div>
+      ${typed.has(whyOf(p.requestId)) ? `<div class="perm-why"><input class="input" placeholder="Tell the agent why, or what to do instead" aria-label="Why not" data-draft="${whyOf(p.requestId)}" data-key="${whyOf(p.requestId)}"><button class="btn sm" data-action="perm-why-send" data-id="${p.requestId}">Deny</button></div>` : ''}
     </div>`;
   }
 
@@ -2180,15 +2203,19 @@ interface HealthItemArgs {
       await attempt('permission', { requestId: el.dataset.id, allow: el.dataset.allow === '1' });
       refreshSoon();
     },
-    'perm-why': async (el) => {
-      const card = el.closest<HTMLElement>('.perm-card')!;
-      if ($('.perm-why', card)) return;
-      card.insertAdjacentHTML('beforeend', `<div class="perm-why"><input class="input" placeholder="Tell the agent why, or what to do instead" data-key="why-${el.dataset.id}"><button class="btn sm" data-action="perm-why-send" data-id="${el.dataset.id}">Deny</button></div>`);
-      $('.perm-why input', card)!.focus();
+    'perm-why': (el) => {
+      const why = whyOf(el.dataset.id);
+      if (!typed.has(why)) typed.set(why, '');
+      // The task's own screen draws its requests itself.
+      if (el.closest('.task-page')) views.task.render();
+      else renderGlobalPermissions();
+      $(`[data-draft="${CSS.escape(why)}"]`)?.focus();
     },
     'perm-why-send': async (el) => {
-      const msg = $<HTMLInputElement>('.perm-why input', el.closest<HTMLElement>('.perm-card')!)!.value.trim();
-      await attempt('permission', { requestId: el.dataset.id, allow: false, message: msg || undefined });
+      const why = whyOf(el.dataset.id);
+      const message = typed.get(why)?.trim() || undefined;
+      // Not sent (the phone lost its tunnel): the reason stays for another try.
+      if ((await attempt('permission', { requestId: el.dataset.id, allow: false, message })) !== undefined) typed.delete(why);
       refreshSoon();
     },
     'copy-code': (el) => {
@@ -2446,6 +2473,7 @@ interface HealthItemArgs {
     const t = e.target;
     if (!(t instanceof HTMLElement)) return;
     const f = t as FieldEl;
+    if (t.dataset.draft) typed.set(t.dataset.draft, f.value);
     if (t.id === 'composer-text') {
       S.draft.text = f.value;
       // Emptied, it is another task's text now.
@@ -2482,9 +2510,20 @@ interface HealthItemArgs {
       views.home.preview();
       return;
     }
+    if (t.dataset.draft) {
+      if (drawing) return;
+      // Saved from here on: a field without a `data-change` waits for its form's Save.
+      if (t.dataset.change) typed.delete(t.dataset.draft);
+    }
     const key = t.dataset.change;
     const fn = key && (changes[key] || (current && current.changes && current.changes[key]));
     if (fn) fn(f, e);
+  });
+
+  // A field drawn anew while you typed in it has not changed for the browser, which tells of no change when you leave it.
+  document.addEventListener('focusout', (e) => {
+    const t = e.target;
+    if (t instanceof HTMLInputElement && !drawing && t.dataset.change && t.dataset.draft && typed.has(t.dataset.draft)) t.dispatchEvent(new Event('change', { bubbles: true }));
   });
 
   function refreshSoon() {
@@ -2604,6 +2643,7 @@ interface HealthItemArgs {
       }
       case 'permission':
       case 'permissionDone':
+        if (msg.type === 'permissionDone') typed.delete(whyOf(msg.requestId));
         loadOverview().then(() => current && current.onPermission && current.onPermission());
         return;
       case 'sound':
@@ -2624,7 +2664,7 @@ interface HealthItemArgs {
   // Live durations ("2m 13s") tick without re-rendering anything else.
   setInterval(() => tick(), 1000);
 
-  window.CS = { LOOK, PALETTE_BUTTONS, hexOf, setColors, setButtons, closeTab, vscode, LOGO, PHONE, phoneMay, drawable, accountKey, call, attempt, save, errorsHtml, toast, icon, esc, md, $, $$, ago, clock, dur, tilde, money, fmtTokens, resetIn, meter, level, EFFORT_LABEL, EFFORT_HINT, ALL_EFFORTS, effortTag, size, plural, warnTip, stepName, OUTPUT_INFO, SCENARIO_INFO, scInfo, modelChoices, scenarioChip, groupChip, sevCounts, loopLimits, agentColor, agentAv, OUTPUT_ICON, S, views, pipeRowHtml, libraryMove, pipeEditors, pipeDragging: (id?: string) => pipeDrag !== null && (id === undefined || pipeDrag.id === id), go, patch, debounce, persist, statusBadge, miniSteps, sourceChip, outlineHtml, permissionCard, servicesWaitHtml, loadOverview, machineTasks: () => '', installPlugin: async () => false, pluginIcon: () => '', menuMark, newsBadge, accountFoot, drawPhone: () => {}, newsMenu: () => '', SETUP, SECTION_LOOK, taskActions, taskMenu, autosize, shake, refreshSoon, awakeMenu, awakePick, awakeHours, closeMenus, drawDraft, pickRepo, dropScreen, emptyDraft, actions, changes, inputs,
+  window.CS = { LOOK, PALETTE_BUTTONS, hexOf, setColors, setButtons, closeTab, vscode, LOGO, PHONE, phoneMay, drawable, dropTyped, accountKey, call, attempt, save, errorsHtml, toast, icon, esc, md, $, $$, ago, clock, dur, tilde, money, fmtTokens, resetIn, meter, level, EFFORT_LABEL, EFFORT_HINT, ALL_EFFORTS, effortTag, size, plural, warnTip, stepName, OUTPUT_INFO, SCENARIO_INFO, scInfo, modelChoices, scenarioChip, groupChip, sevCounts, loopLimits, agentColor, agentAv, OUTPUT_ICON, S, views, pipeRowHtml, libraryMove, pipeEditors, pipeDragging: (id?: string) => pipeDrag !== null && (id === undefined || pipeDrag.id === id), go, patch, debounce, persist, statusBadge, miniSteps, sourceChip, outlineHtml, permissionCard, servicesWaitHtml, loadOverview, machineTasks: () => '', installPlugin: async () => false, pluginIcon: () => '', menuMark, newsBadge, accountFoot, drawPhone: () => {}, newsMenu: () => '', SETUP, SECTION_LOOK, taskActions, taskMenu, autosize, shake, refreshSoon, awakeMenu, awakePick, awakeHours, closeMenus, drawDraft, pickRepo, dropScreen, emptyDraft, actions, changes, inputs,
     EFFORT_LEVELS, GROUP_TYPES, okConfig, statusMark, newDot, homeHealth, scRefresh,
     onScreen: (v: View) => current === v,
     // Called by the last script to load (config.js) once every view is registered.

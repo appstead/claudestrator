@@ -133,7 +133,7 @@ interface ConnectionArgs {
 }
 
 (function () {
-  const { call, attempt, save, errorsHtml, toast, icon, esc, $, $$, plural, warnTip, OUTPUT_INFO, SCENARIO_INFO, agentColor, agentAv, phoneMay, okConfig, go, views, patch, dur, fmtTokens, tilde, ago, EFFORT_LABEL, EFFORT_HINT, ALL_EFFORTS, modelChoices, libraryMove, S, persist, servicesWaitHtml } = window.CS;
+  const { call, attempt, save, errorsHtml, toast, icon, esc, $, $$, plural, warnTip, OUTPUT_INFO, SCENARIO_INFO, agentColor, agentAv, phoneMay, okConfig, go, views, patch, dropTyped, dur, fmtTokens, tilde, ago, EFFORT_LABEL, EFFORT_HINT, ALL_EFFORTS, modelChoices, libraryMove, S, persist, servicesWaitHtml } = window.CS;
   const REPORT_SCENARIOS = ['readiness', 'audit'];
   const ALL_OUTPUTS: Output[] = ['plan', 'code', 'tests', 'verdict', 'readiness', 'audit'];
   const asEffort = (v: string) => ALL_EFFORTS.find((e) => e === v);
@@ -907,6 +907,15 @@ interface ConnectionArgs {
   /** Whether a card of the Integrations page is open: each is folded to its name and status until you open it. */
   const integrationOpen = (key: string): boolean => Boolean(S.ui.integrationsOpen && S.ui.integrationsOpen[key]);
 
+  /** A card's form is saved: it shows what the settings hold now, and what was typed in it (a token) is forgotten. */
+  async function savedCard(key: 'atlassian' | 'bitbucket'): Promise<void> {
+    try {
+      await views.mcp.load();
+    } finally {
+      dropTyped(`mcp:${key}:`);
+    }
+  }
+
   function connectionCard({ key, glyph, name, state, connected, actions = '', body }: ConnectionArgs) {
     const open = Boolean(body) && integrationOpen(key);
     const fold = body ? `<button class="btn ${connected || open ? 'ghost' : ''} sm" data-action="integ-fold" data-key="${key}" aria-expanded="${open}">${open ? 'Done' : connected ? 'Edit' : 'Connect'}</button>` : '';
@@ -942,8 +951,8 @@ interface ConnectionArgs {
       actions: b.connected ? '<button class="btn sm" data-action="bb-test">Test</button>' : '',
       body: () => `<p class="muted small">Needed only for repos on bitbucket.org. Bitbucket has no CLI like gh, so Claudestrator opens its pull requests over Bitbucket's API, with an Atlassian API token with Bitbucket's scopes (pull requests: read and write; repositories and your account: read). It is kept in ${SECRET_STORE}, and no agent gets it. Create one at <a data-href="https://id.atlassian.com/manage-profile/security/api-tokens">id.atlassian.com</a>.</p>
       <div class="field-row">
-        <label class="field"><span>Email <span class="muted">empty = the Jira email</span></span><input id="bb-email" class="input" value="${esc(b.email)}" placeholder="${esc(s.atlassian.email || 'you@acme.com')}"></label>
-        <label class="field"><span>API token ${b.hasToken ? '<span class="badge tone-ok">saved</span>' : b.fromEnv ? '<span class="chip small">from env</span>' : ''}</span><input id="bb-token" class="input mono" type="password" placeholder="${b.hasToken ? '•••••••• (leave empty to keep)' : 'paste the token'}"></label>
+        <label class="field"><span>Email <span class="muted">empty = the Jira email</span></span><input id="bb-email" data-draft="mcp:bitbucket:email" class="input" value="${esc(b.email)}" placeholder="${esc(s.atlassian.email || 'you@acme.com')}"></label>
+        <label class="field"><span>API token ${b.hasToken ? '<span class="badge tone-ok">saved</span>' : b.fromEnv ? '<span class="chip small">from env</span>' : ''}</span><input id="bb-token" data-draft="mcp:bitbucket:token" class="input mono" type="password" placeholder="${b.hasToken ? '•••••••• (leave empty to keep)' : 'paste the token'}"></label>
       </div>
       <div class="row"><button class="btn primary sm" data-action="bb-save">Save</button>${b.hasToken ? '<button class="btn ghost sm danger" data-action="bb-forget">Forget token</button>' : ''}</div>`,
     });
@@ -964,12 +973,12 @@ interface ConnectionArgs {
       body: () => `${!a.connected && a.mcp ? '<p class="small">Tickets are read through the MCP server, signed in with Claude Code. No token is needed: a short read-only agent reads each issue (a few cents).</p>' : ''}
       <p class="muted small">An API token${a.mcp ? ' (optional with MCP)' : ''} makes reading instant and free, and lets Claudestrator post Jira comments. It is kept in ${SECRET_STORE}. Create one at <a data-href="https://id.atlassian.com/manage-profile/security/api-tokens">id.atlassian.com</a>.</p>
       <div class="field-row three">
-        <label class="field"><span>Site</span><input id="at-site" class="input mono" value="${esc(a.site)}" placeholder="acme.atlassian.net"></label>
-        <label class="field"><span>Email</span><input id="at-email" class="input" value="${esc(a.email)}" placeholder="you@acme.com"></label>
-        <label class="field"><span>API token ${a.hasToken ? '<span class="badge tone-ok">saved</span>' : a.fromEnv ? '<span class="chip small">from env</span>' : ''}</span><input id="at-token" class="input mono" type="password" placeholder="${a.hasToken ? '•••••••• (leave empty to keep)' : 'paste the token'}"></label>
+        <label class="field"><span>Site</span><input id="at-site" data-draft="mcp:atlassian:site" class="input mono" value="${esc(a.site)}" placeholder="acme.atlassian.net"></label>
+        <label class="field"><span>Email</span><input id="at-email" data-draft="mcp:atlassian:email" class="input" value="${esc(a.email)}" placeholder="you@acme.com"></label>
+        <label class="field"><span>API token ${a.hasToken ? '<span class="badge tone-ok">saved</span>' : a.fromEnv ? '<span class="chip small">from env</span>' : ''}</span><input id="at-token" data-draft="mcp:atlassian:token" class="input mono" type="password" placeholder="${a.hasToken ? '•••••••• (leave empty to keep)' : 'paste the token'}"></label>
       </div>
       <div class="row"><button class="btn primary sm" data-action="at-save">Save</button>${a.hasToken ? '<button class="btn ghost sm danger" data-action="at-forget">Forget token</button>' : ''}</div>
-      <label class="field in-projects"><span>Allowed Jira projects ${tag(['jira', 'allowedProjects'])}<span class="muted">empty = any</span></span><input class="input mono" data-change="set-list" data-path="jira.allowedProjects" value="${esc(cfg ? cfg.jira.allowedProjects.join(', ') : '')}" placeholder="CP, OPS"></label>
+      <label class="field in-projects"><span>Allowed Jira projects ${tag(['jira', 'allowedProjects'])}<span class="muted">empty = any</span></span><input class="input mono" data-change="set-list" data-draft="mcp:atlassian:projects" data-path="jira.allowedProjects" value="${esc(cfg ? cfg.jira.allowedProjects.join(', ') : '')}" placeholder="CP, OPS"></label>
       ${cfg ? intakeFields(c, cfg.intake) : ''}`,
     });
   }
@@ -1418,6 +1427,9 @@ interface ConnectionArgs {
     refresh() {
       return Promise.all([window.CS.loadOverview(), this.load()]);
     },
+    leave() {
+      dropTyped('mcp:');
+    },
     render() {
       const m = this.m;
       if (!m) return;
@@ -1496,17 +1508,17 @@ interface ConnectionArgs {
     actions: {
       'at-save': async () => {
         const token = $<HTMLInputElement>('#at-token')!.value.trim();
-        if (await save({ method: 'saveAtlassian', params: { site: $<HTMLInputElement>('#at-site')!.value, email: $<HTMLInputElement>('#at-email')!.value, ...(token && { token }) } })) views.mcp.load();
+        if (await save({ method: 'saveAtlassian', params: { site: $<HTMLInputElement>('#at-site')!.value, email: $<HTMLInputElement>('#at-email')!.value, ...(token && { token }) } })) await savedCard('atlassian');
       },
       'at-forget': async () => {
-        if (await save({ method: 'saveAtlassian', params: { site: $<HTMLInputElement>('#at-site')!.value, email: $<HTMLInputElement>('#at-email')!.value, token: '' }, ok: 'Token removed' })) views.mcp.load();
+        if (await save({ method: 'saveAtlassian', params: { site: $<HTMLInputElement>('#at-site')!.value, email: $<HTMLInputElement>('#at-email')!.value, token: '' }, ok: 'Token removed' })) await savedCard('atlassian');
       },
       'bb-save': async () => {
         const token = $<HTMLInputElement>('#bb-token')!.value.trim();
-        if (await save({ method: 'saveBitbucket', params: { email: $<HTMLInputElement>('#bb-email')!.value, ...(token && { token }) } })) views.mcp.load();
+        if (await save({ method: 'saveBitbucket', params: { email: $<HTMLInputElement>('#bb-email')!.value, ...(token && { token }) } })) await savedCard('bitbucket');
       },
       'bb-forget': async () => {
-        if (await save({ method: 'saveBitbucket', params: { email: $<HTMLInputElement>('#bb-email')!.value, token: '' }, ok: 'Token removed' })) views.mcp.load();
+        if (await save({ method: 'saveBitbucket', params: { email: $<HTMLInputElement>('#bb-email')!.value, token: '' }, ok: 'Token removed' })) await savedCard('bitbucket');
       },
       'bb-test': async () => {
         const me = await attempt('testBitbucket');
@@ -1538,6 +1550,7 @@ interface ConnectionArgs {
       },
       'integ-fold': (el) => {
         const key = el.dataset.key ?? '';
+        dropTyped(`mcp:${key}:`);
         S.ui.integrationsOpen = { ...S.ui.integrationsOpen, [key]: !integrationOpen(key) };
         persist();
         views.mcp.render();

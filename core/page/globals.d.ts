@@ -336,6 +336,8 @@ interface CSApi {
   phoneMay(method: keyof Rpc): boolean;
   /** Markup as the page puts it on screen: without the controls the phone may not ask for, and with its links in reach of Tab. */
   drawable(html: string): string;
+  /** Forgets what is typed in the fields whose `data-draft` starts so. */
+  dropTyped(prefix: string): void;
   /** The brand mark (an inline SVG), as the rail shows it. */
   LOGO: string;
   /** An account's key, as the start screen's tiles and the aliases know it: its email, lowercase, or `dir:<folder>`. */
