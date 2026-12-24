@@ -103,14 +103,6 @@ export interface DestinationRequest {
   repos: { name: string; baseCommit: string }[];
 }
 
-export function destinationRequest({ state, source }: { state: TaskState; source: SourceCheck }): DestinationRequest {
-  return {
-    taskId: state.taskId,
-    agents: [...new Set(state.pipeline.stages.map((s) => s.agent))],
-    repos: source.repos.map((r) => ({ name: r.repo, baseCommit: r.baseCommit })),
-  };
-}
-
 /** What the machine that takes the task knows of itself. */
 export interface DestinationHere {
   workspace: string;

@@ -4,7 +4,7 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'fs';
 import * as path from 'path';
 
-import { checkDestination, checkSource, destinationRequest, type DestinationHere } from '../src/handoff-check';
+import { checkDestination, checkSource, type DestinationHere } from '../src/handoff-check';
 import { git, workspace } from './helpers/e2e';
 import { AWS_KEY, BRANCH, commit, onBranch, reposOf, task } from './helpers/handoff';
 import type { TaskState } from '../src/types';
@@ -84,13 +84,6 @@ test('handoff check: a repo the task has not started on has nothing to take; a c
 
   const worktrees = task({ gitMode: 'worktree' });
   assert.deepEqual(await checkSource({ state: worktrees, repos: reposOf(ws, worktrees) }), { blocks: [], repos: [] }, 'a worktree not made yet holds nothing');
-});
-
-test('handoff check: what the receiving machine is asked is the agents of the pipeline once each and where each branch starts', async () => {
-  const { ws } = onBranch();
-  const state = task();
-  const source = await checkSource({ state, repos: reposOf(ws, state) });
-  assert.deepEqual(destinationRequest({ state, source }), { taskId: 'T-1', agents: ['planner', 'developer'], repos: [{ name: 'api', baseCommit: source.repos[0]!.baseCommit }] });
 });
 
 /** A receiving machine with `api` cloned, the agents `planner` and `developer`, Claude Code found. */
