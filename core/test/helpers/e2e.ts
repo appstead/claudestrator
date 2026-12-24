@@ -97,5 +97,23 @@ const waitFor = async <T>(fn: () => T | null | undefined | false | Promise<T | n
   }
 };
 
+/**
+ * Repos of `ws` with a bare origin each, a pre-push hook in the first, and a gh that opens PRs (`gh pr edit` answers
+ * with `edit`): what publishing needs. What each PR opened with is in `<state>/pr-<repo>.args` and `.body`.
+ */
+function remoteSetup(ws: string, hook: string, { repos = ['api'], edit = 'exit 0' }: { repos?: string[]; edit?: string } = {}) {
+  for (const name of repos) {
+    const bare = path.join(ws, `${name}-remote.git`);
+    git(ws, 'init', '-q', '--bare', bare);
+    git(path.join(ws, name), 'remote', 'add', 'origin', bare);
+    git(path.join(ws, name), 'push', '-q', 'origin', 'main');
+  }
+  const api = path.join(ws, repos[0]!);
+  fs.writeFileSync(path.join(api, '.git', 'hooks', 'pre-push'), hook, { mode: 0o755 });
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-gh-'));
+  fs.writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\ncase "$1 $2" in "pr view") exit 1;; "pr create") printf '%s\\n' "$@" > "$FAKE_STATE/pr-$(basename "$PWD").args"; b=; for a in "$@"; do [ "$b" = --body-file ] && cp "$a" "$FAKE_STATE/pr-$(basename "$PWD").body"; b="$a"; done; echo "https://github.com/acme/$(basename "$PWD")/pull/7";; "pr edit") ${edit};; *) exit 0;; esac\n`, { mode: 0o755 });
+  return { remote: path.join(ws, `${repos[0]}-remote.git`), api, path: `${bin}${path.delimiter}${process.env.PATH}` };
+}
+
 export type { OutputEvent };
-export { CLI_FLAGS, FAKE, git, workspace, harness, only, runTask, previewOf, text, waitFor };
+export { CLI_FLAGS, FAKE, git, workspace, harness, only, remoteSetup, runTask, previewOf, text, waitFor };

@@ -8,7 +8,7 @@ import { plainLauncher, type Launcher } from './sandbox';
 import { AGENT_ENV, credentialVars, GITHUB_TOKENS } from './settings';
 import { isRecord } from './narrow';
 import type { Gate, RepoConfig } from './types';
-import type { GateResult, LastCheck, RepoGates } from './wire';
+import type { GateCheck, GateResult, LastCheck, RepoGates } from './wire';
 
 /** What an agent reads of a failing check: its last lines, a long line cut, all of it within a few KB. The log has it all. */
 const TAIL_LINES = 40;
@@ -336,4 +336,14 @@ async function runGates({ repo, dir, logDir, timeoutMs = 15 * 60000, force = fal
 }
 
 export type { GateResult, RepoGates };
-export { activeGates, changedUnder, lastRuns, plain, PLAIN_ENV, rememberRuns, runGates, runShell, sandboxNote, tailOf, withoutCredentials };
+/** How each check went the last time a task's steps ran it, from their `gates_ran` events (`runGates` writes the lines). */
+function checksOf(summaries: readonly string[]): GateCheck[] {
+  const last = new Map<string, GateCheck>();
+  for (const line of summaries.join('\n').split('\n')) {
+    const m = /^(PASS|FAIL) (\S+) (.+?)(?: \(exit .*)?$/.exec(line);
+    if (m) last.set(`${m[2]} ${m[3]}`, { repo: m[2]!, name: m[3]!, ok: m[1] === 'PASS' });
+  }
+  return [...last.values()];
+}
+
+export { activeGates, checksOf, changedUnder, lastRuns, plain, PLAIN_ENV, rememberRuns, runGates, runShell, sandboxNote, tailOf, withoutCredentials };

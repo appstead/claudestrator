@@ -13,8 +13,10 @@ import { openSubtasks } from './engine-intake';
 import { EngineError } from './errors';
 import { wideningText } from './widen';
 import type { TaskService, DispatchResult } from './store';
-import type { CheckpointContext, CommentResult, PendingService } from './wire';
-import type { Checkpoint, Config, EventBody, EventOf, Spec, TaskGroup, TaskState } from './types';
+import { checksOf } from './gates';
+import { openingTitle, prSummary } from './pr';
+import type { CheckpointContext, CommentResult, FilePatch, PendingService } from './wire';
+import type { Checkpoint, Config, EventBody, EventOf, PrWish, Spec, TaskGroup, TaskState } from './types';
 import type { StateLayout } from './state';
 
 /**
@@ -26,6 +28,8 @@ export interface AnswerArgs {
   feedback?: string | undefined;
   at?: string | undefined;
   omit?: string[] | undefined;
+  /** With a push: how its PRs open. */
+  pr?: PrWish | undefined;
   confirmed?: boolean | undefined;
 }
 
@@ -54,7 +58,7 @@ export class Checkpoints {
    * Answers the open question. With `at` (when the question you saw was asked) it answers that one only: a page that
    * had not caught up with a new plan must not approve one you never read.
    */
-  async answer(taskId: string, checkpointId: string, option: string, { feedback, at, omit, confirmed = false }: AnswerArgs = {}): Promise<void> {
+  async answer(taskId: string, checkpointId: string, option: string, { feedback, at, omit, pr, confirmed = false }: AnswerArgs = {}): Promise<void> {
     let s = await this.ctx.svc.state(taskId);
     // What goes out of this machine is the user's to say: an answer that is not marked as theirs is refused, not applied.
     if (!confirmed && (publishes(checkpointId, option) || (s.checkpoint && publishes(s.checkpoint.id, option)))) {
@@ -70,7 +74,7 @@ export class Checkpoints {
       if (!split) throw new EngineError('split_failed', 'None of the sub-tasks became a task (the log says why): work on this ticket alone, or try again');
     }
     if (s.status === 'stopped' && s.checkpoint) s = (await this.ctx.dispatch(taskId, { type: 'resumed' })).state;
-    const r = await this.ctx.dispatch(taskId, { type: 'checkpoint_answered', id: checkpointId, option, ...(feedback && { feedback }), ...(checkpointId === 'post-review' && omit && omit.length && { omit }), ...(split && { split }) });
+    const r = await this.ctx.dispatch(taskId, { type: 'checkpoint_answered', id: checkpointId, option, ...(feedback && { feedback }), ...(checkpointId === 'post-review' && omit && omit.length && { omit }), ...(split && { split }), ...(checkpointId === 'confirm-push' && publishes(checkpointId, option) && pr && { pr }) });
     if (option === 'approve-post') {
       const ctx = await this.context(s, s.checkpoint);
       // Posted while the task goes on; how it went is in the task's log (`comment` never rejects).
@@ -140,6 +144,7 @@ export class Checkpoints {
         const repos: { name: string; branch: string | null; base: string; files: number; dir: string }[] = [];
         const secrets: NonNullable<CheckpointContext['secrets']> = [];
         const hooks: NonNullable<CheckpointContext['hooks']> = [];
+        const changes: NonNullable<CheckpointContext['changes']> = [];
         const branch = branchName(s) as string;
         for (const r of taskRepos({ workspace: this.ctx.workspace, layout: this.ctx.layout, state: s, config, names: s.repos.map((x) => x.name) })) {
           // What will be pushed is the task branch, whatever is checked out now.
@@ -148,6 +153,7 @@ export class Checkpoints {
           const range = `${await r.git.baseRef(from, branch)}..${branch}`;
           const log = await r.git.git('--no-pager', 'log', '--stat', '--format=%h %s', range);
           repos.push({ name: r.name, branch, base: r.target, files: files.length, dir: r.dir });
+          changes.push(...(await r.git.filesIn(range)).map((f) => ({ repo: r.name, ...f })));
           parts.push(`${r.name} (${branch} → ${r.target})\n${log.stdout.trim() || 'no commits'}`);
           // What the push would publish: a credential an agent wrote, or a hook that runs when you use git here.
           const hooksAt = await r.git.hooksDir();
@@ -156,7 +162,10 @@ export class Checkpoints {
           secrets.push(...scan.secrets.map((f) => ({ repo: r.name, ...f })));
           hooks.push(...scan.hooks.map((file) => ({ repo: r.name, file })));
         }
-        const value: CheckpointContext = { format: 'log', text: parts.join('\n\n'), repos, ...(secrets.length && { secrets }), ...(hooks.length && { hooks }), ...(s.forUser?.length && { forUser: s.forUser }), ...(s.widened && { widened: wideningText(s.widened) }) };
+        // A pull request's fixes go to it: none opens.
+        const opens = s.spec && s.spec.pr ? null : { title: openingTitle(s, config.policy.forbidAiAttribution), summary: await prSummary(this.ctx.svc.dir(s.taskId), s), draftOnly: config.policy.draftPrsOnly };
+        const checks = checksOf((await this.ctx.svc.events(s.taskId)).flatMap((e) => (e.type === 'gates_ran' ? [e.summary] : [])));
+        const value: CheckpointContext = { format: 'log', text: parts.join('\n\n'), repos, changes, ...(checks.length && { checks }), ...(opens && { pr: opens }), ...(secrets.length && { secrets }), ...(hooks.length && { hooks }), ...(s.forUser?.length && { forUser: s.forUser }), ...(s.widened && { widened: wideningText(s.widened) }) };
         this.ctx.questionContext.set(s.taskId, { id: cp.id, at: cp.at, value });
         return value;
       }
@@ -193,6 +202,17 @@ export class Checkpoints {
         return { format: 'log', text: `unknown question ${unhandled as string}` };
       }
     }
+  }
+
+  /** What the push the task asks about would send of one file. */
+  async pushDiff(taskId: string, { repo, file }: { repo: string; file: string }): Promise<FilePatch> {
+    const s = await this.ctx.svc.state(taskId);
+    const [r] = s.checkpoint?.id === 'confirm-push' && s.repos.some((x) => x.name === repo) ? taskRepos({ workspace: this.ctx.workspace, layout: this.ctx.layout, state: s, config: await this.ctx.config(), names: [repo] }) : [];
+    if (!r) throw new EngineError('stale_checkpoint', 'The task no longer asks whether to push this');
+    const branch = branchName(s) as string;
+    const range = `${await r.git.baseRef(await pushBase({ repo: r, state: s, branch }), branch)}..${branch}`;
+    const change = (await r.git.filesIn(range)).find((f) => f.path === file);
+    return change ? r.git.filePatch(range, change) : { patch: '', cut: false };
   }
 
   /** The context made for this very question, if it was. */

@@ -43,7 +43,7 @@ const OUTPUT_MS = 50;
  * transcript of stream.js, diagram.js the draft, canvas and right column of the three diagram-*.js before it). The JetBrains plugin builds its page from the same files (PageHtml.kt, `SCRIPTS`), and the
  * release script checks that it lists these, in this order.
  */
-const PAGE_SCRIPTS = ['markdown.js', 'stream.js', 'score.js', 'plan.js', 'app.js', 'home.js', 'newtask.js', 'tasks.js', 'scenarios.js', 'setup.js', 'transcript.js', 'lanes.js', 'task.js', 'diagram-model.js', 'diagram-canvas.js', 'diagram-side.js', 'diagram.js', 'start.js', 'config.js', 'phone.js', 'plugins.js', 'plugin-page.js'];
+const PAGE_SCRIPTS = ['markdown.js', 'stream.js', 'score.js', 'plan.js', 'change.js', 'app.js', 'home.js', 'newtask.js', 'tasks.js', 'scenarios.js', 'setup.js', 'transcript.js', 'lanes.js', 'task.js', 'diagram-model.js', 'diagram-canvas.js', 'diagram-side.js', 'diagram.js', 'start.js', 'config.js', 'phone.js', 'plugins.js', 'plugin-page.js'];
 
 /**
  * One page's session: its requests, answered over the orchestrator, and what it hears of the engine. The webview panel

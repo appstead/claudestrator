@@ -1064,9 +1064,53 @@ body.vscode-high-contrast .q { border: 1px solid var(--cs-you-border); }
 .q-own { flex: 1 1 100%; }
 .q-follow { display: flex; align-items: center; gap: var(--cs-space-2); flex-wrap: wrap; margin-top: 10px; }
 .doc-frame { max-height: 62vh; overflow: auto; border: 1px solid var(--cs-border-default); border-radius: var(--cs-radius-md); padding: 6px 18px; background: var(--cs-bg-app); }
-.push-table { display: flex; flex-direction: column; gap: 6px; }
-.push-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 8px 10px; border-radius: var(--cs-radius-md); background: var(--cs-bg-app); border: 1px solid var(--cs-border-default); }
-.push-row b { display: inline-flex; gap: 6px; align-items: center; min-width: 120px; }
+/* Before a push: the files it sends, and the change of one of them. */
+.cp-confirm-push .cp-body { margin-top: 0; }
+.cf-top { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; margin-bottom: 14px; color: var(--cs-text-secondary); font-size: var(--cs-font-sm); }
+.cf-check { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; color: var(--cs-status-ok-text); }
+.cf-check.err { color: var(--cs-status-err-text); }
+.cf-n { display: inline-flex; flex: none; gap: 8px; font-size: var(--cs-font-sm); }
+.cf-add { color: var(--cs-status-ok-text); }
+.cf-del { color: var(--cs-status-err-text); }
+.cf { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 16px; margin-top: 14px; }
+.cf-files { flex: 1 1 200px; min-width: 0; max-height: 68vh; overflow-y: auto; }
+.cf-repo + .cf-repo { margin-top: 14px; }
+.cf-repo h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 4px; font-size: var(--cs-font-sm); }
+.cf-repo h3 .ic { width: 14px; height: 14px; color: var(--cs-text-tertiary); }
+.cf-file { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 32px; padding: 4px 10px; border: 0; border-radius: 9px; background: none; color: var(--cs-text-primary); font-family: var(--cs-font-mono); font-size: var(--cs-font-sm); text-align: left; cursor: pointer; }
+.cf-file:hover { background: var(--cs-bg-hover); }
+.cf-file.on { background: var(--cs-bg-raised); }
+.cf-file .ic { flex: none; width: 14px; height: 14px; color: var(--cs-text-tertiary); }
+.cf-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cf-diff { flex: 3 1 420px; min-width: 0; padding-bottom: 10px; overflow: hidden; border-radius: 14px; background: var(--cs-bg-surface); }
+body.vscode-high-contrast :is(.cf-diff, .cf-file.on) { border: 1px solid var(--cs-border-default); }
+.cf-diff header { display: flex; align-items: center; gap: 12px; min-height: 42px; padding: 0 14px; }
+.cf-diff header code { flex: 1; min-width: 0; padding: 0; overflow: hidden; background: none; text-overflow: ellipsis; white-space: nowrap; }
+.cf-says { margin: 0; padding: 4px 14px; }
+.cf-lines { max-height: calc(68vh - 42px); overflow: auto; font-family: var(--cs-font-mono); font-size: var(--cs-font-sm); line-height: 22px; }
+/* As wide as its longest line, so a line's colour goes to its end. */
+.cf-lines > div { width: max-content; min-width: 100%; }
+.cf-line { display: flex; padding-right: 14px; white-space: pre; }
+.cf-line.add { background: var(--cs-status-ok-tint); }
+.cf-line.del { background: var(--cs-status-err-tint); }
+.cf-line.gap { color: var(--cs-text-tertiary); }
+.cf-no { flex: none; width: 46px; padding-right: 10px; box-sizing: border-box; color: var(--cs-text-tertiary); text-align: right; user-select: none; }
+.cf-mark { flex: none; width: 20px; user-select: none; }
+.cf-line.add .cf-mark { color: var(--cs-status-ok-text); }
+.cf-line.del .cf-mark { color: var(--cs-status-err-text); }
+/* A question's answer as a form, beside what it is about or under it; its buttons stay in sight. */
+.ask { display: flex; flex-direction: column; gap: 14px; }
+.ask:empty { display: none; }
+.ask :is(h2, p) { margin: 0; }
+.ask h2 { font-size: var(--cs-font-xl); }
+.ask .field { flex: none; margin: 0; }
+.ask textarea { resize: vertical; }
+.ask-switch { min-height: 24px; font-size: var(--cs-font-md); }
+.ask-switch > span:first-child { flex: 1; }
+.ask-go { position: sticky; bottom: 0; display: flex; flex-direction: column; gap: 8px; margin-top: auto; padding: 14px 0 20px; background: var(--cs-bg-app); }
+.ask-go > .btn { justify-content: center; min-height: 42px; }
+.ask-more { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; }
+[data-tab="now"] > .ask { margin-top: 20px; }
 .protected-change { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; margin-top: 8px; border-radius: var(--cs-radius-md); background: var(--cs-bg-app); border: 1px solid var(--cs-border-default); }
 .protected-change .row { gap: 8px; align-items: center; flex-wrap: wrap; }
 .protected-change b { display: inline-flex; gap: 6px; align-items: center; }
@@ -1205,6 +1249,10 @@ main:has(> .task-page) { display: flex; flex-direction: column; padding-bottom: 
 .task-page > :is([data-region="task-alerts"], [data-region="task-perms"], [data-region="task-pipeline"]):not(:empty) { margin-top: 20px; }
 .task-layout { display: grid; flex: 1; grid-template-columns: minmax(0, 1fr); margin: 0 calc(-1 * var(--cs-gutter)); }
 .task-layout.with-side { grid-template-columns: minmax(0, 1fr) 296px; }
+.task-layout.with-form { grid-template-columns: minmax(0, 1fr) 372px; }
+.with-form .task-work { padding-right: 24px; }
+.with-form .task-aside { display: flex; flex-direction: column; padding-bottom: 0; }
+.with-form .task-aside > .ask { flex: 1; }
 .task-work { display: flex; flex-direction: column; min-width: 0; padding: 22px var(--cs-gutter) 20px; }
 .with-side .task-work { padding-right: 40px; }
 .task-aside { min-width: 0; padding: 24px 28px; border-left: 1px solid var(--cs-border-default); }

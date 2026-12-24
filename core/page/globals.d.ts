@@ -505,6 +505,26 @@ interface Lanes {
   waiting(text: string): string;
 }
 
+type ChangedFile = import('../src/wire').ChangedFile;
+type FilePatch = import('../src/wire').FilePatch;
+type RepoFile = NonNullable<import('../src/wire').CheckpointContext['changes']>[number];
+
+/** What a push would send, drawn (change.ts). */
+interface ChangeFilesArgs {
+  changes: readonly RepoFile[];
+  repos: readonly { name: string; base: string }[];
+  open: Pick<RepoFile, 'repo' | 'path'> | undefined;
+  icon: (name: string) => string;
+}
+interface ChangePatchArgs {
+  file: RepoFile;
+  patch: FilePatch | { error: string } | undefined;
+}
+interface ChangeView {
+  files: (args: ChangeFilesArgs) => string;
+  patch: (args: ChangePatchArgs) => string;
+}
+
 /** What a task's way is drawn from (score.ts). */
 interface ScoreArgs {
   steps: StepItem[];
@@ -581,6 +601,7 @@ interface Window {
   escapeHtml: (s: unknown) => string;
   renderMarkdown: (text: string, images?: readonly string[]) => string;
   stripJsonBlock: (text: string) => string;
+  changes: ChangeView;
   planParts: (text: string, repos: readonly string[]) => PlanParts | null;
   transcripts: Transcripts;
   lanes: Lanes;

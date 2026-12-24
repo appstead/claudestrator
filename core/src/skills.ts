@@ -416,7 +416,7 @@ Logs and transcripts can be megabytes. Search them; do not read them whole: \`gr
 | review-limit | the review rounds are used up (\`limits.reviewRounds\`) with blocking findings left | the last round's \`reviews/\` |
 | protected-changes | an agent changed \`.claude/\`, \`.mcp.json\` or \`.vscode/\`, which no agent may write | \`stage_completed.protectedChanges\` |
 | hook-failure | the commit failed, mostly its git hook | \`commit_failed.output\` |
-| confirm-push | the work is committed and waits to be pushed | \`reviews/\`, the PR texts |
+| confirm-push | the work is committed and waits to be pushed; \`change\` sends it back to the developers with the user's words | \`reviews/\`, the PR texts |
 | post-review | a PR review waits to be posted | \`reviews/\` |
 | split | the Jira ticket has open sub-tasks (an epic: child issues): \`continue\` works on it alone, \`both\` makes them tasks of their own too (not started, in its group), \`close\` makes them tasks and closes it | \`intake_completed.subtasks\`, the ticket's \`## Sub-tasks\` |
 

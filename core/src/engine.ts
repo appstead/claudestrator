@@ -33,7 +33,7 @@ import type { Classified } from './intake';
 import type { AtlassianClient } from './atlassian';
 import type { StageSource } from './pipeline';
 import type { StartPoint } from './git';
-import type { AttachedFile, BlockedRepo, CheckpointContext, CommentResult, ComposerArgs, Preview, Started, TranscriptItem } from './wire';
+import type { AttachedFile, BlockedRepo, CheckpointContext, CommentResult, ComposerArgs, FilePatch, Preview, Started, TranscriptItem } from './wire';
 import type { Checkpoint, Config, EventBody, EventOf, Pipeline, PlanMeta, PlanRepo, ProtectedChange, Source, Spec, Step, StepRef, TaskGroup, TaskInstruction, TaskState } from './types';
 import type { Holds } from './explain';
 import { SeenTasks, memorySeen } from './seen';
@@ -830,6 +830,11 @@ class Engine extends EventEmitter {
   /** Answers the open question (engine-checkpoint.ts). */
   answer({ taskId, checkpointId, option, args }: EngineAnswerArgs): Promise<void> {
     return this.#checkpoints.answer(taskId, checkpointId, option, args);
+  }
+
+  /** What the push the task asks about would send of one file. */
+  pushDiff(taskId: string, of: { repo: string; file: string }): Promise<FilePatch> {
+    return this.#checkpoints.pushDiff(taskId, of);
   }
 
   sendMessage(taskId: string, message: AgentMessage): void {

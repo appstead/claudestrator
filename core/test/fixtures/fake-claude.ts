@@ -274,6 +274,10 @@ function main(): void {
         tool({ name: 'Write', input: { file_path: path.join(repoDir!, 'feature.txt'), content: 'feature\n' } });
         // FAKE_DEV_FILES: more files the developer writes, as {"path": "content"} (a credential it should not have).
         for (const [file, content] of Object.entries(JSON.parse(process.env.FAKE_DEV_FILES || '{}') as Record<string, string>)) tool({ name: 'Write', input: { file_path: path.join(repoDir!, file), content } });
+        // FAKE_DEV_HEEDS: it writes your words down, so a round of them changes something; its prompt is kept to read.
+        const said = process.env.FAKE_DEV_HEEDS && /Feedback from the user, verbatim:\n([^\n]+)/.exec(prompt);
+        if (process.env.FAKE_DEV_HEEDS) fs.writeFileSync(path.join(state!, 'prompt-developer.txt'), prompt);
+        if (said) tool({ name: 'Write', input: { file_path: path.join(repoDir!, 'feature.txt'), content: `feature\n${said[1]}\n` } });
         // FAKE_DEV_SHELL: commands it runs that fail as given, [{"command", "output"}] (a git apply the sandbox refused);
         // only on the first run, so a retry does without them.
         const shell = path.join(state!, 'dev-shell-done');

@@ -60,7 +60,7 @@ const CHECKPOINT_OPTIONS: Record<CheckpointId, string[]> = {
   'review-limit': ['continue', 'retry', 'stop'],
   'protected-changes': ['apply', 'retry', 'skip', 'stop'],
   'hook-failure': ['retry', 'stop'],
-  'confirm-push': ['push', 'push-comment', 'local'],
+  'confirm-push': ['push', 'push-comment', 'change', 'local'],
   'post-review': ['post', 'skip'],
   split: ['continue', 'both', 'close'],
 };

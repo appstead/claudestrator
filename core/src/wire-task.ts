@@ -320,6 +320,29 @@ export interface PendingService {
   hash: string;
 }
 
+/** A file two commits differ in, and by how many lines; none for one that is not text. */
+export interface ChangedFile {
+  path: string;
+  state: 'new' | 'changed' | 'deleted' | 'renamed';
+  /** What a renamed file was called. */
+  from?: string;
+  added: number | null;
+  removed: number | null;
+}
+
+/** A repo's check, by its name, and whether it passed. */
+export interface GateCheck {
+  repo: string;
+  name: string;
+  ok: boolean;
+}
+
+/** One file's change as a patch; `cut`: too long, so only its start. */
+export interface FilePatch {
+  patch: string;
+  cut: boolean;
+}
+
 export interface CheckpointContext {
   format: 'markdown' | 'log';
   text: string;
@@ -331,6 +354,12 @@ export interface CheckpointContext {
   subtasks?: { key: string; summary: string; type: string }[];
   file?: string | undefined;
   repos?: { name: string; branch: string | null; base: string; files: number; dir: string }[];
+  /** Before a push: every file it would send, by repo. */
+  changes?: (ChangedFile & { repo: string })[];
+  /** Before a push: how the repos' checks went the last time they ran. */
+  checks?: GateCheck[];
+  /** Before a push that opens PRs: how each would open, for you to change. `draftOnly`: `policy.draftPrsOnly`. */
+  pr?: { title: string; summary: string; draftOnly: boolean };
   /** Before a push: what looks like a credential in what it would publish. */
   secrets?: (SecretFinding & { repo: string })[];
   /** Before a push: what the agents left to you (a check that could not run here, a choice they made). */

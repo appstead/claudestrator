@@ -111,12 +111,13 @@ const PARAMS: { [M in keyof Rpc]: Check } = {
   stop: task,
   useWorktree: obj({ taskId: id, 'bases?': T.rec(T.str(1), T.str(1)) }),
   repoStarts: task,
-  answer: obj({ taskId: id, checkpointId: id, option: id, 'feedback?': T.str(), 'at?': T.str(1), 'omit?': T.arr(T.str(1)), 'confirmed?': T.bool() }),
+  answer: obj({ taskId: id, checkpointId: id, option: id, 'feedback?': T.str(), 'at?': T.str(1), 'omit?': T.arr(T.str(1)), 'pr?': obj({ 'title?': T.str(), 'summary?': T.str(), 'draft?': T.bool() }), 'confirmed?': T.bool() }),
   postReport: task,
   retryComment: obj({ taskId: id, seq: T.int(1) }),
   message: obj({ taskId: id, text: T.str(1), 'key?': id }),
   permission: obj({ requestId: id, allow: T.bool(), 'message?': T.str() }),
   openDiff: task,
+  pushDiff: obj({ taskId: id, repo: id, file: T.str(1) }),
   openRepo: obj({ taskId: id, repo: id }),
   revealTask: task,
   deleteTask: obj({ taskId: id, 'confirmed?': T.bool() }),
@@ -212,7 +213,7 @@ function parsePageRequest(msg: unknown): Parsed | null {
  */
 const REMOTE_METHODS: ReadonlySet<keyof Rpc> = new Set<keyof Rpc>([
   'boot', 'view', 'overview', 'health', 'detect', 'config', 'settings', 'skills', 'checkAwake', 'configSnapshots', 'setAccount',
-  'task', 'transcript', 'run', 'stop', 'useWorktree', 'repoStarts', 'answer', 'message', 'permission', 'setAwake', 'postReport', 'retryComment', 'editPipeline',
+  'task', 'transcript', 'run', 'stop', 'useWorktree', 'repoStarts', 'answer', 'pushDiff', 'message', 'permission', 'setAwake', 'postReport', 'retryComment', 'editPipeline',
   'preview', 'start', 'startBranches', 'previewScenario', 'offerTask', 'deleteTask',
 ]);
 

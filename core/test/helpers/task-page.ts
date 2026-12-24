@@ -27,6 +27,8 @@ interface ScreenOptions {
   shell?: Record<string, unknown>;
   /** What the overview holds (`S.overview`): the tasks the side rail lists. */
   overview?: Record<string, unknown>;
+  /** The change of a file, as the host reads it before a push. */
+  patches?: Record<string, { patch: string; cut: boolean }>;
   /** Where each repo of the task would start, as the host lists them. */
   starts?: { repo: string; base: string; branches: string[] }[];
 }
@@ -41,7 +43,7 @@ interface LaneCard {
 }
 
 /** `screen` is what the host sends that the test sets; the rest is a task waiting at nothing. */
-async function taskScreen(screen: Record<string, unknown>, { ui = {}, elements = {}, shell = {}, overview = {}, starts = [] }: ScreenOptions = {}) {
+async function taskScreen(screen: Record<string, unknown>, { ui = {}, elements = {}, shell = {}, overview = {}, starts = [], patches = {} }: ScreenOptions = {}) {
   const regions: Record<string, string> = {};
   const calls: Calls = { attempts: [], persisted: 0 };
   const picks = [node(), node()];
@@ -62,7 +64,7 @@ async function taskScreen(screen: Record<string, unknown>, { ui = {}, elements =
     EFFORT_LABEL,
     icon: (name: string) => `<i data-icon="${name}"></i>`,
     patch: (region: string, html: string) => ((regions[region] = html), true),
-    call: async (method: string) => (method === 'task' ? d : method === 'repoStarts' ? starts : []),
+    call: async (method: string, params: { file?: string }) => (method === 'task' ? d : method === 'repoStarts' ? starts : method === 'pushDiff' ? (patches[params.file!] ?? { patch: '', cut: false }) : []),
     attempt: async (method: string, params: unknown) => (calls.attempts.push([method, params]), null),
     persist: () => void calls.persisted++,
     $: (sel: string) => (sel === '#view' || sel === '#transcript' ? node() : null),
@@ -80,10 +82,10 @@ async function taskScreen(screen: Record<string, unknown>, { ui = {}, elements =
   const CS = new Proxy(known, { get: (t, k: string) => (k in t ? t[k] : () => '') });
   // The agents' cards need a real page: what each says around its transcript is a region here.
   const lanes = { open() {}, take: () => false, waiting: (text: string) => text, draw: async (specs: LaneCard[]) => void (regions.lanes = specs.map((s) => `<section data-lane="${s.id}">${s.head}${s.key === undefined ? s.empty : ''}${s.foot}</section>`).join('')) };
-  const window = { CS, liveTexts: () => ({ take() {}, writing: () => undefined }), loadedEdge: () => ({ has: () => false }), stripJsonBlock: (s: string) => s, scoreOf: undefined as unknown, lanes, innerHeight: 0, scrollY: 0 };
+  const window = { CS, liveTexts: () => ({ take() {}, writing: () => undefined }), loadedEdge: () => ({ has: () => false }), stripJsonBlock: (s: string) => s, scoreOf: undefined as unknown, lanes, escapeHtml: esc, innerHeight: 0, scrollY: 0 };
   // The way is laid out by score.js, loaded before the screen as every host does; nothing here is ever resized.
   const context = vm.createContext({ window, document: { body: { scrollHeight: 0 } }, setTimeout, clearTimeout, console, ResizeObserver: class { observe() {} disconnect() {} } });
-  for (const file of ['score.js', 'plan.js', 'task.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '..', '..', 'page', file), 'utf8'), context);
+  for (const file of ['score.js', 'plan.js', 'change.js', 'task.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '..', '..', 'page', file), 'utf8'), context);
   await views.task!.enter({ name: 'task', taskId: d.taskId });
   return { regions, calls, view: views.task!, S, picks };
 }

@@ -176,6 +176,15 @@ export interface PlanQuestion {
   followUp?: string;
 }
 
+/** What you changed in the PRs a task opens; what you left as it was made is not here. */
+export interface PrWish {
+  title?: string;
+  /** What the change is, at the top of each PR's description: the plan's summary unless you wrote another. */
+  summary?: string;
+  /** Opened as drafts or not (`policy.draftPrsOnly` opens only drafts, whatever this says). */
+  draft?: boolean;
+}
+
 export interface Finding {
   severity: Severity;
   repo?: string;
@@ -748,6 +757,8 @@ export interface TaskState {
    * from there; the commits before are the earlier tasks'.
    */
   starts?: Record<string, string>;
+  /** How the task's PRs open, as you said when you confirmed the push. */
+  prWish?: PrWish;
   /** A pull request's review, once posted to it. */
   reviewPosted?: { url: string; inline: number };
   /** The findings of a pull request's review you left out of what is posted, or of what is fixed in a terminal. */
@@ -869,7 +880,7 @@ export type OrchEvent = EventBase &
       }
     /** `omit`: posting a pull request's review or finishing it to fix it, the findings you left out (their ids, `<verdict>.<finding>`). */
     /** `split`: at the `split` question, the tasks the ticket's sub-tasks became, in `group`. */
-    | { type: 'checkpoint_answered'; id: string; option: string; feedback?: string; omit?: string[]; split?: { group: TaskGroup; children: string[] } }
+    | { type: 'checkpoint_answered'; id: string; option: string; feedback?: string; omit?: string[]; split?: { group: TaskGroup; children: string[] }; pr?: PrWish }
     | ({ type: 'sandbox_widened'; agent: string; repo?: string } & Widening)
     /** The task's repos are on the branch its group's tasks share: the commit each was at then (`TaskState.starts`). */
     | { type: 'branch_joined'; branch: string; starts: Record<string, string> }

@@ -134,11 +134,13 @@ interface FixReviewTextArgs {
       },
     },
     'confirm-push': {
-      title: 'Push and open draft PRs?',
-      lead: 'Everything is committed locally on the task branch. Nothing leaves your machine until you choose.',
+      title: 'Push and open the PR?',
+      lead: '',
+      placeholder: 'e.g. "keep the cache per operator, and read its size from the config"',
       options: {
-        push: { label: 'Push & open draft PRs', kind: 'primary', icon: 'pr' },
-        'push-comment': { label: 'Push, open PRs & comment in Jira', kind: 'secondary', icon: 'jira' },
+        push: { label: 'Push and open the PR', kind: 'primary', icon: 'up' },
+        'push-comment': { label: 'Push, open the PR and comment on the ticket', kind: 'primary', icon: 'up' },
+        change: { label: 'Send back to the developer', kind: 'secondary', icon: 'back', feedback: 'required' },
         local: { label: 'Keep it local', kind: 'secondary', icon: 'commit', hint: 'Branches and commits stay; push them yourself later.' },
       },
     },
@@ -152,6 +154,9 @@ interface FixReviewTextArgs {
     },
   };
 
+
+  /** What you do with a question starts anew with each. */
+  const NEW_QUESTION = () => ({ file: null, patches: {}, pr: { draft: false, comment: false }, saying: false });
 
   /** What the screen remembers between refreshes. */
   const T: {
@@ -175,6 +180,12 @@ interface FixReviewTextArgs {
     msgTo: string;
     cpKey: string | null;
     feedback: string;
+    /** Before a push: the file on screen, the changes read so far, and how you want the PRs opened. */
+    file: { repo: string; path: string } | null;
+    patches: Record<string, FilePatch | { error: string } | undefined>;
+    pr: { title?: string; summary?: string; draft: boolean; comment: boolean };
+    /** Where the question's form is drawn. */
+    formAt: '' | 'side' | 'below';
     /** Audit findings shown: 'all' or one severity. */
     sev: string;
     /** Your answers to the open questions of the plan on screen (asked at `at`), by question: what you picked, your words. */
@@ -198,12 +209,13 @@ interface FixReviewTextArgs {
     follow: true,
     solo: false,
     round: null,
-    saying: false,
     working: false,
     msg: '',
     msgTo: '',
     cpKey: null,
     feedback: '',
+    ...NEW_QUESTION(),
+    formAt: '',
     sev: 'all',
     answers: { at: null, byQ: {} },
     prPick: {},
@@ -308,7 +320,7 @@ interface FixReviewTextArgs {
       toast('Tick the findings to fix', 'warn');
       return false;
     }
-    const buttons = $$<HTMLButtonElement>('.checkpoint button');
+    const buttons = $$<HTMLButtonElement>(':is(.checkpoint, .ask) button');
     buttons.forEach((b) => (b.disabled = true));
     const ok = (await attempt('answer', { taskId: T.taskId, checkpointId: 'post-review', option: 'skip', at, ...(omit.length && { omit }) })) !== undefined;
     buttons.forEach((b) => (b.disabled = false));
@@ -338,7 +350,7 @@ interface FixReviewTextArgs {
 
   views.task = {
     async enter(route) {
-      Object.assign(T, { taskId: route.taskId ?? '', d: null, viewKey: null, follow: true, solo: false, round: null, saying: false, working: false, msg: '', msgTo: '', cpKey: null, sev: 'all', tab: '', prPick: {}, reviewing: false, starts: null, bases: {} });
+      Object.assign(T, { taskId: route.taskId ?? '', d: null, viewKey: null, follow: true, solo: false, round: null, ...NEW_QUESTION(), formAt: '', working: false, msg: '', msgTo: '', cpKey: null, sev: 'all', tab: '', prPick: {}, reviewing: false, starts: null, bases: {} });
       $('#view')!.innerHTML = `
         <div class="page task-page">
           <button class="back" data-action="go-home">${icon('back')}All tasks</button>
@@ -352,6 +364,7 @@ interface FixReviewTextArgs {
               <div class="task-head" data-region="task-head"></div>
               <div class="tab-body" data-tab="now">
                 <div data-region="task-checkpoint"></div>
+                <div class="ask" data-region="task-form-below"></div>
                 <div data-region="task-result"></div>
               </div>
               <div class="tab-body" data-tab="output">
@@ -370,7 +383,7 @@ interface FixReviewTextArgs {
               <div class="tab-body" data-tab="flow" data-region="tab-flow"></div>
               <div class="tab-body task-details" data-tab="details" data-region="tab-details"></div>
             </div>
-            <aside class="task-aside task-details" data-region="task-aside"></aside>
+            <aside class="task-aside"><div class="ask" data-region="task-form"></div><div class="task-details" data-region="task-aside"></div></aside>
           </div>
         </div>`;
       lanes.open(T.taskId);
@@ -444,14 +457,18 @@ interface FixReviewTextArgs {
         if (cpKey && T.cpKey !== null) T.tab = '';
         T.cpKey = cpKey;
         T.feedback = '';
+        Object.assign(T, NEW_QUESTION());
         patch('task-checkpoint', d.checkpointFull ? checkpointHtml(d) : '');
-      }
+        drawForm(d);
+      } else if (formAt(d) !== T.formAt) drawForm(d);
+      void loadPatch(d);
       patch('task-result', outcomeHtml(d));
       // A re-render would drop the chip being dragged.
       if (!pipeDragging()) patch('task-pipeline', pipelineHtml(d));
       const tab = tabOf(d);
       const side = hasSide(d);
-      $('.task-layout')?.classList.toggle('with-side', side);
+      $('.task-layout')?.classList.toggle('with-side', side || T.formAt === 'side');
+      $('.task-layout')?.classList.toggle('with-form', T.formAt === 'side');
       patch('task-head', headHtml(d));
       for (const el of $$('.tab-body')) el.classList.toggle('active', el.dataset.tab === tab);
       if (tab === 'output') drawCrew(d);
@@ -493,7 +510,7 @@ interface FixReviewTextArgs {
         const cp = T.d && T.d.checkpointFull;
         const ui = cp ? cpUi(cp) : undefined;
         const option = cp && ui ? submitOption(cp, ui) : undefined;
-        const btn = option !== undefined ? $(`.checkpoint [data-option="${option}"]`) : null;
+        const btn = option !== undefined ? $(`:is(.checkpoint, .ask) [data-option="${option}"]`) : null;
         if (btn) btn.click();
       }
     },
@@ -547,12 +564,13 @@ interface FixReviewTextArgs {
           return;
         }
         closeMenus();
-        $$<HTMLButtonElement>('.checkpoint button').forEach((b) => (b.disabled = true));
+        $$<HTMLButtonElement>(':is(.checkpoint, .ask) button').forEach((b) => (b.disabled = true));
         el.classList.add('busy');
         // Posting a review: the findings you unticked stay out of it.
         const omit = checkpointId === 'post-review' && option === 'post' ? untickedFindings() : [];
-        const ok = await attempt('answer', { taskId: T.taskId, checkpointId, option, feedback: spec?.feedback ? feedback || undefined : undefined, at: T.d!.checkpointFull!.at, ...(omit.length && { omit }) });
-        $$<HTMLButtonElement>('.checkpoint button').forEach((b) => (b.disabled = false));
+        const pr = option === 'push' || option === 'push-comment' ? prWish(T.d!) : {};
+        const ok = await attempt('answer', { taskId: T.taskId, checkpointId, option, feedback: spec?.feedback ? feedback || undefined : undefined, at: T.d!.checkpointFull!.at, ...(omit.length && { omit }), ...(Object.keys(pr).length && { pr }) });
+        $$<HTMLButtonElement>(':is(.checkpoint, .ask) button').forEach((b) => (b.disabled = false));
         el.classList.remove('busy');
         if (ok !== undefined) {
           T.follow = true;
@@ -650,7 +668,13 @@ interface FixReviewTextArgs {
       'say-change': () => {
         T.saying = !T.saying;
         redrawCheckpoint();
+        drawForm(T.d!);
         if (T.saying) $<HTMLTextAreaElement>('#cp-feedback')?.focus();
+      },
+      'push-file': (el) => {
+        T.file = { repo: el.dataset.repo, path: el.dataset.path };
+        redrawCheckpoint();
+        void loadPatch(T.d!);
       },
       'toggle-steps': () => {
         S.ui.stepsOpen = !S.ui.stepsOpen;
@@ -755,6 +779,14 @@ interface FixReviewTextArgs {
       },
     },
     changes: {
+      'pr-draft': (el) => {
+        T.pr.draft = el.checked;
+        drawForm(T.d!);
+      },
+      'pr-comment': (el) => {
+        T.pr.comment = el.checked;
+        drawForm(T.d!);
+      },
       'msg-to': (el) => {
         T.msgTo = el.value;
         views.task.render();
@@ -800,6 +832,12 @@ interface FixReviewTextArgs {
       msg: (el) => {
         T.msg = el.value;
       },
+      'pr-title': (el) => {
+        T.pr.title = el.value;
+      },
+      'pr-summary': (el) => {
+        T.pr.summary = el.value;
+      },
       'cp-feedback': (el) => {
         T.feedback = el.value;
         const cp = T.d && T.d.checkpointFull;
@@ -817,7 +855,7 @@ interface FixReviewTextArgs {
         ...ui,
         title: cp.reason ? 'Push the fixes to a pull request that is not yours?' : 'Push the fixes to the pull request?',
         lead: `${cp.reason ? `It is not yours: ${cp.reason}. Its checks did not run here. ` : ''}The fix rounds' changes are committed on the task's branch, on top of the commit the review read. Push sends them to the pull request's branch, and only if nobody pushed there since. Nothing leaves your machine until you choose.`,
-        options: { push: { label: 'Push to the pull request', kind: 'primary', icon: 'pr' }, local: { label: 'Keep it local', kind: 'secondary', icon: 'commit', hint: "The fixes stay on the task's branch; push them yourself later." } },
+        options: { ...ui.options, push: { label: 'Push to the pull request', kind: 'primary', icon: 'up' }, local: { label: 'Keep it local', kind: 'secondary', icon: 'commit', hint: "The fixes stay on the task's branch; push them yourself later." } },
       };
     }
     // The engine puts a note under a hook's output when the sandbox refused it something: no formatter fixes that.
@@ -1117,29 +1155,7 @@ interface FixReviewTextArgs {
     } else if (cp.id === 'protected-changes') {
       body = protectedChangesHtml(ctx);
     } else if (cp.id === 'confirm-push') {
-      const repos = ctx.repos || [];
-      body = `<div class="push-table">${repos
-        .map((r) => `<div class="push-row"><b>${icon('repo')}${esc(r.name)}</b><code>${esc(r.branch || '?')}</code><span class="muted">→ ${esc(r.base)}</span><span class="chip">${plural(r.files, 'file')} changed</span></div>`)
-        .join('')}</div>
-        <div class="row"><button class="btn sm" data-action="open-diff">${icon('file')}Review the combined diff</button></div>
-        <details class="log-details"><summary>Commits</summary><pre class="log">${esc(ctx.text || '')}</pre></details>`;
-      const left = ctx.forUser || [];
-      if (left.length) {
-        body += `<div class="banner warn">${icon('user')}<div class="grow"><b>The agents left this to you.</b> Checks that could not run here, choices they made, faults outside the task.<ul>${left.map((x) => `<li>${esc(x.text)} <span class="muted">${esc(x.agent)}${x.repo ? ` @ ${esc(x.repo)}` : ''}</span></li>`).join('')}</ul></div></div>`;
-      }
-      if (ctx.widened) body += `<div class="banner warn">${icon('shield')}<div class="grow"><b>The sandbox was opened for this task.</b> An agent or a check needed: ${esc(ctx.widened)}. Settings → Safety says whether that happens without asking.</div></div>`;
-      // Read from what the push would publish: you decide, with it in front of you.
-      const secrets = ctx.secrets || [];
-      if (secrets.length) {
-        body += `<div class="banner error">${icon('alert')}<div class="grow"><b>This looks like ${secrets.length === 1 ? 'a credential' : `${secrets.length} credentials`} in what the push would publish.</b> Look before you push: a pushed secret has to be revoked, not deleted.<ul>${secrets
-          .slice(0, 20)
-          .map((f) => `<li><code>${esc(f.repo)}/${esc(f.file)}${f.line ? `:${f.line}` : ''}</code> ${esc(f.what)}${f.excerpt ? ` <span class="muted">${esc(f.excerpt)}</span>` : ''}</li>`)
-          .join('')}${secrets.length > 20 ? `<li class="muted">and ${secrets.length - 20} more</li>` : ''}</ul></div></div>`;
-      }
-      const hooks = ctx.hooks || [];
-      if (hooks.length) {
-        body += `<div class="banner warn">${icon('alert')}<div class="grow"><b>The agents changed what acts outside the sandbox.</b> Git hooks run when you use git in ${hooks.length === 1 ? 'that repo' : 'those repos'}, <code>.lfsconfig</code> says where Git LFS uploads, every Claude Code session there takes <code>CLAUDE.md</code> as instructions, and Claude Code's and VS Code's settings (<code>.claude/</code>, <code>.mcp.json</code>, <code>.vscode/</code>) run hooks, MCP servers and tasks: read them first.<ul>${hooks.map((h) => `<li><code>${esc(h.repo)}/${esc(h.file)}</code></li>`).join('')}</ul></div></div>`;
-      }
+      body = pushHtml(d, ctx);
     } else if (cp.id === 'post-review') {
       body = postReviewHtml(ctx);
     } else if (cp.id === 'split' && ctx.subtasks) {
@@ -1202,16 +1218,125 @@ interface FixReviewTextArgs {
     const fixes = `${cp.id === 'post-review' && ctx.review && ctx.review.items.length ? `${fixButton({ size: '', kind: 'review', title: REVIEW_FIX_NOW })}<button class="btn" data-action="fix-review" title="A delivery task prefilled with the ticked findings, starting from the pull request's branch ${esc(ctx.review.head)}: its PR goes into that branch. This review still waits here: post it or finish it after.">${icon('play')}Fix in new task</button>` : ''}${d.fix === 'checkpoint' ? fixButton({ size: '' }) : ''}`;
     const keyed = submitOption(cp, { ...ui, options });
     return `<section class="checkpoint cp-${cp.id}">
-      ${ui.lead || stopped || cp.step ? `<p class="cp-lead">${esc(ui.lead)}${cp.step && !plan ? ` <span class="muted">At ${esc(stepName(cp.step))}.</span>` : ''}${stopped ? ' <span class="muted">The task is paused here; answering continues it.</span>' : ''}</p>` : ''}
+      ${!formAt(d) && (ui.lead || stopped || cp.step) ? `<p class="cp-lead">${esc(ui.lead)}${cp.step && !plan ? ` <span class="muted">At ${esc(stepName(cp.step))}.</span>` : ''}${stopped ? ' <span class="muted">The task is paused here; answering continues it.</span>' : ''}</p>` : ''}
       <div class="cp-body">${body}</div>
-      <div class="cp-foot ${T.saying ? 'saying' : ''}">${needsFeedback ? `<textarea id="cp-feedback" class="input autosize" rows="1" data-input="cp-feedback" placeholder="${esc(ui.placeholder || 'Feedback (optional)')}" title="${esc(sendsHint(keyed, options))}">${esc(T.feedback)}</textarea>` : ''}
-      <div class="cp-actions">${plan ? `<button class="btn cp-say" data-action="say-change" aria-expanded="${T.saying}">${icon('message')}Change it</button>` : ''}${more}${fixes}${inBar.map(button).join('')}</div></div>
+      ${formAt(d) ? '' : `<div class="cp-foot ${T.saying ? 'saying' : ''}">${needsFeedback ? `<textarea id="cp-feedback" class="input autosize" rows="1" data-input="cp-feedback" placeholder="${esc(ui.placeholder || 'Feedback (optional)')}" title="${esc(sendsHint(keyed, options))}">${esc(T.feedback)}</textarea>` : ''}
+      <div class="cp-actions">${plan ? `<button class="btn cp-say" data-action="say-change" aria-expanded="${T.saying}">${icon('message')}Change it</button>` : ''}${more}${fixes}${inBar.map(button).join('')}</div></div>`}
     </section>`;
+  }
+
+  // ---------- the push ----------
+
+  /** The file of the change on screen: the one you picked, else the first. */
+  const fileShown = (d: TaskScreen): RepoFile | undefined => {
+    const all = d.checkpointContext?.changes ?? [];
+    return all.find((f) => f.repo === T.file?.repo && f.path === T.file.path) ?? all[0];
+  };
+  const fileKey = (f: RepoFile): string => `${f.repo}/${f.path}`;
+
+  /** Reads the change of the file on screen, once per question. */
+  async function loadPatch(d: TaskScreen): Promise<void> {
+    const f = d.checkpointFull?.id === 'confirm-push' ? fileShown(d) : undefined;
+    const read = T.patches;
+    if (!f || fileKey(f) in read) return;
+    read[fileKey(f)] = undefined;
+    read[fileKey(f)] = await call('pushDiff', { taskId: d.taskId, repo: f.repo, file: f.path }).catch((e: unknown) => ({ error: e instanceof Error ? e.message : String(e) }));
+    if (T.patches === read) redrawCheckpoint();
+  }
+
+  /** How the checks of what is pushed went the last time they ran, in one line. */
+  function checksHtml(checks: NonNullable<CheckpointContext['checks']>): string {
+    const names = (ok: boolean) => [...new Set(checks.filter((c) => c.ok === ok).map((c) => c.name))];
+    const list = (x: string[]) => (x.length > 1 ? `${x.slice(0, -1).join(', ')} and ${x[x.length - 1]!}` : x.join(''));
+    const line = ({ tone, ic, x, one, many }: { tone: string; ic: string; x: string[]; one: string; many: string }) => (x.length ? `<span class="cf-check ${tone}">${icon(ic)}${esc(list(x))} ${x.length > 1 ? many : one}</span>` : '');
+    return line({ tone: 'err', ic: 'alert', x: names(false), one: 'is red', many: 'are red' }) || line({ tone: 'ok', ic: 'check', x: names(true), one: 'passes', many: 'pass' });
+  }
+
+  /** What the push would send: what to look at before it goes, its files, and the change of one of them. */
+  function pushHtml(d: TaskScreen, ctx: Partial<CheckpointContext>): string {
+    const repos = ctx.repos ?? [];
+    const changes = ctx.changes ?? [];
+    const file = fileShown(d);
+    const total = (of: 'added' | 'removed') => changes.reduce((n, f) => n + (f[of] ?? 0), 0);
+    const where = repos.length === 1 ? `<code>${esc(repos[0]!.branch || '?')}</code><span class="muted">→ ${esc(repos[0]!.base)}</span>` : repos[0]?.branch ? `<code>${esc(repos[0].branch)}</code>` : '';
+    let says = '';
+    const left = ctx.forUser || [];
+    if (left.length) {
+      says += `<div class="banner warn">${icon('user')}<div class="grow"><b>The agents left this to you.</b> Checks that could not run here, choices they made, faults outside the task.<ul>${left.map((x) => `<li>${esc(x.text)} <span class="muted">${esc(x.agent)}${x.repo ? ` @ ${esc(x.repo)}` : ''}</span></li>`).join('')}</ul></div></div>`;
+    }
+    if (ctx.widened) says += `<div class="banner warn">${icon('shield')}<div class="grow"><b>The sandbox was opened for this task.</b> An agent or a check needed: ${esc(ctx.widened)}. Settings → Safety says whether that happens without asking.</div></div>`;
+    // Read from what the push would publish: you decide, with it in front of you.
+    const secrets = ctx.secrets || [];
+    if (secrets.length) {
+      says += `<div class="banner error">${icon('alert')}<div class="grow"><b>This looks like ${secrets.length === 1 ? 'a credential' : `${secrets.length} credentials`} in what the push would publish.</b> Look before you push: a pushed secret has to be revoked, not deleted.<ul>${secrets
+        .slice(0, 20)
+        .map((f) => `<li><code>${esc(f.repo)}/${esc(f.file)}${f.line ? `:${f.line}` : ''}</code> ${esc(f.what)}${f.excerpt ? ` <span class="muted">${esc(f.excerpt)}</span>` : ''}</li>`)
+        .join('')}${secrets.length > 20 ? `<li class="muted">and ${secrets.length - 20} more</li>` : ''}</ul></div></div>`;
+    }
+    const hooks = ctx.hooks || [];
+    if (hooks.length) {
+      says += `<div class="banner warn">${icon('alert')}<div class="grow"><b>The agents changed what acts outside the sandbox.</b> Git hooks run when you use git in ${hooks.length === 1 ? 'that repo' : 'those repos'}, <code>.lfsconfig</code> says where Git LFS uploads, every Claude Code session there takes <code>CLAUDE.md</code> as instructions, and Claude Code's and VS Code's settings (<code>.claude/</code>, <code>.mcp.json</code>, <code>.vscode/</code>) run hooks, MCP servers and tasks: read them first.<ul>${hooks.map((h) => `<li><code>${esc(h.repo)}/${esc(h.file)}</code></li>`).join('')}</ul></div></div>`;
+    }
+    return `<div class="cf-top">${where}<span class="cf-n">${plural(changes.length, 'file')}<span class="cf-add">+${total('added')}</span><span class="cf-del">−${total('removed')}</span></span><button class="btn ghost sm" data-action="open-diff">${icon('ext')}Combined diff</button>${checksHtml(ctx.checks ?? [])}</div>
+      ${says}
+      <div class="cf"><nav class="cf-files" aria-label="Changed files">${window.changes.files({ changes, repos, open: file, icon })}</nav>${file ? window.changes.patch({ file, patch: T.patches[fileKey(file)] }) : ''}</div>
+      <details class="log-details" data-key="push-commits"><summary>Commits</summary><pre class="log">${esc(ctx.text || '')}</pre></details>`;
+  }
+
+  /** What you changed of how the PRs open: nothing of what stayed as the task made it. */
+  function prWish(d: TaskScreen): { title?: string; summary?: string; draft?: boolean } {
+    const made = d.checkpointContext?.pr;
+    if (!made) return {};
+    const title = T.pr.title?.trim();
+    const summary = T.pr.summary?.trim();
+    return { ...(title && title !== made.title && { title }), ...(summary && summary !== made.summary && { summary }), ...(T.pr.draft && !made.draftOnly && { draft: true }) };
+  }
+
+  /** The push itself, beside what it sends: how its PRs open, and your answer. */
+  function pushFormHtml(d: TaskScreen, cp: NonNullable<TaskScreen['checkpointFull']>): string {
+    const ui = cpUi(cp);
+    const ctx: Partial<CheckpointContext> = d.checkpointContext ?? {};
+    const paused = d.status.key === 'stopped' ? '<p class="muted small">The task is paused here; answering continues it.</p>' : '';
+    const button = ({ option, label, cls }: { option: string; label: string; cls: string }) => {
+      const spec = ui.options[option]!;
+      return cp.options.includes(option) ? `<button class="btn ${cls}" data-action="answer" data-option="${option}" title="${esc(spec.hint || '')}">${icon(spec.icon)}${esc(label)}</button>` : '';
+    };
+    if (T.saying) {
+      return `<h2>${esc(ui.options.change!.label)}</h2><p class="muted">What should be different? The developer changes it, and the steps after go again before you are asked anew.</p>
+        <textarea id="cp-feedback" class="input" rows="7" data-input="cp-feedback" aria-label="What should change" placeholder="${esc(ui.placeholder || '')}" title="⌘↵ Send back">${esc(T.feedback)}</textarea>
+        <div class="ask-go">${button({ option: 'change', label: 'Send back', cls: 'primary you' })}<button class="btn ghost" data-action="say-change">Back to the push</button></div>`;
+    }
+    const n = (ctx.repos ?? []).filter((r) => r.files).length;
+    const pr = ctx.pr;
+    const comments = cp.options.includes('push-comment');
+    const toggle = ({ change, label, on, locked = '' }: { change: string; label: string; on: boolean; locked?: string }) => `<label class="switch ask-switch" title="${esc(locked)}"><span>${label}</span><input type="checkbox" data-change="${change}" ${on ? 'checked' : ''} ${locked ? 'disabled' : ''}><span class="track"></span></label>`;
+    const form = pr
+      ? `<h2>${n > 1 ? `${n} pull requests` : 'Pull request'}</h2>
+        <label class="field"><span>Title</span><input class="input" data-input="pr-title" value="${esc(T.pr.title ?? pr.title)}" placeholder="${esc(pr.title)}" maxlength="250"></label>
+        <label class="field"><span>Description</span><textarea class="input" rows="8" data-input="pr-summary" placeholder="${esc(pr.summary)}">${esc(T.pr.summary ?? pr.summary)}</textarea></label>
+        <p class="muted small">Under it go the reason, the checks and what was left to you.</p>
+        ${toggle({ change: 'pr-draft', label: 'Open as a draft', on: pr.draftOnly || T.pr.draft, ...(pr.draftOnly && { locked: 'Only drafts may be opened (policy.draftPrsOnly, Settings → Safety)' }) })}
+        ${comments ? toggle({ change: 'pr-comment', label: 'Comment on the ticket', on: T.pr.comment }) : ''}`
+      : `<h2>${esc(ui.title)}</h2><p class="muted">${esc(ui.lead)}</p>`;
+    const push = !pr ? ui.options.push!.label : n > 1 ? `Push and open ${n} PRs` : ui.options.push!.label;
+    return `${form}${paused}<div class="ask-go">${pr ? '<p class="muted small">Nothing leaves this computer until you push.</p>' : ''}${button({ option: comments && T.pr.comment ? 'push-comment' : 'push', label: push, cls: 'primary you' })}<div class="ask-more">${cp.options.includes('change') ? `<button class="btn ghost" data-action="say-change">${icon('back')}${esc(ui.options.change!.label)}</button>` : ''}${button({ option: 'local', label: ui.options.local!.label, cls: 'ghost' })}</div></div>`;
   }
 
   /** The question on screen drawn again, with what you typed in it: the screen's render leaves it while it is the same one. */
   function redrawCheckpoint(): void {
     if (T.d && T.d.checkpointFull) patch('task-checkpoint', checkpointHtml(T.d));
+  }
+
+  /** The questions whose answer is a form of its own, beside what they are about, in place of the bar under it. */
+  const askHtml = (d: TaskScreen): string => (d.checkpointFull?.id === 'confirm-push' ? pushFormHtml(d, d.checkpointFull) : '');
+  const FORMS: ReadonlySet<string> = new Set(['confirm-push']);
+  /** Where that form is: beside the work, or under it where there is no room. */
+  const formAt = (d: TaskScreen): '' | 'side' | 'below' => (!d.checkpointFull || !FORMS.has(d.checkpointFull.id) ? '' : room() >= FORM_FROM ? 'side' : 'below');
+
+  function drawForm(d: TaskScreen): void {
+    T.formAt = formAt(d);
+    patch('task-form', T.formAt === 'side' ? askHtml(d) : '');
+    patch('task-form-below', T.formAt === 'below' ? askHtml(d) : '');
   }
 
   /** What you answered a question of the plan: one of its answers, or your own words (empty, they count as its default). */
@@ -1302,6 +1427,8 @@ interface FixReviewTextArgs {
   const WAY_WIDTH = 268;
   /** From this width the details stand beside the work. */
   const SIDE_FROM = 900;
+  /** From this one a question's form does: its column is wider. */
+  const FORM_FROM = 1000;
   /** Agents side by side get at least this much each. */
   const LANE_WIDTH = 380;
   /** Narrower than this the way is a card of three lines, with every step behind a toggle. */
@@ -1497,8 +1624,8 @@ interface FixReviewTextArgs {
   /** The tab of what the task asks you, by its question. */
   const ASK_TAB: Record<string, string> = { 'approve-plan': 'Plan', 'approve-step': 'Result', 'gate-failure': 'Checks', 'agent-failure': 'What happened', 'review-limit': 'Review', 'protected-changes': 'Settings', 'hook-failure': 'Hook', 'confirm-push': 'Changes', 'post-review': 'Findings', split: 'Sub-tasks' };
 
-  /** The details have a column beside the work, unless the agents take the whole width, or there is none to spare. */
-  const hasSide = (d: TaskScreen): boolean => room() >= SIDE_FROM && (!d.live || crewOf(d).mode === 'one');
+  /** The details have a column beside the work, unless a question's form has it, the agents take the whole width, or there is none to spare. */
+  const hasSide = (d: TaskScreen): boolean => room() >= SIDE_FROM && formAt(d) !== 'side' && (!d.live || crewOf(d).mode === 'one');
 
   /** The screen's tabs: what the task asks or came to first, when there is something. */
   function tabsOf(d: TaskScreen): TabArgs[] {
@@ -1527,6 +1654,10 @@ interface FixReviewTextArgs {
     const cp = d.checkpointFull;
     switch (tab) {
       case 'now':
+        if (cp?.id === 'confirm-push') {
+          const repos = d.checkpointContext?.repos ?? [];
+          return `What changes in ${repos.length === 1 ? repos[0]!.name : repos.length ? plural(repos.length, 'repository', 'repositories') : 'the task'}`;
+        }
         return cp ? (cp.id === 'approve-plan' && planWaits(d) ? 'The plan needs your answer' : cpUi(cp).title) : d.result ? 'What the check found' : 'What came of it';
       case 'output':
         return crewTitle(d);

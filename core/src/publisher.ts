@@ -242,7 +242,7 @@ class Publisher {
           await host.svc.record(s.taskId, { type: 'pr_opened', repo: r.name, url: open });
           continue;
         }
-        const draft = config.policy.draftPrsOnly;
+        const draft = config.policy.draftPrsOnly || s.prWish?.draft === true;
         host.setLive(s.taskId, { phase: 'publishing', text: `Opening a ${draft ? 'draft ' : ''}${forge.noun} in ${r.name}` });
         const pr = await forge.create({ base: r.target, head: branch, title: openingTitle(s, config.policy.forbidAiAttribution), bodyFile: await bodyFile(r.name), draft, signal: run.signal });
         if (!pr.ok && (await stopped())) return;
@@ -269,7 +269,7 @@ class Publisher {
     await host.dispatch(s.taskId, { type: 'published', prs });
     if (s.answers.some((a) => a.id === 'confirm-push' && a.option === 'push-comment')) {
       host.setLive(s.taskId, { phase: 'publishing', text: `Commenting on ${(s.source as Extract<Source, { kind: 'jira' }>).key}` });
-      await host.comment(s, `Draft PRs, in merge order:\n\n${s.repos.filter((r) => prs[r.name]).map((r) => `${r.name}: ${prs[r.name]}`).join('\n')}`, 'prs');
+      await host.comment(s, `${config.policy.draftPrsOnly || s.prWish?.draft ? 'Draft PRs' : 'PRs'}, in merge order:\n\n${s.repos.filter((r) => prs[r.name]).map((r) => `${r.name}: ${prs[r.name]}`).join('\n')}`, 'prs');
     }
   }
 

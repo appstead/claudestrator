@@ -118,7 +118,7 @@ const OPTION_LABEL: Record<string, string> = {
   close: 'Sub-tasks only',
 };
 /** The answers that need words, as the page asks for them: the bot asks for a reply first. */
-const FEEDBACK_REQUIRED: Readonly<Record<string, readonly string[]>> = { 'approve-step': ['retry'], 'approve-plan': ['change'] };
+const FEEDBACK_REQUIRED: Readonly<Record<string, readonly string[]>> = { 'approve-step': ['retry'], 'approve-plan': ['change'], 'confirm-push': ['change'] };
 
 /** What each event is told as; one without a name here is told whatever you chose (it only edits a message sent before). */
 const NEWS_OF: Partial<Record<EngineEvent['name'], PhoneNews>> = { checkpoint: 'needsYou', finished: 'finished', permission: 'permission', limits: 'limit' };

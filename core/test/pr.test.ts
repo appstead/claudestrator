@@ -5,7 +5,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-import { commitSubject, planSummary, prBody, prTitle } from '../src/pr';
+import { commitSubject, prSummary, prBody, prTitle } from '../src/pr';
 import type { TaskState } from '../src/types';
 
 function task(title: string, summary: string): { state: TaskState; dir: string } {
@@ -28,7 +28,7 @@ function task(title: string, summary: string): { state: TaskState; dir: string }
 
 test('pr: the PR body carries the whole summary of the plan, not its first line', async () => {
   const { state, dir } = task('Cap bets', 'Bets above the cap are rejected.\n\n- per operator\n- with a test');
-  assert.equal(await planSummary(dir, state), 'Bets above the cap are rejected.\n\n- per operator\n- with a test');
+  assert.equal(await prSummary(dir, state), 'Bets above the cap are rejected.\n\n- per operator\n- with a test');
   assert.match(await prBody({ state, repo: 'api', taskDir: dir, language: 'English' }), /## What\n\nBets above the cap are rejected\.\n\n- per operator\n- with a test\n\n## Why/);
 });
 

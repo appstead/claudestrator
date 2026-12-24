@@ -57,7 +57,7 @@ test('PR fix: the first round reviews, a fix round fixes on its own branch, the 
     const ctx = await h.engine.checkpointContext(s, s.checkpoint);
     assert.match(ctx.text, new RegExp(`api \\(${branch.replace('/', '\\/')} → ${sha}\\)\\n[0-9a-f]+ `), 'what goes out: the commits on top of the one read');
     assert.equal(ctx.repos![0]!.files, 1);
-    assert.deepEqual(s.checkpoint!.options, ['push', 'local']);
+    assert.deepEqual(s.checkpoint!.options, ['push', 'change', 'local']);
     assert.equal((await view.detail(h.engine, taskId)).steps.find((x) => x.kind === 'finish' && x.id === 'publish')!.label, 'Push to the pull request');
 
     await h.engine.answer({ taskId, checkpointId: 'confirm-push', option: 'push', args: { confirmed: true } });
@@ -135,7 +135,7 @@ test('PR fix: a branch someone pushed to since is not overwritten, and a fork is
     const { taskId } = await h2.engine.start({ text: PR, scenario: 'pr-fix' });
     const s = await runTask(h2.engine, taskId);
     assert.equal(s.spec!.pr!.fork, true);
-    assert.deepEqual(s.checkpoint!.options, ['local'], 'its fixes stay here');
+    assert.deepEqual(s.checkpoint!.options, ['change', 'local'], 'its fixes stay here');
     await assert.rejects(h2.engine.answer({ taskId, checkpointId: 'confirm-push', option: 'push', args: { confirmed: true } }), /not an option/);
   } finally {
     h2.hooks.dispose();
@@ -189,7 +189,7 @@ test("PR fix: someone else's pull request asks before a push, says why, and its 
     assert.equal(s.spec!.pr!.notYours, 'it has commits by mallory');
     assert.equal(s.checkpoint && s.checkpoint.id, 'confirm-push', 'auto does not push what is not yours');
     assert.equal(s.checkpoint!.reason, 'it has commits by mallory: its fixes go to it only if you push them');
-    assert.deepEqual(s.checkpoint!.options, ['push', 'local']);
+    assert.deepEqual(s.checkpoint!.options, ['push', 'change', 'local']);
     assert.ok(!fs.existsSync(mark), 'its checks did not run');
     assert.ok((await h.engine.svc.events(taskId)).some((e) => e.type === 'note' && /The checks of api did not run: the pull request is not yours \(it has commits by mallory\)/.test(e.message)));
   } finally {
@@ -208,6 +208,28 @@ test("PR fix: the worktree it fixes in gets the repo's worktree files and setup 
     const notes = (await h.engine.svc.events(taskId)).flatMap((e) => (e.type === 'note' ? [e.message] : []));
     assert.equal(notes.filter((m) => /^api: worktree\.copy: not in your checkout.*`\.env\.test`/.test(m)).length, 1, JSON.stringify(notes));
     assert.equal(notes.filter((m) => /^api: worktree\.setup changed .*`junk\.txt`/.test(m)).length, 1, 'its setup ran once');
+  } finally {
+    h.hooks.dispose();
+  }
+});
+
+test('PR fix: sent back before the push, its fixes change on the same branch and are reviewed again', async () => {
+  const { ws, api, sha } = fixWorkspace();
+  const h = await harness(ws, { FAKE_REPOS: 'api', FAKE_PR_FINDINGS: FINDINGS, FAKE_PR_FIXED: '2', FAKE_DEV_HEEDS: '1' });
+  h.engine.cli = fakeGh(sha, []);
+  try {
+    const { taskId } = await h.engine.start({ text: PR, scenario: 'pr-fix' });
+    await runTask(h.engine, taskId);
+    await h.engine.answer({ taskId, checkpointId: 'confirm-push', option: 'change', args: { feedback: 'Refuse it with a clear message' } });
+    const s = await waitFor(async () => {
+      const st = await h.engine.svc.state(taskId);
+      return !h.engine.isRunning(taskId) && st.checkpoint ? st : null;
+    });
+    assert.equal(s.checkpoint!.id, 'confirm-push', JSON.stringify(h.engine.lastError(taskId)));
+    assert.equal(s.review.round, 3);
+    const branch = `claudestrator/${taskId}`;
+    assert.equal(git(api, 'show', `${branch}:feature.txt`), 'feature\nRefuse it with a clear message');
+    assert.equal(git(api, 'rev-parse', `${branch}~2`), sha, 'a commit for the fixes, and one for what you asked');
   } finally {
     h.hooks.dispose();
   }

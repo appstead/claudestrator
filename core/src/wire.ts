@@ -3,13 +3,13 @@
 // types, and the page (page/*.ts) reads replies through them, so the compiler catches a field renamed on one side.
 // The requests and the messages are here; what they carry is in wire-task.ts (tasks), wire-config.ts (the workspace)
 // and wire-settings.ts (the settings), all of it re-exported from here.
-import type { Checkpoint, Effort, Output, Pipeline, ScenarioStep, TaskState } from './types';
+import type { Checkpoint, Effort, Output, Pipeline, PrWish, ScenarioStep, TaskState } from './types';
 import type { Chip } from './pipeline';
 import type { SoundKind } from './sounds';
 import type { DiffLine } from './lines';
 import type { Account, AccountEntry, AddedRepo, AwakeChoice, AwakeTool, BackupRestoreResult, ConfigData, Deleted, DetectData, GateConfig, HealthSummary, McpData, Overview, PickedRepos, PluginCatalogView, PluginDetailsView, PluginPageOpen, PluginRunView, PluginState, PluginUpdates, RepoGates, ReposData, SaveGroupParams, SaveInstructionParams, SaveScenarioParams, SetupParams, SkillScope, SkillView, StoredLimits, SyncRun } from './wire-config';
 import type { AtlassianUser, PhoneNews, SettingsData, TelegramCode } from './wire-settings';
-import type { AgentMessage, AttachedFile, BlockedRepo, CommentResult, ComposerArgs, Live, Moved, PermissionRequest, Preview, ReviewStart, TaskScreen, TranscriptItem, WorktreeResult } from './wire-task';
+import type { AgentMessage, AttachedFile, BlockedRepo, CommentResult, ComposerArgs, FilePatch, Live, Moved, PermissionRequest, Preview, ReviewStart, TaskScreen, TranscriptItem, WorktreeResult } from './wire-task';
 
 export type * from './wire-task';
 export type * from './wire-config';
@@ -179,12 +179,14 @@ export interface Rpc {
   /** Where each repo of a task would start, and what it could start from instead. */
   repoStarts: { params: { taskId: string }; result: RepoStart[] };
   /** `at`: when the question the page showed was asked; another one asked since (a new plan) is not answered by it. */
-  answer: { params: { taskId: string; checkpointId: string; option: string; feedback?: string | undefined; at?: string | undefined; omit?: string[] | undefined; confirmed?: boolean | undefined }; result: Void };
+  answer: { params: { taskId: string; checkpointId: string; option: string; feedback?: string | undefined; at?: string | undefined; omit?: string[] | undefined; pr?: PrWish | undefined; confirmed?: boolean | undefined }; result: Void };
   postReport: { params: { taskId: string }; result: CommentResult };
   retryComment: { params: { taskId: string; seq: number }; result: CommentResult };
   message: { params: { taskId: string } & AgentMessage; result: Void };
   permission: { params: { requestId: string; allow: boolean; message?: string | undefined }; result: Void };
   openDiff: { params: { taskId: string }; result: Void };
+  /** What the push would send of one file, while its question is open. */
+  pushDiff: { params: { taskId: string; repo: string; file: string }; result: FilePatch };
   openRepo: { params: { taskId: string; repo: string }; result: Void };
   revealTask: { params: { taskId: string }; result: Void };
   /** Deletes a task after your yes: the computer's modal, or the phone's own dialog, which sends `confirmed`. */
