@@ -169,6 +169,7 @@ interface HealthItemArgs {
     inbox: 'M22 12h-6l-2 3h-4l-2-3H2M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z',
     zap: 'M13 2 3 14h9l-1 8 10-12h-9z',
     list: 'M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01',
+    kanban: 'M5 3v14M12 3v8M19 3v18',
     menu: 'M4 6h16M4 12h16M4 18h16',
     'way-across': 'M3 5h5v14H3zM16 5h5v14h-5zM8 12h8',
     'way-down': 'M5 3h14v5H5zM5 16h14v5H5zM12 8v8',
