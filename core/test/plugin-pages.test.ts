@@ -161,6 +161,58 @@ test('plugin pages: an approval is of the script as it was; changed, its package
   await assert.rejects(approvals.allow(spec), /leads outside its folder|not there/);
 });
 
+test('plugin pages: an approval covers the code the script can load, and not the data the plugin keeps', async () => {
+  const approvals = fileApprovals(path.join(tmp('cs-approvals-'), 'plugin-backends.json'));
+  const spec = plugin();
+  const dir = path.dirname(spec.file);
+  const write = (rel: string, text: string): void => {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel), text);
+  };
+  const shared = tmp('cs-shared-');
+  fs.writeFileSync(path.join(shared, 'x.js'), 'exports.x = 1;');
+  fs.symlinkSync(shared, path.join(dir, 'shared'));
+  fs.symlinkSync(dir, path.join(dir, 'loop'));
+  write('dist/lib.js', 'exports.a = 1;');
+  write('state.json', '{}');
+  write('node_modules/p/index.js', '1');
+  await approvals.allow(spec);
+  assert.equal(await approvals.allowed(spec), true);
+
+  write('state.json', '{"seen": 1}');
+  write('logs/run.log', 'x');
+  write('cache.sqlite', 'x');
+  write('node_modules/p/index.js', '2');
+  write('.git/hooks/x.sh', '2');
+  assert.equal(await approvals.allowed(spec), true, 'data, packages and git are not its code');
+
+  for (const change of [
+    () => write('dist/lib.js', 'exports.a = 2;'),
+    () => write('dist/new.mjs', ''),
+    () => fs.renameSync(path.join(dir, 'dist/new.mjs'), path.join(dir, 'dist/other.mjs')),
+    () => fs.rmSync(path.join(dir, 'dist/other.mjs')),
+    () => write('dist/package.json', '{"type": "module"}'),
+    () => write('native/a.node', 'x'),
+    () => fs.writeFileSync(path.join(shared, 'x.js'), 'exports.x = 2;'),
+  ]) {
+    change();
+    assert.equal(await approvals.allowed(spec), false, change.toString());
+    await approvals.allow(spec);
+    assert.equal(await approvals.allowed(spec), true);
+  }
+});
+
+test('plugin pages: a plugin whose folder holds too much to tell its code is not allowed', async () => {
+  const approvals = fileApprovals(path.join(tmp('cs-approvals-'), 'plugin-backends.json'));
+  const spec = plugin();
+  await approvals.allow(spec);
+  const big = path.join(path.dirname(spec.file), 'big.js');
+  fs.writeFileSync(big, '');
+  fs.truncateSync(big, 65 * 1024 * 1024);
+  assert.equal(await approvals.allowed(spec), false);
+  await assert.rejects(approvals.allow(spec), /more than a plugin's code/);
+});
+
 test('plugin pages: two approvals at once are both kept', async () => {
   const file = path.join(tmp('cs-approvals-'), 'plugin-backends.json');
   const approvals = fileApprovals(file);
