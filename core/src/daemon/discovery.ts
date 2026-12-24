@@ -150,18 +150,22 @@ export function alive(pid: number): boolean {
   }
 }
 
-/** Whether something listens on the socket: a connection is taken within `timeoutMs`. */
-export function connects(socket: string, timeoutMs = 1000): Promise<boolean> {
+/**
+ * What a connection to the socket meets within `timeoutMs`: one that listens, no one (the system says so at once), or
+ * no answer yet, which says nothing of whether one is there.
+ */
+function reach(socket: string, timeoutMs = 1000): Promise<'up' | 'none' | 'slow'> {
   return new Promise((resolve) => {
     const c = net.connect(socket);
-    const done = (ok: boolean): void => {
+    const done = (met: 'up' | 'none' | 'slow'): void => {
       clearTimeout(timer);
       c.destroy();
-      resolve(ok);
+      resolve(met);
     };
-    const timer = setTimeout(() => done(false), timeoutMs);
-    c.once('connect', () => done(true));
-    c.once('error', () => done(false));
+    const timer = setTimeout(() => done('slow'), timeoutMs);
+    c.once('connect', () => done('up'));
+    // EAGAIN: it listens, with more waiting to be let in than it has room for.
+    c.once('error', (e: NodeJS.ErrnoException) => done(e.code === 'EAGAIN' ? 'slow' : 'none'));
   });
 }
 
@@ -184,11 +188,17 @@ export async function readInfo(paths: Pick<DaemonPaths, 'info'>): Promise<Daemon
   const text = await fs.promises.readFile(paths.info, 'utf8').catch(() => null);
   const info = text === null ? null : parseInfo(text);
   if (!info || !alive(info.pid)) return null;
-  return (await connects(info.socket)) ? info : null;
+  return (await reach(info.socket)) === 'up' ? info : null;
 }
 
-/** How long a lock counts as held by a live process that is not up yet: an engine starting has no record for a moment. */
+/**
+ * How long a lock counts as held by a live process that is not up yet: an engine starting has no record for a moment.
+ * The bot's hub renews its lock well within it.
+ */
 const LOCK_STARTING_MS = 60_000;
+
+/** A lock with what tells that its holder is who took it: an engine's record, or the socket of the Telegram bot's hub. */
+type HeldBy = Pick<DaemonPaths, 'lock' | 'info'> | { lock: string; hub: string };
 
 /** The pid a lock names, or null: none, or not a pid. */
 export async function lockHolder(paths: Pick<DaemonPaths, 'lock'>): Promise<number | null> {
@@ -197,12 +207,10 @@ export async function lockHolder(paths: Pick<DaemonPaths, 'lock'>): Promise<numb
 }
 
 /**
- * Takes the lock for this process: false while another live process holds it. One whose process is gone is taken
- * over. With `info` (an engine's lock), a holder is the engine only while its record names it and its socket answers,
- * or for a minute after it took the lock (it is starting): a pid the system gave to another program since is no
- * engine, and its lock is taken over.
+ * Takes the lock for this process: false while the engine, or the bot's hub, that took it lives. One whose process is
+ * gone is taken over, and so is one whose pid the system gave to another program since.
  */
-export async function takeLock(paths: Pick<DaemonPaths, 'lock'> & { info?: string }, pid = process.pid): Promise<boolean> {
+export async function takeLock(paths: HeldBy, pid = process.pid): Promise<boolean> {
   for (let tries = 0; tries < 2; tries++) {
     if (await tryTake(paths.lock, String(pid), { mode: 0o600 })) return true;
     const held = await readHolder(paths.lock);
@@ -211,7 +219,7 @@ export async function takeLock(paths: Pick<DaemonPaths, 'lock'> & { info?: strin
     const valid = Number.isInteger(holder) && holder > 0;
     // Empty and new: another process's take that an older build is still writing.
     if (!valid && held.text === '' && held.ageMs < EMPTY_LOCK_MS) return false;
-    if (valid && holder !== pid && alive(holder) && (!paths.info || (await engineHolds({ lock: paths.lock, info: paths.info, holder })))) return false;
+    if (valid && holder !== pid && alive(holder) && ('hub' in paths ? held.ageMs < LOCK_STARTING_MS || (await hubListens(paths.hub)) : await engineHolds({ ...paths, holder }))) return false;
     // Only the lock judged here: another process that took it over meanwhile keeps its own.
     await removeIfHeld(paths.lock, held.text);
   }
@@ -220,6 +228,9 @@ export async function takeLock(paths: Pick<DaemonPaths, 'lock'> & { info?: strin
 
 /** How long an empty lock counts as one being written. */
 const EMPTY_LOCK_MS = 5000;
+
+/** Whether a hub listens there. One slow to answer does: two processes that poll one bot at once end each other. */
+const hubListens = async (socket: string): Promise<boolean> => (await reach(socket)) !== 'none';
 
 /** Whether the live process `holder` is the engine of the lock: starting, or up as its record says. */
 async function engineHolds({ lock, info, holder }: { lock: string; info: string; holder: number }): Promise<boolean> {

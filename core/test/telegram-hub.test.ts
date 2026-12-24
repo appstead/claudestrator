@@ -423,6 +423,25 @@ test('remote: every window’s folder is the bot’s; when the hub’s window cl
   await until(() => b.state === 'stopped');
 });
 
+test('remote: a hub’s lock left by a process whose pid is another program’s now is taken over', async (t) => {
+  const home = socketHome('cs-hub-');
+  const dir = path.join(home, '.claudestrator', 'telegram');
+  const lock = path.join(dir, `${crypto.createHash('sha256').update(TOKEN).digest('hex').slice(0, 16)}.lock`);
+  await fs.mkdir(dir, { recursive: true });
+  // This test's parent lives, and is no hub.
+  await fs.writeFile(lock, String(process.ppid));
+  const args = { token: TOKEN, home, log: () => undefined, files: null, tunnel: TUNNELS.cloudflared, findTunnel: async () => null, retryMs: 50, local: () => folder(SHOP).provider, api: quietTelegram([]) };
+  const a = new TelegramRemote(args);
+  t.after(() => a.shutdown());
+  await until(() => a.state === 'elsewhere');
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(a.state, 'elsewhere', 'a moment ago it was taken or renewed: that hub polls');
+  const long = (Date.now() - 5 * 60_000) / 1000;
+  await fs.utimes(lock, long, long);
+  await until(() => a.state === 'polling');
+  assert.equal(await fs.readFile(lock, 'utf8'), String(process.pid));
+});
+
 test('remote: a hub that ends lets go of the lock last, its socket and token gone', { skip: process.platform === 'win32' && 'a named pipe has no file' }, async (t) => {
   const home = socketHome('cs-hub-');
   const a = new TelegramRemote({ token: TOKEN, home, log: () => undefined, files: null, tunnel: TUNNELS.cloudflared, findTunnel: async () => null, local: () => folder(SHOP).provider, api: quietTelegram([]) });
