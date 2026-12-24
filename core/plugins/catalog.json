@@ -60,7 +60,8 @@
         { "icon": "zap", "text": "A review starts by itself when a pull request is opened" },
         { "icon": "users", "text": "Reviewers side by side: general, security, tests" },
         { "icon": "edit", "text": "A fixer that pushes to the pull request" },
-        { "icon": "message", "text": "One comment with the result" }
+        { "icon": "message", "text": "One comment with the result" },
+        { "icon": "menu", "text": "A Reviews app in your rail" }
       ],
       "repo": "https://github.com/appstead/prowl.git",
       "setup": [["bash", "install.sh", "--shared", "."]],
