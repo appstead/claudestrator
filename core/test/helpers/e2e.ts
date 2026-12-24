@@ -50,7 +50,7 @@ function workspace(repos: string[], configYaml: string): string {
 const CLI_FLAGS = ['--include-partial-messages', '--tools', '--setting-sources', '--name', '--effort', '--strict-mcp-config', '--json-schema'];
 
 /** `workDir`: the engine keeps the tasks in the work directory of its home, as the hosts have it, not in `.orch`. */
-async function harness(ws: string, env: Record<string, string> = {}, { flags = CLI_FLAGS, workDir = false }: { flags?: string[]; workDir?: boolean } = {}) {
+async function harness(ws: string, env: Record<string, string> = {}, { flags = CLI_FLAGS, workDir = false, leaseRenewMs }: { flags?: string[]; workDir?: boolean; leaseRenewMs?: number } = {}) {
   const state = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-fake-state-'));
   // The config in the workspace is the user's own here: what it loosens, and its checks, are approved as they stand.
   await approveProjectConfig({ workspace: ws, home: state });
@@ -60,7 +60,7 @@ async function harness(ws: string, env: Record<string, string> = {}, { flags = C
   const runner = new ClaudeRunner({ command: () => FAKE, flags: () => new Set(flags), settingSources: () => ['project'], env: () => ({}) });
   // Checks and hooks run plainly here, with the policy they would get recorded; test/sandbox.test.ts runs the real one.
   const sandboxed: SandboxPolicy[] = [];
-  const engine = new Engine({ workspace: ws, layout: workDir ? await resolveLayout({ workspace: ws, home: state }) : workspaceLayout(ws), home: state, runner, hooks, account: () => runner.opts.env().CLAUDE_CONFIG_DIR || '', sandbox: (policy) => (sandboxed.push(policy), plainLauncher) });
+  const engine = new Engine({ workspace: ws, layout: workDir ? await resolveLayout({ workspace: ws, home: state }) : workspaceLayout(ws), home: state, runner, hooks, leaseRenewMs, account: () => runner.opts.env().CLAUDE_CONFIG_DIR || '', sandbox: (policy) => (sandboxed.push(policy), plainLauncher) });
   const outputs: OutputEvent[] = [];
   engine.on('output', (o: OutputEvent) => outputs.push(o));
   const calls = () => fs.readFileSync(path.join(state, 'calls.ndjson'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));

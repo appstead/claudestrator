@@ -62,9 +62,9 @@ export class Stops {
     for (const abort of this.#stoppables.get(taskId) ?? []) abort.abort();
   }
 
-  /** Whether the task was stopped (in its log: here, in another window, or by the CLI). */
+  /** Whether the task's run here is to end: the task was stopped (in its log: here, in another window, or by the CLI), or another process runs it now. */
   async stopped(taskId: string): Promise<boolean> {
-    return (await this.ctx.svc.state(taskId)).status === 'stopped';
+    return this.ctx.svc.runLost(taskId) || (await this.ctx.svc.state(taskId)).status === 'stopped';
   }
 
   /** Stops the running agent (if any) and the task; resuming later re-runs the same step. */

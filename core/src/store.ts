@@ -14,7 +14,7 @@ import type { Config, Effort, EventBody, IntakeSettings, EventOf, OrchEvent, New
 import type { TranscriptItem } from './wire';
 import type { StateLayout } from './state';
 import { EngineError } from './errors';
-import { alive, holderGone, holderLine, pidOf, readHolder, removeIfHeld, renew, tryTake, withLock } from './file-lock';
+import { alive, holderGone, holderLine, pidOf, readHolder, removeIfHeld, renew, tryTake, withLock, type Held } from './file-lock';
 
 /** How many tasks' events the cache holds: the running ones and the ones on screen are always among them. */
 const EVENT_TASKS = 40;
@@ -23,10 +23,12 @@ const EVENT_TASKS = 40;
 const LEASE_RENEW_MS = 10000;
 /**
  * A lease whose process is alive counts as held for this long without a renewal: the holder renews every 10 s, so a
- * silence of minutes means it is hung or its pid was reused, while a short one only means a clock that jumped (a laptop
- * waking from sleep) before the holder's timer fired. A process that is gone frees its lease at once.
+ * silence of minutes means it is hung or its pid was reused. Or that the computer slept, and the holder's timer has not
+ * fired since: it gets LEASE_GRACE renewals' time, seen from here, to show it is there. A process that is gone frees
+ * its lease at once.
  */
 const LEASE_STALE_MS = 10 * 60 * 1000;
+const LEASE_GRACE = 2;
 const LEASE_FILE = 'run.lease';
 /** In a task's folder while something writes its log: `locked` holds it. */
 const LOCK_FILE = '.lock';
@@ -68,19 +70,37 @@ async function startMoving(root: string): Promise<() => Promise<void>> {
  */
 const leasesHere = new Map<string, object>();
 
-/** The pid of another live process (or another engine of this one) holding this lease and renewing it, or null. */
-async function otherHolder(file: string, me?: object): Promise<number | null> {
-  const here = leasesHere.get(file);
-  if (here !== undefined) return here === me ? null : process.pid;
-  const held = await readHolder(file);
-  return held ? liveHolder(held) : null;
+/** The live process another lease names, or null when it is gone, ours or no process. */
+function livePid({ text }: Held): number | null {
+  const pid = pidOf(text);
+  return Number.isInteger(pid) && pid > 0 && pid !== process.pid && alive(pid) ? pid : null;
 }
 
-/** The pid of the live process that holds this lease, or null when it is stale, ours or names no process. */
-function liveHolder({ text, ageMs }: { text: string; ageMs: number }): number | null {
-  const pid = pidOf(text);
-  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return null;
-  return ageMs < LEASE_STALE_MS && alive(pid) ? pid : null;
+/** A lease that is silent although its process lives, as last renewed; `over` once its grace is. */
+interface Silence {
+  mtimeMs: number;
+  over: boolean;
+  ended: Promise<void>;
+}
+
+/** The silent leases this process has seen, by file. */
+const silences = new Map<string, Silence>();
+
+/**
+ * The silence of a lease nobody renewed for LEASE_STALE_MS, its grace begun when it is first seen. The grace is counted
+ * in short steps: a sleep in the middle of it ends one step early, not all of it.
+ */
+function silenceOf(file: string, { mtimeMs }: Held, graceMs: number): Silence {
+  const seen = silences.get(file);
+  if (seen && seen.mtimeMs === mtimeMs) return seen;
+  const steps = 10;
+  const silence: Silence = { mtimeMs, over: false, ended: Promise.resolve() };
+  silence.ended = (async () => {
+    for (let i = 0; i < steps; i++) await new Promise<void>((resolve) => void setTimeout(resolve, graceMs / steps).unref());
+    silence.over = true;
+  })();
+  silences.set(file, silence);
+  return silence;
 }
 
 /**
@@ -282,6 +302,10 @@ class TaskService {
   /** A task's folder was gone when a write came: the host looks again for where the tasks are. */
   readonly #onGone: ((taskId: string) => void) | undefined;
   readonly #leaseRenewMs: number;
+  /** A silent lease's grace ended: the task it kept may be free now. */
+  readonly #onFreed: ((taskId: string) => void) | undefined;
+  /** The tasks whose lease another process took over while a run here still ends, each with the lease that run had. */
+  readonly #lost = new Map<string, string>();
   /**
    * Each task's state, with the signature of the log it was read from, and its events while the task is among the
    * EVENT_TASKS asked for last: the list reads every task's state, and a long history's events stay on disk.
@@ -298,9 +322,10 @@ class TaskService {
   queued = new Map<string, string[]>();
   writes = new Map<string, Promise<void>>();
 
-  constructor({ layout, now, onAppend, onGone, log, leaseRenewMs }: { layout: StateLayout; now?: (() => Date) | undefined; onAppend?: ((taskId: string, event: OrchEvent) => void) | undefined; onGone?: ((taskId: string) => void) | undefined; log?: ((level: string, message: string, taskId?: string) => void) | undefined; leaseRenewMs?: number | undefined }) {
+  constructor({ layout, now, onAppend, onGone, onFreed, log, leaseRenewMs }: { layout: StateLayout; now?: (() => Date) | undefined; onAppend?: ((taskId: string, event: OrchEvent) => void) | undefined; onGone?: ((taskId: string) => void) | undefined; onFreed?: ((taskId: string) => void) | undefined; log?: ((level: string, message: string, taskId?: string) => void) | undefined; leaseRenewMs?: number | undefined }) {
     this.#log = log ?? (() => undefined);
     this.#onGone = onGone;
+    this.#onFreed = onFreed;
     this.#leaseRenewMs = leaseRenewMs ?? LEASE_RENEW_MS;
     this.layout = layout;
     this.root = layout.tasks;
@@ -422,6 +447,8 @@ class TaskService {
    * the same state for an informational event) instead of being replayed from the file on the next read.
    */
   async append({ taskId, event, next }: AppendArgs): Promise<OrchEvent> {
+    // The log is its new holder's: what the run that lost it still ends with (a failed step, a cost) is not written there.
+    if (this.runLost(taskId)) throw new EngineError('running_elsewhere', `${taskId} is run by another process now (it took the lease over); the run here is ending`);
     const store = this.store(taskId);
     const hit = this.cache.get(taskId);
     const events = hit && hit.events && hit.sig === (await signatureAsync(store.file)) ? hit.events : undefined;
@@ -632,7 +659,9 @@ class TaskService {
   /**
    * Takes the task's run lease (`run.lease`: this process's pid, renewed while it runs), or says which other process
    * holds it: another VS Code window on this workspace runs the task, and running it here too would put two agents on
-   * the same step in the same checkout. A lease whose process is gone, or that nobody renewed, is taken over.
+   * the same step in the same checkout. A lease whose process is gone, or that nobody renewed, is taken over; from a
+   * process that lives only once its grace is over, which is waited for here. When another process takes this one over,
+   * `onLost` is told and the task's log takes nothing more from here until the release.
    */
   async takeLease(taskId: string, onLost?: () => void): Promise<{ ok: true; release: () => Promise<void> } | { ok: false; pid: number }> {
     const file = path.join(this.dir(taskId), LEASE_FILE);
@@ -647,10 +676,20 @@ class TaskService {
       }
       const held = await readHolder(file);
       if (held === null) continue;
-      const pid = liveHolder(held);
-      if (pid !== null) return { ok: false, pid };
+      const pid = livePid(held);
+      if (pid !== null) {
+        if (held.ageMs < LEASE_STALE_MS) return { ok: false, pid };
+        const silence = silenceOf(file, held, this.#graceMs);
+        if (!silence.over) {
+          // Its timers keep no process alive, this wait does.
+          const waiting = setInterval(() => undefined, 1000);
+          await silence.ended.finally(() => clearInterval(waiting));
+          continue;
+        }
+      }
       // Stale or abandoned: taken over, unless another process took it over first.
       await removeIfHeld(file, held.text);
+      silences.delete(file);
     }
     leasesHere.set(file, this);
     const stop = renew({
@@ -659,6 +698,7 @@ class TaskService {
       everyMs: this.#leaseRenewMs,
       onLost: () => {
         if (leasesHere.get(file) === this) leasesHere.delete(file);
+        this.#lost.set(taskId, mine);
         onLost?.();
       },
     });
@@ -667,14 +707,34 @@ class TaskService {
       release: async () => {
         stop();
         if (leasesHere.get(file) === this) leasesHere.delete(file);
+        if (this.#lost.get(taskId) === mine) this.#lost.delete(taskId);
         await removeIfHeld(file, mine).catch(() => undefined);
       },
     };
   }
 
-  /** The pid of another process that runs this task now, or null. */
-  runsElsewhere(taskId: string): Promise<number | null> {
-    return otherHolder(path.join(this.dir(taskId), LEASE_FILE), this);
+  /** Whether another process took the task over from a run here that has not ended yet. */
+  runLost(taskId: string): boolean {
+    return this.#lost.has(taskId);
+  }
+
+  get #graceMs(): number {
+    return LEASE_GRACE * this.#leaseRenewMs;
+  }
+
+  /** The pid of another process (or this one, for another engine of it) that runs this task now, or null. */
+  async runsElsewhere(taskId: string): Promise<number | null> {
+    const file = path.join(this.dir(taskId), LEASE_FILE);
+    const here = leasesHere.get(file);
+    if (here !== undefined) return here === this ? null : process.pid;
+    const held = await readHolder(file);
+    const pid = held && livePid(held);
+    if (!held || pid === null || held.ageMs < LEASE_STALE_MS) return pid;
+    const known = silences.get(file);
+    const silence = silenceOf(file, held, this.#graceMs);
+    if (silence.over) return null;
+    if (silence !== known) void silence.ended.then(() => this.#onFreed?.(taskId));
+    return pid;
   }
 
   /** Tasks another process runs now. */

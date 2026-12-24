@@ -82,6 +82,8 @@ interface EngineOptions {
   now?: (() => Date) | undefined;
   /** How long an agent may show no sign of work before it is stopped. */
   stallMs?: number | undefined;
+  /** How often a running task's lease is renewed (LEASE_RENEW_MS); tests renew faster. */
+  leaseRenewMs?: number | undefined;
   /** Files of the extension's own that agents never read (the MCP config it writes for them, with the servers' tokens). */
   secretFiles?: (() => string[]) | undefined;
   /** How a command starts in the sandbox (srt); tests pass one that records the policy. */
@@ -258,7 +260,7 @@ class Engine extends EventEmitter {
     this.permissions = new Map();
     this.tracker = new LiveTracker((taskId, live) => this.emit('live', { taskId, live }));
     // A task folder gone under a write: deleted, or another window's Move took the tasks. The host looks again (`gone`).
-    this.svc = new TaskService({ layout: this.layout, now: opts.now, onAppend: (taskId) => this.emit('changed', taskId), onGone: (taskId) => this.emit('gone', taskId), log: (level, message, taskId) => this.log(level, message, taskId) });
+    this.svc = new TaskService({ layout: this.layout, now: opts.now, onAppend: (taskId) => this.emit('changed', taskId), onGone: (taskId) => this.emit('gone', taskId), onFreed: (taskId) => this.emit('changed', taskId), leaseRenewMs: opts.leaseRenewMs, log: (level, message, taskId) => this.log(level, message, taskId) });
     this.stallMs = opts.stallMs ?? STALL_MS;
     this.seen = opts.seen ?? new SeenTasks(memorySeen(), opts.now);
     this.services = new Services({

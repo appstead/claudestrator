@@ -56,9 +56,9 @@ export interface RunsContext extends Logs, Emits {
 /** How often the queue looks whether what holds its tasks back ended in another window. */
 const QUEUE_LOOK_MS = 10_000;
 
+const takenOver = (taskId: string): EngineError => new EngineError('running_elsewhere', `${taskId} is run by another process now (it took the lease over); this run ends`);
+
 export class Runs {
-  /** The tasks whose run lost its lease to another process: the run ends instead of working beside it. */
-  readonly #leaseLost = new Set<string>();
   /**
    * Tasks being let in: running, but not yet weighed against the others (their checkouts, the cap). They are not what
    * another is weighed against, or two started together would each see the other and both be refused.
@@ -300,7 +300,6 @@ export class Runs {
     let lease: Awaited<ReturnType<TaskService['takeLease']>>;
     try {
       lease = await this.ctx.svc.takeLease(taskId, () => {
-        this.#leaseLost.add(taskId);
         this.ctx.log('error', `${taskId}: another process took the run lease over, so this run ends instead of working beside it`, taskId);
         void this.stops.abortRun(taskId, 'another process took over the task');
       });
@@ -339,7 +338,7 @@ export class Runs {
     this.ctx.emit('changed', taskId);
     try {
       for (;;) {
-        if (this.#leaseLost.has(taskId)) throw new EngineError('running_elsewhere', `${taskId} is run by another process now (it took the lease over); this run ends`);
+        if (this.ctx.svc.runLost(taskId)) throw takenOver(taskId);
         const s = await this.ctx.svc.state(taskId);
         const next = nextAction(s);
         switch (next.kind) {
@@ -378,6 +377,9 @@ export class Runs {
           }
         }
       }
+    } catch (e) {
+      // Whatever broke as the run was cut short is no failure of the task: it goes on with its new holder.
+      throw this.ctx.svc.runLost(taskId) ? takenOver(taskId) : e;
     } finally {
       try {
         await lease.release();
@@ -392,7 +394,6 @@ export class Runs {
         // as the run's promise settles, right after this).
         this.ctx.running.delete(taskId);
         this.ctx.runEnds.delete(taskId);
-        this.#leaseLost.delete(taskId);
         this.ctx.prepared.delete(taskId);
         this.ctx.tracker.set(taskId, null);
         ended();
