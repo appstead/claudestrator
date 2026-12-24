@@ -207,3 +207,10 @@ test('guard: many cd in one command line are judged in as many steps, and a fold
   });
   assert.ok(Date.now() - started < 10_000);
 });
+
+test('guard: listing tags and naming the repository first are only reading', async () => {
+  await expect({
+    refused: ['git tag v1', 'git tag -d v1', 'git tag -a v1 -m x', 'git tag -f v1', 'git tag --sort=x v1', 'git tag --format -l v1', 'git tag -- v1', 'git tag --del v1', 'gh -R o/r pr merge 5', 'gh pr --repo view merge 5', 'gh pr -R o/r merge 5', 'gh -R pr view merge', 'gh -R o/r auth token', 'glab -R o/r mr merge 5'],
+    allowed: ['git tag', 'git tag -l', "git tag --list 'v*'", 'git tag -n5', 'git tag --sort=-creatordate', 'git tag --contains HEAD', 'git tag --points-at HEAD', "git tag -l --format '%(refname)'", 'gh -R o/r pr view 5', 'gh --repo=o/r pr view 5', 'gh pr -R o/r view 5', 'glab -R o/r mr view 5'],
+  });
+});

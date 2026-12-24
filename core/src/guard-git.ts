@@ -73,6 +73,18 @@ const AGENT_GIT_WRITES = new Set<string>([
   'commit', 'push', 'pull', 'stash', 'reset', 'rebase', 'merge', 'switch', 'checkout', 'restore', 'cherry-pick',
   'revert', 'am', 'tag', 'worktree', 'clean', 'rm', 'mv', 'update-ref', 'filter-branch', 'filter-repo', 'notes', 'gc', 'prune',
 ]);
+/** Options that make `git tag` list, its words then being patterns (`-l 'v*'`), and those that only say how it lists. */
+const GIT_TAG_LISTS = /^(-l|-n\d*|--list|--contains|--no-contains|--merged|--no-merged|--points-at)$/;
+const GIT_TAG_SHOWS = /^(-i|--ignore-case|--sort|--format|--column|--no-column|--color|--omit-empty)$/;
+
+/** Whether `git tag` only lists: with no name, or with an option that makes it list. An option of neither list may write one. */
+function gitTagLists(args: string[]): boolean {
+  // The value of an option is none (`--format -l v1` makes a tag).
+  const options = args.filter((a, i) => a.startsWith('-') && !/^--(sort|format)$/.test(args[i - 1] ?? '')).map((a) => a.split('=')[0]!);
+  if (!options.every((o) => GIT_TAG_LISTS.test(o) || GIT_TAG_SHOWS.test(o))) return false;
+  return options.some((o) => GIT_TAG_LISTS.test(o)) || !plainWords(args, ['--sort', '--format']).length;
+}
+
 
 /**
  * What an agent may run of git: reading it, staging and applying a patch in its repo, fetching. Anything else
@@ -162,10 +174,22 @@ async function checkGit({ all, cwd, ctx, writes: checkWrites }: { all: string[];
 const AGENT_GH_READ = new Set<string>(['view', 'list', 'diff', 'checks', 'status']);
 
 function checkGh(all: string[]): Verdict {
-  const [group, action] = all;
+  if (sub === 'tag' && gitTagLists(args)) return allow;
+  const [group, action] = groupAndAction(all);
   // `gh auth status --show-token` and `gh auth token` print the token: no gh auth at all, whatever reads.
   if (group === 'auth' || all.some((a) => a.startsWith('--show-token'))) return deny('agents do not use gh auth: it can print your GitHub token');
   if (group !== 'api' && !AGENT_GH_READ.has(action ?? '')) return deny(`agents only read with gh (view, list, diff, checks, status); gh ${group} ${action ?? ''} is the orchestrator's`);
+/** The first two words of a gh or glab command, its group and action, past the repository it names (`gh -R o/r pr view 5`). */
+function groupAndAction(all: string[]): string[] {
+  const words: string[] = [];
+  for (let i = 0; i < all.length && words.length < 2; i++) {
+    const a = all[i]!;
+    if (a === '-R' || a === '--repo') i++;
+    else if (!/^(-R|--repo=)/.test(a)) words.push(a);
+  }
+  return words;
+}
+
   if (group === 'api' && ghApiWrites(all)) return deny('agents only read with gh api (GET)');
   if (group === 'api' && all.some((a) => /\/merges?(\b|$)/.test(a) && a.includes('/'))) return deny('merging PRs is for humans');
   return allow;
@@ -179,7 +203,7 @@ const AGENT_GLAB_READ = new Set<string>(['view', 'list', 'diff', 'status', 'trac
  * holds the token), and do not merge through its API.
  */
 function checkGlab(all: string[]): Verdict {
-  const [group, action] = all;
+  const [group, action] = groupAndAction(all);
   if (group === 'auth' || group === 'config' || group === 'token') return deny(`agents do not use glab ${group}: it can print your GitLab token`);
   if (group !== 'api' && !AGENT_GLAB_READ.has(action ?? '')) return deny(`agents only read with glab (view, list, diff, status); glab ${group ?? ''} ${action ?? ''} is the orchestrator's`);
   if (group === 'api' && ghApiWrites(all)) return deny('agents only read with glab api (GET)');
