@@ -213,6 +213,8 @@ test('machines: each connects on its own; one down tries again later and later, 
 
     await machines.answer({ machine: 'box', taskId: 'T-2', option: 'change', feedback: 'Keep v1' });
     assert.deepEqual(box.calls.filter((c) => c.method === 'answer'), [{ method: 'answer', params: { taskId: 'T-2', option: 'change', feedback: 'Keep v1' } }]);
+    await machines.answer({ machine: 'box', taskId: 'T-2', option: 'push', at: 'A', confirmed: true });
+    assert.deepEqual(box.calls.filter((c) => c.method === 'answer').at(-1)!.params, { taskId: 'T-2', option: 'push', at: 'A', confirmed: true }, 'your yes to what goes out from there');
     await assert.rejects(machines.stop('down', 'T-1'), /down is not connected/);
     assert.equal((await machines.offer({ machine: 'box', taskId: 'T-3', to: 'laptop' })).to, 'laptop');
     assert.deepEqual(box.calls.filter((c) => c.method === 'offer'), [{ method: 'offer', params: { taskId: 'T-3', to: 'laptop' } }]);

@@ -331,7 +331,7 @@ export interface MachineTask {
   /** Its status's key: `waiting`, `running`, `done`, `stopped`… */
   state: string;
   updatedAt: string;
-  checkpoint: { id: string; options: string[]; text: string } | null;
+  checkpoint: { id: string; options: string[]; text: string; at: string } | null;
   /** Offered back to that machine, which takes it when it reaches this one; null when not. */
   offeredTo: string | null;
 }

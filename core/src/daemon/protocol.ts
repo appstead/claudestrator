@@ -50,7 +50,11 @@ export interface DaemonCalls {
   tasks: { params: Record<string, never>; value: TaskLine[] };
   task: { params: { taskId: string }; value: TaskReport };
   start: { params: { text: string; scenario?: string; once?: boolean }; value: Started };
-  answer: { params: { taskId: string; option: string; feedback?: string }; value: null };
+  /**
+   * `at`: only the question asked then; `confirmed`: the person's own yes to an answer that needs one (BridgeOps.answer).
+   * An engine from before them drops both: it refuses the answers that need the yes, and answers the question of now.
+   */
+  answer: { params: { taskId: string; option: string; feedback?: string; at?: string; confirmed?: boolean }; value: null };
   stop: { params: { taskId: string }; value: null };
   resume: { params: { taskId: string }; value: null };
   /** Offers the task back to the machine `to`, which takes it over its own ssh link (handoff-offer.ts). */
@@ -146,7 +150,9 @@ const PARAMS: { [M in DaemonMethod]: (p: Obj) => DaemonCalls[M]['params'] | stri
     if (!nonEmpty(p.taskId)) return 'taskId is missing';
     if (!nonEmpty(p.option)) return 'option is missing';
     if (p.feedback !== undefined && !str(p.feedback)) return 'feedback is not text';
-    return { taskId: p.taskId, option: p.option, ...(nonEmpty(p.feedback) && { feedback: p.feedback }) };
+    if (p.at !== undefined && !str(p.at)) return 'at is not text';
+    if (p.confirmed !== undefined && typeof p.confirmed !== 'boolean') return 'confirmed is not true or false';
+    return { taskId: p.taskId, option: p.option, ...(nonEmpty(p.feedback) && { feedback: p.feedback }), ...(nonEmpty(p.at) && { at: p.at }), ...(p.confirmed === true && { confirmed: true }) };
   },
   stop: taskOnly,
   resume: taskOnly,
