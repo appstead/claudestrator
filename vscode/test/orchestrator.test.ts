@@ -517,6 +517,8 @@ test('claude terminals: Claude Code with Claudestrator opens in the workspace, t
   fs.writeFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'repos:\n  api: {}\n  ext: { path: ../ext }\n');
   const storage = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-orch-term-store-'));
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-orch-term-home-'));
+  // A repo outside the workspace counts once you approved it.
+  await approveProjectConfig({ workspace: ws, home });
   terminals.length = 0;
   const hooks = new HookServer();
   const state = new Map<string, unknown>();
