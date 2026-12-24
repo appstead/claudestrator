@@ -635,6 +635,13 @@ test('permissions: a reason to deny stays, with the caret, when another request 
   }
 });
 
+test('a file over a screen that takes none is refused, so no browser opens it in the place of the page', async () => {
+  await b.eval(`(async () => { await window.CS.go({ name: 'agents' }); return true; })()`);
+  const over = (what) => b.eval(`(() => { const d = new DataTransfer(); ${what}; return document.querySelector('#app').dispatchEvent(new DragEvent('dragover', { dataTransfer: d, bubbles: true, cancelable: true })); })()`);
+  assert.equal(await over(`d.items.add(new File(['x'], 'x.html'))`), false);
+  assert.equal(await over(`d.setData('text/plain', 'x')`), true, 'text over a field is left to the browser');
+});
+
 test('keyboard: every link of every screen is in reach of Tab, inside no button, and Enter does what a click does', async () => {
   for (const name of ['home', 'tasks', 'agents', 'scenarios', 'repos', 'plugins', 'mcp', 'phone', 'settings', 'newtask', 'setup']) {
     await b.eval(`(async () => { await window.CS.go({ name: ${JSON.stringify(name)} }); return true; })()`);
