@@ -1634,10 +1634,6 @@ b.err, .lim-pct.err { color: var(--cs-status-err-text); }
 .sc-info:hover .sc-tip, .sc-info:focus .sc-tip { display: block; }
 .sc-editor { margin: 10px 0 0; padding: 10px 12px; border-radius: var(--cs-radius-lg); border: 1px dashed var(--cs-border-strong); background: var(--cs-bg-app); }
 .pipe-chip.off { color: var(--cs-text-secondary); border-style: dashed; }
-.sc-opt { display: inline-flex; align-items: center; gap: 6px; border: 0; border-radius: var(--cs-radius-lg); padding: 3px 11px; background: transparent; color: var(--cs-text-secondary); font: inherit; font-size: var(--cs-font-sm); cursor: pointer; white-space: nowrap; }
-.sc-opt:hover { color: var(--cs-text-primary); background: var(--cs-bg-hover); }
-.sc-opt.on { background: var(--cs-accent-default); color: var(--cs-text-on-accent); }
-.sc-opt .ic { width: 13px; height: 13px; }
 .sc-auto { font-size: var(--cs-font-xs); text-transform: uppercase; letter-spacing: 0.05em; font-weight: var(--cs-weight-strong); padding: 0 5px; border-radius: var(--cs-radius-sm); background: color-mix(in srgb, currentColor 22%, transparent); }
 .sc-chip.sc-readiness { border-color: color-mix(in srgb, var(--cs-agent-cyan) 55%, var(--cs-border-default)); }
 .sc-chip.sc-audit { border-color: color-mix(in srgb, var(--cs-agent-purple) 55%, var(--cs-border-default)); }
@@ -1708,21 +1704,45 @@ b.err, .lim-pct.err { color: var(--cs-status-err-text); }
 .menu .sc-foot .sc-manage .muted { width: 100%; padding-left: 22px; }
 .menu .sc-foot .sc-manage > .ic { color: var(--cs-border-focus); }
 
-/* The Scenarios page: one card per scenario, its editor opening inside the card. */
-/* The Scenarios page: the list on the left, the picked scenario and its pipeline on the right. */
-.sc-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: var(--cs-space-3); margin-bottom: var(--cs-space-4); }
-.sc-tile { position: relative; display: flex; flex-direction: column; gap: var(--cs-space-2); min-width: 0; padding: var(--cs-space-3) calc(var(--cs-space-4) + 28px) var(--cs-space-3) var(--cs-space-4); border-radius: var(--cs-radius-lg); border: 1px solid var(--cs-border-default); background: var(--cs-bg-surface); color: var(--cs-text-primary); }
-.sc-tile:hover { border-color: var(--cs-border-strong); }
-.sc-tile.selected { border-color: var(--cs-border-focus); background: var(--cs-bg-selected); }
-.sc-tile-head { display: flex; align-items: center; gap: var(--cs-space-2); flex-wrap: wrap; }
-.sc-tile-head > .ic { color: var(--cs-border-focus); }
-.sc-tile-hint { flex: 1; }
-.sc-tile > .sc-more { position: absolute; top: var(--cs-space-2); right: var(--cs-space-2); }
-.sc-entry-agents { display: flex; align-items: center; gap: 4px; }
-.sc-entry-agents .muted { margin-left: 4px; }
+/* The Scenarios page: the scenarios in a column, the picked one beside it, as a diagram or as chips. */
+.sc-split { display: grid; grid-template-columns: 312px minmax(0, 1fr); height: calc(100vh - var(--cs-bar) - var(--cs-space-2)); min-height: 560px; margin: -28px calc(-1 * var(--cs-gutter)) -60px; }
+.sc-split.alone { grid-template-columns: minmax(0, 1fr); }
+.sc-list { min-width: 0; padding: 24px 14px; overflow-y: auto; border-right: 1px solid var(--cs-border-default); scrollbar-width: thin; scrollbar-color: var(--cs-border-default) transparent; }
+.sc-list-top { display: flex; align-items: center; gap: var(--cs-space-2); margin-bottom: 10px; padding: 0 0 0 14px; }
+.sc-list-top h1 { flex: 1; margin: 0; font-size: var(--cs-font-xl); }
+.sc-row { display: flex; flex-direction: column; gap: 4px; width: 100%; padding: 14px; border: 0; border-radius: 12px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.sc-row:hover { background: var(--cs-bg-hover); }
+.sc-row.on { background: var(--cs-bg-raised); }
+body.vscode-high-contrast .sc-row.on { box-shadow: inset 0 0 0 1px var(--cs-border-focus); }
+.sc-row-head { display: flex; align-items: center; gap: var(--cs-space-2); min-width: 0; }
+.sc-row-head .ic { width: 17px; height: 17px; color: var(--cs-text-secondary); }
+.sc-row.on .sc-row-head .ic { color: var(--cs-text-primary); }
+.sc-row-head b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sc-from { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--cs-font-xs); color: var(--cs-text-tertiary); }
+.sc-row-hint { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-size: var(--cs-font-sm); color: var(--cs-text-secondary); }
+.sc-row-agents { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 4px; }
+.sc-row-agents .score-av { width: 20px; height: 20px; border-radius: 6px; }
+.sc-row-agents .score-av .ic { width: 12px; height: 12px; }
+.sc-main { display: flex; flex-direction: column; min-width: 0; padding: 24px 28px; overflow-y: auto; }
+.sc-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 16px; }
+.sc-head > .grow { min-width: 160px; }
+.sc-head h2, .sc-head p { margin: 0; }
+.sc-head .segmented { flex: none; }
+.sc-head .segmented button { padding: 0 14px; }
+.segmented:not(:has(button + button)) { display: none; }
+@media (max-width: 900px) {
+  .sc-split { grid-template-columns: minmax(0, 1fr); height: auto; min-height: 0; }
+  .sc-list { display: flex; gap: 4px; padding: 12px; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--cs-border-default); }
+  .sc-list-top { order: 1; flex: none; margin: 0; padding: 0; }
+  .sc-list-top h1, .sc-row-hint, .sc-row-agents { display: none; }
+  .sc-row { width: auto; flex: none; padding: 8px 12px; }
+  .sc-main { padding: 16px; overflow: visible; }
+}
+@media (max-width: 640px) { .sc-split { margin: -16px calc(-1 * var(--cs-gutter)) -60px; } }
+.sc-removed { display: flex; flex-wrap: wrap; align-items: center; gap: var(--cs-space-1); padding: var(--cs-space-3) 14px; }
+.sc-removed > .muted { flex-basis: 100%; }
 .sc-list-head { margin: var(--cs-space-4) 0 var(--cs-space-2); }
-.sc-removed { display: flex; flex-wrap: wrap; align-items: center; gap: var(--cs-space-2); margin-bottom: var(--cs-space-4); }
-.sc-removed .sc-list-head { flex-basis: 100%; margin-top: 0; }
+.sc-main .sc-editor { margin: 0; padding: 18px 20px; border: 0; border-radius: 18px; background: var(--cs-bg-surface); }
 .svc-row { display: flex; align-items: center; gap: var(--cs-space-2); padding: 3px 0; }
 .svc-approve ul { margin-top: 6px; }
 .svc-approve pre.log { max-height: 220px; overflow: auto; }
@@ -1819,16 +1839,6 @@ p.plugin-tile-runs { display: flex; align-items: center; gap: 6px; }
 .plugin-setting > span { display: grid; gap: 2px; }
 .plugin-setting > .plugin-value { display: flex; align-items: center; gap: var(--cs-space-1); }
 .plugin-sevs { display: inline-flex; gap: var(--cs-space-2); }
-.sc-panel { margin-bottom: var(--cs-space-4); }
-.sc-detail { padding: var(--cs-space-5); min-width: 0; }
-.sc-detail .sc-editor { margin-top: var(--cs-space-4); }
-.sc-detail-head { display: flex; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
-.sc-detail-head h2 { margin: 0; }
-.sc-card-icon { flex: none; display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: var(--cs-radius-md); color: var(--cs-border-focus); background: color-mix(in srgb, var(--cs-border-focus) 12%, transparent); }
-.sc-card-title { flex: 1; min-width: 200px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.sc-card-title .muted { flex-basis: 100%; }
-.sc-card-actions { flex: none; display: flex; align-items: center; gap: 6px; }
-.sc-card-actions .sc-del:hover { color: var(--cs-status-err-text); }
 .sc-current.sc-custom .ic, .sc-chip.sc-custom .ic { color: var(--cs-border-focus); }
 .sc-fields { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 8px; }
 .sc-fields .field { flex: 1 1 220px; margin-bottom: 4px; }
@@ -1874,62 +1884,24 @@ p.plugin-tile-runs { display: flex; align-items: center; gap: 6px; }
 .sc-more-menu { min-width: 300px; }
 .sc-more-menu button { align-items: flex-start; }
 .sc-more-menu button.danger:hover { color: var(--cs-status-err-text); }
-/* A diagram to look at: nothing that adds, moves or saves a step, and the right column only shows. */
-.dg-view .dg-toolbar, .dg-view .dg-add-wrap, .dg-view .dg-first .row { display: none; }
-.dg-view .dg-step { cursor: pointer; }
-.dg-view-side { border: 0; margin: 0; padding: 0; min-width: 0; }
-.dg-view-side :is(input, textarea, select):disabled { opacity: 1; cursor: default; }
-.dg-view-side button:disabled { display: none; }
 .sc-new-menu button { align-items: flex-start; }
-.dg-page { max-width: 1440px; }
-.dg-head { display: flex; align-items: center; gap: var(--cs-space-2); flex-wrap: wrap; }
-.dg-head h1 { margin: 0; display: flex; align-items: center; gap: var(--cs-space-2); min-width: 0; }
-.dg-head h1 .ic { color: var(--cs-border-focus); }
-.dg-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 40vw; }
-.dg-head-sep { width: 1px; height: 20px; background: var(--cs-border-default); }
-.dg-unsaved { color: var(--cs-status-warn-text); border-color: var(--cs-status-warn-border); }
-.dg-problems { color: var(--cs-status-err-text); border-color: var(--cs-status-err-border); }
-.dg-lead { margin: var(--cs-space-1) 0 var(--cs-space-3); }
-.dg-layout { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: var(--cs-space-4); align-items: start; }
-.dg-canvas { position: relative; height: calc(100vh - 222px); min-height: 420px; overflow: auto; border: 1px solid var(--cs-border-default); border-radius: var(--cs-radius-lg); background: var(--cs-bg-app); background-image: radial-gradient(color-mix(in srgb, var(--cs-text-secondary) 22%, transparent) 1px, transparent 1px); background-size: 16px 16px; cursor: grab; outline: none; }
-.dg-canvas.panning { cursor: grabbing; user-select: none; }
-.dg-bar { position: sticky; top: 0; left: 0; z-index: 2; display: flex; justify-content: space-between; gap: var(--cs-space-2); padding: var(--cs-space-3); pointer-events: none; }
-.dg-toolbar, .dg-zoom { pointer-events: auto; display: inline-flex; align-items: center; gap: var(--cs-space-1); padding: var(--cs-space-1) var(--cs-space-2); background: var(--cs-bg-raised); border: 1px solid var(--cs-border-default); border-radius: var(--cs-radius-md); box-shadow: var(--cs-shadow); cursor: default; }
-.dg-tool-later { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; font-size: var(--cs-font-sm); color: var(--cs-text-secondary); opacity: 0.6; cursor: default; }
-.dg-flow { display: flex; flex-direction: column; align-items: center; padding: var(--cs-space-2) var(--cs-space-6) var(--cs-space-12); transform-origin: top center; width: max-content; min-width: 100%; box-sizing: border-box; }
+.fl-flow { display: flex; flex-direction: column; align-items: center; padding: var(--cs-space-2) var(--cs-space-6) var(--cs-space-12); }
 .dg-node { width: 300px; box-sizing: border-box; background: var(--cs-bg-surface); border: 1px solid var(--cs-border-default); border-radius: var(--cs-radius-md); padding: var(--cs-space-2) var(--cs-space-3); cursor: pointer; }
 .dg-node:hover { border-color: var(--cs-border-strong); }
 .dg-node:focus-visible { outline: 2px solid var(--cs-border-focus); outline-offset: 2px; }
 .dg-node.selected { border-color: var(--cs-border-focus); box-shadow: 0 0 0 1px var(--cs-border-focus); }
 .dg-step { border-left: 3px solid var(--agent, var(--cs-border-strong)); cursor: grab; }
-.dg-step.dragging { opacity: 0.4; }
-.dg-step.off { opacity: 0.55; border-style: dashed; }
-.dg-step.bad { border-color: var(--cs-status-err-border); }
 .dg-node-head { display: flex; align-items: center; gap: var(--cs-space-2); }
 .dg-node-head b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dg-node-sub { font-size: var(--cs-font-sm); color: var(--cs-text-secondary); margin-top: 2px; }
-.dg-node-sub.err { color: var(--cs-status-err-text); display: flex; gap: 4px; align-items: center; }
-.dg-node-note { display: flex; gap: 6px; align-items: flex-start; margin-top: var(--cs-space-1); font-size: var(--cs-font-sm); color: var(--cs-text-secondary); }
-.dg-node-note span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dg-node-note .ic { flex: none; width: 13px; height: 13px; margin-top: 2px; }
 .dg-pill { display: flex; align-items: center; gap: var(--cs-space-2); width: 340px; border-radius: var(--cs-radius-full); padding: var(--cs-space-2) var(--cs-space-4); }
 .dg-finish { width: 400px; cursor: default; }
 .dg-finish .muted { font-size: var(--cs-font-sm); }
-.dg-derived { border-style: dashed; background: transparent; cursor: default; }
 .dg-approve { border-color: color-mix(in srgb, var(--cs-border-focus) 55%, var(--cs-border-strong)); }
 .dg-approve .ic { color: var(--cs-border-focus); }
 .dg-approve-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dg-arm .dg-approve { width: 260px; }
 .dg-line { width: 1px; height: 40px; background: var(--cs-border-strong); }
 .dg-line.short { height: 16px; }
-.dg-edge { position: relative; width: 1px; height: 44px; background: var(--cs-border-strong); display: flex; align-items: center; justify-content: center; }
-.dg-edge.drop { background: var(--cs-border-focus); width: 3px; }
-.dg-edge.drop .dg-add { border-color: var(--cs-border-focus); color: var(--cs-border-focus); }
-.dg-edge-label { position: absolute; top: 2px; left: 16px; color: var(--cs-status-ok-text); border-color: var(--cs-status-ok-border); }
-.dg-add { width: 18px; height: 18px; padding: 0; border-radius: 50%; border: 1px solid var(--cs-border-strong); background: var(--cs-bg-app); color: var(--cs-text-secondary); display: grid; place-items: center; cursor: pointer; }
-.dg-add .ic { width: 12px; height: 12px; }
-.dg-add:hover, .dg-add-wrap.open .dg-add { background: var(--cs-accent-default); border-color: var(--cs-accent-default); color: var(--cs-text-on-accent); }
-.dg-menu { left: 28px; right: auto; top: -12px; width: 330px; cursor: default; }
 .dg-menu h4 { margin: var(--cs-space-2) var(--cs-space-2) var(--cs-space-1); }
 .dg-menu .input { margin: 0 4px var(--cs-space-1); width: calc(100% - 8px); box-sizing: border-box; }
 .dg-menu-title { padding: 4px 8px 6px; }
@@ -1941,23 +1913,12 @@ p.plugin-tile-runs { display: flex; align-items: center; gap: 6px; }
 .dg-menu button:disabled { opacity: 0.45; cursor: default; background: transparent; }
 .dg-menu-empty { padding: 4px 10px; }
 .dg-menu .dg-create { color: var(--cs-text-link); border-top: 1px solid var(--cs-border-default); border-radius: 0; margin-top: 4px; }
-.dg-menu-later { display: flex; align-items: flex-start; gap: 8px; padding: 6px 10px; opacity: 0.65; }
-.dg-menu-later .grow { display: flex; flex-direction: column; }
-.dg-later { color: var(--cs-status-warn-text); border-color: var(--cs-status-warn-border); }
-.dg-first { display: flex; flex-direction: column; align-items: center; gap: var(--cs-space-1); width: 360px; padding: var(--cs-space-5); border: 1px dashed var(--cs-border-strong); border-radius: var(--cs-radius-lg); background: var(--cs-bg-surface); text-align: center; cursor: default; }
-.dg-first .row { margin-top: var(--cs-space-2); }
-.dg-first .dg-menu { left: 50%; transform: translateX(-50%); top: 32px; text-align: left; }
 .dg-loop { display: flex; flex-direction: column; align-items: center; padding: var(--cs-space-3) var(--cs-space-6) var(--cs-space-2); border: 1px dashed color-mix(in srgb, var(--cs-status-run-text) 60%, transparent); border-radius: var(--cs-radius-lg); background: color-mix(in srgb, var(--cs-brand) 5%, transparent); }
 .dg-loop-head { display: flex; align-items: center; gap: var(--cs-space-2); width: 100%; min-width: 380px; margin-bottom: var(--cs-space-3); }
 .dg-loop-head .ic, .dg-loop-foot { color: var(--cs-status-run-text); }
 .dg-loop-until { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--cs-space-2); }
 .dg-loop-foot { display: flex; align-items: center; gap: 4px; align-self: flex-start; font-size: var(--cs-font-xs); margin-top: var(--cs-space-2); }
 .dg-loop-foot .ic { width: 12px; height: 12px; }
-.dg-side { position: sticky; top: calc(var(--cs-bar) + var(--cs-space-3)); max-height: calc(100vh - 172px); overflow: auto; }
-/* The right column hidden (the toggle beside Fit): the canvas takes the width. */
-.dg-layout.side-collapsed { grid-template-columns: minmax(0, 1fr); }
-.dg-layout.side-collapsed > .dg-side { display: none; }
-.dg-zoom .icon-btn[data-action="dg-side-toggle"] { margin-left: var(--cs-space-1); }
 .dg-side-card h3 { display: flex; align-items: center; gap: var(--cs-space-2); margin: 2px 0 var(--cs-space-1); }
 .dg-side-card h4 { margin-top: var(--cs-space-3); }
 .dg-side-card h4:first-child { margin-top: 0; }
@@ -1977,26 +1938,20 @@ p.plugin-tile-runs { display: flex; align-items: center; gap: 6px; }
 .dg-check .ic { flex: none; margin-top: 1px; }
 .dg-check.ok .ic { color: var(--cs-status-ok-text); }
 .dg-check.warn .ic { color: var(--cs-status-warn-text); }
-.dg-foot { display: flex; align-items: center; gap: var(--cs-space-2); margin-top: var(--cs-space-2); }
-.dg-foot .ic { width: 13px; height: 13px; vertical-align: -2px; margin-right: 4px; }
 /* Blocks: Parallel lanes side by side, a Branch's two arms, a Loop of the scenario's own. A head selects the block. */
 .dg-parallel, .dg-branch { display: flex; flex-direction: column; align-items: center; padding: var(--cs-space-2) var(--cs-space-3) var(--cs-space-3); border: 1px dashed color-mix(in srgb, var(--cs-hue-blue) 60%, transparent); border-radius: var(--cs-radius-lg); background: color-mix(in srgb, var(--cs-hue-blue) 4%, transparent); }
 .dg-branch { border-color: color-mix(in srgb, var(--cs-hue-yellow) 60%, transparent); background: color-mix(in srgb, var(--cs-hue-yellow) 4%, transparent); }
-.dg-parallel.selected, .dg-branch.selected, .dg-loop.selected { border-style: solid; box-shadow: 0 0 0 1px var(--cs-border-focus); }
 .dg-parallel-head, .dg-branch-head, .dg-own .dg-loop-head { display: flex; align-items: center; gap: var(--cs-space-2); align-self: stretch; padding: 2px var(--cs-space-1); margin-bottom: var(--cs-space-2); border-radius: var(--cs-radius-sm); cursor: pointer; }
 .dg-parallel-head:hover, .dg-branch-head:hover, .dg-own .dg-loop-head:hover { background: var(--cs-bg-hover); }
 .dg-parallel-head .ic { color: var(--cs-agent-blue); }
 .dg-branch-head .ic { color: var(--cs-agent-yellow); }
 .dg-lanes { display: flex; gap: var(--cs-space-3); align-items: flex-start; }
 .dg-lane .dg-node { width: 240px; }
-.dg-lane-add { align-self: center; }
-.dg-lane-add .dg-edge { height: 24px; background: transparent; }
 .dg-arms { display: flex; gap: var(--cs-space-4); align-items: flex-start; }
 .dg-arm { display: flex; flex-direction: column; align-items: center; gap: 0; min-width: 260px; }
 .dg-arm > .chip { margin-bottom: var(--cs-space-2); }
 .dg-arm .dg-node { width: 260px; }
 .dg-yes { color: var(--cs-status-warn-text); border-color: var(--cs-status-warn-border); }
-.dg-edge-end { height: 30px; }
 .dg-members { display: flex; flex-wrap: wrap; gap: var(--cs-space-1); }
 .dg-member .adot { margin-right: 4px; }
 .dg-check.bad .ic { color: var(--cs-status-err-text); }
@@ -2018,10 +1973,81 @@ p.plugin-tile-runs { display: flex; align-items: center; gap: 6px; }
 .fl-node.fs-skipped, .fl-not-taken { opacity: 0.5; }
 .fl-node.fs-pending { opacity: 0.8; }
 body.vscode-high-contrast .dg-loop, body.vscode-high-contrast .dg-parallel, body.vscode-high-contrast .dg-branch { background: transparent; }
-@media (max-width: 900px) {
-  .dg-layout, .dg-layout.side-collapsed { grid-template-columns: minmax(0, 1fr); }
-  .dg-side { position: static; max-height: none; }
-  .dg-canvas { height: 70vh; }
+/* Looked at: nothing that adds, moves or saves a step, and the panel only shows. */
+.dg-view :is(.dg-toolbar, .dg-add, [data-action="dg-side-toggle"]), .dg-view .dg-first .row { display: none; }
+.dg-view .dg-step { cursor: pointer; }
+.dg-view-side { border: 0; margin: 0; padding: 0; min-width: 0; }
+.dg-view-side :is(input, textarea, select):disabled { opacity: 1; cursor: default; }
+.dg-view-side button:disabled { display: none; }
+.dg-side-x { position: absolute; top: 12px; right: 12px; z-index: 1; }
+.dg-unsaved { color: var(--cs-status-warn-text); }
+.dg-problems { color: var(--cs-status-err-text); }
+.dg-layout { display: grid; flex: 1; grid-template-columns: minmax(0, 1fr) 300px; gap: 14px; min-height: 0; }
+.dg-layout:is(.side-collapsed, .side-none) { grid-template-columns: minmax(0, 1fr); }
+.dg-layout:is(.side-collapsed, .side-none) > .dg-side { display: none; }
+.dg-board { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-radius: 18px; background: var(--cs-bg-frame); }
+.dg-canvas { flex: 1; min-height: 0; padding: 26px 24px; overflow: auto; cursor: grab; scrollbar-width: thin; scrollbar-color: var(--cs-border-default) transparent; }
+.dg-canvas.panning { cursor: grabbing; user-select: none; }
+.dg-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--cs-space-2); padding: 12px 16px; }
+.dg-toolbar, .dg-zoom { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.dg-toolbar [data-tool] { padding: 0 10px; cursor: grab; }
+.dg-zoom .small { min-width: 40px; text-align: center; }
+/* The way itself: as many rows as it takes. */
+.dg-canvas :is(.dg-flow, .dg-chain) { display: flex; flex-flow: row wrap; align-items: center; row-gap: 36px; }
+.dg-canvas .dg-node { position: relative; display: flex; flex: none; align-items: center; gap: 9px; box-sizing: border-box; width: auto; min-width: 128px; max-width: 220px; height: 46px; padding: 0 14px 0 10px; border: 1.5px solid transparent; border-radius: 12px; background: var(--cs-bg-raised); text-align: left; }
+.dg-canvas .dg-node > .ic { width: 18px; height: 18px; color: var(--cs-status-ok-text); }
+.dg-canvas .dg-node > .dg-note { width: 13px; height: 13px; color: var(--cs-text-tertiary); }
+.dg-canvas .dg-node:is([data-action]):hover { border-color: var(--cs-border-strong); }
+.dg-canvas .dg-node.selected { border-color: var(--cs-border-focus); background: var(--cs-bg-selected); box-shadow: none; }
+.dg-canvas .dg-node.bad { border-color: var(--cs-status-err-border); }
+.dg-canvas .dg-node.bad > .ic { color: var(--cs-status-err-text); }
+.dg-canvas .dg-node.off { opacity: 0.55; }
+.dg-canvas .dg-node.dragging { opacity: 0.4; }
+.dg-canvas .dg-step { cursor: grab; }
+.dg-canvas .dg-derived { cursor: default; }
+body.vscode-high-contrast .dg-canvas .dg-node:not(.selected) { border-color: var(--cs-border-default); }
+.dg-text { display: flex; flex: 1; flex-direction: column; min-width: 0; line-height: 1.35; }
+.dg-text b, .dg-text .dg-node-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dg-text b { font-size: var(--cs-font-sm); }
+.dg-canvas .dg-text .dg-node-sub { margin: 0; font-size: var(--cs-font-xs); color: var(--cs-text-secondary); }
+.dg-wire, .dg-canvas .dg-edge { position: relative; display: flex; flex: 0 0 36px; align-items: center; justify-content: center; width: 36px; height: 24px; background: none; }
+.dg-wire::before, .dg-canvas .dg-edge::before { content: ""; position: absolute; top: 11px; left: 0; right: 0; height: 2px; background: var(--cs-border-strong); }
+/* At a row's end the wire turns down. */
+.turn::before { right: 50% !important; }
+.turn::after { content: ""; position: absolute; top: 11px; left: calc(50% - 1px); width: 2px; height: 34px; background: var(--cs-border-strong); }
+.dg-canvas .dg-edge.drop::before, .dg-canvas .dg-edge.drop::after { background: var(--cs-border-focus); }
+.dg-canvas .dg-edge.drop .dg-add { opacity: 1; border-color: var(--cs-border-focus); color: var(--cs-border-focus); }
+.dg-canvas .dg-edge-end { flex-basis: 28px; }
+.dg-add { position: relative; z-index: 1; width: 20px; height: 20px; padding: 0; border-radius: 50%; border: 1px solid var(--cs-border-strong); background: var(--cs-bg-frame); color: var(--cs-text-secondary); display: grid; place-items: center; cursor: pointer; }
+.dg-add .ic { width: 12px; height: 12px; }
+.dg-add:hover, .dg-add:focus-visible, .dg-add-wrap.open .dg-add { background: var(--cs-accent-default); border-color: var(--cs-accent-default); color: var(--cs-text-on-accent); }
+.dg-canvas :is(.dg-loop, .dg-parallel, .dg-branch) { display: block; min-width: 0; max-width: 100%; box-sizing: border-box; padding: 12px 18px 18px; border: 1.5px solid var(--cs-border-strong); border-radius: 20px; background: transparent; }
+.dg-canvas :is(.dg-loop, .dg-parallel, .dg-branch).selected { border-color: var(--cs-border-focus); box-shadow: none; }
+.dg-block-head { display: flex; align-items: center; gap: 7px; min-height: 24px; margin-bottom: 10px; font-size: var(--cs-font-xs); color: var(--cs-text-secondary); }
+.dg-block-head .ic { width: 14px; height: 14px; }
+.dg-block-head[data-action] { cursor: pointer; }
+.dg-block-head[data-action]:hover { color: var(--cs-text-primary); }
+.dg-canvas .dg-lanes { display: flex; flex-direction: column; align-items: stretch; gap: var(--cs-space-2); }
+.dg-canvas .dg-lanes .dg-node { max-width: none; }
+.dg-canvas .dg-lanes .dg-edge { flex-basis: 20px; align-self: center; height: 20px; }
+.dg-canvas .dg-lanes .dg-edge::before { display: none; }
+.dg-canvas .dg-arm { display: flex; flex-direction: row; align-items: center; gap: 10px; min-width: 0; }
+.dg-canvas .dg-arm + .dg-arm { margin-top: 10px; }
+.dg-arm-name { flex: none; width: 22px; font-size: var(--cs-font-xs); color: var(--cs-text-tertiary); }
+.dg-nothing { font-size: var(--cs-font-xs); color: var(--cs-text-tertiary); }
+.dg-route { margin-top: 32px; }
+.dg-check.ok .ic { color: var(--cs-status-ok-text); }
+.dg-side .dg-remove .btn { height: auto; min-height: 30px; white-space: normal; text-align: left; }
+.dg-first { display: flex; flex-direction: column; gap: var(--cs-space-1); max-width: 360px; padding: 16px 18px; border: 1.5px dashed var(--cs-border-strong); border-radius: 14px; cursor: default; }
+.dg-menu { left: -8px; right: auto; top: 26px; width: 330px; cursor: default; text-align: left; }
+.dg-side { position: relative; min-height: 0; padding: 18px; overflow: auto; border-radius: 14px; background: var(--cs-bg-surface); scrollbar-width: thin; scrollbar-color: var(--cs-border-default) transparent; }
+body.vscode-high-contrast :is(.dg-side, .dg-board) { border: 1px solid var(--cs-border-default); }
+.dg-side-card + .dg-side-card { margin-top: var(--cs-space-4); }
+@media (max-width: 1100px) {
+  .dg-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(300px, 1fr) auto; }
+  .sc-split:has(.dg-layout) { height: auto; }
+  .dg-board { min-height: 420px; }
+  .dg-side { max-height: 60vh; }
 }
 
 /* ---------- start: which Claude account the agents run under (the desktop app opens on it) ---------- */

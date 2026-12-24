@@ -162,9 +162,12 @@ interface ExtraEdit {
   oneBranch: boolean;
 }
 
-/** Small interface state that survives a reload: which groups are folded, which scenario is being edited. */
+/** Small interface state that survives a reload: which groups are folded, which scenario is open. */
 interface UiState {
+  /** The scenario picked on the Scenarios page. */
   scEdit?: string | null;
+  /** How it shows there: its diagram (unless you chose otherwise) or its agents as chips. */
+  scForm?: 'diagram' | 'list';
   /** A new scenario not saved yet: it reaches config.yaml with its first agent. */
   scDraft?: { label: string; description: string } | null;
   /** The Scenarios page lists the earlier versions of config.yaml. */

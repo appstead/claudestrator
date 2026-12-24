@@ -228,7 +228,6 @@ interface IntegrationHeadArgs {
       'agent-scenario': (el) => {
         S.ui.scEdit = el.dataset.id;
         S.ui.scDraft = null;
-        persist();
         void go({ name: 'scenarios' });
       },
       'agent-up': (el) => views.agents.move(el.dataset.name, -1),

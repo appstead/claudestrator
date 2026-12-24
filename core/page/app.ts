@@ -146,6 +146,8 @@ interface HealthItemArgs {
     doc: 'M4 4h16v16H4zM8 8h8M8 12h8M8 16h5',
     issue: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 11a1 1 0 1 0 0 2 1 1 0 0 0 0-2z',
     text: 'M17 6H3M21 12H3M15 18H3',
+    undo: 'M9 14 4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11',
+    redo: 'm15 14 5-5-5-5M20 9H9.5a5.5 5.5 0 0 0 0 11H13',
     dots: 'M12 13a1 1 0 1 0 0-2 1 1 0 0 0 0 2M19 13a1 1 0 1 0 0-2 1 1 0 0 0 0 2M5 13a1 1 0 1 0 0-2 1 1 0 0 0 0 2',
     kebab: 'M12 6a1 1 0 1 0 0-2 1 1 0 0 0 0 2M12 13a1 1 0 1 0 0-2 1 1 0 0 0 0 2M12 20a1 1 0 1 0 0-2 1 1 0 0 0 0 2',
     link: 'M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71',
@@ -239,13 +241,15 @@ interface HealthItemArgs {
    * A scenario's label, icon, hint and placeholder, built-in or your own. `kind` is what it runs as: a custom scenario
    * delivers when its agents change code and makes a report when they write one.
    */
+  /** The scenarios of agents of its own that come with Claudestrator. */
+  const BUILTIN_ICON: Record<string, string> = { investigate: 'beaker', 'cover-tests': 'flask', 'pr-review': 'review', refactor: 'refresh' };
   function scInfo(id: string): ScenarioInfo & { kind: string; custom?: true } {
     const builtin = SCENARIO_INFO[id];
     if (builtin) return { ...builtin, kind: id };
     const c = (okConfig()?.custom ?? []).find((x) => x.id === id);
     const kind = (c && c.kind) || 'deliver';
     const what = ({ deliver: 'ends with draft PRs', readiness: 'read-only, ends with a readiness report', audit: 'read-only, ends with an audit report' } as Record<string, string>)[kind];
-    return { label: c ? c.label : id, icon: 'wand', hint: c && c.description ? `${c.description} (${what})` : `Your scenario: ${what}`, placeholder: SCENARIO_INFO[kind]!.placeholder, kind, custom: true };
+    return { label: c ? c.label : id, icon: (c?.source === 'built-in' && BUILTIN_ICON[id]) || 'wand', hint: c && c.description ? `${c.description} (${what})` : `Your scenario: ${what}`, placeholder: SCENARIO_INFO[kind]!.placeholder, kind, custom: true };
   }
   /** A task's scenario as a chip; a delivery from the Deliver scenario needs none. */
   const scenarioChip = (sc: string | undefined, label: string | undefined) => {
@@ -316,7 +320,16 @@ interface HealthItemArgs {
   const views = {} as Views;
   let current: View | null = null;
 
-  async function go({ tab, ...route }: Route) {
+  /** Scenarios opens on the diagram of the one picked, unless you left it on the list, or something else is open in it. */
+  function scenariosRoute(route: Route): Route {
+    if (route.name !== 'scenarios' || S.ui.scForm === 'list' || S.ui.scDraft || S.ui.scVersions || !okConfig()) return route;
+    const ids = views.home.scenarioIds();
+    const id = S.ui.scEdit && ids.includes(S.ui.scEdit) ? S.ui.scEdit : ids[0];
+    return id ? { name: 'scenario-diagram', scenario: id, view: true } : route;
+  }
+
+  async function go({ tab, ...to }: Route) {
+    const route = scenariosRoute(to);
     if (current && current.leave) current.leave();
     // "Open in Tab": the task gets its tab, then shows like any other.
     if (tab && route.taskId) openTab(route.taskId);
@@ -1210,6 +1223,7 @@ interface HealthItemArgs {
   /** After a scenario changed: the screen that shows scenarios draws them again. */
   function scRefresh() {
     if (S.route.name === 'scenarios') views.scenarios.render();
+    else if (S.route.name === 'scenario-diagram' && S.route.view) void go({ name: 'scenarios' });
     else if (S.route.name === 'home') {
       views.home.renderAgentsChips();
       views.home.preview();
@@ -1714,20 +1728,20 @@ interface HealthItemArgs {
       const ed = pipeEditors[pipe];
       if (ed) pipeSave({ id: pipe, names: [...ed.names(), name], done: `${name} added at the end` });
     },
-    // Edit as list: the scenario's agents as chips, in the panel over the tiles.
-    'sc-edit': (el) => {
-      closeMenus();
+    // A scenario picked in the list, shown as you left the last one: its diagram or its agents as chips.
+    'sc-open': async (el) => {
       S.ui.scEdit = el.dataset.id;
       S.ui.scDraft = null;
-      persist();
-      views.scenarios.render();
-      $('.sc-panel')?.scrollIntoView({ block: 'nearest' });
+      S.ui.scVersions = false;
+      await go({ name: 'scenarios' });
     },
-    'sc-close': () => {
-      S.ui.scEdit = null;
+    'sc-edit': async (el) => {
+      closeMenus();
+      S.ui.scEdit = el.dataset.id;
+      S.ui.scForm = 'list';
       S.ui.scDraft = null;
-      persist();
-      views.scenarios.render();
+      S.ui.scVersions = false;
+      await go({ name: 'scenarios' });
     },
     // From a scenario's card to the composer, with that scenario picked.
     'sc-use': (el) => {
@@ -1826,11 +1840,8 @@ interface HealthItemArgs {
       let label = 'New scenario';
       for (let n = 2; labels.has(label.toLowerCase()); n++) label = `New scenario ${n}`;
       S.ui.scDraft = { label, description: '' };
-      S.ui.scEdit = null;
-      persist();
-      if (S.route.name === 'scenarios') views.scenarios.render();
-      else await go({ name: 'scenarios' });
-      $('.sc-draft')?.scrollIntoView({ block: 'nearest' });
+      S.ui.scVersions = false;
+      await go({ name: 'scenarios' });
       const name = $<HTMLInputElement>('[data-change="scd-label"]');
       if (name) {
         name.focus();
@@ -1852,8 +1863,11 @@ interface HealthItemArgs {
     // Any scenario's diagram, to look at: nothing on it changes.
     'sc-view-diagram': async (el) => {
       closeMenus();
-      const id = el.dataset.id || '';
-      await go({ name: 'scenario-diagram', scenario: id, view: true });
+      S.ui.scEdit = el.dataset.id;
+      S.ui.scForm = 'diagram';
+      S.ui.scDraft = null;
+      S.ui.scVersions = false;
+      await go({ name: 'scenario-diagram', scenario: el.dataset.id || '', view: true });
     },
     // A built-in scenario's steps as a new diagram: saved as a scenario of its own only on Save.
     'diagram-copy': async (el) => {
@@ -1867,10 +1881,9 @@ interface HealthItemArgs {
       S.ui.diagram = { id: null, label, description: `A copy of ${scInfo(id).label}`, steps, intake: {}, dirty: true };
       await go({ name: 'scenario-diagram' });
     },
-    'sc-draft-cancel': () => {
+    'sc-draft-cancel': async () => {
       S.ui.scDraft = null;
-      persist();
-      views.scenarios.render();
+      await go({ name: 'scenarios' });
     },
     // Plugins (libraries), from the Plugins page: the page that is open shows the change.
     'lib-add': async () => {
@@ -1939,9 +1952,10 @@ interface HealthItemArgs {
       toast(`Restored ${parts.join(', ')}${left}`, r.skipped.length ? 'warn' : 'ok');
     },
     'sc-versions': async () => {
+      closeMenus();
       S.ui.scVersions = !S.ui.scVersions;
-      persist();
-      await views.scenarios.load();
+      S.ui.scDraft = null;
+      await go({ name: 'scenarios' });
     },
     'snap-diff': async (el) => {
       const v = views.scenarios;
@@ -2117,7 +2131,7 @@ interface HealthItemArgs {
       }
       S.ui.scDraft = { ...d, label: el.value.trim() };
       persist();
-      const title = $('.sc-draft .sc-card-title h2');
+      const title = $('.sc-draft h2');
       if (title) title.textContent = el.value.trim();
     },
     'scd-desc': (el) => {
@@ -2235,12 +2249,10 @@ interface HealthItemArgs {
       $<HTMLElement>('.split-side.open .side-x')!.click();
       return;
     }
-    // The panel over the scenario tiles closes on Esc, once no menu is open and no field is being typed in.
-    if (e.key === 'Escape' && S.route.name === 'scenarios' && (S.ui.scEdit || S.ui.scDraft) && !$('.menu-wrap.open') && !(t && t.matches('input, textarea, select'))) {
-      S.ui.scEdit = null;
+    if (e.key === 'Escape' && S.route.name === 'scenarios' && (S.ui.scVersions || S.ui.scDraft) && !$('.menu-wrap.open') && !(t && t.matches('input, textarea, select'))) {
+      S.ui.scVersions = false;
       S.ui.scDraft = null;
-      persist();
-      views.scenarios.render();
+      void go({ name: 'scenarios' });
       return;
     }
     if ((e.key === 'Enter' || e.key === ' ') && t && t.matches('[data-action][tabindex], [role="button"]') && !t.matches('button, a, input, textarea, select')) {

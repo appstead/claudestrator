@@ -291,7 +291,7 @@ test('agents: the one you pick shows its settings beside the list; a choice ther
     assert.equal(await title(), 'New agent');
     await b.eval(`document.querySelector('.split-side .btn[data-action="agent-side-close"]').click(); true`);
     await b.eval(`document.querySelector('[data-action="agent-scenario"][data-id="deliver"]').click(); true`);
-    await until(`window.CS.S.route.name === 'scenarios' && window.CS.S.ui.scEdit === 'deliver'`, 'the scenario it plays in');
+    await until(`window.CS.S.route.name === 'scenario-diagram' && window.CS.S.route.scenario === 'deliver'`, 'the scenario it plays in');
   } finally {
     await b.eval(`(async () => { window.CS.S.ui.scEdit = null; await window.CS.call('updateAgent', { name: 'developer', patch: { effort: ${JSON.stringify(was ?? null)} } }); return true; })()`);
   }
@@ -311,6 +311,51 @@ test('agents: with no room beside the list, the settings slide over it for the a
     assert.equal(await shown(), false);
   } finally {
     await b.send('Emulation.clearDeviceMetricsOverride');
+  }
+});
+
+test('scenarios: the list beside the one you pick, its diagram or its agents as you left it; a copy is edited, undone and left', async () => {
+  const route = () => b.eval(`JSON.stringify(window.CS.S.route)`).then(JSON.parse);
+  const head = () => b.eval(`document.querySelector('.sc-head h2')?.textContent`);
+  const click = (sel) => b.eval(`document.querySelector(${JSON.stringify(sel)}).click(); true`);
+  await b.eval(`(async () => { window.CS.S.ui.scEdit = null; delete window.CS.S.ui.scForm; await window.CS.go({ name: 'scenarios' }); return true; })()`);
+  try {
+    await until(`!!document.querySelector('.dg-step')`, 'the diagram');
+    assert.deepEqual([await head(), (await route()).view], ['Deliver', true], 'the first one, as a diagram, to look at');
+    assert.equal(await b.eval(`document.querySelector('.dg-side').checkVisibility()`), false);
+    assert.equal(await b.eval(`[...document.querySelectorAll('.dg-add')].some((x) => x.checkVisibility())`), false, 'nothing to add a step with');
+    await click('.dg-step');
+    assert.equal(await b.eval(`document.querySelector('.dg-side').checkVisibility()`), true, 'a step picked shows its settings');
+
+    await click('.sc-row[data-id="audit"]');
+    await until(`document.querySelector('.sc-head h2')?.textContent === 'Audit'`, 'the audit');
+    await click('.sc-head [data-action="sc-edit"]');
+    await until(`!!document.querySelector('.sc-main .pipe-row')`, 'its agents as chips');
+    await click('.sc-row[data-id="readiness"]');
+    await until(`document.querySelector('.sc-head h2')?.textContent === 'Check readiness' && !!document.querySelector('.sc-main .pipe-row')`, 'the next one as chips too');
+    await click('.sc-head [data-action="sc-view-diagram"]');
+    await until(`!!document.querySelector('.dg-step')`, 'its diagram');
+
+    await click('.sc-row[data-id="deliver"]');
+    await until(`document.querySelector('.sc-head h2')?.textContent === 'Deliver'`, 'Deliver');
+    await click('.sc-head [data-action="diagram-copy"]');
+    await until(`!!document.querySelector('[data-action="dg-save"]')`, 'the editor');
+    assert.equal(await b.eval(`!!document.querySelector('.sc-list')`), false, 'the editor has the page');
+    const steps = () => b.eval(`document.querySelectorAll('.dg-step').length`);
+    const n = await steps();
+    await click('.dg-step[data-i="1"]');
+    await click('.dg-side [data-action="dg-remove"]');
+    assert.equal(await steps(), n - 1);
+    await click('[data-action="dg-undo"]');
+    await until(`document.querySelectorAll('.dg-step').length === ${n}`, 'the step back');
+    // A block from the bar, dropped on a wire, opens there what a click on it opens at the end.
+    await b.eval(`(() => { const data = new DataTransfer(); const fire = (el, type) => el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: data }));
+      const tool = document.querySelector('[data-tool="agent"]'), wire = document.querySelector('.dg-edge[data-i="0"]'); fire(tool, 'dragstart'); fire(wire, 'dragover'); fire(wire, 'drop'); fire(tool, 'dragend'); return true; })()`);
+    assert.equal(await b.eval(`!!document.querySelector('.dg-edge[data-i="0"] .dg-menu')`), true, 'the menu of that wire');
+    await click('[data-action="dg-back"]');
+    await until(`!!document.querySelector('.sc-list')`, 'the list again');
+  } finally {
+    await b.eval(`(async () => { const u = window.CS.S.ui; u.diagram = null; u.diagramEdit = null; u.scEdit = null; delete u.scForm; await window.CS.go({ name: 'home' }); return true; })()`);
   }
 });
 
