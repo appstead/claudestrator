@@ -14,7 +14,7 @@ import { type ReviewPost } from './review';
 import type { BitbucketClient } from './bitbucket';
 import { TaskService, type DispatchResult } from './store';
 import { exec, getChildEnv, removeWorktrees, taskRepos } from './git';
-import { setUpWorktree } from './worktree-setup';
+import { setupDue, setUpWorktree, type TaskWorktree } from './worktree-setup';
 import type { StateLayout } from './state';
 import { legacyState, moveLegacyState, type MoveResult } from './state-move';
 import { Services, ServiceApprovals, processRunner, type ServiceRunner, type ServiceStatus } from './services';
@@ -617,16 +617,21 @@ class Engine extends EventEmitter {
   }
 
   /**
-   * Gives a task's new worktree of a repo what its checks need that git does not hold: `repos.<name>.worktree`'s files
-   * from your checkout, and its commands, run as the checks are (in the sandbox, without credentials). What went wrong
-   * is a note on the task.
+   * Gives a task's worktree of a repo what its checks need that git does not hold, until it has it: `repos.<name>.worktree`'s
+   * files from your checkout, and its commands, run as the checks are (in the sandbox, without credentials). What went
+   * wrong is a note on the task. `made`: the worktree is new.
    */
-  async setUpWorktree(s: TaskState, config: Config, name: string): Promise<void> {
+  async setUpWorktree({ state: s, config, repo: name, made }: TaskWorktree): Promise<void> {
     const setup = config.repos[name] && config.repos[name].worktree;
     if (!setup) return;
     const r = taskRepos({ workspace: this.workspace, layout: this.layout, state: s, config, names: [name] })[0]!;
+    // Every reviewer of a pull request that is fixed reads it in its worktree, before any step works on it.
+    const worked = async (): Promise<boolean> => (s.source.kind === 'pr' ? (await this.svc.events(s.taskId)).some((e) => e.type === 'stage_started') : this.workedOnRepos(s));
+    if (!(await setupDue({ dir: r.dir, made, worked }))) return;
     const stop = this.stoppable(s.taskId);
     try {
+      // A Stop just before found nothing to end.
+      if (await this.stopped(s.taskId)) throw new EngineError('stopped', `${s.taskId} was stopped`);
       const notes = await setUpWorktree({ setup, checkout: r.checkout, dir: r.dir, signal: stop.signal, launch: this.sandboxFor(config, [r.dir], { runsOutside: await this.runsOutside([r.dir]) }), keepEnv: config.policy.checkEnv });
       for (const n of notes) await this.svc.record(s.taskId, { type: 'note', message: `${name}: ${n}` });
     } finally {

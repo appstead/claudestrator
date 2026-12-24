@@ -13,6 +13,7 @@ import { reviewPost, summaryPost, type ReviewPost, type RoundCount } from './rev
 import { redact, secretValues } from './secrets';
 import { EngineError } from './errors';
 import type { TaskService } from './store';
+import type { TaskWorktree } from './worktree-setup';
 import type { Config, EventOf, Finding, Source, Step, TaskState } from './types';
 import type { StateLayout } from './state';
 
@@ -26,8 +27,8 @@ export interface ReviewContext {
   readonly svc: TaskService;
   /** The review diffs being collected, by task and file: the reviewers of a Parallel share one. */
   readonly reviewDiffs: Map<string, Promise<{ path: string; empty: boolean }>>;
-  /** Gives a task's new worktree of a repo what git does not hold (`repos.<name>.worktree`). */
-  setUpWorktree(s: TaskState, config: Config, repo: string): Promise<void>;
+  /** Gives a task's worktree of a repo what git does not hold (`repos.<name>.worktree`), until its setup went through. */
+  setUpWorktree(worktree: TaskWorktree): Promise<void>;
 }
 
 export class ReviewInputs {
@@ -98,7 +99,10 @@ export class ReviewInputs {
     const { pr, src, main, dir, fetch } = this.#prRepo(s, config);
     const branch = s.pipeline.stages.some(onRepos) ? branchName(s) : null;
     const here = new GitRepo(dir);
-    if (branch && (await exists(dir)) && (await here.branch()) === branch) return { sha: (await here.git('rev-parse', 'HEAD')).stdout.trim(), here, branch };
+    if (branch && (await exists(dir)) && (await here.branch()) === branch) {
+      await this.ctx.setUpWorktree({ state: s, config, repo: pr.repo, made: false });
+      return { sha: (await here.git('rev-parse', 'HEAD')).stdout.trim(), here, branch };
+    }
     await fetch(prFetchRef(src, pr));
     const sha = (await main.git('rev-parse', '--verify', '--quiet', `${pr.headSha}^{commit}`)).stdout.trim();
     if (!sha) throw new EngineError('pr_moved', `${prRef(src)} no longer has the commit ${pr.headSha.slice(0, 12)} it had when the task read it (force-pushed?): start its review again`);
@@ -113,7 +117,7 @@ export class ReviewInputs {
       throw new EngineError('pr_checkout_failed', `${pr.repo}: the worktree of ${prRef(src)} could not be made: ${add.stderr.trim()}`);
     }
     // A worktree the task fixes gets what its checks need that git does not hold; one only read needs none of it.
-    if (branch) await this.ctx.setUpWorktree(s, config, pr.repo);
+    if (branch) await this.ctx.setUpWorktree({ state: s, config, repo: pr.repo, made: true });
     if (branch && !args.includes('-b')) return { sha: (await here.git('rev-parse', 'HEAD')).stdout.trim(), here, branch };
     if (branch) await main.git('config', `branch.${branch}.${OWNER_KEY}`, s.taskId);
     return { sha, here, branch };

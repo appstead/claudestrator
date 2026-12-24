@@ -19,6 +19,7 @@ import type { CompleteStepArgs } from './engine-step-end';
 import { blockedBy, workOf, type ReadReport, type RunStepOptions, type StepAgent, type StepNext, type StepRun, type StepSession } from './engine-step-types';
 import type { RecordStoppedArgs } from './engine-turns';
 import type { StateLayout } from './state';
+import type { TaskWorktree } from './worktree-setup';
 
 export interface StepReposArgs {
   step: Step;
@@ -51,8 +52,8 @@ export interface StepsContext {
   reviewDiff(s: TaskState, config: Config): Promise<{ path: string; empty: boolean }>;
   /** Puts a pull request's worktree on the task's branch, for the steps that fix it. */
   prWorktree(s: TaskState, config: Config): Promise<void>;
-  /** Gives a task's new worktree of a repo what git does not hold (`repos.<name>.worktree`). */
-  setUpWorktree(s: TaskState, config: Config, repo: string): Promise<void>;
+  /** Gives a task's worktree of a repo what git does not hold (`repos.<name>.worktree`), until its setup went through. */
+  setUpWorktree(worktree: TaskWorktree): Promise<void>;
   redChecks(s: TaskState): Promise<string | null>;
   stepAgent(s: TaskState, step: Step, config: Config): StepAgent | undefined;
   startStepSession(run: StepRun, args: StartSessionArgs): Promise<(StepSession & { cwd: string; end(): void }) | null>;
@@ -249,8 +250,8 @@ export class Steps {
     const p = await prepareRepos({ workspace: this.ctx.workspace, layout: this.ctx.layout, state: s, config, taskUnfinished });
     if (!p.ok) throw new EngineError(p.code, `${p.error}${p.blocked ? `: ${p.blocked.map((b) => `${b.repo} (${b.problem})`).join(', ')}` : ''}`, { blocked: p.blocked });
     if (p.starts) await this.ctx.dispatch(s.taskId, { type: 'branch_joined', branch: p.branch, starts: p.starts });
-    // A worktree made now (worktree mode) has only what git holds.
-    if (s.gitMode === 'worktree') for (const r of p.repos.filter((x) => x.status === 'created')) await this.ctx.setUpWorktree(s, config, r.repo);
+    // A worktree made now (worktree mode) has only what git holds; one made before may have had its setup cut short.
+    if (s.gitMode === 'worktree') for (const r of p.repos) await this.ctx.setUpWorktree({ state: s, config, repo: r.repo, made: r.status === 'created' });
     this.ctx.prepared.add(s.taskId);
   }
 }
