@@ -303,8 +303,12 @@ test('cli: telegram pair makes a code for the bot of the environment, and status
   assert.equal((fs.statSync(path.join(home, '.claudestrator', 'telegram.json')).mode & 0o777), 0o600);
   assert.equal(JSON.parse(cli(['telegram', 'status', '--json']).stdout).pendingCode, true);
 
-  fs.writeFileSync(path.join(home, '.claudestrator', 'telegram.json'), JSON.stringify({ paired: { botId: 123456789, userId: 42, chatId: 42, name: 'Ada' }, pending: null }));
+  fs.writeFileSync(path.join(home, '.claudestrator', 'telegram.json'), JSON.stringify({ paired: { botId: 123456789, userId: 42, chatId: 42, name: 'Ada' }, pending: null, news: ['needsYou'] }));
   assert.equal(JSON.parse(cli(['telegram', 'status', '--json']).stdout).paired, 'Ada');
+
+  assert.equal(cli(['telegram', 'pair']).code, 0);
+  const anew = JSON.parse(fs.readFileSync(path.join(home, '.claudestrator', 'telegram.json'), 'utf8')) as { paired: unknown; news?: string[] };
+  assert.deepEqual([anew.paired, anew.news], [null, ['needsYou']], 'another phone, told of what you chose before');
 });
 
 test('cli: handoff offer --to has the engine stop the task and offer it; the list says to whom, it runs nowhere meanwhile, and a refusal keeps it here', { skip: process.platform === 'win32' && 'named pipes; checked by hand' }, async () => {

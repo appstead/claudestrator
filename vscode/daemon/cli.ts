@@ -165,7 +165,8 @@ async function telegramCommand(command: Extract<CliCommand, { cmd: 'telegram' }>
   const file = new PairingFile(os.homedir());
   if (command.action === 'pair') {
     const pending = newCode({ botId, now: Date.now() });
-    await file.write({ paired: null, pending });
+    // Whom it writes to is paired anew; what it writes about stays as chosen.
+    await file.write({ ...(await file.read()), paired: null, pending });
     const result = { bot, code: pending.code, expiresAt: pending.expiresAt };
     return shown(result, () => `Send the bot${bot ? ` @${bot}` : ''} this within 10 minutes:\n/start ${pending.code}\nThe bot answers once the engine of this machine is running (claudestrator daemon ensure).`);
   }
