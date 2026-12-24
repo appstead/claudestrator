@@ -2,7 +2,7 @@
 import test from 'node:test';
 import * as assert from 'node:assert/strict';
 
-import { redirectTargets, simpleCommands, splitPrefixes, stripPrefixes, tokenize, unquoted, withoutRedirects, wordsOf } from '../src/shell';
+import { parseSimple, simpleCommands, splitPrefixes, stripPrefixes, tokenize, wordsOf } from '../src/shell';
 
 test('shell: a command line is split into simple commands, with the pipes marked', () => {
   assert.deepEqual(simpleCommands('ls | xargs rm; echo "a | b" && cat x'), [
@@ -24,9 +24,12 @@ test('shell: a command line is split into simple commands, with the pipes marked
 test('shell: words, redirections and what runs before the command', () => {
   assert.deepEqual(tokenize(`git commit -m 'a b' "c d" e\\ f $'g\\th'`), ['git', 'commit', '-m', 'a b', 'c d', 'e f', 'g\th']);
   assert.deepEqual(tokenize('rm {a,b}.txt'), ['rm', 'a.txt', 'b.txt']);
-  assert.deepEqual(withoutRedirects(wordsOf('cat x 2>/dev/null > out <<< hi')), { words: ['cat', 'x'], herestring: 'hi' });
-  assert.deepEqual(redirectTargets('echo x > a.txt 2>> b.txt'), ['a.txt', 'b.txt']);
-  assert.equal(unquoted('echo "<<EOF"'), `echo ${' '.repeat(7)}`);
+  assert.deepEqual(parseSimple('cat x 2>/dev/null > out <<< hi'), { words: ['cat', 'x'], redirects: ['out'], herestring: 'hi', fedByRedirect: true });
+  assert.deepEqual(parseSimple('echo x > a.txt 2>> b.txt').redirects, ['a.txt', 'b.txt']);
+  assert.deepEqual(parseSimple('git</dev/null>"a b"&>c 2>&1 push 2').words, ['git', 'push', '2'], 'an operator needs no space around it');
+  assert.deepEqual(parseSimple('git</dev/null>"a b"&>c 2>&1 push 2').redirects, ['a b', 'c']);
+  assert.deepEqual(parseSimple('cat x 1<>a {fd}>b >| c').redirects, ['a', 'b', 'c']);
+  assert.deepEqual(parseSimple(`rm '>' \\> ">x" a`), { words: ['rm', '>', '>', '>x', 'a'], redirects: [], herestring: null, fedByRedirect: false }, 'quoted, it is a word');
   assert.deepEqual(stripPrefixes(['FOO=1', 'timeout', '5', 'nice', '-n', '3', 'git', 'status']), ['git', 'status']);
   assert.deepEqual(splitPrefixes(['xargs', '-a', 'list', 'rm']), { env: [], argv: ['rm'], fed: true, fromFile: true, blind: null });
   assert.deepEqual(splitPrefixes(['xargs', '-I{}', 'rm', 'a/{}']).argv, ['rm', 'a/$INPUT']);
@@ -57,10 +60,7 @@ test('shell: random garbage is split, tokenized and stripped without throwing or
       assert.ok(error instanceof Error, line);
     }
     for (const { text } of simpleCommands(line)) {
-      const { words } = withoutRedirects(wordsOf(text));
-      splitPrefixes(words);
-      redirectTargets(text);
-      unquoted(text);
+      splitPrefixes(parseSimple(text).words);
     }
   }
   assert.ok(Date.now() - started < 20_000, 'it should not take long');

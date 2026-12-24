@@ -179,28 +179,94 @@ function wordsOf(text: string): string[] {
   }
 }
 
-/** The files a segment redirects output to (`> f`, `>> f`, `2> f`, `&> f`); `/dev/null` and `>&2` are not files. */
-function redirectTargets(segment: string): string[] {
-  const out: string[] = [];
-  const blanked = unquoted(segment);
-  for (const m of blanked.matchAll(/(?:^|[^<>])(?:[0-9]|&)?>>?\|?(?!&)/g)) {
-    // The target is read from the real text: in `blanked` a quoted target is only spaces.
-    const rest = segment.slice(m.index + m[0].length).trimStart();
-    let word: string | undefined;
-    try {
-      word = tokenize(rest)[0];
-    } catch {
-      word = rest.split(/\s+/)[0];
+/** Just past what starts at `i` and is one piece of a word: a quoted text, an escaped character, a `${…}`, or one character. */
+function pieceEnd(text: string, i: number): number {
+  const ch = text[i]!;
+  if (ch === '\\') return i + 2;
+  if (ch === "'") {
+    const end = text.indexOf("'", i + 1);
+    return end === -1 ? text.length : end + 1;
+  }
+  const ansi = ch === '$' && text[i + 1] === "'";
+  if (ch === '"' || ansi) {
+    const close = ansi ? "'" : '"';
+    let j = i + (ansi ? 2 : 1);
+    while (j < text.length && text[j] !== close) j += text[j] === '\\' ? 2 : 1;
+    return j + 1;
+  }
+  if (ch === '$' && text[i + 1] === '{') {
+    let j = i + 2;
+    while (j < text.length && text[j] !== '}') j = pieceEnd(text, j);
+    return j + 1;
+  }
+  return i + 1;
+}
+
+/** A redirection's operator, as bash and zsh write it (`>|` and `>!` write over a file whatever `noclobber` says). */
+const REDIRECTION = /&>>?[|!]?|<<<|<<-?|<>|<&|<|>>?&[|!]?|>>?[|!]?/y;
+
+/** A simple command's words and redirections, each as written: quotes and escapes still in it. */
+interface RawParts {
+  words: string[];
+  redirections: { operator: string; target: string }[];
+}
+
+/**
+ * Splits a simple command into words and redirections before any quote goes, so a quoted `'>'` is a word and an operator
+ * needs no space around it (`git</dev/null push`). A number or a `{name}` right before an operator is its descriptor.
+ */
+function rawParts(text: string): RawParts {
+  const words: string[] = [];
+  const redirections: RawParts['redirections'] = [];
+  let i = 0;
+  const word = (): string => {
+    const from = i;
+    while (i < text.length && !/[\s<>]/.test(text[i]!) && !(text[i] === '&' && text[i + 1] === '>')) i = pieceEnd(text, i);
+    return text.slice(from, i);
+  };
+  const blanks = (): void => {
+    while (i < text.length && /\s/.test(text[i]!)) i++;
+  };
+  for (blanks(); i < text.length; blanks()) {
+    const w = word();
+    REDIRECTION.lastIndex = i;
+    const operator = REDIRECTION.exec(text)?.[0];
+    if (w && !(operator && !operator.startsWith('&') && /^(\d+|\{[A-Za-z_]\w*\})$/.test(w))) words.push(w);
+    if (!operator) continue;
+    i += operator.length;
+    blanks();
+    redirections.push({ operator, target: word() });
+  }
+  return { words, redirections };
+}
+
+/** A simple command as the shell runs it: its words, the files its redirections write, and what it reads. */
+interface Parsed {
+  /** Its words without the redirections, which are not arguments: `git branch -a 2>/dev/null` lists branches. */
+  words: string[];
+  /** The files it redirects output to (`> f`, `2>> f`, `&> f`, `>& f`, `<> f`); `/dev/null` and `>&2` are not files. */
+  redirects: string[];
+  /** The text a here-string feeds it (`bash <<< 'cmd'`), if any. */
+  herestring: string | null;
+  /** Whether a redirection feeds its input (`< f`, a here-document, a here-string) instead of the pipe before it. */
+  fedByRedirect: boolean;
+}
+
+function parseSimple(text: string): Parsed {
+  const { words, redirections } = rawParts(text);
+  const redirects: string[] = [];
+  let herestring: string | null = null;
+  for (const { operator, target } of redirections) {
+    // `>! f` writes f in zsh; in bash it writes `!`, and f is an argument.
+    if (operator.endsWith('!')) words.push(target);
+    if (operator === '<<<') herestring = wordsOf(target).join(' ');
+    if (!operator.includes('>')) continue;
+    for (const file of wordsOf(target)) {
+      if (operator.includes('>&') && /^(\d+-?|-)$/.test(file)) continue;
+      if (file && !/^\/dev\/(null|stdout|stderr|tty)$/.test(file)) redirects.push(file);
     }
-    if (word && !/^\/dev\/(null|stdout|stderr|tty)$/.test(word)) out.push(word.replace(/[;&|)]+$/, ''));
   }
-  // `>& file` and `>&file` write file too (stdout and stderr); `>&2` is a descriptor, not a file.
-  for (const m of blanked.matchAll(/(?:^|[^<>])[0-9]?>&(?![0-9-]\s|[0-9-]$)/g)) {
-    const rest = segment.slice(m.index + m[0].length).trimStart();
-    const word = rest.split(/\s+/)[0];
-    if (word && !/^[0-9]+$|^-$/.test(word) && !/^\/dev\/(null|stdout|stderr|tty)$/.test(word)) out.push(word.replace(/[;&|)]+$/, ''));
-  }
-  return out;
+  return { words: wordsOf(words.join(' ')), redirects, herestring, fedByRedirect: redirections.some(({ operator }) => operator.startsWith('<')) };
 }
 
 interface ParseOptionsArgs {
@@ -256,62 +322,234 @@ function plainWords(args: string[], valued: string[]): string[] {
 }
 
 /**
- * Splits on `;`, `&&`, `||`, `|`, `&` and newlines outside quotes; drops heredoc bodies and comments. A command after
- * `&&` is marked as one that runs only if the command before it succeeded, unless a subshell came between.
+ * What stands for a command line the guard cannot follow: a quote it finds no end of, or a here-document whose start or
+ * end shells read differently. Text it took for data could be commands there, so a command with this word is refused.
+ */
+const UNREADABLE = '$UNREADABLE_COMMAND_LINE';
+
+/** A here-document whose body starts at the next line. */
+interface Heredoc {
+  delimiter: string;
+  /** Whether its delimiter is quoted: its body is text as it stands. */
+  quoted: boolean;
+  /** `<<-`: tabs before its lines, the last one too, do not count. */
+  tabs: boolean;
+}
+
+/** The here-document whose `<<` is at `i`, and the index past its delimiter; null when there is none the guard can read. */
+function heredocAt(text: string, i: number): { heredoc: Heredoc; end: number } | null {
+  const tabs = text[i + 2] === '-';
+  let from = i + (tabs ? 3 : 2);
+  while (text[from] === ' ' || text[from] === '\t') from++;
+  let end = from;
+  while (end < text.length && !/[ \t\n;&|<>()]/.test(text[end]!)) end = pieceEnd(text, end);
+  const word = text.slice(from, end);
+  // A substitution or `$'…'` in it: shells differ on what the delimiter is.
+  if (!word || end > text.length || /`|\$['"({]/.test(word)) return null;
+  const quoted = /['"\\]/.test(word);
+  let delimiter = '';
+  for (let j = 0; j < word.length; ) {
+    const next = pieceEnd(word, j);
+    const piece = word.slice(j, next);
+    delimiter += /^['"]/.test(piece) ? piece.slice(1, -1) : piece.replace(/^\\/, '');
+    j = next;
+  }
+  return /[\n\\]/.test(delimiter) ? null : { heredoc: { delimiter, quoted, tabs }, end };
+}
+
+interface HeredocBodyArgs {
+  text: string;
+  /** Where its first line starts. */
+  from: number;
+  heredoc: Heredoc;
+  /** What closes the substitution or subshell it is in, if any. */
+  close: string | null;
+}
+
+/**
+ * The body of a here-document, and the index past the line that ends it: the text's end when none does. With an
+ * unquoted delimiter a `\` at the end of a line joins the next one to it before it is compared. `clear` is false when
+ * shells differ on where it ends: inside a substitution some end it at `EOF)` too, or at the substitution's end.
+ */
+function heredocBody({ text, from, heredoc, close }: HeredocBodyArgs): { body: string; end: number; clear: boolean } {
+  let clear = true;
+  let line = '';
+  let start = from;
+  for (let i = from; i < text.length; ) {
+    const eol = text.indexOf('\n', i);
+    const part = text.slice(i, eol === -1 ? text.length : eol);
+    line += part;
+    const joined = !heredoc.quoted && eol !== -1 && (part.length - part.replace(/\\+$/, '').length) % 2 === 1;
+    if (joined) {
+      line = line.slice(0, -1);
+      i = eol + 1;
+      continue;
+    }
+    const compared = heredoc.tabs ? line.replace(/^\t+/, '') : line;
+    if (compared === heredoc.delimiter) return { body: text.slice(from, start), end: eol === -1 ? text.length : eol + 1, clear };
+    if (close !== null && compared.startsWith(`${heredoc.delimiter}${close}`)) clear = false;
+    if (eol === -1) break;
+    line = '';
+    start = i = eol + 1;
+  }
+  return { body: text.slice(from), end: text.length, clear: close === null };
+}
+
+/** Where the reading of a `case` is: at a pattern (after `in` and `;;`), or at a branch's commands. */
+type CasePart = 'pattern' | 'commands';
+
+/** What is around a substitution, a subshell or a `${…}` while it is read. */
+interface Frame {
+  outer: string;
+  quote: string | null;
+  close: string;
+  leaves: string | null;
+  and: boolean;
+  heredocs: Heredoc[];
+  cases: CasePart[];
+  arithmetic: number;
+  shifts: boolean;
+}
+
+/** How much of a `case WORD in` a command so far is, past the keywords before it (`then case $1 in`). */
+function caseHead(current: string): 'word' | 'in' | null {
+  // Longer than any `case` line: it would be read again at each space of it.
+  if (!/\bcase\b/.test(current.slice(0, 100)) || current.length > 1_000) return null;
+  const { words } = rawParts(current);
+  const [first, , third, ...more] = words.slice(words.findIndex((w) => !KEYWORDS.has(w)));
+  if (first !== 'case' || more.length) return null;
+  return third === 'in' ? 'in' : words.at(-1) !== 'case' && third === undefined ? 'word' : null;
+}
+
+/** Whether a command so far is inside a subscript or the old arithmetic (`a[1`, `$[1`), where `<<` shifts and `#` is no comment. */
+function inSubscript(current: string): boolean {
+  let depth = 0;
+  for (let i = 0; i < current.length; i = pieceEnd(current, i)) {
+    if (current[i] === '[' && (depth || /[\w$]/.test(current[i - 1] ?? ''))) depth++;
+    else if (current[i] === ']' && depth) depth--;
+  }
+  return depth > 0;
+}
+
+/** Whether a text closes a parenthesis it did not open: in a here-document inside `$(…)`, bash 3.2 (macOS's) ends the substitution there. */
+function closesParen(text: string): boolean {
+  let open = 0;
+  for (const [paren] of text.matchAll(/[()]/g)) {
+    open += paren === '(' ? 1 : -1;
+    if (open < 0) return true;
+  }
+  return false;
+}
+
+/** More here-documents on a line, or one in a substitution of another's text more times over, than anybody writes. */
+const MAX_HEREDOCS = 20;
+
+/**
+ * Splits on `;`, `&&`, `||`, `|`, `&` and newlines outside quotes; drops comments, the patterns of a `case` and the text
+ * of here-documents (what a substitution in one runs is a command: only a quoted delimiter makes it text). A command
+ * after `&&` is marked as one that runs only if the command before it succeeded, unless a subshell came between.
  */
 function simpleCommands(command: string): Segment[] {
-  // A `\` at the end of a line continues the command: `git \⏎ push -f` is one command.
-  const lines = command.replace(/\\\r?\n/g, ' ').split('\n');
-  const kept: string[] = [];
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!;
-    kept.push(line);
-    // `<<<` is a here-string, not a heredoc: the lines after it are commands.
-    const heredoc = unquoted(line).match(/(?<!<)<<(?!<)-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1/);
-    if (heredoc) {
-      const end = heredoc[2];
-      while (i + 1 < lines.length && lines[i + 1]!.trim() !== end) i++;
-      i++; // the terminator line
-    }
-  }
+  return split(command)
+    .map((s) => ({ ...s, text: s.text.trim() }))
+    .filter((s) => s.text);
+}
 
+/** `depth` counts the here-documents the text is the body of: in one, only substitutions are commands and quotes are text. */
+function split(text: string, depth = 0): Segment[] {
   // `$(…)` and `` `…` `` run as commands of their own, inside double quotes too; in the command around them they leave
   // `$SUBST`, a value nobody can check (so `rm -r $(pwd)/..` is refused). A process substitution (`<(…)`, `>(…)`)
   // leaves the path the shell gives it, `/dev/fd/63`. A plain `( … )` subshell leaves nothing, and an empty one `()`,
   // which is a function's definition (`f() { …; }`).
   const SUBST = '$SUBST';
   const PIPE = '/dev/fd/63';
+  const BODY = 'here-document';
   const segments: Segment[] = [];
-  const stack: { outer: string; quote: string | null; close: string; leaves: string | null; and: boolean }[] = [];
+  const stack: Frame[] = [];
   let current = '';
-  let quote: string | null = null;
+  let quote: string | null = depth ? BODY : null;
   // Whether current runs only once the command before it succeeded; whether a subshell ran inside it, so that what
   // follows its `&&` follows the subshell, not the last command in it (`(cd x && y) && z` runs z here).
   let and = false;
   let nested = false;
+  // The here-documents the current line starts, and the `case`s open around it, the innermost last.
+  let heredocs: Heredoc[] = [];
+  let cases: CasePart[] = [];
+  // How many parentheses deep in `$((…))` or `((…))`, where `<<` shifts, and whether one did.
+  let arithmetic = 0;
+  let shifts = false;
+  // Up to where current is quoted or escaped (`\ `, `\>`): what is there is no blank and no operator.
+  let escaped = 0;
+  const last = (): string => (current.length > escaped ? current[current.length - 1]! : '');
+  const unreadable = (): void => void segments.push({ text: UNREADABLE, and: false, piped: false });
   const open = (close: string, leaves: string | null): void => {
-    stack.push({ outer: current, quote, close, leaves, and });
+    stack.push({ outer: current, quote, close, leaves, and, heredocs, cases, arithmetic, shifts });
     current = '';
+    escaped = 0;
     quote = null;
     and = false;
+    cases = [];
+    // A subshell is on the same line as what is around it; a substitution is read on its own.
+    if (leaves === null) return;
+    heredocs = [];
+    arithmetic = 0;
+    shifts = false;
   };
-  const text = kept.join('\n');
+  const substitution = (i: number): number => {
+    open(')', SUBST);
+    if (text[i + 2] === '(') arithmetic = 1;
+    return i + 1;
+  };
+  /** Ends a command; one that is the `esac` of a `case` ends that too. */
+  const end = (piped = false): void => {
+    segments.push({ text: current, and, piped });
+    const part = cases[cases.length - 1];
+    if (/^\s*esac(?![^\s<>])/.test(current)) cases.pop();
+    else if (part === 'pattern' && current.trim()) {
+      unreadable(); // a pattern with no `)` after it
+      cases[cases.length - 1] = 'commands';
+    }
+    current = '';
+    escaped = 0;
+  };
   for (let i = 0; i < text.length; i++) {
     const ch = text[i]!;
     const top = stack[stack.length - 1];
+    const inPattern = quote === null && cases[cases.length - 1] === 'pattern';
+    const pattern = inPattern && Boolean(current.trim()) && !/^\s*esac\s*$/.test(current);
+    if (pattern && ch === ')') {
+      cases[cases.length - 1] = 'commands';
+      current = '';
+      escaped = 0;
+      continue;
+    }
     if (top && quote === null && ch === top.close) {
-      const empty = !current.trim();
-      segments.push({ text: current, and, piped: false });
+      const inside = current;
+      if (top.close === '}') current = `${top.outer}\${${inside}}`;
+      else {
+        segments.push({ text: inside, and, piped: false });
+        current = top.outer + (top.leaves ?? (inside.trim() ? '' : '()'));
+        nested = true;
+        // A here-document that would start after its substitution, or no arithmetic after all (`$((cat <<X) )`).
+        if ((top.leaves !== null && heredocs.length) || (arithmetic === 2 && shifts && text[i + 1] !== ')')) unreadable();
+      }
       stack.pop();
-      current = top.outer + (top.leaves ?? (empty ? '()' : ''));
-      quote = top.quote;
-      and = top.and;
-      nested = true;
+      escaped = current.length;
+      if (arithmetic < 2) shifts = top.shifts;
+      ({ quote, and, heredocs, cases, arithmetic } = top);
+      continue;
+    }
+    // In backquotes `\``  and `\$(` lose the backslash first, and run a command within the command.
+    if (top && top.close === '`' && ch === '\\' && (text[i + 1] === '`' || text.startsWith('$(', i + 1))) unreadable();
+    // A `\` at the end of a line continues it, in a word too: `r\⏎m` is rm.
+    if (ch === '\\' && text[i + 1] === '\n' && quote !== "'" && quote !== "$'") {
+      i++;
       continue;
     }
     if (quote === "'") {
       current += ch;
       if (ch === "'") quote = null;
+      escaped = current.length;
       continue;
     }
     // $'…' takes backslash escapes, so `$'\''` does not end it.
@@ -321,17 +559,19 @@ function simpleCommands(command: string): Segment[] {
         current += ch;
         if (ch === "'") quote = null;
       }
+      escaped = current.length;
       continue;
     }
-    if (quote === '"') {
+    // `${ cmd; }` and `${| cmd; }` run cmd in newer shells.
+    if (ch === '$' && /^\{[\s|]/.test(text.slice(i + 1, i + 3))) unreadable();
+    if (quote === '"' || quote === BODY) {
       if (ch === '\\') current += ch + (text[++i] ?? '');
       else if (ch === '`') open('`', SUBST);
-      else if (ch === '$' && text[i + 1] === '(') {
-        i++;
-        open(')', SUBST);
-      } else {
+      else if (ch === '$' && text[i + 1] === '(') i = substitution(i);
+      else {
         current += ch;
-        if (ch === '"') quote = null;
+        if (ch === quote) quote = null;
+        escaped = current.length;
       }
       continue;
     }
@@ -344,58 +584,86 @@ function simpleCommands(command: string): Segment[] {
       current += ch;
     } else if (ch === '\\') {
       current += ch + (text[++i] ?? '');
-    } else if (ch === '#' && (current === '' || /\s$/.test(current))) {
-      while (i + 1 < text.length && text[i + 1] !== '\n') i++;
+      escaped = current.length;
     } else if (ch === '`') {
       open('`', SUBST);
     } else if (ch === '$' && text[i + 1] === '(') {
+      i = substitution(i);
+    } else if (ch === '$' && text[i + 1] === '{') {
       i++;
-      open(')', SUBST);
-    } else if (ch === '(' && /[<>]$/.test(current)) {
+      open('}', '');
+    } else if (top && top.close === '}') {
+      current += ch; // no operator, comment or here-document in a `${x:-…}`
+    } else if (ch === '#' && (current === '' || /[ \t\n]/.test(last())) && (arithmetic || inSubscript(current))) {
+      unreadable(); // a comment only if this is no arithmetic after all
+      current += ch;
+    } else if (ch === '#' && (current === '' || /[ \t\n]/.test(last()))) {
+      while (i + 1 < text.length && text[i + 1] !== '\n') i++;
+    } else if (inPattern && !current.trim() && /[ \t\n(]/.test(ch)) {
+      if (ch === '\n') i = bodies(i);
+    } else if (pattern && ch === '|') {
+      current += ch;
+    } else if (ch === '<' && text[i + 1] === '<' && text[i + 2] === '<') {
+      current += '<<<';
+      i += 2;
+    } else if (ch === '<' && text[i + 1] === '<') {
+      const read = arithmetic ? null : heredocAt(text, i);
+      if (arithmetic) {
+        shifts = true;
+        if (stack[stack.length - arithmetic]?.leaves === null) unreadable(); // dash has no `((…))`: a here-document there
+      } else if (!read || heredocs.length >= MAX_HEREDOCS || inSubscript(current)) unreadable();
+      if (read) heredocs.push(read.heredoc);
+      const past = read ? read.end : i + 2;
+      current += text.slice(i, past);
+      i = past - 1;
+    } else if (ch === '(' && /[<>]/.test(last())) {
       current = current.slice(0, -1);
       open(')', PIPE);
     } else if (ch === '(') {
       open(')', null);
-    } else if ((ch === '&' && (text[i + 1] === '>' || current.endsWith('>'))) || (ch === '|' && current.endsWith('>'))) {
-      // Part of a redirection, not a separator: `&> f`, `>& f`, `>| f` write f.
+      if (arithmetic || text[i + 1] === '(') arithmetic++;
+    } else if ((ch === '&' && (text[i + 1] === '>' || last() === '>' || last() === '<')) || (ch === '|' && (last() === '>' || current.endsWith('>&')))) {
+      // Part of a redirection, not a separator: `&> f`, `>& f`, `<&3`, `>| f`, zsh's `>&| f`.
       current += ch;
+    } else if (/[ \t\n]/.test(ch) && caseHead(current) === 'in') {
+      end();
+      and = nested = false;
+      cases.push('pattern');
+      if (ch === '\n') i = bodies(i);
+    } else if (ch === '\n' && caseHead(current) === 'word') {
+      current += ch; // its `in` may be on a line of its own
+      i = bodies(i);
     } else if (ch === ';' || ch === '\n' || ch === '|' || ch === '&' || ch === ')') {
       const twice = (ch === '|' || ch === '&') && text[i + 1] === ch;
-      segments.push({ text: current, and, piped: ch === '|' && !twice });
+      end(ch === '|' && !twice);
       and = ch === '&' && twice && !nested;
       nested = false;
-      current = '';
       if (twice) i++;
       else if (ch === '|' && text[i + 1] === '&') i++; // |& pipes stderr too
+      else if (ch === ';' && (text[i + 1] === ';' || text[i + 1] === '&')) {
+        // `;;`, `;&` and `;;&` end a branch of a `case`: a pattern follows.
+        i += text[i + 1] === ';' && text[i + 2] === '&' ? 2 : 1;
+        if (cases.length) cases[cases.length - 1] = 'pattern';
+      } else if (ch === '\n') i = bodies(i);
     } else current += ch;
   }
-  segments.push({ text: current, and, piped: false });
+  if (stack.length || (quote !== null && quote !== BODY)) unreadable();
+  if (!depth || stack.length) end();
   // Unclosed substitutions: what was around them is still a command.
   while (stack.length) segments.push({ text: stack.pop()!.outer, and: false, piped: false });
-  return segments.map((s) => ({ text: s.text.trim(), and: s.and, piped: s.piped })).filter((s) => s.text);
-}
+  return segments;
 
-/** The line with quoted text blanked out, so `echo "<<EOF"` is not taken for a heredoc. */
-function unquoted(line: string): string {
-  return line.replace(/\$'(?:[^'\\]|\\.)*'|'[^']*'|"(?:[^"\\]|\\.)*"/g, (m) => ' '.repeat(m.length));
-}
-
-/**
- * The words of a command without its redirections (`2>/dev/null`, `> out.txt`, `2>&1`, `< in`, `<< EOF`): they are
- * not arguments, so `git branch -a 2>/dev/null` lists branches rather than creating one. The files written are checked
- * apart, from the segment's text. A here-string (`<<< 'text'`) is what the command reads.
- */
-function withoutRedirects(argv: string[]): { words: string[]; herestring: string | null } {
-  const out: string[] = [];
-  let herestring: string | null = null;
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i]!;
-    const here = a.match(/^\d*<<<(.*)$/s);
-    if (here) herestring = here[1] || (argv[++i] ?? '');
-    else if (/^(?:\d*|&)(?:>>?|<<-?|<>?)[|&]?$/.test(a)) i++; // the operator alone: its target is the next word
-    else if (!/^(?:\d*|&)(?:>>?|<<-?|<>?)[|&]?\S+$/.test(a)) out.push(a);
+  /** Past the here-documents of the line that ends at `i`: the index of the last character of their text. */
+  function bodies(i: number): number {
+    let from = i + 1;
+    for (const h of heredocs.splice(0)) {
+      const { body, end: past, clear } = heredocBody({ text, from, heredoc: h, close: stack[stack.length - 1]?.close ?? null });
+      if (!clear || depth >= MAX_HEREDOCS || (closesParen(body) && stack.some((f) => f.leaves === SUBST))) unreadable();
+      else if (!h.quoted) segments.push(...split(body, depth + 1));
+      from = past;
+    }
+    return from - 1;
   }
-  return { words: out, herestring };
 }
 
 /** Words that come before the command itself: shell keywords (`coproc` runs it in the background). */
@@ -689,4 +957,4 @@ function optionValues(args: string[], names: string[]): string[] {
 }
 
 export type { Segment };
-export { INPUT, TOO_MANY_BRACES, commandName, flagSet, optionValues, parseOptions, plainWords, redirectTargets, resolveIn, simpleCommands, splitPrefixes, stripPrefixes, tokenize, unquoted, withoutRedirects, wordsOf, KEYWORDS };
+export { INPUT, TOO_MANY_BRACES, UNREADABLE, commandName, flagSet, optionValues, parseOptions, parseSimple, plainWords, resolveIn, simpleCommands, splitPrefixes, stripPrefixes, tokenize, wordsOf, KEYWORDS };

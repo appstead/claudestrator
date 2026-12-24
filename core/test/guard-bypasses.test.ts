@@ -108,3 +108,91 @@ test('guard: a wrapper hides no command behind a cluster of its short options or
     ],
   });
 });
+
+test('guard: the text of a here-document is data, and what follows it is a command', async () => {
+  await expect({
+    refused: [
+      "cat > a.md <<'EOF'\ndon't\nEOF\ngit push -f origin main",
+      "cat > a.md <<\\EOF\ndon't\nEOF\ngit push -f origin main",
+      "cat <<'EOF' > a.md\nHe said \"hi\nEOF\ntee /home/u/.zshrc",
+      "cat <<-'EOF'\n\tdon't\n\tEOF\ngit push",
+      "cat <<A <<'B'\nA\nx'\nB\ngit push",
+      'cat <<A; git push\nA',
+      "cat <<'EOF' && git push\nx\nEOF",
+      // Without quotes the shell runs what is in $(…) and backquotes.
+      'cat <<EOF\n$(git push -f)\nEOF',
+      'cat <<EOF\n`git push -f`\nEOF',
+      'cat <<EOF\ndon\'t "\n$(git push -f)\nEOF',
+      'cat > src/a.txt <<EOF\n$(rm -rf ~/x)\nEOF',
+      "bash -c 'cat <<X\n$(git push)\nX'",
+      'cat <<EOF\n$(cat <<X\n$(git push)\nX\n)\nEOF',
+      // A shell reads its commands from it.
+      'bash <<EOF\ngit push\nEOF',
+      "bash << 'EOF'\nls\nEOF",
+      'sqlite3 x.db <<EOF\n.shell ls\nEOF',
+      // Not here-documents.
+      'true # <<X\ngit push -f origin main',
+      'echo $((1 << n))\ngit push -f',
+      'echo "a\n<<EOF\n"\ngit push -f origin main',
+      "echo $((1 # ')) ; git push #'",
+      // Where it ends the guard cannot tell.
+      "echo 'a\ngit push",
+      '((1 << n))\ngit push',
+    ],
+    allowed: [
+      "cat > README.md <<'EOF'\ngit push origin main\nEOF",
+      'cat > README.md <<"EOF"\nnpm publish\nEOF',
+      "cat > a.md <<'EOF'\n* item\nEOF",
+      "cat > .env.example <<'EOF'\n${X}\nEOF",
+      "cat > a.md <<'EOF'\n[link](http://x) `code` $(date)\nEOF",
+      "cat > src/a.sh <<'EOF'\ncase x in\n*) ;;\nesac\nEOF",
+      "cat <<\\EOF > src/a\nit's git push docs\nEOF",
+      "cat <<-EOF\n\tdon't\n\tEOF\nls",
+      "cat <<A <<'B'\ngit push\nA\ngit push\nB\nls",
+      'cat <<EOF\n\\$(git push) \\`git push\\`\nEOF',
+      'cat <<EOF\ngit push\nEOF',
+      "echo \"$(cat <<'EOF'\nit's git push\nEOF\n)\"",
+      'python3 - <<EOF\nprint(1)\nEOF',
+      'echo $((1<<3))',
+      'x=$((1 << n)); echo $x',
+    ],
+  });
+});
+
+test('guard: a line break in a word, a quoted operator or a redirection with no space hides no command', async () => {
+  await expect({
+    refused: [
+      'r\\\nm -rf /home/u/x',
+      'npm publi\\\nsh',
+      "rm -rf '>' /home/u/x",
+      "rm -r -- '>' /home/u",
+      "touch '>' /home/u/.zshrc",
+      "cp -r '>' /home/u/x",
+      'git</dev/null push -f origin main',
+      'git>/tmp/o push -f origin main',
+      'npm>/tmp/o publish',
+      'rm</dev/null -rf /home/u/x',
+      "bash -c 'git</dev/null push'",
+      'echo x <>.git/config',
+      'cat x 1<>.git/config',
+      'echo x {fd}>.git/config',
+    ],
+    allowed: ["echo '>' x", 'echo "a > /home/u/x"', 'npm test>/tmp/o 2>&1', 'ls 2>/dev/null', 'diff <(ls a) <(ls b)', 'npm test \\\n  --silent'],
+  });
+});
+
+test("guard: the patterns of a case are not commands, its branches' are", async () => {
+  await expect({
+    refused: ['case x in x) git push;; esac', 'case x in (x) git push;; esac', 'case x\nin (x) git push;; esac', 'case $1 in\n a) ls;;\n *) git push;;\nesac', 'case x in *) ls;; esac; git push', 'case x in a|*) ;; esac\ngit push', 'case $(git push) in *) ;; esac'],
+    allowed: ['case $1 in\n start) echo a;;\n *) echo b;;\nesac', 'case "$1" in a|b) echo a;; *) echo b;; esac', 'if true; then case $1 in [a-z]*) ls;; esac; fi'],
+  });
+});
+
+test('guard: a long command line is judged in time that grows with its length', async () => {
+  const started = Date.now();
+  assert.equal((await guardBash(`echo ${'x >a '.repeat(8000)}`, agent)).allow, true);
+  assert.equal((await guardBash(`${'cat <<A\n$(echo '.repeat(3000)}x`, agent)).allow, false);
+  await guardBash('cat <<A '.repeat(8000), agent);
+  await guardBash(`case ${'in '.repeat(20_000)}`, agent);
+  assert.ok(Date.now() - started < 5_000);
+});

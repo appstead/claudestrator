@@ -8,7 +8,7 @@ import type { Policy } from './types';
 import { AI_CREDIT, checkGh, checkGit, checkGlab, gitEnvRefusal } from './guard-git';
 import { allow, deny, lost } from './guard-verdict';
 import type { Dir, Verdict } from './guard-verdict';
-import { INPUT, KEYWORDS, TOO_MANY_BRACES, commandName, flagSet, optionValues, parseOptions, plainWords, redirectTargets, resolveIn, simpleCommands, splitPrefixes, stripPrefixes, unquoted, withoutRedirects, wordsOf } from './shell';
+import { INPUT, KEYWORDS, TOO_MANY_BRACES, UNREADABLE, commandName, flagSet, optionValues, parseOptions, parseSimple, plainWords, resolveIn, simpleCommands, splitPrefixes, stripPrefixes, wordsOf } from './shell';
 import { FIND_TESTS, globMatches, recursive, sparesGit } from './guard-fs';
 import { CASELESS, LOCAL_INSTRUCTIONS, TEMP_DIRS, inGitMetadata, inside, localInstructions, outsideLabel, ownedBy, settingsWay, within } from './guard-paths';
 import { VALUED, publishes, runs } from './guard-pkg';
@@ -85,8 +85,9 @@ async function guardIn({ command, ctx, start }: GuardInArgs): Promise<Verdict> {
     const dirs = and ? here : [...anywhere];
     // What is piped in: the segments before it that pipe on, unless the command reads a file or a here-document instead.
     const producers: string[] = [];
-    for (let j = index - 1; j >= 0 && segments[j]!.piped && !/</.test(unquoted(text)); j--) producers.unshift(segments[j]!.text);
-    const simple: Simple = { ...withoutRedirects(wordsOf(text)), redirects: redirectTargets(text), producers };
+    const { words, redirects, herestring, fedByRedirect } = parseSimple(text);
+    for (let j = index - 1; j >= 0 && segments[j]!.piped && !fedByRedirect; j--) producers.unshift(segments[j]!.text);
+    const simple: Simple = { words, redirects, herestring, producers };
     for (const w of simple.words) {
       if (LOOPS.has(w)) loops++;
       else if (w === 'done') loops = Math.max(0, loops - 1);
@@ -161,6 +162,7 @@ interface CheckSimpleArgs {
 async function checkSimple({ simple, dir, ctx }: CheckSimpleArgs): Promise<Verdict> {
   // A brace list too long to expand stands for words the guard never sees: an option (`{,}…{-i,-i}`) as much as a path.
   if ([...simple.words, ...simple.redirects].some((w) => w.includes(TOO_MANY_BRACES))) return deny('a brace list too long to expand ({,}{,}…) is not allowed: the guard cannot see the words it becomes; write them out');
+  if (simple.words[0] === UNREADABLE) return deny('the guard cannot tell where a quote or a here-document of this command line ends: close the quotes, end a here-document with its delimiter alone on a line, and keep << out of anything else');
   const split = splitPrefixes(simple.words);
   const [first, ...args] = split.argv;
   // `env -iS 'cmd'` read wrongly would leave no command and pass as a bare redirection: what the guard cannot read is refused.
@@ -367,7 +369,7 @@ async function feedEscapes({ producers, dir, ctx }: FeedEscapesArgs): Promise<st
   const here = checkWrites({ targets: ['.'], cmd: 'xargs', dir, ctx });
   if (!here.allow) return here.reason;
   for (const [index, text] of producers.entries()) {
-    const [first, ...args] = splitPrefixes(withoutRedirects(wordsOf(text)).words).argv;
+    const [first, ...args] = splitPrefixes(parseSimple(text).words).argv;
     if (first === undefined) return 'one of the commands piped in cannot be read';
     const cmd = commandName(first);
     // The first has nothing to pass on: it must list.
@@ -404,7 +406,7 @@ function namedElsewhere({ file, args, dir, ctx }: NamedElsewhereArgs): boolean {
     const base = path.basename(word);
     return base === name || (/[*?[]/.test(base) && globMatches({ pattern: base, name, caseless: CASELESS }));
   };
-  const segments = simpleCommands(ctx.line).map(({ text }) => ({ words: withoutRedirects(wordsOf(text)).words, redirects: redirectTargets(text) }));
+  const segments = simpleCommands(ctx.line).map(({ text }) => parseSimple(text));
   if (segments.flatMap((s) => [...s.words, ...s.redirects]).filter(names).length > args.filter(names).length) return true;
   const script = resolveIn({ dir, p: file, ctx });
   const calls = segments.map((s) => ({ argv: stripPrefixes(s.words), redirects: s.redirects }));
