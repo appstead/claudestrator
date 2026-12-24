@@ -109,10 +109,18 @@
 
   const post = (message: unknown): void => {
     if (!session) return;
+    // The answer comes down the stream; a request the tunnel dropped gets none, so the page is told here. It is never
+    // sent again by itself: it may have reached the computer all the same, and would run twice.
+    const lost = (why: string): void => {
+      const { type, id } = message as { type?: unknown; id?: unknown };
+      if (type === 'req' && typeof id === 'number') answer(id, why);
+    };
     void fetch('/rpc', { method: 'POST', headers: { ...HEADERS, 'x-cs-session': session }, body: JSON.stringify(message) }).then((res) => {
       // The session ended (two idle hours, or the computer's Claudestrator restarted): a new one, from the start.
       if (res.status === 401) location.reload();
-    });
+      else if (res.status === 413) lost('Not sent: it is too big to send from the phone');
+      else if (!res.ok) lost(`Your computer did not answer (${res.status}). It may have got this: look before you try again`);
+    }, () => lost('The connection to your computer dropped. It may have got this: look before you try again'));
   };
 
   /** What the server says down a stream: its `data:` lines are the page's messages, the rest (comments, retry) is not. */

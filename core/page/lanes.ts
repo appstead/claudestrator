@@ -69,6 +69,10 @@
     let items: TranscriptItem[];
     try {
       items = await call('transcript', { taskId, key });
+    } catch (e) {
+      // Not read: the next drawing of its card asks again.
+      if (lanes.get(key) === lane) lanes.delete(key);
+      throw e;
     } finally {
       // What was pushed meanwhile waited: it may be in the transcript too, and would otherwise show twice, or be wiped.
       lane.loading = false;

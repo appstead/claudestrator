@@ -56,6 +56,49 @@ test('phone page: the controls of requests it may not ask are not drawn; the oth
   assert.equal(gate(undefined).allowed(html), html);
 });
 
+/** telegram.ts's `post`, with a server that answers as given; what the page was told, and how often it was asked. */
+function phonePost(reply: () => Promise<{ status: number; ok: boolean }>) {
+  const text = fs.readFileSync(path.join(__dirname, '..', 'page', 'telegram.js'), 'utf8');
+  const from = text.indexOf('const post =');
+  const to = text.indexOf('/** What the server says down a stream');
+  assert.ok(from > 0 && to > from, 'post is where the test looks for it');
+  const told: [number, string | undefined][] = [];
+  let sent = 0;
+  let reloads = 0;
+  const post = vm.runInNewContext(`(() => { const session = 's', HEADERS = {}; ${text.slice(from, to)}\n return post; })()`, {
+    answer: (id: number, why?: string) => void told.push([id, why]),
+    fetch: () => (sent++, reply()),
+    location: { reload: () => void reloads++ },
+  }) as (m: unknown) => void;
+  return { post, told, sent: () => sent, reloads: () => reloads };
+}
+
+test('phone page: a request the computer did not get, or did not take, is answered with an error, and never sent again by itself', async () => {
+  const settle = () => new Promise((r) => setImmediate(r));
+  const approve = { type: 'req', id: 7, method: 'answer' };
+  const dropped = phonePost(() => Promise.reject(new Error('network')));
+  dropped.post(approve);
+  dropped.post({ type: 'log' });
+  await settle();
+  assert.deepEqual(dropped.told, [[7, 'The connection to your computer dropped. It may have got this: look before you try again']]);
+  assert.equal(dropped.sent(), 2);
+
+  for (const [status, says] of [[502, /did not answer \(502\)/], [530, /530/], [413, /too big/]] as const) {
+    const p = phonePost(async () => ({ status, ok: false }));
+    p.post(approve);
+    await settle();
+    assert.equal(p.told.length, 1);
+    assert.match(p.told[0]![1]!, says);
+  }
+
+  const taken = phonePost(async () => ({ status: 204, ok: true }));
+  taken.post(approve);
+  const ended = phonePost(async () => ({ status: 401, ok: false }));
+  ended.post(approve);
+  await settle();
+  assert.deepEqual([taken.told, ended.told, ended.reloads()], [[], [], 1], 'taken: its answer comes down the stream; a session that ended starts over');
+});
+
 test('phone page: the terminals a task opens on the computer (Fix in terminal, Refine in terminal) are not drawn on the phone', () => {
   const html = '<div><button data-action="fix-review-terminal">Fix</button><button data-action="refine-plan">Refine</button><button data-action="answer" data-option="approve">Approve</button></div>';
   assert.equal(gate('telegram', [...REMOTE_METHODS]).allowed(html), '<div><button data-action="answer" data-option="approve">Approve</button></div>');
