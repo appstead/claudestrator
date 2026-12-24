@@ -598,3 +598,26 @@ test('task screen: a review keeps the diff its reviewers read on a tab, a file a
   await new Promise((r) => setImmediate(r));
   assert.match(regions['tab-diff']!, /cf-line add[\s\S]*const CAP = 5;/);
 });
+
+test('task screen: the ticket has its tab, with what you typed; before the task starts it says when it is written', async () => {
+  const { regions, view } = await taskScreen({ ticket: '# Cap <bets>', input: 'cap & log' });
+  view.actions.tab!({ dataset: { tab: 'ticket' } });
+  assert.match(regions['tab-ticket']!, /<p># Cap &lt;bets&gt;<\/p>[\s\S]*What you typed<\/summary><pre[^>]*>cap &amp; log</);
+  const draft = await taskScreen({ ticket: '', input: 'cap' });
+  draft.view.actions.tab!({ dataset: { tab: 'ticket' } });
+  assert.match(draft.regions['tab-ticket']!, /The ticket is written when the task starts\./);
+});
+
+test('task screen: Follow live goes from an earlier step to the one at work; the question is one press away from any tab', async () => {
+  let scrolled = 0;
+  const step = (key: string, agent: string, status: string) => ({ key, agent, status, title: agent });
+  const running = { status: { key: 'running', tone: 'accent', label: 'Working', resumable: false }, live: { key: 'dev-1', agent: 'developer' }, steps: [step('plan-1', 'planner', 'done'), step('dev-1', 'developer', 'running')] };
+  const $ = (sel: string) => (sel === '#view' ? { innerHTML: '' } : sel === '.checkpoint' ? { scrollIntoView: () => void scrolled++ } : null);
+  const { regions, view } = await taskScreen(running, { shell: { $ } });
+  view.actions['select-step']!({ dataset: { key: 'plan-1' } });
+  assert.match(regions.lanes!, /data-action="follow"/, 'the planner on screen while the developer works');
+  view.actions.follow!({});
+  assert.doesNotMatch(regions.lanes!, /data-action="follow"/);
+  view.actions['to-checkpoint']!({});
+  assert.equal(scrolled, 1);
+});

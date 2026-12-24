@@ -43,6 +43,7 @@ function diagramPage() {
     ok: true,
     agents: AGENTS,
     config: {
+      limits: { reviewRounds: 3 },
       pipeline: ['planner', 'developer', 'reviewer'],
       scenarios: { readiness: ['verifier'] },
       custom: { mine: { label: 'Mine', description: 'My own', agents: [{ name: 'developer' }, { name: 'reviewer', approve: {} }], intake: {} } },
@@ -88,7 +89,7 @@ function diagramPage() {
     view.change(fn, { side: false, route: false });
     listeners.activeElement = null;
   };
-  return { view, open, html, S, saved, classes, attrs, type };
+  return { view, open, html, S, saved, classes, attrs, type, config };
 }
 
 test('diagram page: a built-in scenario is drawn to look at, by its agents, and nothing on it changes or saves', async () => {
@@ -198,4 +199,55 @@ test("diagram page: the way says what each step does and how it ends, the output
   await p.open({ scenario: 'mine' });
   p.view.change((d) => void d.steps.push({ name: 'planner', when: { on: 'reviewer', if: { severity: 'major' } } }));
   assert.match(p.html['dg-flow']!, /Branch: reviewer found major or worse\?[\s\S]*yes[\s\S]*planner[\s\S]*no[\s\S]*goes on/);
+});
+
+test('diagram page: a Parallel, a Loop and an unknown agent are drawn as they are, and each says what it is when picked', async () => {
+  const p = diagramPage();
+  const el = (dataset: Record<string, string>) => ({ dataset });
+  const side = () => p.html['dg-side']!;
+  await p.open({ scenario: 'mine' });
+  p.view.change((d) => {
+    d.steps = [
+      { name: 'developer', loop: { rounds: 2, until: { major: 1 }, fix: ['major'] } },
+      { name: 'reviewer', loop: { rounds: 2, until: { major: 1 }, fix: ['major'] } },
+      { name: 'reviewer', parallel: 1 },
+      { name: 'verifier', parallel: 1 },
+      { name: 'planner', when: { on: 'reviewer', if: { severity: 'major' } } },
+      { name: 'ghost' },
+    ] as Step[];
+  });
+  const flow = p.html['dg-flow']!;
+  assert.match(flow, /dg-loop dg-own[\s\S]*Loop: [^<]*2 rounds at most[\s\S]*developer[\s\S]*reviewer/);
+  assert.match(flow, /class="dg-parallel [\s\S]*<span>Parallel<\/span>[\s\S]*dg-lanes[\s\S]*verifier/);
+  assert.match(flow, /dg-step bad [\s\S]*?ghost[\s\S]*?no such agent/);
+
+  p.view.actions['dg-block']!(el({ kind: 'parallel', i: '2' }));
+  assert.match(side(), /PARALLEL[\s\S]*data-action="dg-select" data-i="2"[\s\S]*data-i="3"[\s\S]*Run them one after another/);
+  p.view.actions['dg-block']!(el({ kind: 'loop', i: '0' }));
+  assert.match(side(), /LOOP[\s\S]*data-change="dg-loop-rounds"[\s\S]*<option value="2" selected>[\s\S]*data-change="dg-loop-until" data-sev="blocker"[^>]*><option value="" selected>not counted/);
+  assert.match(side(), /data-change="dg-loop-fix" data-sev="blocker" data-i="0" >[\s\S]*data-sev="major" data-i="0" checked/);
+  p.view.actions['dg-block']!(el({ kind: 'branch', i: '4' }));
+  assert.match(side(), /BRANCH[\s\S]*data-change="dg-branch-on"[\s\S]*<option value="reviewer" selected>[\s\S]*Then<\/h4>[\s\S]*planner[\s\S]*Otherwise<\/h4>[\s\S]*nothing: the task goes on/);
+  p.view.actions['dg-select']!(el({ i: '5' }));
+  assert.match(side(), /STEP 6 OF 6[\s\S]*No agent called ghost\. Pick one, or remove the step\./);
+  p.view.actions['dg-select']!(el({ i: '2' }));
+  assert.match(side(), /Take out of the Parallel/);
+  p.view.actions['dg-create']!(el({ i: '1' }));
+  assert.match(side(), /NEW AGENT[\s\S]*between developer and reviewer/);
+
+  // A Parallel run one after another again: its steps stay, the frame goes.
+  p.view.actions['dg-unblock']!(el({ kind: 'parallel', i: '2' }));
+  assert.deepEqual(p.view.draft().steps.map((s) => s.name), ['developer', 'reviewer', 'reviewer', 'verifier', 'planner', 'ghost']);
+  assert.doesNotMatch(p.html['dg-flow']!, /class="dg-parallel /);
+});
+
+test('diagram page: what you approve after a step says so beside it; a config with errors says them in place of the diagram', async () => {
+  const p = diagramPage();
+  await p.open({ scenario: 'mine' });
+  p.view.actions['dg-approve']!({ dataset: { i: '1' } });
+  assert.match(p.html['dg-side']!, /YOU APPROVE[\s\S]*After reviewer[\s\S]*data-input="dg-approve-text" data-i="1"/);
+
+  Object.assign(p.config, { ok: false, errors: ['agents.x: <no> output'] });
+  await p.open({ scenario: 'mine' });
+  assert.match(p.html['dg-head']!, /The config has errors, so the diagram cannot be drawn[\s\S]*agents\.x: &lt;no> output/);
 });

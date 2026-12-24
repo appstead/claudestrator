@@ -9,6 +9,7 @@ const esc = (s: unknown): string => String(s ?? '').replace(/&/g, '&amp;').repla
 interface PageView {
   enter(route: object): Promise<void>;
   refresh?(): Promise<void>;
+  onPush?(msg: unknown): void;
   actions?: Record<string, (el: unknown) => unknown>;
   changes?: Record<string, (el: unknown) => unknown>;
 }
@@ -22,10 +23,12 @@ interface PageOptions {
   shell?: Record<string, unknown>;
   /** What the browser or a host puts on `window`. */
   globals?: Record<string, unknown>;
+  /** What the script reads of the document, when it does more than hold its regions. */
+  dom?: Record<string, unknown>;
 }
 
 /** Runs `file` and gives its views, what each region was drawn with, and what was asked of the host (as plain data). */
-function pageViews(file: string, { S, answers = {}, shell = {}, globals = {} }: PageOptions) {
+function pageViews(file: string, { S, answers = {}, shell = {}, globals = {}, dom = {} }: PageOptions) {
   const regions: Record<string, string> = {};
   const asked: [string, unknown][] = [];
   const went: unknown[] = [];
@@ -55,9 +58,9 @@ function pageViews(file: string, { S, answers = {}, shell = {}, globals = {} }: 
   };
   const CS = new Proxy(known, { get: (t, k: string) => (k in t ? t[k] : () => '') });
   class MutationObserver { observe() {} disconnect() {} }
-  const window = { CS, ...globals };
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', '..', 'page', file), 'utf8'), { window, document: { body: {}, documentElement: {} }, MutationObserver, setTimeout, clearTimeout, console });
-  return { regions, asked, went, views, view, CS: known };
+  const window: Record<string, unknown> = { CS, ...globals };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', '..', 'page', file), 'utf8'), { window, document: { body: {}, documentElement: {} }, MutationObserver, setTimeout, clearTimeout, console, URL, ...dom });
+  return { regions, asked, went, views, view, window, CS: known };
 }
 
 export { pageViews };

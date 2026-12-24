@@ -59,6 +59,18 @@ test('crew: a fix round lists what the review found and what became of each, bes
   assert.match(regions['task-way']!, /fixing 2</, "the card says how many are its agent's");
 });
 
+test('crew: the round of a review is yours to pick; without a pick, the last that found something', async () => {
+  const finding = (problem: string) => ({ problem, state: 'fixed', severity: 'major', file: 'a.ts', line: 1, agents: ['reviewer'], fix: '' });
+  const reviews = [{ round: 1, findings: [finding('First')] }, { round: 2, findings: [finding('Second')] }, { round: 3, findings: [] }];
+  const steps = [plan, run('developer', 'done', { repo: 'api', key: 'd1' }), run('reviewer', 'done', { key: 'r1', verdict: { status: 'changes_requested', findings: 1, blocking: 1 } }), run('developer', 'running', { repo: 'api', round: 2, key: 'a' }), run('reviewer', 'pending', { round: 2 })];
+  const page = await screen(steps, { round: 2, reviews });
+  const found = () => [...page.regions['crew-list']!.matchAll(/class="found [\s\S]*?<b>([^<]*)</g)].map((m) => m[1]);
+  assert.deepEqual([...page.regions['crew-list']!.matchAll(/data-action="crew-round" data-id="(\d)" aria-pressed="(\w+)"/g)].map((m) => m.slice(1)), [['1', 'false'], ['2', 'true']], 'a round that found nothing is not offered');
+  assert.deepEqual(found(), ['Second']);
+  page.view.actions['crew-round']!({ dataset: { id: '1' } });
+  assert.deepEqual(found(), ['First']);
+});
+
 test('crew: a message goes to every agent at work, or to the one you pick; none at work, no box', async () => {
   const text = { value: ' use the lock ' };
   const page = await taskScreen({ ...RUNNING, steps: two, live: { key: 'a', text: '' }, messageTo: ['a', 'b'] }, { shell: { ...WORDS, $: (sel: string) => (sel === '#msg-text' ? text : sel === '#view' ? {} : null) } });
@@ -67,6 +79,9 @@ test('crew: a message goes to every agent at work, or to the one you pick; none 
   page.view.changes['msg-to']!({ value: 'b' });
   assert.match(page.regions['message-box']!, /placeholder="Tell the developer in web something"/);
   text.value = 'you too';
+  page.view.inputs.msg!(text);
+  page.view.render();
+  assert.match(page.regions['message-box']!, /<textarea[^>]*>you too<\/textarea>/, 'what you type is there when the screen is drawn again');
   await page.view.actions['send-message']!({});
   assert.deepEqual(sent(page.calls), [['message', { taskId: 'T-1', text: 'use the lock' }], ['message', { taskId: 'T-1', text: 'you too', key: 'b' }]]);
   assert.equal((await screen(two)).regions['message-box'], '');

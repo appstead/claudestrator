@@ -4,6 +4,7 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'fs';
 import * as path from 'path';
 
+import { AtlassianClient } from '../src/atlassian';
 import { checksOf } from '../src/gates';
 import { filesOf } from '../src/git';
 import { splitPatch } from '../src/patch';
@@ -125,4 +126,30 @@ test('patch: a review\'s diff as a list of files, a removed line that reads like
   ]);
   assert.match(files[0]!.patch, /^diff --git a\/src\/a\.sql[\s\S]* select 1;\n$/);
   assert.deepEqual(splitPatch(''), []);
+});
+
+test('push: a Jira task may name its pull requests on the issue, drafts called so', async () => {
+  const ws = workspace(['api'], `${DELIVER}policy: { draftPrsOnly: false }\n`);
+  const { path: PATH } = remoteSetup(ws, '#!/bin/sh\nexit 0\n');
+  const h = await harness(ws, { FAKE_REPOS: 'api', PATH });
+  const said: string[] = [];
+  const fetch = (async (_url: string, init: RequestInit) => {
+    if (init.method === 'POST') said.push(String(init.body));
+    return new Response(JSON.stringify(init.method === 'POST' ? { id: '9' } : { key: 'SHOP-7', fields: { summary: 'Add the feature', description: 'It is missing.', issuetype: { name: 'Task' } } }), { status: 200 });
+  }) as unknown as typeof globalThis.fetch;
+  h.engine.atlassian = () => new AtlassianClient({ site: 'acme.atlassian.net', email: 'dev@example.com', token: 't' }, { fetch, sleep: async () => {} });
+  try {
+    const { taskId } = await h.engine.start({ text: 'SHOP-7', auto: true });
+    const s = await runTask(h.engine, taskId);
+    assert.equal(s.checkpoint?.id, 'confirm-push', JSON.stringify(h.engine.lastError(taskId)));
+    assert.ok(s.checkpoint!.options.includes('push-comment'));
+    await h.engine.answer({ taskId, checkpointId: 'confirm-push', option: 'push-comment', args: { confirmed: true, pr: { draft: true } } });
+    const done = await waitFor(async () => (h.engine.isRunning(taskId) ? null : h.engine.svc.state(taskId)));
+    assert.equal(done.outcome, 'published', JSON.stringify(h.engine.lastError(taskId)));
+    const prs = said.filter((x) => x.includes('in merge order'));
+    assert.equal(prs.length, 1, 'said once');
+    assert.match(prs[0]!, /Draft PRs, in merge order:.*api: .*https:\/\/github\.com\/acme\/api\/pull\/7/s);
+  } finally {
+    h.hooks.dispose();
+  }
 });

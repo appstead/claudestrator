@@ -5,6 +5,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vm from 'vm';
 
+import { pageViews } from './helpers/page-view';
+
 const page = fs.readFileSync(path.join(__dirname, '..', 'page', 'home.js'), 'utf8');
 const start = page.indexOf('const COUNT_WORDS');
 const end = page.indexOf('views.home = {');
@@ -115,4 +117,16 @@ test("home: what the apps have for you: each with the first of it, which opens t
   assert.match(html, /home-app-open" data-action="plugin-page" data-file="\/p\/githor" data-page="pulls">Open</);
   assert.match(html, /home-app-open" data-action="plugin-page" data-file="\/p\/cchand" data-page="sessions" data-id="s1">Answer</);
   assert.equal(appsHtml({ ...o, pluginNews: {} }), '');
+});
+
+test("home: a task of another machine shows what it asks, with its answers; one on its way elsewhere is not resumed there", () => {
+  const { window } = pageViews('home.js', { S: { overview: {} }, shell: { clock: () => '12:30', ago: () => 'now', PHONE: false } });
+  const { machineTasks } = window.CS as { machineTasks(m: object): string };
+  const task = { taskId: 'T-9', title: 'Cap <bets>', state: 'waiting', status: 'Needs you', updatedAt: 0, checkpoint: { id: 'approve-plan', text: 'The <plan>', options: ['approve', 'stop'] } };
+  const html = machineTasks({ name: 'studio', state: 'connected', tasks: [task, { ...task, taskId: 'T-8', state: 'stopped', checkpoint: null, offeredTo: 'laptop' }] });
+  assert.match(html, /<summary>approve-plan: what it asks<\/summary><pre[^>]*>The &lt;plan&gt;<\/pre>/);
+  assert.match(html, /data-action="machine-answer" data-machine="studio" data-task="T-9" data-option="approve">approve</);
+  assert.match(html, /T-8[\s\S]*to laptop/, 'one on its way elsewhere says where');
+  assert.equal(html.match(/machine-resume/g), null, 'and is not resumed there');
+  assert.match(machineTasks({ name: 'studio', state: 'connected', tasks: [] }), /No tasks there yet/);
 });

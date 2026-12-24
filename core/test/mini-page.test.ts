@@ -69,6 +69,31 @@ test("the phone's Apps: what waits for you in each; an app shows its news and sa
   assert.match(p.regions['phone-app']!, /not here any more/);
 });
 
+test("the phone's edges: Telegram draws its header and its bar in the page's own colours, again as the palette changes", () => {
+  const set: [string, string][] = [];
+  const observed: (() => void)[] = [];
+  const ground: Record<string, string | null> = { 'var(--cs-bg-frame)': '#131117', 'var(--cs-bg-app)': '#1b1920' };
+  const WebApp = { setHeaderColor: (c: string) => set.push(['header', c]), setBottomBarColor: (c: string) => set.push(['bar', c]), setBackgroundColor: (c: string) => set.push(['ground', c]) };
+  let probes = 0;
+  pageViews('mini.js', {
+    S: { overview: null },
+    shell: { SETUP, hexOf: (c: string) => ground[c] ?? null },
+    globals: { Telegram: { WebApp } },
+    dom: {
+      document: { body: { append: () => probes++ }, documentElement: {}, createElement: () => ({ style: {}, remove: () => probes-- }) },
+      getComputedStyle: (el: { style: { color: string } }) => el.style,
+      MutationObserver: class { constructor(fn: () => void) { observed.push(fn); } observe() {} },
+    },
+  });
+  assert.equal(observed.length, 2, "the body's class, and the root's palette");
+  observed[1]!();
+  assert.deepEqual(set, [['header', '#131117'], ['bar', '#131117'], ['ground', '#1b1920']]);
+  assert.equal(probes, 0, 'nothing is left on the page');
+  ground['var(--cs-bg-frame)'] = null;
+  observed[0]!();
+  assert.deepEqual(set.slice(3), [['ground', '#1b1920']], 'a colour that cannot be told is left as it was');
+});
+
 test("the phone's Setup: what it may look at, the account, and the other folders open on the computer", async () => {
   const one = phone({ name: 'more' }, { globals: { __csWorkspaces: { current: 'a', list: [{ id: 'a', name: 'shop' }] } } });
   await one.views.more!.enter({ name: 'more' });

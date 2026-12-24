@@ -55,6 +55,18 @@ test('push page: a red check is said, and what several repos send is listed per 
   assert.match(regions['task-form']!, /Push and open 2 PRs/);
 });
 
+test('push page: what looks like a credential and what acts outside the sandbox are said before you push, by file', async () => {
+  const secret = (i: number) => ({ repo: 'api', file: `src/k${i}.ts`, line: i, what: 'AWS key', excerpt: 'AKIA…<x>' });
+  const one = (await taskScreen(asked({ secrets: [{ repo: 'api', file: '.env', what: 'a token' }], hooks: [{ repo: 'api', file: '.husky/pre-push' }] }), { patches })).regions['task-checkpoint']!;
+  assert.match(one, /This looks like a credential in what the push would publish[\s\S]*<li><code>api\/\.env<\/code> a token<\/li>/);
+  assert.match(one, /changed what acts outside the sandbox[\s\S]*use git in that repo[\s\S]*<li><code>api\/\.husky\/pre-push<\/code><\/li>/);
+  const many = (await taskScreen(asked({ secrets: Array.from({ length: 23 }, (_, i) => secret(i + 1)), hooks: [{ repo: 'api', file: 'CLAUDE.md' }, { repo: 'web', file: '.mcp.json' }] }), { patches })).regions['task-checkpoint']!;
+  assert.match(many, /23 credentials[\s\S]*api\/src\/k1\.ts:1<\/code> AWS key <span class="muted">AKIA…&lt;x&gt;<[\s\S]*k20\.ts[\s\S]*and 3 more/);
+  assert.doesNotMatch(many, /k21\.ts/);
+  assert.match(many, /use git in those repos/);
+  assert.doesNotMatch((await taskScreen(asked(), { patches })).regions['task-checkpoint']!, /credential|outside the sandbox/);
+});
+
 test('push page: the PR goes as made until you change it, and only what you changed is sent', async () => {
   const { regions, view, calls } = await taskScreen(asked(), { patches });
   const form = () => regions['task-form']!;
@@ -98,4 +110,18 @@ test('push page: with no room beside the work the form is under it, and the deta
   const { regions } = await taskScreen(asked(), { patches, overview: { taskWay: 'down' } });
   assert.equal(regions['task-form'], '');
   assert.match(regions['task-form-below']!, /Pull request/);
+});
+
+test('push page: what you type back is kept, and ⌘↵ sends it by the answer the box names', async () => {
+  let clicked = '';
+  const box = { value: '', title: '', focus() {} };
+  const $ = (sel: string) => (sel === '#cp-feedback' ? box : sel === '#view' ? { innerHTML: '' } : /data-option="/.test(sel) ? { click: () => void (clicked = sel) } : null);
+  class HTMLElement { constructor(readonly id: string) {} }
+  const { view } = await taskScreen(asked(), { patches, shell: { $ }, globals: { HTMLElement } });
+  view.actions['say-change']!(el({}));
+  box.value = 'Cap it per operator';
+  view.inputs['cp-feedback']!(box);
+  assert.match(box.title, /^⌘↵ ./, 'the box says what it sends');
+  view.onSubmit({ target: new HTMLElement('cp-feedback') });
+  assert.match(clicked, /data-option="change"/);
 });

@@ -193,7 +193,7 @@ async function screen(answer: unknown) {
     listeners: {},
     addEventListener(type, fn) { this.listeners[type] = fn; },
   };
-  const views: Record<string, { enter(r: unknown): Promise<void>; leave(): void; actions: Record<string, (el: unknown) => Promise<void>>; inputs: Record<string, (el: unknown) => void> }> = {};
+  const views: Record<string, { enter(r: unknown): Promise<void>; leave(): void; refresh(): void; actions: Record<string, (el: unknown) => Promise<void>>; inputs: Record<string, (el: unknown) => void> }> = {};
   const route = { name: 'plugin-page', plugin: '/p/library.yaml', page: 'pulls' };
   const S = { route, overview: { pluginMenus: [{ file: '/p/library.yaml', scope: 'user', plugin: 'githor', title: 'Git', pages: [{ page: 'pulls', title: 'Pull requests' }, { page: 'checkouts', title: 'Checkouts' }] }] }, ui: {} };
   const view = { innerHTML: '' };
@@ -232,7 +232,7 @@ async function screen(answer: unknown) {
   const v = views['plugin-page']!;
   await v.enter(route);
   const send = (data: unknown, from: { source?: unknown; origin?: string } = {}) => listeners.forEach((fn) => fn({ data, source: from.source ?? frame.contentWindow, origin: from.origin ?? 'http://127.0.0.1:4790' }));
-  return { regions, calls, went, frame, view: v, send, listeners, pressed };
+  return { regions, calls, went, frame, view: v, send, listeners, pressed, S };
 }
 
 test('plugin page: one not allowed yet says what it would run, and opens once you allow it', async () => {
@@ -416,4 +416,14 @@ test('plugin page: left, its frame presses no key', async () => {
   s.view.leave();
   s.send({ type: 'claudestrator:keydown', key: 'p', code: 'KeyP', keyCode: 80, metaKey: true });
   assert.deepEqual(s.pressed, []);
+});
+
+test("plugin page: the rail's names changed are in its header at the next look; its settings open in Plugins, unfolded", async () => {
+  const s = await screen(OPEN);
+  assert.match(s.regions['app-head']!, /Pull requests/);
+  s.S.overview.pluginMenus[0]!.pages[0]!.title = 'Reviews';
+  s.view.refresh();
+  assert.match(s.regions['app-head']!, /Reviews/);
+  await s.view.actions['app-settings']!({ dataset: { file: '/p/library.yaml' } });
+  assert.deepEqual(JSON.parse(JSON.stringify([s.S.ui, s.went.at(-1)])), [{ pluginsOpen: { '/p/library.yaml': true } }, { name: 'plugins' }]);
 });

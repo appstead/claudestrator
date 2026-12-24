@@ -493,6 +493,20 @@ test('bot: /tasks, /task with Stop, and /new with a scenario to pick', async () 
   t.bot.stop();
 });
 
+test('bot: /open gives the dashboard while its tunnel is up, and says why it cannot when it is not', async () => {
+  const t = setup();
+  t.api.text({ text: '/open' });
+  await settle();
+  assert.match(String(t.api.sent().at(-1)!.params.text), /not reachable from your phone now: its tunnel is not up/);
+  t.bot.setApp('https://x.trycloudflare.com');
+  t.api.text({ text: '/open' });
+  await settle();
+  const opened = t.api.sent().at(-1)!;
+  assert.equal(opened.params.text, 'The dashboard, on your phone:');
+  assert.deepEqual((opened.params.reply_markup as { inline_keyboard: unknown[][] }).inline_keyboard, [[{ text: 'Open', web_app: { url: 'https://x.trycloudflare.com' } }]]);
+  t.bot.stop();
+});
+
 test('pairing: what the bot writes about is kept when another phone is paired; until you choose, all but the limits', () => {
   assert.deepEqual(newsOf({ paired: null, pending: null }), ['needsYou', 'finished', 'permission']);
   const read = parsePairing({ paired: null, pending: { botId: BOT, code: '123456', expiresAt: 2 }, news: ['limit', 'gossip', 'finished'] });

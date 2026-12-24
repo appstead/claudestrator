@@ -68,3 +68,13 @@ test('first run: a folder with no repositories can be opened all the same', asyn
   await s.setup.create();
   assert.deepEqual((s.asked.find(([m]) => m === 'setup')![1] as { repos: object[] }).repos, []);
 });
+
+test('first run: tools checked again are drawn at once, what you picked kept', async () => {
+  const s = await firstRun({ tools: { gh: cli(false) } });
+  s.setup.repos[1]!.on = false;
+  const before = s.html();
+  Object.assign((s.CS.S as { overview: { health: object } }).overview, { health: health() });
+  await s.views.setup!.refresh!();
+  assert.notEqual(s.html(), before);
+  assert.deepEqual(s.setup.repos.map((r) => r.on), [true, false]);
+});
