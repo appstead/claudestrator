@@ -79,10 +79,10 @@ function taskRpc(ctx: RpcContext) {
       return r.ok && !r.empty ? { ...r, outline: outline(r.pipeline, { pr: r.source.kind === 'pr' }) } : r;
     },
 
-    async $start({ awake, ...p }: Rpc['start']['params']) {
-      await ensureClaude();
+    async $start({ awake, later, ...p }: Rpc['start']['params']) {
+      if (!later) await ensureClaude();
       const r = await ctx.engine.start(p);
-      ctx.engine.launch(r.taskId);
+      if (!later) ctx.engine.launch(r.taskId);
       if (awake) ctx.orch.setAwake(r.taskId, awake);
       return r;
     },

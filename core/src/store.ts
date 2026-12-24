@@ -1,5 +1,7 @@
 // Task storage: `tasks/<id>/events.ndjson` of the project's state folder (state.ts) is the source of truth and the
 // state is rebuilt from it. Same layout as the claudestrator CLI and plugin, so either can pick a task up.
+import { writeAttachments } from './attachments';
+import type { Attachment } from './attachments';
 import { readIntent } from './handoff-intent';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -227,6 +229,9 @@ interface StartRequest {
   model?: Record<string, string> | undefined;
   stepInstructions?: Record<string, string> | undefined;
   intake?: IntakeSettings | undefined;
+  /** The repos the task may change, when not every configured one. */
+  onlyRepos?: string[] | undefined;
+  files?: readonly Attachment[] | undefined;
 }
 
 /** Why a dispatch was refused: the state machine's reason, or an event that is not one to dispatch. */
@@ -496,6 +501,7 @@ class TaskService {
       const started = await this.locked(id, async () => {
         const there = await this.current(id);
         if (there) return fresh ? null : { taskId: id, created: false, state: there };
+        await writeAttachments(this.dir(id), req.files ?? []);
         await this.append({ taskId: id, event });
         return { taskId: id, created: true, state: r.state };
       });
@@ -519,7 +525,8 @@ class TaskService {
       auto: req.auto,
       pipeline: { mode: req.pipeline.mode, stages: req.pipeline.stages, reviewLoop: req.pipeline.reviewLoop, ...(req.pipeline.prPush && { prPush: req.pipeline.prPush }), ...(req.pipeline.prPost && { prPost: req.pipeline.prPost }), ...(req.pipeline.prPostWhen && { prPostWhen: req.pipeline.prPostWhen }) },
       limits: { reviewRounds: req.config.limits.reviewRounds, gateAttempts: req.config.limits.gateAttempts },
-      knownRepos: Object.keys(req.config.repos),
+      knownRepos: req.onlyRepos ?? Object.keys(req.config.repos),
+      ...(req.files?.length && { files: req.files.map((f) => f.path) }),
       contextFiles: req.config.context ?? [],
       gitMode: (req.config.git && req.config.git.mode) || 'branch',
       ...(req.effort && Object.keys(req.effort).length && { effort: req.effort }),

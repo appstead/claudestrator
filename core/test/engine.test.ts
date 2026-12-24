@@ -947,7 +947,7 @@ test('engine: a scenario without a planner works in the repos the task names, on
   const h = await harness(ws, { FAKE_REPOS: 'api' });
   try {
     assert.match((await previewOf(h.engine, { text: 'Fix the typo --repos billing', scenario: 'hotfix' })).problem!, /--repos names repos this workspace does not have: billing \(configured: api, web\)/);
-    assert.match((await previewOf(h.engine, { text: 'Add a thing --repos api' })).problem!, /the planner names the repos/, 'deliver has a planner');
+    assert.equal((await previewOf(h.engine, { text: 'Add a thing --repos api' })).problem, undefined, 'deliver: the planner picks among them');
     assert.equal((await previewOf(h.engine, { text: 'Fix the typo --repos api', scenario: 'hotfix' })).problem, undefined);
 
     const { taskId } = await h.engine.start({ text: 'Fix the typo in the README --repos api --auto', scenario: 'hotfix' });

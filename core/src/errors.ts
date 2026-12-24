@@ -11,6 +11,8 @@ type OwnErrorCode =
   | 'already_running'
   | 'bad_base'
   | 'bad_effort'
+  | 'bad_file'
+  | 'bad_model'
   | 'bad_group'
   | 'bad_instruction'
   | 'bad_scenario'

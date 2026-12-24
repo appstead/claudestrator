@@ -33,7 +33,7 @@ import type { Classified } from './intake';
 import type { AtlassianClient } from './atlassian';
 import type { StageSource } from './pipeline';
 import type { StartPoint } from './git';
-import type { BlockedRepo, CheckpointContext, CommentResult, ComposerArgs, Preview, Started, TranscriptItem } from './wire';
+import type { AttachedFile, BlockedRepo, CheckpointContext, CommentResult, ComposerArgs, Preview, Started, TranscriptItem } from './wire';
 import type { Checkpoint, Config, EventBody, EventOf, Pipeline, PlanMeta, PlanRepo, ProtectedChange, Source, Spec, Step, StepRef, TaskGroup, TaskInstruction, TaskState } from './types';
 import type { Holds } from './explain';
 import { SeenTasks, memorySeen } from './seen';
@@ -427,7 +427,7 @@ class Engine extends EventEmitter {
     return this.#composer.extras(args);
   }
 
-  start(args: ComposerArgs = {}): Promise<Started> {
+  start(args: ComposerArgs & { files?: AttachedFile[] } = {}): Promise<Started> {
     return this.#composer.start(args);
   }
 

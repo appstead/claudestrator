@@ -370,6 +370,13 @@ export interface WorktreeResult {
   error?: string;
 }
 
+/** A file attached to a task, as the page sends it. */
+export interface AttachedFile {
+  name: string;
+  /** Its bytes, in base64. */
+  data: string;
+}
+
 /** What the composer sends to start a task or preview one. */
 export interface ComposerArgs {
   text?: string;
@@ -377,6 +384,10 @@ export interface ComposerArgs {
   no?: string[];
   key?: string | undefined;
   effort?: Record<string, string>;
+  /** The model of an agent for this task alone, by agent; the others keep theirs. */
+  model?: Record<string, string>;
+  /** The only repos the task may change (`--repos` in the text says the same); without them, any configured one. */
+  repos?: string[] | undefined;
   scenario?: string | undefined;
   /** The id of the group the task belongs to. */
   group?: string | undefined;

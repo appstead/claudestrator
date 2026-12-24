@@ -703,7 +703,10 @@ export interface TaskState {
   instructions: TaskInstruction[];
   auto: boolean;
   pipeline: StoredPipeline;
+  /** The repos a plan may name: the configured ones when the task started, or those it was limited to. */
   knownRepos: string[];
+  /** The files attached to it, by their paths in its folder. */
+  files: string[];
   contextFiles: string[];
   gitMode: GitMode;
   effort: Record<string, Effort>;
@@ -817,6 +820,7 @@ export type OrchEvent = EventBase &
         auto: boolean;
         pipeline: StoredPipeline;
         knownRepos: string[];
+        files?: string[];
         contextFiles?: string[];
         gitMode?: GitMode;
         effort?: Record<string, Effort> | undefined;

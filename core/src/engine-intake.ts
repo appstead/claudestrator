@@ -129,11 +129,12 @@ export class Tickets {
     const own = Object.values(config.groups).find((g) => g.jira === key) ?? ticketGroup(key, spec);
     const before = s.group;
     const group: TaskGroup = { ...own, ...(!own.instructions && before && before.instructions && { instructions: before.instructions }), ...(!own.baseBranch && before && before.baseBranch && { baseBranch: before.baseBranch }), ...(before && before.oneBranch && { oneBranch: true }) };
-    const no = parseInvocation(s.input).flags.no ?? [];
+    const { flags, repos } = parseInvocation(s.input);
+    const no = flags.no ?? [];
     const children: string[] = [];
     for (const c of open) {
       try {
-        const r = await this.ctx.create({ key: c.key, auto: s.auto, no, effort: s.effort, scenario: s.scenarioName ?? s.scenario, ...(s.baseBranch && { base: s.baseBranch }) }, () => ({ group, instructions: s.instructions, title: `${c.key} ${c.summary}`.trim(), ...(s.baseBranches && { baseBranches: s.baseBranches }) }));
+        const r = await this.ctx.create({ key: c.key, auto: s.auto, no, effort: s.effort, model: s.model, ...(repos && { repos }), scenario: s.scenarioName ?? s.scenario, ...(s.baseBranch && { base: s.baseBranch }) }, () => ({ group, instructions: s.instructions, title: `${c.key} ${c.summary}`.trim(), ...(s.baseBranches && { baseBranches: s.baseBranches }) }));
         children.push(r.taskId);
       } catch (e) {
         this.ctx.log('warn', `${c.key} did not become a task: ${(e as Error).message}`, s.taskId);

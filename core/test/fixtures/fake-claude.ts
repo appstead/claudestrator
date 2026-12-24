@@ -403,7 +403,7 @@ function main(): void {
         const status = still ? { status: 'blocked', blockers: [still], ...(process.env.FAKE_NEEDS && { needs: JSON.parse(process.env.FAKE_NEEDS) }) } : { status: 'done', forUser: ['open the page in a browser: the visual check did not run here'] };
         reply(`Went through the blockers.\n\`\`\`json\n${JSON.stringify(status)}\n\`\`\``, m.uuid);
       }
-      else if (role === 'planner' && /repos this workspace does not have|named more than once|the report has no text|origin has no branch/.test(text)) plan(process.env.FAKE_REPOS || 'api', m.uuid);
+      else if (role === 'planner' && /repos this workspace does not have|keeps out of this task|named more than once|the report has no text|origin has no branch/.test(text)) plan(process.env.FAKE_REPOS || 'api', m.uuid);
       else if (role === 'planner' && /choose another slug/.test(text)) plan(process.env.FAKE_REPOS || 'api', m.uuid, { slug: 'add-feature-again' });
       else reply(`Follow-up handled: ${text.split('\n')[0]!.slice(0, 60)}`, m.uuid);
     }

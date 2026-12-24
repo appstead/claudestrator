@@ -9,7 +9,7 @@ import type { SoundKind } from './sounds';
 import type { DiffLine } from './lines';
 import type { Account, AccountEntry, AddedRepo, AwakeChoice, AwakeTool, BackupRestoreResult, ConfigData, Deleted, DetectData, GateConfig, HealthSummary, McpData, Overview, PickedRepos, PluginCatalogView, PluginDetailsView, PluginPageOpen, PluginRunView, PluginState, PluginUpdates, RepoGates, ReposData, SaveGroupParams, SaveInstructionParams, SaveScenarioParams, SetupParams, SkillScope, SkillView, StoredLimits, SyncRun } from './wire-config';
 import type { AtlassianUser, PhoneNews, SettingsData, TelegramCode } from './wire-settings';
-import type { BlockedRepo, CommentResult, ComposerArgs, Live, Moved, PermissionRequest, Preview, ReviewStart, TaskScreen, TranscriptItem, WorktreeResult } from './wire-task';
+import type { AttachedFile, BlockedRepo, CommentResult, ComposerArgs, Live, Moved, PermissionRequest, Preview, ReviewStart, TaskScreen, TranscriptItem, WorktreeResult } from './wire-task';
 
 export type * from './wire-task';
 export type * from './wire-config';
@@ -216,8 +216,8 @@ export interface Rpc {
   /** Claude Code in a terminal, with Claudestrator in context: its agents as subagents, and the bridge to run tasks. */
   claudeTerminal: { params: void; result: Void };
   preview: { params: ComposerArgs; result: Preview };
-  /** `awake`: the task keeps the computer awake while it runs. */
-  start: { params: ComposerArgs & { awake?: AwakeChoice }; result: { taskId: string; created: boolean } };
+  /** `awake`: the task keeps the computer awake while it runs. `files`: its agents read them with the ticket. `later`: made, not run. */
+  start: { params: ComposerArgs & { awake?: AwakeChoice; files?: AttachedFile[]; later?: boolean }; result: { taskId: string; created: boolean } };
   /** The branches origin has in the configured repos, as last fetched: what the composer offers to start a task from. */
   startBranches: { params: void; result: string[] };
   /** Starts a scenario on every pull request `text` links to: what became of each. */

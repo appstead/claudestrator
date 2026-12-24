@@ -174,6 +174,7 @@ function created(e: Ev<'task_created'>): TaskState {
     auto: e.auto,
     pipeline: e.pipeline,
     knownRepos: e.knownRepos,
+    files: e.files ?? [],
     contextFiles: e.contextFiles ?? [],
     gitMode: e.gitMode ?? 'branch',
     /** Effort chosen for this task only, per agent; it wins over the agents' configured effort. */

@@ -173,6 +173,9 @@ export class StepEnd {
     if (!r.ok || !r.plan) return r;
     const unknown = unknownRepos(state, r.plan.repos);
     if (unknown.length) {
+      // Ones the workspace has, but not for this task: you limited it to some.
+      const kept = unknown.filter((name) => config.repos[name]);
+      if (kept.length) return { ok: false, error: `the plan changes repos the user keeps out of this task (${kept.join(', ')}); it may change only ${state.knownRepos.join(', ')}` };
       const known = state.knownRepos.length ? `name them as configured: ${state.knownRepos.join(', ')}` : 'name them by their folders in the workspace';
       return { ok: false, error: `the plan names repos this workspace does not have (${unknown.join(', ')}); ${known}` };
     }

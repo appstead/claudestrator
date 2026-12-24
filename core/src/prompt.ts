@@ -123,7 +123,7 @@ const settlePrompt = (): string =>
 const SETTINGS_FILES = "A repo's Claude Code and VS Code settings (.claude/, .mcp.json, .vscode/)";
 
 function buildAgentPrompt({ state, next, taskDir, language, repoDir, workRepos, diffPath, prsPath, rerun, repos, pullRequest, failed, redChecks, sandboxed, autoWiden, checkEnv, memory }: PromptArgs): string {
-  const inputs = next.inputs.map((p) => path.resolve(taskDir, p));
+  const inputs = [...next.inputs, ...state.files].map((p) => path.resolve(taskDir, p));
   if (diffPath) inputs.push(diffPath);
   if (prsPath) inputs.push(prsPath);
   const lines = [
@@ -151,6 +151,10 @@ function buildAgentPrompt({ state, next, taskDir, language, repoDir, workRepos, 
   } else if (repos && repos.length) {
     lines.push('', 'Repositories (read them where they are; change nothing):', ...repos.map((r) => `- ${r.name} at ${r.dir} (base branch ${r.baseBranch})${r.role ? `: ${r.role}` : ''}`));
     if (next.output === 'plan') lines.push('Name the repos of your plan exactly as listed here.');
+  }
+  // A repo that is only there to read: the plan that names it is refused.
+  if (next.output === 'plan' && repos && state.knownRepos.length && repos.some((r) => !state.knownRepos.includes(r.name))) {
+    lines.push(`The user lets this task change ${state.knownRepos.join(', ')} only: plan no change in the other repositories, and say so when the task cannot be done without one.`);
   }
   if (pullRequest) {
     const at = repos && repos.find((r) => r.name === pullRequest.repo);

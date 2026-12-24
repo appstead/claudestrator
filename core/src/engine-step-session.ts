@@ -127,8 +127,8 @@ export class StepSessions {
 
   /**
    * The repos a step's agent reads besides the ones it writes: a planner names the repos its plan works in, and
-   * readiness and audit agents read them, so each gets every configured repo, where it is (also outside the workspace
-   * folder), by the name the plan must use; a pull request's reviewers read its repo where its head is checked out.
+   * readiness and audit agents read them, so each gets every configured repo (a report only those the task was limited to), where it is (also outside the
+   * workspace folder), by the name the plan must use; a pull request's reviewers read its repo where its head is checked out.
    */
   async readRepos(run: StepRun): Promise<PromptRepo[]> {
     const { state, config, stage, step, taskId } = run;
@@ -136,7 +136,7 @@ export class StepSessions {
     const prRepo = pr && config.repos[pr.repo];
     const repos: PromptRepo[] =
       REPORT_OUTPUTS.has(stage.output) || stage.output === 'plan'
-        ? Object.values(config.repos).map((r) => ({ name: r.name, dir: path.resolve(this.ctx.workspace, r.path), baseBranch: r.baseBranch, ...(r.role && { role: r.role }) }))
+        ? Object.values(config.repos).filter((r) => stage.output === 'plan' || !state.knownRepos.length || state.knownRepos.includes(r.name)).map((r) => ({ name: r.name, dir: path.resolve(this.ctx.workspace, r.path), baseBranch: r.baseBranch, ...(r.role && { role: r.role }) }))
         : pr
           ? [{ name: pr.repo, dir: this.ctx.layout.worktree(taskId, pr.repo), baseBranch: pr.base, ...(prRepo && prRepo.role && { role: prRepo.role }) }]
           : [];
