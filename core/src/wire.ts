@@ -36,6 +36,8 @@ export interface Route {
   /** A plugin's page (`plugin-page`): the plugin by its library file, and the page's id. */
   plugin?: string;
   page?: string;
+  /** What to show on it: an item of its news, by the plugin's own id. */
+  item?: string;
 }
 
 export interface Boot {
@@ -278,7 +280,11 @@ export interface Rpc {
   /** The reviews plugins run by themselves on this machine. */
   pluginRuns: { params: void; result: PluginRunView[] };
   /** A plugin's page: where its backend serves it (started if need be), or what you would allow to run first. */
-  pluginPage: { params: { file: string; page: string }; result: PluginPageOpen };
+  pluginPage: { params: { file: string; page: string; item?: string }; result: PluginPageOpen };
+  /** You did something in a plugin: what it has for you is asked again. */
+  pluginNews: { params: { file: string }; result: Void };
+  /** The end of what the plugin's program wrote to its log. */
+  pluginLog: { params: { file: string }; result: { text: string } };
   /** Lets a plugin's backend run, after the computer's own dialog says yes. */
   allowPluginBackend: { params: { file: string }; result: Void };
   /** A run's log from `from` (the `next` of the last look), or its end without it; `reset`: it started over. */

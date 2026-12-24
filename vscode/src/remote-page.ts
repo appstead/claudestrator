@@ -12,8 +12,8 @@ class PhoneSession extends PageSession {
   }
 }
 
-/** The built page of this extension: its folder, and its scripts in their order. */
-const phoneFiles = (orch: Orchestrator) => ({ dir: path.join(orch.context.extensionPath, 'dist', 'page'), scripts: PAGE_SCRIPTS });
+/** The built page of this extension: its folder, and its scripts in their order, the phone's own screens last. */
+const phoneFiles = (orch: Orchestrator) => ({ dir: path.join(orch.context.extensionPath, 'dist', 'page'), scripts: [...PAGE_SCRIPTS, 'mini.js'] });
 
 /** A page session per phone that opens this window's folder: here, or through the hub of another window. */
 function phoneOpener(orch: Orchestrator): PageOpener {

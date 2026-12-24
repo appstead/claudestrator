@@ -78,7 +78,7 @@ test("phone page: Settings' Open and Move of the tasks' folder are the computer'
 
 test("phone page: a menu left with nothing the phone may do is not shown, nor what opens it (the task's More, Fix in chat)", () => {
   const css = fs.readFileSync(path.join(__dirname, '..', '..', 'page', 'app.css'), 'utf8');
-  assert.match(css, /^body\.cs-phone \.menu-wrap:not\(:has\(\.menu \[data-action\]\)\) \{ display: none; \}$/m);
+  assert.match(css, /^body\.cs-phone \.menu-wrap:not\(\.acc-wrap\):not\(:has\(\.menu \[data-action\]\)\) \{ display: none; \}$/m);
   // What is left of the task's More on the phone: no control in the menu, only the button that opens it.
   const more = '<div class="menu-wrap"><button data-action="task-menu">…</button><div class="menu"><button data-action="open-diff">Diff</button><button data-action="reveal">Reveal</button><button data-action="cleanup">Clean up</button></div></div>';
   assert.doesNotMatch(gate('telegram', [...REMOTE_METHODS]).allowed(more), /data-action="(open-diff|reveal|cleanup)"/);

@@ -1228,17 +1228,19 @@ test("panel: a plugin's pages are in the overview; its backend runs only after y
   fs.mkdirSync(bare, { recursive: true });
   fs.writeFileSync(path.join(bare, 'library.yaml'), 'plugin:\n  name: bare\n  requires: [plugin-pages]\n  backend: { script: cli.js }\n  pages:\n    - { id: home, title: Home }\n');
   // Says where it listens, with what it was told, and stays until its stdin closes.
-  fs.writeFileSync(path.join(lib, 'cli.js'), "process.stdout.write(JSON.stringify({ port: 4790, token: 'tok-abcdefghijklmnop', ws: process.env.CLAUDESTRATOR_WORKSPACE }) + '\\n'); process.stdin.resume(); process.stdin.on('end', () => process.exit(0));\n");
+  fs.writeFileSync(path.join(lib, 'cli.js'), "console.error('ready'); process.stdout.write(JSON.stringify({ port: 4790, token: 'tok-abcdefghijklmnop', ws: process.env.CLAUDESTRATOR_WORKSPACE }) + '\\n'); process.stdin.resume(); process.stdin.on('end', () => process.exit(0));\n");
   fs.writeFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'libraries: [../plugins/githor, ../plugins/bare]\n');
   const subscriptions: { dispose(): void }[] = [];
   t.after(() => subscriptions.forEach((d) => d.dispose()));
   const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { root: ws, background: { cliLauncher: () => null } }, context: { subscriptions } });
   const file = path.join(lib, 'library.yaml');
 
-  const { pluginMenus } = require('../src/rpc/plugin-pages') as typeof import('../src/rpc/plugin-pages');
-  assert.deepEqual(await pluginMenus(ws), [
-    { file, plugin: 'githor', title: 'Git', icon: 'git', pages: [{ page: 'pulls', title: 'Pull requests', icon: 'pr' }] },
-    { file: path.join(bare, 'library.yaml'), plugin: 'bare', title: 'bare', pages: [{ page: 'home', title: 'Home' }] },
+  const { pluginApps } = require('../src/rpc/plugin-pages') as typeof import('../src/rpc/plugin-pages');
+  assert.deepEqual(await pluginApps(p, null), { pluginMenus: [], pluginNews: {} }, 'no folder, no apps');
+  const { pluginMenus } = await pluginApps(p, ws);
+  assert.deepEqual(pluginMenus, [
+    { file, scope: 'project', plugin: 'githor', title: 'Git', icon: 'git', pages: [{ page: 'pulls', title: 'Pull requests', icon: 'pr' }] },
+    { file: path.join(bare, 'library.yaml'), scope: 'project', plugin: 'bare', title: 'bare', pages: [{ page: 'home', title: 'Home' }] },
   ], "each plugin's pages under its menu's item, or its name's");
 
   assert.deepEqual(await p.rpc.$pluginPage({ file, page: 'pulls' }), { approve: { plugin: 'githor', dir: lib, script: 'cli.js', args: ['serve'] } });
@@ -1249,19 +1251,56 @@ test("panel: a plugin's pages are in the overview; its backend runs only after y
   vscodeStub.window.showWarningMessage = async (m: string, _o: unknown, yes: string) => (asked.push(m), yes);
   await p.rpc.$allowPluginBackend({ file });
   assert.deepEqual(asked, ['Let the plugin githor run its program?', 'Let the plugin githor run its program?']);
-  assert.deepEqual(await p.rpc.$pluginPage({ file, page: 'pulls' }), { url: 'http://127.0.0.1:4790/?token=tok-abcdefghijklmnop&embed=1&page=pulls' });
+  assert.deepEqual(await p.rpc.$pluginPage({ file, page: 'pulls' }), { url: 'http://127.0.0.1:4790/?token=tok-abcdefghijklmnop&embed=1&bar=1&page=pulls' });
   // In VS Code Remote the frame reaches the backend through the port VS Code forwards to it.
   forwarded = (url) => url.replace(/^http:\/\/127\.0\.0\.1:4790\/?$/, 'http://localhost:61234/');
   try {
-    assert.deepEqual(await p.rpc.$pluginPage({ file, page: 'pulls' }), { url: 'http://localhost:61234/?token=tok-abcdefghijklmnop&embed=1&page=pulls' });
+    assert.deepEqual(await p.rpc.$pluginPage({ file, page: 'pulls' }), { url: 'http://localhost:61234/?token=tok-abcdefghijklmnop&embed=1&bar=1&page=pulls' });
     // Or under a path of the forwarder's own (code-server's /proxy/<port>/), the page's query kept as it is.
     forwarded = (url) => url.replace(/^http:\/\/127\.0\.0\.1:4790\/?$/, 'https://dev.example/proxy/4790/');
-    assert.deepEqual(await p.rpc.$pluginPage({ file, page: 'pulls' }), { url: 'https://dev.example/proxy/4790/?token=tok-abcdefghijklmnop&embed=1&page=pulls' });
+    assert.deepEqual(await p.rpc.$pluginPage({ file, page: 'pulls' }), { url: 'https://dev.example/proxy/4790/?token=tok-abcdefghijklmnop&embed=1&bar=1&page=pulls' });
   } finally {
     forwarded = (url) => url;
   }
 
+  assert.deepEqual(await p.rpc.$pluginPage({ file, page: 'pulls', item: 'api#12' }), { url: 'http://127.0.0.1:4790/?token=tok-abcdefghijklmnop&embed=1&bar=1&page=pulls&item=api%2312' }, 'at one thing in it');
+
+  // What it wrote to stderr, for the screen of an app that does not start.
+  assert.deepEqual(await p.rpc.$pluginLog({ file }), { text: 'ready' });
+  assert.deepEqual(await p.rpc.$pluginLog({ file: '/elsewhere/library.yaml' }), { text: '' });
+
   await assert.rejects(p.rpc.$pluginPage({ file: path.join(ws, 'other.yaml'), page: 'pulls' }), /lists no such plugin/);
+  await assert.rejects(p.rpc.$pluginNews({ file: path.join(ws, 'other.yaml') }), /lists no such plugin/);
+});
+
+test('panel: an app has news for the rail once its program is allowed, and the page is told when they change', async (t) => {
+  const ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-news-ws-')));
+  t.after(() => fs.rmSync(ws, { recursive: true, force: true }));
+  const lib = path.join(ws, 'plugins', 'githor');
+  fs.mkdirSync(lib, { recursive: true });
+  fs.mkdirSync(path.join(ws, '.claudestrator'));
+  fs.writeFileSync(path.join(ws, '.claudestrator', 'config.yaml'), 'libraries: [../plugins/githor]\n');
+  const file = path.join(lib, 'library.yaml');
+  fs.writeFileSync(file, 'plugin:\n  name: githor\n  requires: [plugin-pages]\n  backend: { script: cli.js }\n  pages:\n    - { id: pulls, title: Pull requests }\n');
+  fs.writeFileSync(path.join(lib, 'cli.js'), `
+    let n = 0;
+    require('http').createServer((req, res) => res.end(JSON.stringify({ title: ++n + ' to review', count: n, items: [{ page: 'pulls', id: 'api#1', title: 'Fix' }] })))
+      .listen(0, '127.0.0.1', function () { process.stdout.write(JSON.stringify({ port: this.address().port, token: 'tok-abcdefghijklmnop' }) + '\\n'); });
+    process.stdin.resume(); process.stdin.on('end', () => process.exit(0));`);
+  const subscriptions: { dispose(): void }[] = [];
+  t.after(() => subscriptions.forEach((d) => d.dispose()));
+  let told = 0;
+  const p = Object.assign(Object.create(DashboardPanel.prototype) as InstanceType<typeof DashboardPanel>, { orch: { root: ws, background: { cliLauncher: () => null }, fire: () => void told++ }, context: { subscriptions } });
+  const { pluginApps } = require('../src/rpc/plugin-pages') as typeof import('../src/rpc/plugin-pages');
+  assert.deepEqual((await pluginApps(p, ws)).pluginNews, {});
+  vscodeStub.window.showWarningMessage = async (_m: string, _o: unknown, yes: string) => yes;
+  await p.rpc.$allowPluginBackend({ file });
+  await p.rpc.$pluginNews({ file });
+  assert.equal(told, 1);
+  const news = (await pluginApps(p, ws)).pluginNews[file];
+  assert.deepEqual([news?.title, news?.items], [`${news?.count} to review`, [{ page: 'pulls', title: 'Fix', id: 'api#1' }]]);
+  await p.rpc.$pluginNews({ file });
+  assert.equal(told, 2, 'the page did something in it: asked again at once');
 });
 
 /**

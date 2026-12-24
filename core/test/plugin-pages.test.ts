@@ -175,6 +175,7 @@ test('plugin pages: two approvals at once are both kept', async () => {
 
 interface FakeFrame {
   contentWindow: { posted: [unknown, string][]; postMessage(m: unknown, o: string): void };
+  classList: { toggle(name: string, on: boolean): void };
   listeners: Record<string, () => void>;
   addEventListener(type: string, fn: () => void): void;
 }
@@ -188,12 +189,13 @@ async function screen(answer: unknown) {
   const pressed: Record<string, unknown>[] = [];
   const frame: FakeFrame = {
     contentWindow: { posted: [], postMessage(m, o) { this.posted.push([m, o]); } },
+    classList: { toggle() {} },
     listeners: {},
     addEventListener(type, fn) { this.listeners[type] = fn; },
   };
-  const views: Record<string, { enter(r: unknown): Promise<void>; leave(): void; actions: Record<string, (el: unknown) => Promise<void>> }> = {};
+  const views: Record<string, { enter(r: unknown): Promise<void>; leave(): void; actions: Record<string, (el: unknown) => Promise<void>>; inputs: Record<string, (el: unknown) => void> }> = {};
   const route = { name: 'plugin-page', plugin: '/p/library.yaml', page: 'pulls' };
-  const S = { route, overview: { pluginMenus: [{ file: '/p/library.yaml', plugin: 'githor', title: 'Git', pages: [{ page: 'pulls', title: 'Pull requests' }] }] } };
+  const S = { route, overview: { pluginMenus: [{ file: '/p/library.yaml', scope: 'user', plugin: 'githor', title: 'Git', pages: [{ page: 'pulls', title: 'Pull requests' }, { page: 'checkouts', title: 'Checkouts' }] }] }, ui: {} };
   const view = { innerHTML: '' };
   const known: Record<string, unknown> = {
     views,
@@ -202,7 +204,14 @@ async function screen(answer: unknown) {
     icon: (n: string) => `<i data-icon="${n}"></i>`,
     patch: (r: string, html: string) => ((regions[r] = html), true),
     $: (sel: string) => (sel === '#view' ? view : sel === '.plugin-frame' ? frame : null),
-    call: async (method: string, params: unknown) => (calls.push([method, params]), method === 'pluginPage' ? answer : null),
+    call: async (method: string, params: unknown) => {
+      calls.push([method, params]);
+      if (method === 'pluginLog') return { text: 'a <log>' };
+      if (method !== 'pluginPage') return null;
+      if (answer instanceof Error) throw answer;
+      return answer;
+    },
+    save: async ({ method, params }: { method: string; params: unknown }) => (calls.push([method, params]), true),
     go: async (r: unknown) => void went.push(r),
   };
   const CS = new Proxy(known, { get: (t, k: string) => (k in t ? t[k] : () => '') });
@@ -226,15 +235,75 @@ async function screen(answer: unknown) {
   return { regions, calls, went, frame, view: v, send, listeners, pressed };
 }
 
-test('plugin page: one not allowed yet asks first, and opens once you allow it', async () => {
+test('plugin page: one not allowed yet says what it would run, and opens once you allow it', async () => {
   const s = await screen({ approve: { plugin: 'githor', dir: '/p', script: 'dist/cli.js', args: ['serve', '--embed'] } });
-  const html = s.regions['plugin-page'] ?? '';
-  assert.match(html, /githor needs to run its program/);
-  assert.match(html, /<pre class="mono small">dist\/cli\.js serve --embed<\/pre>/);
-  assert.match(html, /data-action="allow-plugin-backend" data-file="\/p\/library\.yaml"/);
-  await s.view.actions['allow-plugin-backend']!({ dataset: { file: '/p/library.yaml' } });
+  const html = s.regions['app-setup'] ?? '';
+  assert.match(html, /Git needs one more step/);
+  assert.match(html, /<li class="s-done">.*githor, in \/p.*<li class="s-now">.*dist\/cli\.js serve --embed, with the editor's Node, as you/s);
+  assert.doesNotMatch(s.regions['app-head']!, /plugin-page/, 'no pages to go to yet');
+  await s.view.actions['app-setup']!({ dataset: { id: 'allow' } });
   assert.equal(JSON.stringify(s.calls.at(-1)), JSON.stringify(['allowPluginBackend', { file: '/p/library.yaml' }]));
   assert.equal(s.went.length, 1, 'the page is opened again');
+  await s.view.actions['app-off']!({ dataset: { file: '/p/library.yaml' } });
+  assert.equal(JSON.stringify(s.calls.at(-1)), JSON.stringify(['setLibraryEnabled', { file: '/p/library.yaml', scope: 'user', enabled: false }]));
+});
+
+test('plugin page: one that does not start says why, with its log, and can be tried again', async () => {
+  const s = await screen(new Error('githor: its backend did not start: no gh here'));
+  assert.match(s.regions['app-setup']!, /Git did not start.*no gh here.*Try again.*Show its log.*Turn this app off/s);
+  await s.view.actions['app-log']!({ dataset: { file: '/p/library.yaml' } });
+  assert.match(s.regions['app-log']!, /<pre[^>]*>a &lt;log&gt;<\/pre>/);
+  await s.view.actions['app-setup']!({ dataset: { id: 'again' } });
+  assert.equal(s.went.length, 1);
+});
+
+const OPEN = { url: 'http://127.0.0.1:4790/?token=tok-abcdefghijklmnop&embed=1&page=pulls' };
+const posted = (s: Awaited<ReturnType<typeof screen>>) => JSON.parse(JSON.stringify(s.frame.contentWindow.posted.map(([m]) => m))) as { type: string }[];
+
+test('plugin page: its header has its pages as tabs and the controls the page names, which tell it when used', async () => {
+  const s = await screen(OPEN);
+  assert.match(s.regions['app-head']!, /<h1>Git<\/h1>.*class="tab active"[^>]*data-page="pulls" aria-current="page">Pull requests<.*data-page="checkouts">Checkouts</s);
+  s.send({ type: 'claudestrator:bar', items: [
+    { kind: 'menu', id: 'account', label: 'octo <dev>', options: [{ id: 'octo', label: 'octo', on: true }, { id: 'work', label: 'work' }] },
+    { kind: 'button', id: 'refresh', title: 'Refresh', icon: 'refresh', busy: true },
+    { kind: 'button', id: 'add', label: 'Add a server', primary: true },
+    { kind: 'search', id: 'find', label: 'Find a session', value: 'x"y' },
+    { kind: 'slider', id: 'no', label: 'no' }, { kind: 'button', label: 'no id' }, 'junk',
+  ] });
+  const head = s.regions['app-head']!;
+  assert.match(head, /octo &lt;dev&gt;.*aria-checked="true" data-action="app-bar" data-id="account" data-value="octo".*aria-checked="false"[^>]*data-value="work"/s);
+  assert.match(head, /<button class="icon-btn" data-action="app-bar" data-id="refresh" aria-label="Refresh"/);
+  assert.match(head, /<button class="btn primary" data-action="app-bar" data-id="add"/);
+  assert.match(head, /data-input="app-bar" data-id="find" value="x&quot;y" placeholder="Find a session"/);
+  assert.doesNotMatch(head, /slider|no id|junk/);
+  await s.view.actions['app-bar']!({ dataset: { id: 'account', value: 'work' } });
+  await s.view.actions['app-bar']!({ dataset: { id: 'add' } });
+  s.view.inputs['app-bar']!({ dataset: { id: 'find' }, value: 'cart' });
+  assert.deepEqual(posted(s), [{ type: 'claudestrator:bar-used', id: 'account', value: 'work' }, { type: 'claudestrator:bar-used', id: 'add' }, { type: 'claudestrator:bar-used', id: 'find', value: 'cart' }]);
+  assert.equal(s.frame.contentWindow.posted[0]![1], 'http://127.0.0.1:4790', 'to its origin only');
+  s.send({ type: 'claudestrator:bar', items: [] }, { origin: 'http://127.0.0.1:9999' });
+  assert.match(s.regions['app-head']!, /Add a server/, 'nor from elsewhere');
+});
+
+test('plugin page: what it says is left to set up stands in its place until it says it is done', async () => {
+  const s = await screen(OPEN);
+  s.send({ type: 'claudestrator:setup', setup: { title: 'Jira needs one more step', text: 'Sign in once.', steps: [{ title: 'Your site is known', text: 'acme.example', state: 'done' }, { title: 'Sign in', text: '', state: 'now', action: { id: 'login', label: 'Sign in' } }], actions: [{ id: 'token', label: 'Use a token instead' }] } });
+  assert.match(s.regions['app-setup']!, /class="s-done".*Your site is known.*class="s-now".*data-action="app-setup" data-id="login">Sign in<.*data-id="token">Use a token instead</s);
+  assert.doesNotMatch(s.regions['app-head']!, /Checkouts/);
+  await s.view.actions['app-setup']!({ dataset: { id: 'login' } });
+  assert.deepEqual(posted(s), [{ type: 'claudestrator:setup-used', id: 'login' }], "the page's step is the page's to do");
+  s.send({ type: 'claudestrator:setup', setup: null });
+  assert.equal(s.regions['app-setup'], '');
+  assert.match(s.regions['app-head']!, /Checkouts/);
+});
+
+test('plugin page: it may lead to another page of its own, and say that what it has for you changed', async () => {
+  const s = await screen(OPEN);
+  s.send({ type: 'claudestrator:open-page', page: 'checkouts' });
+  s.send({ type: 'claudestrator:open-page', page: 'elsewhere' });
+  assert.equal(JSON.stringify(s.went), JSON.stringify([{ name: 'plugin-page', plugin: '/p/library.yaml', page: 'checkouts' }]));
+  s.send({ type: 'claudestrator:news' });
+  assert.equal(JSON.stringify(s.calls.at(-1)), JSON.stringify(['pluginNews', { file: '/p/library.yaml' }]));
 });
 
 test('plugin page: its frame is told the theme, and only it may open a link or a task', async () => {

@@ -1,5 +1,5 @@
 // The dashboard on the phone, inside Telegram (a Mini App): what the page was written for (`acquireVsCodeApi()`, the
-// body's light or dark class; its colours come from Telegram's theme through app.css), answered by the page server on the computer (core/src/remote/server.ts)
+// body's light or dark class), answered by the page server on the computer (core/src/remote/server.ts)
 // through a tunnel. Runs first in <body>, after Telegram's script and before the page's own. It signs in with what
 // Telegram signed (`initData`); until the server lets it in, the page's requests wait.
 (() => {
@@ -17,16 +17,13 @@
     }
   }
 
-  // ---------- the theme: Telegram's own, through the tokens of core/page/app.css (`body.cs-phone`) ----------
+  // ---------- the theme: the page's own colours, in the light or dark Telegram is in ----------
 
-  /** The light or dark the phone is in, and the class that puts the phone's tokens on the page. Telegram keeps its colours current. */
+  /** The light or dark the phone is in, and the class of the phone's layout (`body.cs-phone` in app.css). mini.ts gives Telegram's header the page's colours. */
   function theme(): void {
     const dark = tg ? tg.colorScheme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
     document.body.classList.remove('vscode-dark', 'vscode-light');
     document.body.classList.add(dark ? 'vscode-dark' : 'vscode-light', 'cs-phone');
-    // The page's and the app bar's own colour, by the key Telegram takes for its theme's.
-    tg?.setBackgroundColor?.('bg_color');
-    tg?.setHeaderColor?.('bg_color');
   }
 
   theme();

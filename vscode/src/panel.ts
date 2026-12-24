@@ -23,7 +23,7 @@ import { configRpc, openConfig } from './rpc/config';
 import { reposRpc, moveState } from './rpc/repos';
 import { settingsRpc } from './rpc/settings';
 import { skillsRpc } from './rpc/skills';
-import { pluginMenus, pluginPagesRpc } from './rpc/plugin-pages';
+import { pluginApps, pluginPagesRpc } from './rpc/plugin-pages';
 import { pluginInstallRpc } from './rpc/plugin-install';
 import { runsRpc } from './rpc/runs';
 import { settings } from './settings';
@@ -312,7 +312,7 @@ class PageSession implements RpcContext {
       defaults: this.orch.health.defaults ? { models: this.orch.health.defaults.models, byModel: this.orch.health.defaults.byModel } : null,
       permissions: this.orch.pendingPermissions(),
       machines: this.orch.machines ? this.orch.machines.list() : null,
-      pluginMenus: await pluginMenus(this.root),
+      ...(await pluginApps(this, this.root)),
     };
   }
 

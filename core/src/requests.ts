@@ -180,7 +180,9 @@ const PARAMS: { [M in keyof Rpc]: Check } = {
   resetPluginSetting: obj({ file: T.str(1), path: T.str(1) }),
   moveToLibrary: obj({ library: T.str(1), 'agents?': T.arr(T.str(1)), 'scenarios?': T.arr(T.str(1)) }),
   pluginRuns: none,
-  pluginPage: obj({ file: T.str(1), page: T.re(/^[a-z][a-z0-9-]*$/, 'a page id') }),
+  pluginPage: obj({ file: T.str(1), page: T.re(/^[a-z][a-z0-9-]*$/, 'a page id'), 'item?': T.str(1, 300) }),
+  pluginNews: obj({ file: T.str(1) }),
+  pluginLog: obj({ file: T.str(1) }),
   allowPluginBackend: obj({ file: T.str(1) }),
   pluginRunLog: obj({ id: T.str(1), from: nullable(T.int(0)) }),
   stopPluginRun: obj({ id: T.str(1) }),
@@ -212,7 +214,7 @@ function parsePageRequest(msg: unknown): Parsed | null {
  * the computer. The page hides what it cannot ask (`body.cs-phone`, app.css).
  */
 const REMOTE_METHODS: ReadonlySet<keyof Rpc> = new Set<keyof Rpc>([
-  'boot', 'view', 'overview', 'health', 'detect', 'config', 'settings', 'skills', 'checkAwake', 'configSnapshots', 'setAccount',
+  'boot', 'view', 'overview', 'health', 'detect', 'config', 'settings', 'skills', 'checkAwake', 'configSnapshots', 'pluginStates', 'setAccount',
   'task', 'transcript', 'run', 'stop', 'useWorktree', 'repoStarts', 'answer', 'fileDiff', 'message', 'permission', 'setAwake', 'postReport', 'retryComment', 'editPipeline',
   'preview', 'start', 'startBranches', 'previewScenario', 'offerTask', 'deleteTask',
 ]);

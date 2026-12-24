@@ -1102,16 +1102,21 @@ test('colours: every button, tab, chip and item of the rail reads on what is und
   }
 });
 
-test("colours: high contrast and the phone keep their own, whatever is picked; the editor's palette is the editor's", async () => {
+test("colours: high contrast keeps its own, whatever is picked; the phone has the computer's; the editor's palette is the editor's", async () => {
   const drawn = () => b.eval(`[document.querySelector('#rail'), document.querySelector('.rail-new')].map((e) => getComputedStyle(e).backgroundColor)`);
   const plain = { colors: 'graphite', buttonColor: '' }, mine = { colors: 'custom', themeColor: '#ff0000', buttonColor: '#00ff00' };
   try {
-    for (const theme of ['vscode-dark vscode-high-contrast', 'vscode-dark cs-phone']) {
+    const both = [];
+    for (const theme of ['vscode-dark vscode-high-contrast', 'vscode-dark cs-phone', 'vscode-dark']) {
       await wear(plain, theme);
       const own = await drawn();
       await wear(mine, theme);
-      assert.deepEqual(await drawn(), own, theme);
+      both.push([own, await drawn()]);
     }
+    const [contrast, phone, computer] = both;
+    assert.deepEqual(contrast[1], contrast[0], 'high contrast');
+    assert.deepEqual(phone, computer, 'the phone');
+    assert.notDeepEqual(phone[1], phone[0]);
     await wear({ colors: 'editor', buttonColor: '' });
     const theirs = await b.eval(`(() => { const css = getComputedStyle(document.body); return ['--vscode-sideBar-background', '--vscode-button-background'].map((v) => { const i = document.createElement('i'); i.style.color = css.getPropertyValue(v); document.body.append(i); const c = getComputedStyle(i).color; i.remove(); return c; }); })()`);
     assert.deepEqual(await drawn(), theirs);
@@ -1136,12 +1141,12 @@ test('colours: a page loaded again is drawn as it was before the host has said a
   await until(`document.documentElement.dataset.colors === 'custom' && document.documentElement.dataset.buttons === '#57ff97'`, 'the defaults again');
 });
 
-test("plugins in the rail: folded to one item each, their pages under it; a page's frame gets the colours, plain, and again as they change", async () => {
+test("plugins in the rail: one item each, open with its pages under it and in its header; a page's frame gets the colours, plain, and again as they change", async () => {
   // A plugin's page, as far as the dashboard sees one: it says it is ready and gives back what it is told.
   const plugin = http.createServer((_req, res) => res.writeHead(200, { 'content-type': 'text/html' }).end(`<script>addEventListener('message', (e) => parent.postMessage({ echo: e.data }, '*')); parent.postMessage({ type: 'claudestrator:ready' }, '*');</script>`));
   await new Promise((r) => plugin.listen(0, '127.0.0.1', r));
   const url = `http://127.0.0.1:${plugin.address().port}/`;
-  const menus = [{ plugin: 'cchand', file: '/p/cchand/library.yaml', title: 'Cloud', icon: 'cloud', pages: [{ page: 'sessions', title: 'Sessions' }, { page: 'servers', title: 'Servers' }] }];
+  const menus = [{ plugin: 'cchand', scope: 'user', file: '/p/cchand/library.yaml', title: 'Cloud', icon: 'cloud', pages: [{ page: 'sessions', title: 'Sessions' }, { page: 'servers', title: 'Servers' }] }];
   const item = `document.querySelector('.nav-menu[data-plugin="cchand"]')`;
   const pages = () => b.eval(`[...document.querySelectorAll('.nav-sub')].filter((e) => e.checkVisibility()).map((e) => [e.innerText.trim(), e.classList.contains('active')])`);
   const last = () => b.eval('window.__told.at(-1)');
@@ -1157,19 +1162,28 @@ test("plugins in the rail: folded to one item each, their pages under it; a page
       return Promise.resolve();
     };
     window.__overview.pluginMenus = ${JSON.stringify(menus)};
+    window.__overview.pluginNews = { '/p/cchand/library.yaml': { title: 'A session asks', count: 1, tone: 'you', items: [{ page: 'servers', id: 's1', title: 'Which currency?', action: 'Answer' }] } };
+    await window.CS.go({ name: 'home' });
     await window.CS.loadOverview();
     return true;
   })()`);
   try {
-    assert.deepEqual(await pages(), [], 'folded until opened');
+    assert.deepEqual(await pages(), [], 'only the item until it is open');
+    assert.equal(await textOf(`${item}.querySelector('.nb')`), '1');
+    // What it has for you is on Home too, beside the tasks; its button opens the app at that.
+    assert.match(await textOf(`document.querySelector('.home-apps')`), /From your apps.*A session asks.*Which currency\?.*Answer/);
+    await b.eval(`[...document.querySelectorAll('.home-apps button')].find((e) => e.checkVisibility() && e.textContent === 'Answer').click(); true`);
+    await until(`!!document.querySelector('.plugin-frame')`, 'the page of the app');
+    assert.deepEqual(await b.eval(`window.CS.S.route.page`), 'servers');
+    await b.eval(`window.CS.go({ name: 'home' }).then(() => true)`);
     await b.eval(`${item}.click(); true`);
-    assert.deepEqual(await pages(), [['Sessions', false], ['Servers', false]]);
+    await until(`!!document.querySelector('.app-head')`, 'the app');
+    assert.deepEqual(await pages(), [['Sessions', false], ['Servers', true]], 'at the page you were on');
+    await b.eval(`[...document.querySelectorAll('.app-pages .tab')].find((e) => e.textContent.trim() === 'Sessions').click(); true`);
+    await until(`window.CS.S.route.page === 'sessions'`, 'the tab in its header');
     await b.eval(`[...document.querySelectorAll('.nav-sub')].at(-1).click(); true`);
     await until(`window.__told.length > 0`, 'the frame to be told');
     assert.deepEqual(await pages(), [['Sessions', false], ['Servers', true]]);
-    await b.eval(`${item}.click(); true`);
-    assert.equal(await b.eval(`${item}.classList.contains('active')`), true, 'folded, the item itself is marked');
-
     const first = await last();
     assert.deepEqual([first.type, first.kind], ['claudestrator:theme', 'dark']);
     // The form every plugin takes a colour in: a hex or rgb(a). Anything else it leaves out.
@@ -1187,7 +1201,7 @@ test("plugins in the rail: folded to one item each, their pages under it; a page
     await until(`window.__told.at(-1).kind === 'light'`, 'the light theme');
   } finally {
     await undress();
-    await b.eval(`(async () => { window.fetch = window.__fetch; window.removeEventListener('message', window.__echo); delete window.__overview.pluginMenus; window.CS.S.ui.menuOpen = {}; await window.CS.go({ name: 'home' }); await window.CS.loadOverview(); return true; })()`);
+    await b.eval(`(async () => { window.fetch = window.__fetch; window.removeEventListener('message', window.__echo); delete window.__overview.pluginMenus; delete window.__overview.pluginNews; await window.CS.go({ name: 'home' }); await window.CS.loadOverview(); return true; })()`);
     plugin.closeAllConnections();
     plugin.close();
   }
@@ -1722,4 +1736,31 @@ test('task list: a task never run has Start, one stopped has Resume', async () =
   assert.match(await textOf(`document.querySelector('.task-card[data-id="t-new"] [data-action="run"]')`), /^Start$/);
   assert.match(await textOf(`document.querySelector('.task-card[data-id="t-old"] [data-action="run"]')`), /^Resume$/);
   await b.eval(`(async () => { window.__overview = {}; await window.CS.loadOverview(); return true; })()`);
+});
+
+// Last: it leaves the page as the phone shows it.
+test('the phone: the bar along the bottom goes everywhere, + writes a task, and nothing is wider than the screen', async () => {
+  await b.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+  try {
+    await b.goto(`${URL_}?host=telegram`);
+    await until(`!!document.querySelector('[data-region="phone-nav"] button')`, 'the bar');
+    const tab = async (name, heading) => {
+      await b.eval(`document.querySelector('[data-region="phone-nav"] [data-name="${name}"]').click(); true`);
+      await until(`document.querySelector('[data-region="phone-nav"] .active')?.dataset.name === '${name}' && /${heading}/.test(document.querySelector('#view h1')?.innerText ?? '')`, name);
+      assert.ok(await b.eval(`document.documentElement.scrollWidth <= innerWidth`), `${name} fits`);
+    };
+    assert.equal(await b.eval(`document.querySelector('#rail')?.checkVisibility() ?? false`), false, 'no rail');
+    await tab('tasks', 'All tasks|Tasks');
+    await tab('apps', 'Apps');
+    await tab('more', 'Setup');
+    assert.equal(await b.eval(`!!document.querySelector('.phone-fab')`), false);
+    await b.eval(`document.querySelector('.phone-row[data-name="agents"]').click(); true`);
+    await until(`window.CS.S.route.name === 'agents'`, 'the agents');
+    assert.equal(await b.eval(`document.querySelector('[data-region="phone-nav"] .active').dataset.name`), 'more');
+    await tab('home', '.');
+    await b.eval(`document.querySelector('.phone-fab').click(); true`);
+    await until(`!!document.querySelector('#view textarea') && !document.querySelector('[data-region="phone-nav"] button')`, 'New task, without the bar');
+  } finally {
+    await b.send('Emulation.clearDeviceMetricsOverride');
+  }
 });

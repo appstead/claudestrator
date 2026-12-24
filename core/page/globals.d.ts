@@ -55,6 +55,7 @@ type PluginUpdates = import('../src/wire').PluginUpdates;
 type PluginState = import('../src/wire').PluginState;
 type PluginMenu = import('../src/wire').PluginMenu;
 type PluginPageOpen = import('../src/wire').PluginPageOpen;
+type PluginPageOpen = import('../src/wire').PluginPageOpen;
 type PluginSettingView = import('../src/wire').PluginSettingView;
 type ReviewStart = import('../src/wire').ReviewStart;
 type Snapshot = import('../src/wire').ConfigSnapshot;
@@ -116,7 +117,7 @@ type Attempted<R> = (R extends void ? true : R) | undefined;
 type DataKey =
   | 'name' | 'id' | 'repo' | 'path' | 'i' | 'j' | 'field' | 'file' | 'preview' | 'tab' | 'url' | 'pipe' | 'tool' | 'since'
   | 'sev' | 'scenario' | 'level' | 'kind' | 'dir' | 'allow' | 'text' | 'seq' | 'runs' | 'option' | 'cmd' | 'key' | 'action'
-  | 'change' | 'input' | 'href' | 'q' | 'news' | 'lane' | 'lanes' | 'model';
+  | 'change' | 'input' | 'href' | 'q' | 'news' | 'lane' | 'lanes' | 'model' | 'page' | 'value';
 interface WithData {
   readonly dataset: Readonly<Record<DataKey, string>>;
 }
@@ -188,8 +189,6 @@ interface UiState {
   tasksFolded?: Record<string, boolean>;
   /** Setup and the plugins that have a tab over the screen, each at the page it was last on. */
   screenTabs?: ScreenTab[] | undefined;
-  /** A plugin's item in the rail opened by hand, by plugin name; the rest are folded, as they are until you open them. */
-  menuOpen?: Record<string, boolean>;
   /** The rail is folded to its icons (a wide panel; a narrow one opens it as a sheet anyway). */
   railCollapsed?: boolean;
   /** A scenario diagram's right column is hidden: the canvas takes the width. */
@@ -404,6 +403,14 @@ interface CSApi {
   servicesWaitHtml(list: PendingService[], action: string, repo?: string): string;
   loadOverview(): Promise<Overview>;
   /** Gets a plugin from the catalog or a repository once you allow it; whether it was added. */
+  /** A plugin's picture, or its menu's icon, as the rail and its tab show it. */
+  menuMark(m: PluginMenu): string;
+  /** The account the agents work under, over its menu, and its limits. */
+  accountFoot(o: Overview | null): string;
+  /** The phone: its bar, drawn as the rail is (mini.ts). */
+  drawPhone(): void;
+  /** How much a plugin has for you, as a count; nothing when it has none. */
+  newsBadge(file: string): string;
   installPlugin(from: 'catalog' | 'url', value: string): Promise<boolean>;
   /** A plugin's picture, or its initial. */
   pluginIcon(p: { name: string; icon: string | null }, size?: 'md' | 'lg'): string;
@@ -581,12 +588,13 @@ interface TelegramWebApp {
   initData: string;
   initDataUnsafe: { start_param?: string };
   colorScheme: 'light' | 'dark';
-  themeParams: Record<string, string | undefined>;
   ready(): void;
   expand(): void;
   disableVerticalSwipes?: () => void;
   setBackgroundColor?: (color: string) => void;
   setHeaderColor?: (color: string) => void;
+  setBottomBarColor?: (color: string) => void;
+  BackButton?: { show(): void; hide(): void; onClick(fn: () => void): void };
   onEvent(event: 'themeChanged', fn: () => void): void;
   openLink(url: string): void;
   showConfirm(message: string, callback: (ok: boolean) => void): void;

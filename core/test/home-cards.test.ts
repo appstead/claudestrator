@@ -11,10 +11,12 @@ const end = page.indexOf('views.home = {');
 assert.ok(start > 0 && end > start, 'the cards are where the test looks for them');
 
 const esc = (s: unknown): string => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-interface Home { homeTitle(tasks: object[]): string; finishedRow(tasks: object[]): string; taskCard(t: object): string }
+interface Home { homeTitle(tasks: object[]): string; finishedRow(tasks: object[]): string; taskCard(t: object): string; appsHtml(o: object): string }
 const ui: { showFinished?: boolean } = {};
-const { homeTitle, finishedRow, taskCard } = vm.runInNewContext(`(() => { ${page.slice(start, end)}\n return { homeTitle, finishedRow, taskCard }; })()`, {
+const { homeTitle, finishedRow, taskCard, appsHtml } = vm.runInNewContext(`(() => { ${page.slice(start, end)}\n return { homeTitle, finishedRow, taskCard, appsHtml }; })()`, {
   S: { ui },
+  PHONE: false,
+  window: { CS: { menuMark: (m: { plugin: string }) => `<img alt="${m.plugin}">` } },
   esc,
   icon: (name: string) => `<i data-icon="${name}"></i>`,
   money: (n: number) => `$${n}`,
@@ -97,4 +99,20 @@ test("home: a status has a shape of its own, and only a running one turns", () =
   assert.equal(of('stopped', 'muted', 'stopped'), 'circle-pause');
   assert.equal(of('done', 'ok', 'done'), 'circle-check');
   assert.equal(of('handed', 'muted', 'done'), 'circle-check');
+});
+
+test("home: what the apps have for you: each with the first of it, which opens the app at it; one with nothing is not there", () => {
+  const menu = (plugin: string) => ({ plugin, file: `/p/${plugin}`, title: plugin, pages: [{ page: 'first', title: 'First' }] });
+  const o = { pluginMenus: [menu('githor'), menu('jiraffe'), menu('cchand')], pluginNews: {
+    '/p/githor': { title: '3 to review', count: 3, tone: 'plain', items: [{ page: 'pulls', id: 'api#1', title: 'Rate <limits>', text: 'api #1', action: 'Review' }, { page: 'pulls', title: 'Two' }, { page: 'pulls', title: 'Three' }] },
+    '/p/cchand': { title: 'A session asks', count: 1, tone: 'you', items: [{ page: 'sessions', id: 's1', title: 'Which currency?', action: 'Answer' }] },
+  } };
+  const html = appsHtml(o);
+  assert.deepEqual([...html.matchAll(/<img alt="(\w+)">/g)].map((m) => m[1]), ['githor', 'cchand']);
+  assert.match(html, /<b>Rate &lt;limits&gt;<\/b><span>api #1<\/span><\/div><button class="btn sm" data-action="plugin-page" data-file="\/p\/githor" data-page="pulls" data-id="api#1">Review</);
+  assert.equal((html.match(/<li>/g) ?? []).length, 3, 'two of each at most');
+  // The one button of a narrow panel: at the thing itself when there is only one, else at the app.
+  assert.match(html, /home-app-open" data-action="plugin-page" data-file="\/p\/githor" data-page="pulls">Open</);
+  assert.match(html, /home-app-open" data-action="plugin-page" data-file="\/p\/cchand" data-page="sessions" data-id="s1">Answer</);
+  assert.equal(appsHtml({ ...o, pluginNews: {} }), '');
 });

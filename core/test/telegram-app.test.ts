@@ -203,7 +203,7 @@ test('mini app: a session asks only what the phone may; the answers come down it
 
 test('mini app: the phone may not write config or approve services: the set is pinned, and the server refuses the rest', async () => {
   assert.deepEqual([...REMOTE_METHODS].sort(), [
-    'answer', 'boot', 'checkAwake', 'config', 'configSnapshots', 'deleteTask', 'detect', 'editPipeline', 'fileDiff', 'health', 'message', 'offerTask', 'overview', 'permission', 'postReport',
+    'answer', 'boot', 'checkAwake', 'config', 'configSnapshots', 'deleteTask', 'detect', 'editPipeline', 'fileDiff', 'health', 'message', 'offerTask', 'overview', 'permission', 'pluginStates', 'postReport',
     'preview', 'previewScenario', 'repoStarts', 'retryComment', 'run', 'setAccount', 'setAwake', 'settings', 'skills', 'start', 'startBranches', 'stop', 'task', 'transcript', 'useWorktree', 'view',
   ]);
   const t = await served();

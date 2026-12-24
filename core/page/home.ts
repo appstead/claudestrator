@@ -175,6 +175,26 @@ interface Views {
     </article>`;
   }
 
+  /**
+   * What the plugins have for you: an app each, with the first of it. A narrow panel shows one row an app, whose button
+   * opens the first thing.
+   */
+  function appsHtml(o: Overview): string {
+    const app = (m: PluginMenu): string => {
+      const n = o.pluginNews[m.file];
+      if (!n) return '';
+      const open = (page: string, id = ''): string => `data-action="plugin-page" data-file="${esc(m.file)}" data-page="${esc(page)}"${id && ` data-id="${esc(id)}"`}`;
+      const first = n.items[0];
+      const at = first ? open(first.page, n.items.length === 1 ? first.id : '') : open(m.pages[0]!.page);
+      const sub = n.items.map((i) => i.title).join(', ');
+      const rows = n.items.slice(0, 2).map((i) => `<li><div class="grow"><b>${esc(i.title)}</b><span>${esc(i.text ?? '')}</span></div><button class="btn sm" ${open(i.page, i.id)}>${esc(i.action || 'Open')}</button></li>`);
+      return `<section class="home-app"><button class="home-app-head" ${open(first?.page ?? m.pages[0]!.page)}>${window.CS.menuMark(m)}<span class="grow"><b>${esc(n.title)}</b><span class="home-app-sub">${esc(sub || m.title)}</span></span>${icon('chevron', 'chev')}</button>
+        <button class="btn sm home-app-open" ${at}>${esc((n.items.length === 1 && first!.action) || 'Open')}</button>${rows.length ? `<ul>${rows.join('')}</ul>` : ''}</section>`;
+    };
+    const apps = PHONE ? '' : o.pluginMenus.map(app).join('');
+    return apps && `<h2>From your apps</h2>${apps}`;
+  }
+
   views.home = {
     detected: null,
     starting: false,
@@ -188,14 +208,14 @@ interface Views {
         persist();
       }
       $('#view')!.innerHTML = `
-        <div class="page home">
+        <div class="home-split"><div class="page home">
           <header class="page-head inbox-head"><h1 data-region="home-title"></h1><p class="home-sub">Say it in your own words. You approve the plan before any code is written, and the push before anything leaves this machine.</p></header>
           <div data-region="onboarding"></div>
           <section class="composer card" data-region-static="composer"></section>
           <div data-region="health"></div>
           <div data-region="tasks"></div>
           <div data-region="machines"></div>
-        </div>`;
+        </div><aside class="home-apps" data-region="home-apps" aria-label="From your apps"></aside></div>`;
       await loadOverview();
       if (!onScreen(views.home)) return; // you went on to another screen meanwhile
       // The first time in a folder: what agents may change there is asked before the first task.
@@ -240,6 +260,7 @@ interface Views {
       patch('health', homeHealth(o!.health));
       patch('tasks', this.tasksHtml(o!.tasks));
       patch('machines', machinesHtml(o!.machines));
+      patch('home-apps', appsHtml(o!));
     },
     apps: null,
     async loadApps() {

@@ -1,6 +1,7 @@
 // A plugin's backend: the program its manifest names, run with the host's Node from the plugin's folder, once you
 // allowed exactly that program. It prints one JSON line, `{"port": n, "token": "…"}`, serves its pages on 127.0.0.1
-// at that port, and stops when its stdin closes. One per plugin, started when a page of it is first opened.
+// at that port, and stops when its stdin closes. One per plugin, started when a page of it is first opened, or when it
+// is asked what it has for you (plugin-news.ts).
 import { spawn as nodeSpawn, type ChildProcessByStdio } from 'child_process';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
@@ -86,6 +87,9 @@ export function fileApprovals(file: string): BackendApprovals {
   };
 }
 
+/** How long a backend may take to say what it has: it may ask GitHub or a server. */
+const NEWS_MS = 30_000;
+
 type Child = ChildProcessByStdio<Writable, Readable, Readable>;
 
 export interface PluginBackendsDeps {
@@ -100,6 +104,8 @@ export interface PluginBackendsDeps {
 
 interface Running {
   child: Child;
+  /** The last of what it wrote to stderr. */
+  log: string;
   ready: Promise<{ port: number; token: string }>;
 }
 
@@ -124,10 +130,23 @@ export class PluginBackends {
   }
 
   /** Where a page of the plugin is, its backend started if it is not running; what to allow first if you have not. */
-  async open({ spec, page }: { spec: BackendSpec; page: string }): Promise<PluginPageOpen> {
+  async open({ spec, page, item }: { spec: BackendSpec; page: string; item?: string | undefined }): Promise<PluginPageOpen> {
     if (!(await this.#d.approvals.allowed(spec))) return { approve: { plugin: spec.plugin, dir: path.dirname(spec.file), script: spec.script, args: [...spec.args] } };
     const { port, token } = await this.#start(spec);
-    return { url: `http://127.0.0.1:${port}/?token=${encodeURIComponent(token)}&embed=1&page=${encodeURIComponent(page)}` };
+    return { url: `http://127.0.0.1:${port}/?token=${encodeURIComponent(token)}&embed=1&bar=1&page=${encodeURIComponent(page)}${item ? `&item=${encodeURIComponent(item)}` : ''}` };
+  }
+
+  /** What the plugin's backend has for you, as it answers; null while you have not allowed it, or when it has none. */
+  async news(spec: BackendSpec): Promise<unknown> {
+    if (!(await this.#d.approvals.allowed(spec))) return null;
+    const { port, token } = await this.#start(spec);
+    const res = await fetch(`http://127.0.0.1:${port}/claudestrator/news`, { headers: { 'x-claudestrator-token': token }, signal: AbortSignal.timeout(NEWS_MS), redirect: 'error' });
+    return res.ok ? ((await res.json()) as unknown) : null;
+  }
+
+  /** The end of what the plugin's running backend wrote to its log (stderr); empty when it does not run. */
+  log(file: string): string {
+    return [...this.#running].find(([key]) => key.startsWith(`${file}\n`))?.[1].log.trim() ?? '';
   }
 
   /** The library files of the plugins whose program runs. */
@@ -159,15 +178,14 @@ export class PluginBackends {
     }
     const dir = path.dirname(spec.file);
     const child = nodeSpawn(this.#d.runtime.command, [script, ...spec.args], { cwd: dir, env: { ...process.env, ...this.#d.runtime.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
-    const ready = new Promise<{ port: number; token: string }>((resolve, reject) => {
+    const made: Running = { child, log: '', ready: new Promise((resolve, reject) => {
       let out = '';
-      let err = '';
       const timer = setTimeout(() => fail(`it did not say where it listens within ${Math.round((this.#d.startMs ?? 20_000) / 1000)} s`), this.#d.startMs ?? 20_000);
       const fail = (why: string): void => {
         clearTimeout(timer);
         if (this.#running.get(key)?.child === child) this.#running.delete(key);
         child.kill();
-        reject(new Error(`${spec.plugin}: its backend did not start: ${why}${err.trim() ? ` (${err.trim().split('\n').pop()})` : ''}`));
+        reject(new Error(`${spec.plugin}: its backend did not start: ${why}${made.log.trim() ? ` (${made.log.trim().split('\n').pop()})` : ''}`));
       };
       child.stdout.on('data', (c: Buffer) => {
         out += c.toString('utf8');
@@ -181,16 +199,16 @@ export class PluginBackends {
         resolve(hello);
       });
       child.stderr.on('data', (c: Buffer) => {
-        err = (err + c.toString('utf8')).slice(-4000);
+        made.log = (made.log + c.toString('utf8')).slice(-20_000);
       });
       child.on('error', (e) => fail(e.message));
       // Gone, before or after it started: the next page opened starts it again.
       child.on('close', (code) => fail(`it exited with ${code ?? 'a signal'}`));
-    });
+    }) };
     // Its stdin stays open while it runs: closing it is how it is told to stop.
     child.stdin.on('error', () => undefined);
-    this.#running.set(key, { child, ready });
-    return ready;
+    this.#running.set(key, made);
+    return made.ready;
   }
 
   /** Stops every backend. */

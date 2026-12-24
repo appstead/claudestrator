@@ -21,11 +21,11 @@ function pageScripts(root) {
   };
 }
 
-/** The page's scripts as built from core/page, but the phone's own (telegram.ts), which its page server loads first. */
+/** The page's scripts as built from core/page, but the phone's own: telegram.ts, which its page server loads first, and mini.ts, last. */
 function builtPageScripts(root) {
   return fs
     .readdirSync(path.join(root, 'core', 'page'))
-    .filter((f) => f.endsWith('.ts') && !f.endsWith('.d.ts') && f !== 'telegram.ts')
+    .filter((f) => f.endsWith('.ts') && !f.endsWith('.d.ts') && !['telegram.ts', 'mini.ts'].includes(f))
     .map((f) => f.replace(/\.ts$/, '.js'));
 }
 

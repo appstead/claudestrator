@@ -39,7 +39,7 @@ interface FixReviewTextArgs {
 }
 
 (function () {
-  const { call, attempt, toast, icon, esc, md, $, $$, ago, clock, dur, money, size, plural, stepName, agentColor, OUTPUT_ICON, S, views, go, patch, persist, statusBadge, sourceChip, permissionCard, servicesWaitHtml, autosize, shake, fmtTokens, meter, level, scenarioChip, groupChip, sevCounts, loopLimits, SCENARIO_INFO, pipeRowHtml, pipeEditors, pipeDragging, modelChoices, EFFORT_LABEL, awakeMenu, awakePick, awakeHours, closeMenus, PHONE } = window.CS;
+  const { call, attempt, toast, icon, esc, md, $, $$, ago, clock, dur, miniSteps, money, size, plural, stepName, agentColor, OUTPUT_ICON, S, views, go, patch, persist, statusBadge, sourceChip, permissionCard, servicesWaitHtml, autosize, shake, fmtTokens, meter, level, scenarioChip, groupChip, sevCounts, loopLimits, SCENARIO_INFO, pipeRowHtml, pipeEditors, pipeDragging, modelChoices, EFFORT_LABEL, awakeMenu, awakePick, awakeHours, closeMenus, PHONE } = window.CS;
   const { lanes } = window;
 
   type ReadinessResult = Extract<TaskResult, { kind: 'readiness' }>;
@@ -1142,6 +1142,8 @@ interface FixReviewTextArgs {
       const repo = repos.find((x) => x.name === r.name)!;
       const says = [repo.mode === 'tests_only' ? 'tests only' : '', repo.baseBranch ? `from ${repo.baseBranch}` : ''].filter(Boolean).join(' · ');
       const steps = r.steps.map((step) => `<li><span class="plan-n">${++n}</span><div class="markdown">${md(step)}</div></li>`).join('');
+      // The phone: a line on each repo, which opens its steps.
+      if (PHONE) return `<details class="plan-fold" data-key="plan-${esc(r.name)}"><summary><h3>${icon('repo')}${esc(r.name)}<span class="plan-count">${plural(r.steps.length, 'step')}</span>${icon('chevron', 'chev')}</h3><p class="plan-gist">${esc([says, ...r.steps.map((x) => headline(x).title.replace(/[*_`]/g, '').replace(/[.,;]$/, ''))].filter(Boolean).join(', '))}</p></summary>${r.intro ? `<div class="markdown">${md(r.intro)}</div>` : ''}${steps ? `<ol>${steps}</ol>` : ''}${r.after ? `<div class="markdown">${md(r.after)}</div>` : ''}</details>`;
       return `<section class="plan-repo"><h3>${icon('repo')}${esc(r.name)}${says ? `<span class="muted small"${repo.baseBranch ? ` title="The task's branch starts from ${esc(repo.baseBranch)}, and its PR goes into it"` : ''}>${esc(says)}</span>` : ''}</h3>${r.intro ? `<div class="markdown">${md(r.intro)}</div>` : ''}${steps ? `<ol>${steps}</ol>` : ''}${r.after ? `<div class="markdown">${md(r.after)}</div>` : ''}</section>`;
     });
     return `<div class="plan-summary markdown">${md(parts.summary)}</div><div class="plan-repos">${cards.join('')}</div>${parts.rest ? `<div class="plan-doc markdown">${md(parts.rest)}</div>` : ''}`;
@@ -1249,7 +1251,7 @@ interface FixReviewTextArgs {
       ${!ownForm && (ui.lead || stopped || cp.step) ? `<p class="cp-lead">${esc(ui.lead)}${cp.step && !plan ? ` <span class="muted">At ${esc(stepName(cp.step))}.</span>` : ''}${stopped ? ' <span class="muted">The task is paused here; answering continues it.</span>' : ''}</p>` : ''}
       <div class="cp-body">${body}</div>
       ${ownForm ? '' : `<div class="cp-foot ${T.saying ? 'saying' : ''}">${needsFeedback ? `<textarea id="cp-feedback" class="input autosize" rows="1" data-input="cp-feedback" placeholder="${esc(ui.placeholder || 'Feedback (optional)')}" title="${esc(sendsHint(keyed, options))}">${esc(T.feedback)}</textarea>` : ''}
-      <div class="cp-actions">${plan ? `<button class="btn cp-say" data-action="say-change" aria-expanded="${T.saying}">${icon('message')}Change it</button>` : ''}${more}${fixes}${inBar.map(button).join('')}</div></div>`}
+      <div class="cp-actions">${plan ? `<button class="btn cp-say${PHONE ? ' ghost' : ''}" data-action="say-change" aria-expanded="${T.saying}">${PHONE ? 'Tell the planner what to change' : `${icon('message')}Change it`}</button>` : ''}${more}${fixes}${inBar.map(button).join('')}</div></div>`}
     </section>`;
   }
 
@@ -1684,6 +1686,8 @@ interface FixReviewTextArgs {
       return `${html}${PHONE ? '' : `<button class="icon-btn way-turn" data-action="turn-way" aria-label="${turn}" title="${turn}">${icon(down ? 'way-across' : 'way-down')}</button>`}`;
     }
     const open = Boolean(S.ui.stepsOpen);
+    // The phone: a row of marks, which opens every step.
+    if (PHONE && !open) return `<section class="way-card"><button class="way-mini" data-action="toggle-steps" aria-expanded="false" aria-label="Every step">${miniSteps(d.steps.map((x) => ({ kind: x.kind, agent: x.agent, repo: x.repo, label: x.label, status: x.status })))}${icon('chevron')}</button></section>`;
     return `<section class="way-card">${open ? html : wayInShort(d, score.cols)}<button class="icon-btn way-more" data-action="toggle-steps" aria-expanded="${open}" aria-label="${open ? 'Fewer steps' : 'Every step'}" title="${open ? 'Fewer steps' : 'Every step'}">${icon('chevron')}</button></section>`;
   }
 

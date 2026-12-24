@@ -16,8 +16,8 @@ function tokens(selector: string): Record<string, string> {
   assert.ok(at > 0, `${selector} is where the test looks for it`);
   return Object.fromEntries([...css.slice(at, css.indexOf('\n}', at)).matchAll(/--cs-([\w-]+):\s*([^;]+);/g)].map((m) => [m[1]!, m[2]!]));
 }
-const DARK = 'body:not(.vscode-high-contrast, .cs-phone)';
-const LIGHT = 'body.vscode-light:not(.cs-phone)';
+const DARK = 'body:not(.vscode-high-contrast)';
+const LIGHT = 'body.vscode-light';
 const OWN = 'html:not([data-colors="editor"])';
 const dark = tokens(`${OWN} ${DARK}`);
 const light = { ...dark, ...tokens(`${OWN} ${LIGHT}`) };

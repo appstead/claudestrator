@@ -387,6 +387,8 @@ export interface Overview {
   machines: MachineView[] | null;
   /** The pages of the plugins this project loads, for the side rail: an item for each plugin. */
   pluginMenus: PluginMenu[];
+  /** What the plugins have for you, by library file: of those whose program you allowed, and that have any. */
+  pluginNews: Record<string, PluginNews>;
 }
 
 /** An agent in the agents page, without its (long) instructions. */
@@ -553,10 +555,30 @@ export interface PluginView {
 /** A plugin's pages, as the side rail lists them: an item of their own, the plugin by its library file, each page by its id. */
 export interface PluginMenu {
   file: string;
+  /** Whose list it is on: this workspace's or yours. */
+  scope: 'user' | 'project';
   plugin: string;
   title: string;
   icon?: string;
   pages: { page: string; title: string; icon?: string }[];
+}
+
+/** One thing a plugin has for you: a row on Home, which opens `page` at it (`id` is the plugin's own, given back to it). */
+export interface PluginNewsItem {
+  page: string;
+  id?: string;
+  title: string;
+  text?: string;
+  /** What its button says; it opens the page either way. */
+  action?: string;
+}
+
+/** What a plugin has for you: a line on what it is, how much, whose turn (`you`, `run`: it works), and the first of it. */
+export interface PluginNews {
+  title: string;
+  count: number;
+  tone: 'you' | 'run' | 'plain';
+  items: PluginNewsItem[];
 }
 
 /** What opening a plugin's page gives: where its backend serves it, or what you would allow to run first. */

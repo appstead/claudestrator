@@ -5,7 +5,7 @@
    in vscode/scripts/mockups). Components read only these --cs-* tokens. Claudestrator has palettes of its own (below), each
    dark and light: <html data-colors> (the `claudestrator.colors` setting) picks one, and the class VS Code puts on
    <body> its dark or light. This block fills the tokens from VS Code's theme variables, for what keeps the host's
-   colours: `editor`, and high contrast; the phone sets its own from Telegram's theme. */
+   colours: `editor`, and high contrast. */
 :root {
   /* surfaces: the window's ground (rail, tabs), the page on it, a card on the page, a control on a card */
   --cs-bg-frame: var(--vscode-sideBar-background, var(--vscode-editorWidget-background));
@@ -152,7 +152,7 @@ body {
 }
 /* The palettes; the first two rules are graphite, the page's own. Every text colour reads on every ground it stands on,
    4.5:1 or more (core/test/palette.test.ts). */
-html:not([data-colors="editor"]) body:not(.vscode-high-contrast, .cs-phone) {
+html:not([data-colors="editor"]) body:not(.vscode-high-contrast) {
   color-scheme: dark;
   /* the greys */
   --cs-bg-frame: #121213;
@@ -206,7 +206,7 @@ html:not([data-colors="editor"]) body:not(.vscode-high-contrast, .cs-phone) {
   --cs-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
   --cs-scrim: rgba(10, 8, 13, 0.6);
 }
-html:not([data-colors="editor"]) body.vscode-light:not(.cs-phone) {
+html:not([data-colors="editor"]) body.vscode-light {
   color-scheme: light;
   --cs-bg-frame: #e8e8eb;
   --cs-bg-app: #ffffff;
@@ -243,7 +243,7 @@ html:not([data-colors="editor"]) body.vscode-light:not(.cs-phone) {
   --cs-scrim: rgba(31, 27, 39, 0.35);
 }
 /* The other greys: the same colours on them. */
-html[data-colors="slate"] body:not(.vscode-high-contrast, .cs-phone) {
+html[data-colors="slate"] body:not(.vscode-high-contrast) {
   --cs-bg-frame: #0e1217;
   --cs-bg-app: #151a21;
   --cs-bg-surface: #1c232c;
@@ -255,7 +255,7 @@ html[data-colors="slate"] body:not(.vscode-high-contrast, .cs-phone) {
   --cs-border-default: #28313c;
   --cs-border-strong: #435060;
 }
-html[data-colors="slate"] body.vscode-light:not(.cs-phone) {
+html[data-colors="slate"] body.vscode-light {
   --cs-bg-frame: #e1e7ee;
   --cs-bg-app: #ffffff;
   --cs-bg-surface: #f4f7fa;
@@ -267,7 +267,7 @@ html[data-colors="slate"] body.vscode-light:not(.cs-phone) {
   --cs-border-default: #dfe5ec;
   --cs-border-strong: #b3becb;
 }
-html[data-colors="warm"] body:not(.vscode-high-contrast, .cs-phone) {
+html[data-colors="warm"] body:not(.vscode-high-contrast) {
   --cs-bg-frame: #141210;
   --cs-bg-app: #1c1a17;
   --cs-bg-surface: #25221e;
@@ -279,7 +279,7 @@ html[data-colors="warm"] body:not(.vscode-high-contrast, .cs-phone) {
   --cs-border-default: #322e29;
   --cs-border-strong: #4f4941;
 }
-html[data-colors="warm"] body.vscode-light:not(.cs-phone) {
+html[data-colors="warm"] body.vscode-light {
   --cs-bg-frame: #ebe6de;
   --cs-bg-app: #ffffff;
   --cs-bg-surface: #f8f6f2;
@@ -292,7 +292,7 @@ html[data-colors="warm"] body.vscode-light:not(.cs-phone) {
   --cs-border-strong: #c2bab0;
 }
 /* Shades of a colour you pick: setColors in app.ts gives its hue and strength; how bright each is stays as in the others. */
-html[data-colors="custom"] body:not(.vscode-high-contrast, .cs-phone) {
+html[data-colors="custom"] body:not(.vscode-high-contrast) {
   --cs-bg-frame: hsl(var(--cs-own-hue) var(--cs-own-strength) 7%);
   --cs-bg-app: hsl(var(--cs-own-hue) var(--cs-own-strength) 10.5%);
   --cs-bg-surface: hsl(var(--cs-own-hue) var(--cs-own-strength) 13.5%);
@@ -304,7 +304,7 @@ html[data-colors="custom"] body:not(.vscode-high-contrast, .cs-phone) {
   --cs-border-default: hsl(var(--cs-own-hue) var(--cs-own-strength) 20%);
   --cs-border-strong: hsl(var(--cs-own-hue) var(--cs-own-strength) 32%);
 }
-html[data-colors="custom"] body.vscode-light:not(.cs-phone) {
+html[data-colors="custom"] body.vscode-light {
   --cs-bg-frame: hsl(var(--cs-own-hue) var(--cs-own-strength) 91%);
   --cs-bg-app: hsl(var(--cs-own-hue) var(--cs-own-strength) 100%);
   --cs-bg-surface: hsl(var(--cs-own-hue) var(--cs-own-strength) 97%);
@@ -317,26 +317,26 @@ html[data-colors="custom"] body.vscode-light:not(.cs-phone) {
   --cs-border-strong: hsl(var(--cs-own-hue) var(--cs-own-strength) 74%);
 }
 /* The editor's colours: the tokens as the first block fills them, with the theme's own button. */
-html[data-colors="editor"] body:not(.cs-phone) {
+html[data-colors="editor"] body {
   --cs-accent-default: var(--vscode-button-background);
   --cs-accent-hover: var(--vscode-button-hoverBackground);
   --cs-text-on-accent: var(--vscode-button-foreground);
 }
 /* Your own colour for the buttons (setButtons in app.ts sets it, with the text on it and its shade under the pointer): the
-   main ones filled with it, your turn's too, the others tinted. Not in high contrast, nor on the phone. */
-html[data-buttons] body:not(.vscode-high-contrast):not(.cs-phone) {
+   main ones filled with it, your turn's too, the others tinted. Not in high contrast. */
+html[data-buttons] body:not(.vscode-high-contrast) {
   --cs-accent-default: var(--cs-button);
   --cs-accent-hover: var(--cs-button-hover);
   --cs-text-on-accent: var(--cs-button-on);
   --cs-accent-border: color-mix(in srgb, var(--cs-text-primary) 16%, transparent);
 }
-html[data-buttons] body:not(.vscode-high-contrast):not(.cs-phone) .btn:not(.primary, .ghost, .warn, .danger, :disabled) { background: color-mix(in srgb, var(--cs-button) 18%, var(--cs-bg-raised)); }
-html[data-buttons] body:not(.vscode-high-contrast):not(.cs-phone) .btn:not(.primary, .ghost, .warn, .danger, :disabled):hover { background: color-mix(in srgb, var(--cs-button) 30%, var(--cs-bg-raised)); }
-html[data-buttons] body:not(.vscode-high-contrast):not(.cs-phone) .btn.you:not(:disabled) { background: var(--cs-button); color: var(--cs-button-on); }
-html[data-buttons] body:not(.vscode-high-contrast):not(.cs-phone) .btn.you:not(:disabled):hover { background: var(--cs-button-hover); }
+html[data-buttons] body:not(.vscode-high-contrast) .btn:not(.primary, .ghost, .warn, .danger, :disabled) { background: color-mix(in srgb, var(--cs-button) 18%, var(--cs-bg-raised)); }
+html[data-buttons] body:not(.vscode-high-contrast) .btn:not(.primary, .ghost, .warn, .danger, :disabled):hover { background: color-mix(in srgb, var(--cs-button) 30%, var(--cs-bg-raised)); }
+html[data-buttons] body:not(.vscode-high-contrast) .btn.you:not(:disabled) { background: var(--cs-button); color: var(--cs-button-on); }
+html[data-buttons] body:not(.vscode-high-contrast) .btn.you:not(:disabled):hover { background: var(--cs-button-hover); }
 /* A light theme that is not ours: a hue on white (or on its own tint) is too pale to read, so its text is the hue
    darkened. */
-html[data-colors="editor"] body.vscode-light, body.vscode-light.cs-phone, body.vscode-high-contrast-light {
+html[data-colors="editor"] body.vscode-light, body.vscode-high-contrast-light {
   --cs-status-run-text: color-mix(in srgb, var(--cs-hue-run) 55%, #000);
   --cs-status-ok-text: color-mix(in srgb, var(--cs-hue-ok) 55%, #000);
   --cs-status-warn-text: color-mix(in srgb, var(--cs-hue-warn) 55%, #000);
@@ -369,66 +369,6 @@ body.vscode-high-contrast {
   --cs-accent-default: var(--vscode-button-background);
   --cs-accent-hover: var(--vscode-button-hoverBackground);
   --cs-text-on-accent: var(--vscode-button-foreground);
-}
-/* The phone (telegram.ts): the same tokens, from Telegram's theme. Telegram sets --tg-theme-* on the page and keeps them
-   current; what its theme lacks (and a client older than the keys) falls back to the palettes of its own light and
-   dark. The class names are the editor's, which the script puts on <body> for the light-theme rules above. */
-body.cs-phone {
-  --cs-phone-bg: var(--tg-theme-bg-color, #ffffff);
-  --cs-phone-text: var(--tg-theme-text-color, #000000);
-  --cs-phone-hint: var(--tg-theme-hint-color, #999999);
-  --cs-phone-raised: var(--tg-theme-secondary-bg-color, #f1f1f1);
-  --cs-phone-section: var(--tg-theme-section-bg-color, var(--cs-phone-raised));
-  --cs-phone-border: var(--tg-theme-section-separator-color, #e0e0e0);
-  --cs-phone-button: var(--tg-theme-button-color, #2481cc);
-  --cs-phone-danger: var(--tg-theme-destructive-text-color, #ec3942);
-}
-body.cs-phone.vscode-dark {
-  --cs-phone-bg: var(--tg-theme-bg-color, #17212b);
-  --cs-phone-text: var(--tg-theme-text-color, #f5f5f5);
-  --cs-phone-hint: var(--tg-theme-hint-color, #708499);
-  --cs-phone-raised: var(--tg-theme-secondary-bg-color, #232e3c);
-  --cs-phone-border: var(--tg-theme-section-separator-color, #2f3b48);
-  --cs-phone-button: var(--tg-theme-button-color, #5288c1);
-}
-body.cs-phone {
-  --cs-font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, system-ui, sans-serif;
-  --cs-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  --cs-font-md: 14px;
-  --cs-bg-frame: var(--cs-phone-raised);
-  --cs-bg-app: var(--cs-phone-bg);
-  --cs-bg-surface: var(--cs-phone-raised);
-  --cs-bg-raised: var(--cs-phone-section);
-  --cs-bg-hover: var(--cs-phone-raised);
-  --cs-bg-selected: color-mix(in srgb, var(--cs-border-focus) 16%, transparent);
-  --cs-code-bg: var(--cs-phone-raised);
-  --cs-text-primary: var(--cs-phone-text);
-  --cs-text-secondary: var(--cs-phone-hint);
-  --cs-text-link: var(--tg-theme-link-color, var(--cs-phone-button));
-  --cs-border-default: var(--cs-phone-border);
-  --cs-border-focus: var(--cs-phone-button);
-  --cs-button-secondary-bg: var(--cs-phone-raised);
-  --cs-button-secondary-fg: var(--cs-phone-text);
-  --cs-button-secondary-hover: var(--cs-phone-raised);
-  --cs-input-bg: var(--cs-phone-raised);
-  --cs-input-fg: var(--cs-phone-text);
-  --cs-input-border: var(--cs-phone-border);
-  --cs-menu-bg: var(--cs-phone-section);
-  --cs-menu-fg: var(--cs-phone-text);
-  --cs-menu-selected-bg: var(--cs-phone-raised);
-  --cs-menu-selected-fg: var(--cs-phone-text);
-  --cs-toast-bg: var(--cs-phone-section);
-  --cs-toast-fg: var(--cs-phone-text);
-  --cs-hue-run: #3794ff;
-  --cs-hue-ok: #4caf50;
-  --cs-hue-warn: #d6a20b;
-  --cs-hue-err: var(--cs-phone-danger);
-  --cs-hue-red: var(--cs-phone-danger);
-  --cs-hue-blue: #3794ff;
-  --cs-hue-green: #4caf50;
-  --cs-hue-yellow: #d6a20b;
-  --cs-hue-purple: #9c6ade;
-  --cs-hue-orange: #e07b39;
 }
 /* Hover has no background in high contrast themes: it shows as a dashed outline. */
 body.vscode-high-contrast :is(.btn, .icon-btn, .nav-item, .task-card, .tab, .menu button, .agent-chip, .score-card):hover {
@@ -495,8 +435,6 @@ p { margin: 0 0 8px; }
 .shell.in-setup .rail-back { display: flex; }
 .shell.in-setup .rail .brand, .shell.in-setup .rail-new-row { display: none; }
 /* The phone: the folders open on the computer, to switch between. */
-.rail-ws:empty { display: none; }
-.rail-ws { padding: 0 var(--cs-space-1) var(--cs-space-2); }
 .rail-new-row { display: flex; gap: var(--cs-space-2); margin-bottom: var(--cs-space-3); }
 .rail-new { flex: 1; min-width: 0; }
 .btn.rail-search { flex: none; width: 36px; padding: 0; }
@@ -544,7 +482,7 @@ main { flex: 1 0 auto; min-width: 0; padding: 28px var(--cs-gutter) 60px; border
 .nav-item:hover { background: var(--cs-bg-hover); color: var(--cs-text-primary); }
 .nav-item.active { background: var(--cs-bg-selected); color: var(--cs-text-primary); }
 /* A count: coral when they wait for you, quiet otherwise. */
-.nb { display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 20px; padding: 0 6px; border-radius: var(--cs-radius-full); font-size: var(--cs-font-xs); font-weight: var(--cs-weight-strong); }
+.nb { background: var(--cs-bg-raised); display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 20px; padding: 0 6px; border-radius: var(--cs-radius-full); font-size: var(--cs-font-xs); font-weight: var(--cs-weight-strong); }
 .nb.you { background: var(--cs-you); color: var(--cs-you-on); }
 /* On the page's ground, not the rail's: a light rail is too dark for a status to read on its own tint. */
 .nb.warn { background: color-mix(in srgb, var(--cs-status-warn-text) 14%, var(--cs-bg-app)); color: var(--cs-status-warn-text); }
@@ -583,8 +521,6 @@ body.vscode-high-contrast :is(.nb.warn, .nb.run) { background: transparent; }
 .tree-task.tone-you .tt-hint { color: var(--cs-you); font-weight: var(--cs-weight-medium); }
 .tree-task.active { background: var(--cs-bg-selected); color: var(--cs-text-primary); }
 /* A task's menu (⋯): in All tasks, and in the rail of the phone, which has no right-click one. */
-.tree-row { display: flex; align-items: center; }
-.tree-row > .tree-task { flex: 1; min-width: 0; }
 .tree-task-menu { flex: none; }
 .tree-task-menu .menu { top: 28px; }
 /* The finished tasks in one row of Home. */
@@ -636,8 +572,8 @@ body.vscode-high-contrast :is(.task-tab, .screen-tab).active, body.vscode-high-c
   .shell.rail-collapsed .rail-new { padding-left: 0; padding-right: 0; }
   .shell.rail-collapsed .rail > .nav { width: 100%; }
   .shell.rail-collapsed .nav-item { position: relative; justify-content: center; padding: 0; }
-  .shell.rail-collapsed .nav-menu { display: none; }
-  .shell.rail-collapsed .nav-menu-pages.folded { display: block; }
+  .shell.rail-collapsed .nav-sub { display: none; }
+  .shell.rail-collapsed .nav-menu.open { background: var(--cs-bg-selected); }
   /* A count is a dot of its colour; its number is in its tooltip. */
   .shell.rail-collapsed .nav-item > .nb, .shell.rail-collapsed .nav-item > .mcp-dot { position: absolute; top: 5px; right: 8px; }
   .shell.rail-collapsed .nb { min-width: 0; width: 7px; height: 7px; padding: 0; font-size: 0; }
@@ -916,6 +852,8 @@ body.vscode-high-contrast .tc-marker { background: transparent; box-shadow: inse
 .tc-error { color: var(--cs-status-err-text); font-size: var(--cs-font-sm); margin-top: 5px; display: flex; gap: 6px; align-items: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tc-side { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
 .mini { display: flex; gap: 4px; flex-wrap: wrap; }
+/* One agent at work in several repos at once: its marks over one another. */
+.mini .at-once { display: inline-flex; flex-direction: column; gap: 2px; margin: -1px 0; }
 .mini .dot { width: 14px; height: 5px; border-radius: var(--cs-radius-full); background: var(--cs-border-strong); }
 .dot.s-done { background: var(--cs-status-ok-text); }
 .dot.s-running, .dot.s-next { background: var(--cs-status-run-text); }
@@ -2563,7 +2501,7 @@ body.cs-phone :is(
   .pipe-row[data-pipe^="scenario"] :is(.pipe-x, .menu-wrap, .pipe-runs), button:is([data-action="nav"]:is([data-name="repos"], [data-name="mcp"], [data-name="settings"]), [data-action="nav-settings"])
 ) { display: none; }
 /* A menu left with nothing the phone may do (the task's More, Fix in chat's model and effort) goes, with what opens it. */
-body.cs-phone .menu-wrap:not(:has(.menu [data-action])) { display: none; }
+body.cs-phone .menu-wrap:not(.acc-wrap):not(:has(.menu [data-action])) { display: none; }
 /* What edits the config stays on the page for reading, and does nothing. */
 body.cs-phone :is(
   [data-change^="agent-"], [data-change^="set-"], [data-change="tg-tunnel"], [data-change="plugin-enabled"], [data-change="plugin-setting"],
@@ -2572,16 +2510,165 @@ body.cs-phone :is(
 /* A status that links to a page the phone does not have (Integrations, Settings) stays, but leads nowhere. */
 body.cs-phone :is(a, span):is([data-action="nav"]:is([data-name="repos"], [data-name="mcp"], [data-name="settings"]), [data-action="nav-settings"]) { pointer-events: none; cursor: default; text-decoration: none; }
 
+/* Its own shell (mini.ts): no rail and no bar over the page, which Telegram draws; the four places along the bottom. */
+body.cs-phone { --cs-gutter: 18px; }
+body.cs-phone :is(.rail, .rail-scrim, .topbar, .tabs-bar) { display: none; }
+body.cs-phone .shell { display: block; }
+body.cs-phone .workarea { min-height: 100vh; padding: 0; }
+body.cs-phone main { padding: 22px var(--cs-gutter) calc(110px + env(safe-area-inset-bottom)); border-radius: 0; }
+body.cs-phone .phone-inner main { padding-bottom: 40px; }
+body.cs-phone h1 { margin: 0 0 18px; font-size: 26px; line-height: 32px; }
+.phone-nav:empty { display: none; }
+.phone-nav { position: fixed; left: 0; right: 0; bottom: 0; z-index: var(--cs-z-menu); display: flex; padding: 9px 8px calc(9px + env(safe-area-inset-bottom)); border-top: 1px solid var(--cs-border-default); background: var(--cs-bg-frame); }
+.phone-nav button { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 4px; min-height: 44px; padding: 0; border: 0; background: transparent; color: var(--cs-text-tertiary); font: inherit; font-size: var(--cs-font-xs); font-weight: var(--cs-weight-medium); cursor: pointer; }
+.phone-nav button.active { color: var(--cs-text-primary); }
+.pn-icon { position: relative; display: grid; }
+.pn-icon .ic { width: 23px; height: 23px; }
+.pn-icon .nb { position: absolute; left: 14px; top: -7px; min-width: 18px; height: 18px; padding: 0 5px; }
+.phone-fab { position: fixed; right: 18px; bottom: calc(92px + env(safe-area-inset-bottom)); z-index: var(--cs-z-menu); display: grid; place-items: center; width: 56px; height: 56px; border: 0; border-radius: 18px; background: var(--cs-accent-default); color: var(--cs-text-on-accent); box-shadow: var(--cs-shadow); cursor: pointer; }
+.phone-fab .ic { width: 24px; height: 24px; }
+/* Home: the tasks as cards, each with its one answer across it; a new one is written on a screen of its own. */
+body.cs-phone .home :is(.composer, [data-region="health"], [data-region="machines"], .home-unset) { display: none; }
+body.cs-phone .home .group:is(.g-attention, .g-running) { margin-top: 12px; }
+body.cs-phone .task-card { display: block; padding: 16px; border-radius: 18px; }
+body.cs-phone .task-card + .task-card { margin-top: 12px; }
+body.cs-phone .task-card .tc-title { font-size: 16px; line-height: 22px; }
+body.cs-phone .task-card .tc-meta { margin-top: 14px; }
+body.cs-phone .task-card .mini .dot { width: 20px; height: 7px; }
+body.cs-phone .task-card .mini .dot:is(.s-waiting, .s-running) { width: 34px; }
+body.cs-phone .task-card .tc-side { margin-top: 14px; }
+body.cs-phone .task-card .tc-side:not(:has(.btn, .chip)), body.cs-phone .g-running .tc-side { display: none; }
+body.cs-phone .task-card .tc-side .btn { flex: 1; min-height: 46px; }
+/* The lists: Apps, Setup, an app's news. */
+.phone-list { display: flex; flex-direction: column; gap: 12px; }
+.phone-row { display: flex; align-items: center; gap: 14px; width: 100%; min-height: 72px; padding: 14px 16px; border: 0; border-radius: 18px; background: var(--cs-bg-surface); color: var(--cs-text-primary); font: inherit; text-align: left; cursor: pointer; }
+.phone-row > .app-pic { width: 52px; height: 52px; border-radius: 15px; }
+.phone-row > .ic { flex: none; width: 24px; height: 24px; color: var(--cs-text-secondary); }
+.phone-row > .ic:last-child { width: 17px; height: 17px; color: var(--cs-text-tertiary); }
+.phone-row .grow { min-width: 0; }
+.phone-row :is(b, .grow > span) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.phone-row b { font-size: 16px; line-height: 22px; font-weight: var(--cs-weight-strong); }
+.phone-row .grow > span { color: var(--cs-text-secondary); font-size: var(--cs-font-sm); }
+.phone-news { margin: 0; padding: 0; list-style: none; }
+.phone-news li { padding: 12px 0; border-bottom: 1px solid var(--cs-border-default); }
+.phone-news :is(b, span) { display: block; overflow-wrap: anywhere; }
+.phone-news b { font-weight: var(--cs-weight-strong); }
+.phone-news span { color: var(--cs-text-secondary); font-size: var(--cs-font-sm); }
+.phone-note { display: flex; gap: 10px; margin: 18px 0 0; color: var(--cs-text-secondary); font-size: var(--cs-font-sm); }
+.phone-note .ic { flex: none; width: 17px; height: 17px; }
+.phone-folder { display: grid; gap: 6px; margin-bottom: 18px; }
+.phone-folder .input { min-height: 44px; }
+.phone-list + p { margin: 14px 0 0; }
+.phone-account { margin-top: 18px; }
+.phone-account .acc-menu { top: auto; bottom: calc(100% + 4px); }
+/* A task: what it is and how far, then what it asks, with the answer in reach of a thumb. */
+body.cs-phone .task-page .back { display: none; }
+body.cs-phone .th-title { font-size: 22px; line-height: 28px; }
+body.cs-phone .th-main { min-width: 0; flex: 1 1 100%; }
+body.cs-phone .way-card { padding: 0; background: transparent; }
+body.cs-phone .way-mini { display: flex; align-items: center; width: 100%; min-height: 36px; padding: 0; border: 0; background: transparent; cursor: pointer; }
+body.cs-phone .way-mini .mini { flex: 1; flex-wrap: nowrap; align-items: center; }
+body.cs-phone .way-mini .mini > * { flex: 1 1 0; min-width: 6px; max-width: 32px; }
+body.cs-phone .way-mini .mini > :is(.s-waiting, .s-running) { flex-grow: 2; max-width: 54px; }
+body.cs-phone .way-mini .dot { width: auto; height: 7px; }
+body.cs-phone .way-mini .ic { transform: rotate(90deg); color: var(--cs-text-tertiary); }
+body.cs-phone .plan-summary { font-size: 16px; line-height: 24px; }
+body.cs-phone .plan-repos { gap: 0; }
+.plan-fold { border-bottom: 1px solid var(--cs-border-default); padding: 12px 0; }
+.plan-fold summary { list-style: none; cursor: pointer; }
+.plan-fold summary::-webkit-details-marker { display: none; }
+.plan-fold summary h3 { display: flex; align-items: center; gap: 8px; margin: 0; }
+.plan-fold summary .plan-count { margin-left: auto; color: var(--cs-text-tertiary); font-size: var(--cs-font-sm); font-weight: var(--cs-weight-regular); }
+.plan-fold summary .chev { width: 16px; height: 16px; color: var(--cs-text-tertiary); transform: rotate(90deg); }
+.plan-fold[open] summary .chev { transform: rotate(-90deg); }
+.plan-fold .plan-gist { margin: 3px 0 0; color: var(--cs-text-secondary); }
+.plan-fold[open] .plan-gist { display: none; }
+body.cs-phone .cp-foot { flex-direction: column; align-items: stretch; margin-bottom: -40px; padding: 14px var(--cs-gutter) calc(14px + env(safe-area-inset-bottom)); }
+body.cs-phone .cp-foot > * { flex: none; }
+body.cs-phone .cp-foot .menu-wrap { align-self: center; }
+body.cs-phone .cp-foot .cp-actions { flex: none; flex-direction: column-reverse; align-items: stretch; flex-wrap: nowrap; }
+body.cs-phone .cp-foot .btn:is(.you, .primary) { min-height: 50px; border-radius: 14px; font-size: 16px; }
+body.cs-phone .cp-foot .cp-say { justify-content: center; background: transparent; }
+
 /* A plugin's page: its frame fills the work area. */
 .workarea:has(.plugin-page) { height: 100vh; }
 .workarea:has(.plugin-page) main { flex: 1; min-height: 0; padding: 0; display: flex; overflow: hidden; }
 .plugin-page { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .plugin-frame { flex: 1; width: 100%; border: 0; background: var(--cs-bg-app); }
-.plugin-approve { margin: var(--cs-space-6) var(--cs-space-5); max-width: 640px; }
-.plugin-approve h2 { display: flex; align-items: center; gap: var(--cs-space-2); }
-.plugin-approve pre { white-space: pre-wrap; word-break: break-all; }
-.nav-item.nav-sub { padding-left: 24px; }
-.nav-menu-pages.folded { display: none; }
+.app-frame { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.app-frame:has(> .plugin-frame.hidden), .app-frame:empty { display: none; }
+.app-body:not(:empty) { flex: 1; min-height: 0; overflow-y: auto; padding: 0 var(--cs-gutter) 40px; }
+/* The header every app has: its picture, its pages, the controls its page names. */
+.app-head { display: flex; align-items: center; flex: none; gap: 8px; min-height: 64px; padding: 10px 24px 10px 28px; border-bottom: 1px solid var(--cs-border-default); }
+.app-head > .app-pic { width: 30px; height: 30px; border-radius: 9px; margin-right: 4px; }
+.app-head > .ic { width: 22px; height: 22px; margin-right: 4px; color: var(--cs-text-secondary); }
+.app-head h1 { flex: none; margin: 0 12px 0 0; font-size: 17px; line-height: 24px; }
+.app-pages { flex: 0 1 auto; min-width: 0; }
+.app-head .menu { max-height: 60vh; overflow-y: auto; }
+.app-menu-label { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.app-search { position: relative; flex: 0 1 220px; min-width: 120px; }
+.app-search .ic { position: absolute; left: 12px; top: 50%; width: 15px; height: 15px; transform: translateY(-50%); color: var(--cs-text-tertiary); pointer-events: none; }
+.app-search input { width: 100%; height: 34px; padding: 0 12px 0 34px; border: 1px solid var(--cs-border-strong); border-radius: 10px; background: transparent; color: var(--cs-text-primary); font: inherit; }
+@media (max-width: 760px) {
+  .app-head { flex-wrap: wrap; min-height: 52px; padding: 8px var(--cs-gutter); }
+  .app-head > .app-pic { width: 24px; height: 24px; border-radius: 7px; }
+  .app-pages { order: 5; flex: 1 0 100%; }
+  .app-pages .tab { flex: 1; justify-content: center; }
+}
+/* An app that is not ready: what is left, step by step. */
+.app-setup { max-width: 620px; margin: 88px auto 0; }
+.app-setup-head { display: flex; align-items: center; gap: 20px; margin-bottom: 26px; }
+.app-setup-head > .app-pic { width: 72px; height: 72px; border-radius: 20px; }
+.app-setup-head > .ic { width: 40px; height: 40px; color: var(--cs-text-secondary); }
+.app-setup-head h2 { margin: 0 0 4px; font-size: 21px; line-height: 27px; }
+.app-setup-head p { margin: 0; overflow-wrap: anywhere; }
+.app-setup ol { margin: 0; padding: 0; list-style: none; border-bottom: 1px solid var(--cs-border-default); }
+.app-setup li { display: flex; align-items: center; gap: 14px; min-height: 68px; padding: 12px 0; border-top: 1px solid var(--cs-border-default); }
+.app-setup li > .ic { flex: none; width: 19px; height: 19px; color: var(--cs-text-tertiary); }
+.app-setup li.s-done > .ic { color: var(--cs-status-ok-text); }
+.app-setup li b { display: block; font-weight: var(--cs-weight-strong); }
+.app-setup li .muted { overflow-wrap: anywhere; }
+.app-setup-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 16px; }
+.app-log { max-height: 320px; overflow: auto; margin: 12px 0 0; padding: 12px 14px; border-radius: var(--cs-radius-md); background: var(--cs-code-bg); white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 760px) { .app-setup { margin-top: 28px; } }
+.nav-item.nav-menu.open { color: var(--cs-text-primary); }
+.nav-item.nav-sub { min-height: 30px; padding-left: 38px; font-size: var(--cs-font-sm); }
+/* Home's right side: what the apps have for you. */
+main:has(.home-apps:not(:empty)) { padding: 0; display: flex; flex-direction: column; }
+.home-split:has(.home-apps:not(:empty)) { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) 344px; }
+.home-split:has(.home-apps:not(:empty)) > .home { width: 100%; padding: 28px var(--cs-gutter) 60px; }
+.home-apps:empty { display: none; }
+.home-apps { border-left: 1px solid var(--cs-border-default); padding: 36px 28px 40px; }
+.home-apps > h2 { margin: 0 0 4px; }
+.home-app { padding: 16px 0; }
+.home-app + .home-app { border-top: 1px solid var(--cs-border-default); }
+.home-app-head { display: flex; align-items: center; gap: 10px; width: 100%; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.home-app-head > .app-pic { width: 22px; height: 22px; border-radius: 7px; }
+.home-app-head > .ic { flex: none; width: 18px; height: 18px; color: var(--cs-text-secondary); }
+.home-app-head > .chev { width: 15px; height: 15px; color: var(--cs-text-tertiary); }
+.home-app-head b { font-weight: var(--cs-weight-strong); }
+.home-app :is(.home-app-sub, .home-app-open) { display: none; }
+.home-app ul { margin: 8px 0 0; padding: 0; list-style: none; }
+.home-app li { display: flex; align-items: center; gap: 12px; padding: 5px 0 5px 32px; }
+.home-app li :is(b, span) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.home-app li .grow { min-width: 0; }
+.home-app li b { font-weight: var(--cs-weight-regular); font-size: var(--cs-font-sm); }
+.home-app li span { color: var(--cs-text-tertiary); font-size: var(--cs-font-xs); }
+@media (max-width: 1080px) {
+  .home-split:has(.home-apps:not(:empty)) { display: block; }
+  .home-split:has(.home-apps:not(:empty)) > .home { padding-bottom: 8px; }
+  .home-apps { border-left: 0; padding: 8px var(--cs-gutter) 40px; }
+  .home-app { display: flex; align-items: center; gap: 12px; padding: 0; min-height: 56px; }
+  .home-app + .home-app { border-top: 0; }
+  .home-app { border-bottom: 1px solid var(--cs-border-default); }
+  .home-app-head { flex: 1; min-width: 0; min-height: 56px; }
+  .home-app-head > .app-pic { width: 26px; height: 26px; }
+  .home-app-head .grow { min-width: 0; }
+  .home-app-head :is(b, .home-app-sub) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .home-app-head .home-app-sub { color: var(--cs-text-tertiary); font-size: var(--cs-font-xs); }
+  .home-app-head > .chev, .home-app ul { display: none; }
+  .home-app .home-app-open { display: inline-flex; }
+}
 
 /* The composer's menus: a quiet frame each, as wide as what it says. */
 .composer-bar .sc-current { min-height: 34px; padding: 0 12px; border-color: var(--cs-border-default); border-radius: 10px; background: transparent; color: var(--cs-text-primary); font-weight: var(--cs-weight-medium); }

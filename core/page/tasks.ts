@@ -31,7 +31,7 @@ interface Views {
 }
 
 (function () {
-  const { $, $$, PHONE, S, SETUP, SECTION_LOOK, actions, ago, esc, go, icon, loadOverview, miniSteps, money, newDot, okConfig, onScreen, patch, persist, plural, scInfo, statusMark, taskActions, taskMenu, views } = window.CS;
+  const { $, $$, PHONE, S, SETUP, SECTION_LOOK, actions, ago, esc, go, icon, loadOverview, menuMark, miniSteps, money, newDot, okConfig, onScreen, patch, persist, plural, scInfo, statusMark, taskActions, taskMenu, views } = window.CS;
 
   type StatusGroup = Exclude<NonNullable<UiState['tasksShow']>, 'all'>;
   const FILTERS: readonly (readonly [StatusGroup | 'all', string])[] = [
@@ -172,7 +172,9 @@ interface Views {
       .filter((t) => (find ? matches(wordsOf(t), find) : t.status.group !== 'done'))
       .slice(0, MOST)
       .map((t): Found => ({ group: 'Tasks', mark: `<span class="tone-${t.status.tone}">${statusMark(t)}</span>`, text: t.title, note: t.status.group === 'done' ? ago(t.updatedAt) : taskState(t), run: () => void go({ name: 'task', taskId: t.taskId }) }));
-    const apps = (PHONE ? [] : o.pluginMenus).flatMap((m) => m.pages.filter((p) => has(`${m.title} ${p.title}`)).map((p): Found => ({ group: 'In your apps', mark: icon(p.icon || m.icon || 'puzzle'), text: p.title, note: m.title, run: () => void go({ name: 'plugin-page', plugin: m.file, page: p.page }) })));
+    // What the apps have for you is found by its words; without words only the pages are there to go to.
+    const news = (PHONE || !find ? [] : o.pluginMenus).flatMap((m) => (o.pluginNews[m.file]?.items ?? []).filter((i) => has(`${i.title} ${i.text ?? ''}`)).map((i): Found => ({ group: 'In your apps', mark: menuMark(m), text: i.title, note: i.text || m.title, run: () => void go({ name: 'plugin-page', plugin: m.file, page: i.page, ...(i.id && { item: i.id }) }) })));
+    const pages = (PHONE ? [] : o.pluginMenus).flatMap((m) => m.pages.filter((p) => has(`${m.title} ${p.title}`)).map((p): Found => ({ group: 'In your apps', mark: menuMark(m), text: p.title, note: m.title, run: () => void go({ name: 'plugin-page', plugin: m.file, page: p.page }) })));
     const start: Found[] = find ? [{ group: 'Do', mark: icon('play'), text: `Start a task: “${find}”`, run: () => void go({ name: 'home', compose: find }) }] : [];
     const scenarios = !find || !okConfig() ? [] : views.home.scenarioIds().flatMap((id): Found[] => {
       const { label, icon: mark } = scInfo(id);
@@ -181,7 +183,7 @@ interface Views {
     const places = [{ name: 'home', label: 'Home', icon: 'home' }, { name: 'tasks', label: 'All tasks', icon: 'layers' }, ...SETUP.map((s) => ({ ...s, note: 'Setup' }))]
       .filter((p) => has(p.label))
       .map((p): Found => ({ group: 'Do', mark: icon(p.icon), text: p.label, ...('note' in p && { note: 'Setup' }), run: () => void go({ name: p.name }) }));
-    return [...tasks, ...apps, ...start, ...scenarios, ...places];
+    return [...tasks, ...news, ...pages, ...start, ...scenarios, ...places];
   }
 
   let box: HTMLDialogElement | null = null;
