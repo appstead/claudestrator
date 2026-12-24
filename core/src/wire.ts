@@ -185,8 +185,8 @@ export interface Rpc {
   message: { params: { taskId: string } & AgentMessage; result: Void };
   permission: { params: { requestId: string; allow: boolean; message?: string | undefined }; result: Void };
   openDiff: { params: { taskId: string }; result: Void };
-  /** What the push would send of one file, while its question is open. */
-  pushDiff: { params: { taskId: string; repo: string; file: string }; result: FilePatch };
+  /** One file's part of the change a question is about: before a push, or before a review is posted. */
+  fileDiff: { params: { taskId: string; repo: string; file: string }; result: FilePatch };
   openRepo: { params: { taskId: string; repo: string }; result: Void };
   revealTask: { params: { taskId: string }; result: Void };
   /** Deletes a task after your yes: the computer's modal, or the phone's own dialog, which sends `confirmed`. */

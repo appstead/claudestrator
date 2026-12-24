@@ -220,8 +220,8 @@ function taskRpc(ctx: RpcContext) {
       await ctx.engine.answer({ taskId, checkpointId, option, args: { feedback, at, omit, pr, model, confirmed: true } });
     },
 
-    async $pushDiff({ taskId, ...of }: Rpc['pushDiff']['params']) {
-      return ctx.engine.pushDiff(taskId, of);
+    async $fileDiff({ taskId, ...of }: Rpc['fileDiff']['params']) {
+      return ctx.engine.fileDiff(taskId, of);
     },
 
     async $postReport({ taskId }: { taskId: string }) {

@@ -6,6 +6,7 @@ import { spawn } from 'child_process';
 import { exists, ownTemp } from './files';
 import { ORCH_DIR, type StateLayout } from './state';
 import { branchName, sharedBranch } from './machine';
+import { cutPatch } from './patch';
 import type { Config, TaskState } from './types';
 import type { BlockedRepo as Blocked, ChangedFile, FilePatch } from './wire';
 
@@ -170,8 +171,6 @@ const HOST_GIT = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'
  */
 const paths = (stdout: string): string[] => stdout.split('\0').filter(Boolean);
 
-/** A longer patch of one file is a generated one: nobody reads it to its end on a screen. */
-const MAX_PATCH = 400_000;
 const FILE_STATE: Readonly<Record<string, ChangedFile['state']>> = { A: 'new', C: 'new', D: 'deleted', R: 'renamed' };
 
 /** `git diff --name-status -z` and `--numstat -z` of the same commits, as one list. */
@@ -422,7 +421,7 @@ class GitRepo {
   /** What a range of commits changes in one file, as a patch. */
   async filePatch(range: string, { path: file, from }: Pick<ChangedFile, 'path' | 'from'>): Promise<FilePatch> {
     const { stdout } = await this.gitWith({ env: { GIT_LITERAL_PATHSPECS: '1' } }, '--no-pager', 'diff', '-M', '--no-textconv', '--no-ext-diff', '--no-color', range, '--', file, ...(from ? [from] : []));
-    return { patch: stdout.slice(0, MAX_PATCH), cut: stdout.length > MAX_PATCH };
+    return cutPatch(stdout);
   }
 
   /**

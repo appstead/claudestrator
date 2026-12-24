@@ -640,7 +640,7 @@ test('PR review: Fix in terminal on its question finishes it and opens the termi
     await b.eval(`(async () => { await window.CS.go({ name: 'task', taskId: ${JSON.stringify(taskId)} }); return true; })()`);
     const button = `document.querySelector('.checkpoint [data-action="fix-review-terminal"]')`;
     await until(`!!${button}`, 'the button on the question');
-    await b.eval(`document.querySelector('.rv-pick[data-id="0.1"]').click(); true`);
+    await b.eval(`document.querySelector('[data-change="rv-pick"][data-id="0.1"]').click(); true`);
     const at = await b.eval(`(() => { const el = ${button}; el.scrollIntoView({ block: 'center' }); const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
     for (const type of ['mousePressed', 'mouseReleased']) await b.send('Input.dispatchMouseEvent', { type, x: at.x, y: at.y, button: 'left', clickCount: 1 });
     await until(`window.__asked.length === 2`, 'the answer and the fix');

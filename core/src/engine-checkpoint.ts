@@ -14,6 +14,7 @@ import { EngineError } from './errors';
 import { wideningText } from './widen';
 import type { TaskService, DispatchResult } from './store';
 import { checksOf, gateTries } from './gates';
+import { cutPatch, splitPatch } from './patch';
 import { openingTitle, prSummary } from './pr';
 import type { CheckpointContext, CommentResult, FilePatch, PendingService } from './wire';
 import type { Checkpoint, Config, EventBody, EventOf, PrWish, Spec, TaskGroup, TaskState } from './types';
@@ -184,7 +185,7 @@ export class Checkpoints {
         const config = await this.ctx.config();
         const pr = s.spec!.pr!;
         const post = await this.ctx.reviewToPost(s, config);
-        const diff = await this.ctx.svc.readArtifact(s.taskId, `reviews/r${s.review.round}/diff.patch`).catch(() => '');
+        const diff = await this.#reviewed(s);
         // Each finding where it would go, for you to leave any out before it does.
         const items = placeFindings({ verdicts: reviewedVerdicts(s), diff, repo: pr.repo, dir: this.ctx.layout.worktree(s.taskId, pr.repo) }).map((i) => ({
           id: i.id,
@@ -197,7 +198,7 @@ export class Checkpoints {
           // One comment has no line comments.
           inline: i.inline && !post.single,
         }));
-        const value: CheckpointContext = { format: 'markdown', text: postPreview(post, pr.url), review: { url: pr.url, repo: pr.repo, head: pr.head, items, ...(post.single && { single: true as const }) } };
+        const value: CheckpointContext = { format: 'markdown', text: postPreview(post, pr.url), changes: splitPatch(diff).map(({ patch: _patch, ...f }) => ({ repo: pr.repo, ...f })), review: { url: pr.url, repo: pr.repo, head: pr.head, items, ...(post.single && { single: true as const }) } };
         this.ctx.questionContext.set(s.taskId, { id: cp.id, at: cp.at, value });
         return value;
       }
@@ -211,15 +212,24 @@ export class Checkpoints {
     }
   }
 
-  /** What the push the task asks about would send of one file. */
-  async pushDiff(taskId: string, { repo, file }: { repo: string; file: string }): Promise<FilePatch> {
+  /** One file's part of the change the task asks about: what a push would send of it, or what the reviewers read. */
+  async fileDiff(taskId: string, { repo, file }: { repo: string; file: string }): Promise<FilePatch> {
     const s = await this.ctx.svc.state(taskId);
+    if (s.checkpoint?.id === 'post-review') {
+      const change = splitPatch(await this.#reviewed(s)).find((f) => f.path === file);
+      return cutPatch(change?.patch ?? '');
+    }
     const [r] = s.checkpoint?.id === 'confirm-push' && s.repos.some((x) => x.name === repo) ? taskRepos({ workspace: this.ctx.workspace, layout: this.ctx.layout, state: s, config: await this.ctx.config(), names: [repo] }) : [];
-    if (!r) throw new EngineError('stale_checkpoint', 'The task no longer asks whether to push this');
+    if (!r) throw new EngineError('stale_checkpoint', 'The task no longer asks about this change');
     const branch = branchName(s) as string;
     const range = `${await r.git.baseRef(await pushBase({ repo: r, state: s, branch }), branch)}..${branch}`;
     const change = (await r.git.filesIn(range)).find((f) => f.path === file);
     return change ? r.git.filePatch(range, change) : { patch: '', cut: false };
+  }
+
+  /** The diff the reviewers of the last round read. */
+  #reviewed(s: TaskState): Promise<string> {
+    return this.ctx.svc.readArtifact(s.taskId, `reviews/r${s.review.round}/diff.patch`).catch(() => '');
   }
 
   /** The context made for this very question, if it was. */

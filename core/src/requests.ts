@@ -117,7 +117,7 @@ const PARAMS: { [M in keyof Rpc]: Check } = {
   message: obj({ taskId: id, text: T.str(1), 'key?': id }),
   permission: obj({ requestId: id, allow: T.bool(), 'message?': T.str() }),
   openDiff: task,
-  pushDiff: obj({ taskId: id, repo: id, file: T.str(1) }),
+  fileDiff: obj({ taskId: id, repo: id, file: T.str(1) }),
   openRepo: obj({ taskId: id, repo: id }),
   revealTask: task,
   deleteTask: obj({ taskId: id, 'confirmed?': T.bool() }),
@@ -213,7 +213,7 @@ function parsePageRequest(msg: unknown): Parsed | null {
  */
 const REMOTE_METHODS: ReadonlySet<keyof Rpc> = new Set<keyof Rpc>([
   'boot', 'view', 'overview', 'health', 'detect', 'config', 'settings', 'skills', 'checkAwake', 'configSnapshots', 'setAccount',
-  'task', 'transcript', 'run', 'stop', 'useWorktree', 'repoStarts', 'answer', 'pushDiff', 'message', 'permission', 'setAwake', 'postReport', 'retryComment', 'editPipeline',
+  'task', 'transcript', 'run', 'stop', 'useWorktree', 'repoStarts', 'answer', 'fileDiff', 'message', 'permission', 'setAwake', 'postReport', 'retryComment', 'editPipeline',
   'preview', 'start', 'startBranches', 'previewScenario', 'offerTask', 'deleteTask',
 ]);
 

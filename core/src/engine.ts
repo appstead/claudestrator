@@ -832,9 +832,9 @@ class Engine extends EventEmitter {
     return this.#checkpoints.answer(taskId, checkpointId, option, args);
   }
 
-  /** What the push the task asks about would send of one file. */
-  pushDiff(taskId: string, of: { repo: string; file: string }): Promise<FilePatch> {
-    return this.#checkpoints.pushDiff(taskId, of);
+  /** One file's part of the change the task asks about. */
+  fileDiff(taskId: string, of: { repo: string; file: string }): Promise<FilePatch> {
+    return this.#checkpoints.fileDiff(taskId, of);
   }
 
   sendMessage(taskId: string, message: AgentMessage): void {

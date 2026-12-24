@@ -367,7 +367,7 @@ export interface CheckpointContext {
   subtasks?: { key: string; summary: string; type: string }[];
   file?: string | undefined;
   repos?: { name: string; branch: string | null; base: string; files: number; dir: string }[];
-  /** Before a push: every file it would send, by repo. */
+  /** Before a push: every file it would send, by repo. Before a review is posted: every file its reviewers read. */
   changes?: (ChangedFile & { repo: string })[];
   /** Before a push: how the repos' checks went the last time they ran. */
   checks?: GateCheck[];

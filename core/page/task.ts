@@ -149,14 +149,14 @@ interface FixReviewTextArgs {
       lead: 'The reviewers are done. Below is what would be posted: comments on the lines the pull request changed, and one summary with the rest. Nothing is posted until you choose.',
       options: {
         post: { label: 'Post the review', kind: 'primary', icon: 'pr' },
-        skip: { label: 'Finish without posting', kind: 'secondary', icon: 'check', hint: 'The review stays here, in the steps and their reports.' },
+        skip: { label: 'Finish without posting', kind: 'ghost', icon: 'check', hint: 'The review stays here, in the steps and their reports.' },
       },
     },
   };
 
 
   /** What you do with a question starts anew with each. */
-  const NEW_QUESTION = () => ({ attempt: 0, file: null, patches: {}, pr: { draft: false, comment: false }, saying: false });
+  const NEW_QUESTION = () => ({ unpicked: new Set<string>(), attempt: 0, file: null, patches: {}, pr: { draft: false, comment: false }, saying: false });
 
   /** What the screen remembers between refreshes. */
   const T: {
@@ -180,6 +180,10 @@ interface FixReviewTextArgs {
     msgTo: string;
     cpKey: string | null;
     feedback: string;
+    /** Before a review is posted: the findings you unticked, by id. */
+    unpicked: Set<string>;
+    /** A readiness report shows only what is missing. */
+    missing: boolean;
     /** At red checks: the try whose output is on screen; 0 for the last. */
     attempt: number;
     /** Before a push: the file on screen, the changes read so far, and how you want the PRs opened. */
@@ -218,6 +222,7 @@ interface FixReviewTextArgs {
     feedback: '',
     ...NEW_QUESTION(),
     formAt: '',
+    missing: false,
     sev: 'all',
     answers: { at: null, byQ: {} },
     prPick: {},
@@ -233,7 +238,7 @@ interface FixReviewTextArgs {
     not_ready: { label: 'Not ready', icon: 'x', tone: 'error', lead: 'Some criteria are not met, or a gap blocks the release.' },
     needs_check: { label: 'Needs a human check', icon: 'eye', tone: 'warn', lead: 'What the code can show is done; some criteria can only be verified by hand.' },
   };
-  const CRITERION_UI: Record<string, { label: string; icon: string }> = { met: { label: 'met', icon: 'check' }, partial: { label: 'partial', icon: 'alert' }, not_met: { label: 'not met', icon: 'x' }, unverifiable: { label: 'check by hand', icon: 'eye' } };
+  const CRITERION_UI: Record<string, { label: string; icon: string }> = { met: { label: 'met', icon: 'circle-check' }, partial: { label: 'partial', icon: 'alert' }, not_met: { label: 'not met', icon: 'circle-x' }, unverifiable: { label: 'check by hand', icon: 'eye' } };
   const SEVERITIES = ['critical', 'high', 'medium', 'low'];
   const COMMENT_WHAT: Record<string, string> = { plan: 'the plan', prs: 'the PR links', report: 'the report' };
   /** The built-in scenario that reviews a pull request (config-builtin.ts). */
@@ -264,6 +269,8 @@ interface FixReviewTextArgs {
     size: 'sm' | '';
     kind?: FixKind;
     title?: string;
+    /** How many findings it is for: then it is what the question suggests. */
+    count?: number;
   }
   /** The review's button while the review still asks whether to post it: one click finishes it too. */
   const REVIEW_FIX_NOW = "Finish the review without posting it, and open Claude Code in a terminal, in the pull request's worktree, to fix the ticked findings and push them to the pull request's branch.";
@@ -280,15 +287,15 @@ interface FixReviewTextArgs {
    * review found. The caret picks the model and effort it runs with; the pick is remembered for the next time. `size`
    * matches the buttons next to it (`sm` in a banner); `title` says what a click does where it does more than open it.
    */
-  function fixButton({ size, kind = 'failure', title = FIX_KINDS[kind].title }: FixButtonArgs) {
+  function fixButton({ size, kind = 'failure', title = FIX_KINDS[kind].title, count }: FixButtonArgs) {
     const k = FIX_KINDS[kind];
     const model = fixModel(kind);
     const effort = fixEffort(kind) || '';
-    const btn = size ? `btn ${size}` : 'btn';
+    const btn = `btn${size ? ` ${size}` : ''}${count === undefined ? '' : ' primary you'}`;
     const models = modelChoices(S.overview && S.overview.defaults);
     if (!models.some(([v]) => v === model)) models.push([model, model]);
     return `<span class="menu-wrap fix-wrap">
-      <span class="split-btn"><button class="${btn}" data-action="${k.action}" title="${esc(title)}">${icon('sparkles')}${k.label}<span class="${k.cls}-pick muted">${esc(fixPick(kind))}</span></button><button class="${btn} split-caret" data-action="eff-menu" title="Model and effort for the fix" aria-label="Model and effort">▾</button></span>
+      <span class="split-btn"><button class="${btn}" data-action="${k.action}" title="${esc(title)}">${icon('sparkles')}${count ? k.label.replace('Fix ', `Fix ${count} `) : k.label}<span class="${k.cls}-pick muted">${esc(fixPick(kind))}</span></button><button class="${btn} split-caret" data-action="eff-menu" title="Model and effort for the fix" aria-label="Model and effort">▾</button></span>
       <div class="menu fix-menu">
         <div class="menu-title">Claude Code fixes it with</div>
         <label class="field"><span>Model</span><select class="input" data-change="${k.cls}-model">${models.map(([v, l]) => `<option value="${esc(v)}" ${v === model ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
@@ -312,13 +319,13 @@ interface FixReviewTextArgs {
 
   const colors = () => Object.fromEntries(((S.overview && S.overview.config && S.overview.config.ok && S.overview.config.agents) || []).map((a) => [a.name, a.color]));
 
-  /** The findings of the review on screen you unticked, by id. */
-  const untickedFindings = () => $$<HTMLInputElement>('.rv-pick').filter((c) => !c.checked).map((c) => c.dataset.id ?? '').filter(Boolean);
+  /** The findings of the review on screen you ticked: what a fix is for. */
+  const pickedFindings = (d: TaskScreen): ReviewItemView[] => (d.checkpointContext?.review?.items ?? []).filter((i) => !T.unpicked.has(i.id));
 
   /** Finishes a review without posting it, for its findings to be fixed: whether it did. */
   const finishToFix = async (at: string): Promise<boolean> => {
-    const omit = untickedFindings();
-    if (!$$<HTMLInputElement>('.rv-pick').some((c) => c.checked)) {
+    const omit = [...T.unpicked];
+    if (!pickedFindings(T.d!).length) {
       toast('Tick the findings to fix', 'warn');
       return false;
     }
@@ -352,7 +359,7 @@ interface FixReviewTextArgs {
 
   views.task = {
     async enter(route) {
-      Object.assign(T, { taskId: route.taskId ?? '', d: null, viewKey: null, follow: true, solo: false, round: null, ...NEW_QUESTION(), formAt: '', working: false, msg: '', msgTo: '', cpKey: null, sev: 'all', tab: '', prPick: {}, reviewing: false, starts: null, bases: {} });
+      Object.assign(T, { taskId: route.taskId ?? '', d: null, viewKey: null, follow: true, solo: false, round: null, ...NEW_QUESTION(), formAt: '', missing: false, working: false, msg: '', msgTo: '', cpKey: null, sev: 'all', tab: '', prPick: {}, reviewing: false, starts: null, bases: {} });
       $('#view')!.innerHTML = `
         <div class="page task-page">
           <button class="back" data-action="go-home">${icon('back')}All tasks</button>
@@ -380,6 +387,7 @@ interface FixReviewTextArgs {
               </div>
               <div class="tab-body" data-tab="activity" data-region="tab-activity"></div>
               <div class="tab-body" data-tab="files" data-region="tab-files"></div>
+              <div class="tab-body" data-tab="diff" data-region="tab-diff"></div>
               <div class="tab-body" data-tab="plan" data-region="tab-plan"></div>
               <div class="tab-body" data-tab="ticket" data-region="tab-ticket"></div>
               <div class="tab-body" data-tab="flow" data-region="tab-flow"></div>
@@ -462,7 +470,8 @@ interface FixReviewTextArgs {
         Object.assign(T, NEW_QUESTION());
         patch('task-checkpoint', d.checkpointFull ? checkpointHtml(d) : '');
         drawForm(d);
-      } else if (formAt(d) !== T.formAt) drawForm(d);
+        // A report's form holds nothing of yours: it is drawn as the task changes.
+      } else if (formAt(d) !== T.formAt || !d.checkpointFull) drawForm(d);
       void loadPatch(d);
       patch('task-result', outcomeHtml(d));
       // A re-render would drop the chip being dragged.
@@ -476,6 +485,7 @@ interface FixReviewTextArgs {
       if (tab === 'output') drawCrew(d);
       if (tab === 'activity') patch('tab-activity', activityHtml(d));
       if (tab === 'files') patch('tab-files', filesHtml(d));
+      if (tab === 'diff') patch('tab-diff', diffHtml(d));
       if (tab === 'plan') patch('tab-plan', planHtml(d));
       if (tab === 'ticket') patch('tab-ticket', ticketHtml(d));
       if (tab === 'flow') patch('tab-flow', flowHtml(d));
@@ -569,7 +579,7 @@ interface FixReviewTextArgs {
         $$<HTMLButtonElement>(':is(.checkpoint, .ask) button').forEach((b) => (b.disabled = true));
         el.classList.add('busy');
         // Posting a review: the findings you unticked stay out of it.
-        const omit = checkpointId === 'post-review' && option === 'post' ? untickedFindings() : [];
+        const omit = checkpointId === 'post-review' && option === 'post' ? [...T.unpicked] : [];
         const pr = option === 'push' || option === 'push-comment' ? prWish(T.d!) : {};
         const ok = await attempt('answer', { taskId: T.taskId, checkpointId, option, feedback: spec?.feedback ? feedback || undefined : undefined, at: T.d!.checkpointFull!.at, ...(omit.length && { omit }), ...(Object.keys(pr).length && { pr }), ...(el.dataset.model && { model: el.dataset.model }) });
         $$<HTMLButtonElement>(':is(.checkpoint, .ask) button').forEach((b) => (b.disabled = false));
@@ -644,6 +654,10 @@ interface FixReviewTextArgs {
         if (r) toast(r.ok ? `Commented on ${T.d!.source!.label}` : `Still not posted: ${r.error}`, r.ok ? 'ok' : 'error');
         views.task.load(false);
       },
+      'crit-filter': (el) => {
+        T.missing = el.dataset.id === 'missing';
+        patch('task-result', outcomeHtml(T.d!));
+      },
       'sev-filter': (el) => {
         T.sev = el.dataset.sev;
         patch('task-result', outcomeHtml(T.d!));
@@ -679,7 +693,7 @@ interface FixReviewTextArgs {
       },
       'push-file': (el) => {
         T.file = { repo: el.dataset.repo, path: el.dataset.path };
-        redrawCheckpoint();
+        redrawChange();
         void loadPatch(T.d!);
       },
       'toggle-steps': () => {
@@ -722,8 +736,7 @@ interface FixReviewTextArgs {
       'fix-review': () => {
         const review = T.d!.checkpointContext && T.d!.checkpointContext.review;
         if (!review) return;
-        const ticked = $$<HTMLInputElement>('.rv-pick').filter((c) => c.checked).map((c) => c.dataset.id ?? '');
-        const items = review.items.filter((i) => ticked.includes(i.id));
+        const items = pickedFindings(T.d!);
         if (!items.length) return toast('Tick the findings the task should fix', 'warn');
         go({ name: 'home', scenario: 'deliver', compose: fixReviewText({ d: T.d!, review, items }) });
       },
@@ -785,6 +798,11 @@ interface FixReviewTextArgs {
       },
     },
     changes: {
+      'rv-pick': (el) => {
+        if (el.checked) T.unpicked.delete(el.dataset.id);
+        else T.unpicked.add(el.dataset.id);
+        redrawCheckpoint();
+      },
       'pr-draft': (el) => {
         T.pr.draft = el.checked;
         drawForm(T.d!);
@@ -1223,12 +1241,14 @@ interface FixReviewTextArgs {
             })
             .join('')}<button data-action="refine-plan" title="Claude Code in a terminal, to talk the plan over with you and change it where you ask. Approve it here after.">${icon('terminal')}Refine in terminal</button></div></span>`
       : '';
-    const fixes = `${cp.id === 'post-review' && ctx.review && ctx.review.items.length ? `${fixButton({ size: '', kind: 'review', title: REVIEW_FIX_NOW })}<button class="btn" data-action="fix-review" title="A delivery task prefilled with the ticked findings, starting from the pull request's branch ${esc(ctx.review.head)}: its PR goes into that branch. This review still waits here: post it or finish it after.">${icon('play')}Fix in new task</button>` : ''}${d.fix === 'checkpoint' ? fixButton({ size: '' }) : ''}`;
+    if (cp.id === 'post-review' && ctx.review?.items.length) return reviewQuestionHtml({ body, review: ctx.review });
+    const fixes = d.fix === 'checkpoint' ? fixButton({ size: '' }) : '';
     const keyed = submitOption(cp, { ...ui, options });
+    const ownForm = Object.hasOwn(FORMS, cp.id);
     return `<section class="checkpoint cp-${cp.id}">
-      ${!formAt(d) && (ui.lead || stopped || cp.step) ? `<p class="cp-lead">${esc(ui.lead)}${cp.step && !plan ? ` <span class="muted">At ${esc(stepName(cp.step))}.</span>` : ''}${stopped ? ' <span class="muted">The task is paused here; answering continues it.</span>' : ''}</p>` : ''}
+      ${!ownForm && (ui.lead || stopped || cp.step) ? `<p class="cp-lead">${esc(ui.lead)}${cp.step && !plan ? ` <span class="muted">At ${esc(stepName(cp.step))}.</span>` : ''}${stopped ? ' <span class="muted">The task is paused here; answering continues it.</span>' : ''}</p>` : ''}
       <div class="cp-body">${body}</div>
-      ${formAt(d) ? '' : `<div class="cp-foot ${T.saying ? 'saying' : ''}">${needsFeedback ? `<textarea id="cp-feedback" class="input autosize" rows="1" data-input="cp-feedback" placeholder="${esc(ui.placeholder || 'Feedback (optional)')}" title="${esc(sendsHint(keyed, options))}">${esc(T.feedback)}</textarea>` : ''}
+      ${ownForm ? '' : `<div class="cp-foot ${T.saying ? 'saying' : ''}">${needsFeedback ? `<textarea id="cp-feedback" class="input autosize" rows="1" data-input="cp-feedback" placeholder="${esc(ui.placeholder || 'Feedback (optional)')}" title="${esc(sendsHint(keyed, options))}">${esc(T.feedback)}</textarea>` : ''}
       <div class="cp-actions">${plan ? `<button class="btn cp-say" data-action="say-change" aria-expanded="${T.saying}">${icon('message')}Change it</button>` : ''}${more}${fixes}${inBar.map(button).join('')}</div></div>`}
     </section>`;
   }
@@ -1244,12 +1264,27 @@ interface FixReviewTextArgs {
 
   /** Reads the change of the file on screen, once per question. */
   async function loadPatch(d: TaskScreen): Promise<void> {
-    const f = d.checkpointFull?.id === 'confirm-push' ? fileShown(d) : undefined;
+    const f = d.checkpointFull?.id === 'confirm-push' || tabOf(d) === 'diff' ? fileShown(d) : undefined;
     const read = T.patches;
     if (!f || fileKey(f) in read) return;
     read[fileKey(f)] = undefined;
-    read[fileKey(f)] = await call('pushDiff', { taskId: d.taskId, repo: f.repo, file: f.path }).catch((e: unknown) => ({ error: e instanceof Error ? e.message : String(e) }));
-    if (T.patches === read) redrawCheckpoint();
+    read[fileKey(f)] = await call('fileDiff', { taskId: d.taskId, repo: f.repo, file: f.path }).catch((e: unknown) => ({ error: e instanceof Error ? e.message : String(e) }));
+    if (T.patches === read) redrawChange();
+  }
+
+  /** The change on screen drawn again: in the push's question, or on the review's Diff tab. */
+  function redrawChange(): void {
+    if (tabOf(T.d!) === 'diff') patch('tab-diff', diffHtml(T.d!));
+    else redrawCheckpoint();
+  }
+
+  /** The files of the change a question is about, and the one on screen. */
+  function diffHtml(d: TaskScreen): string {
+    const ctx = d.checkpointContext;
+    const changes = ctx?.changes ?? [];
+    const file = fileShown(d);
+    const repos = ctx?.repos ?? [...new Set(changes.map((f) => f.repo))].map((name) => ({ name, base: '' }));
+    return `<div class="cf"><nav class="cf-files" aria-label="Changed files">${window.changes.files({ changes, repos, open: file, icon })}</nav>${file ? window.changes.patch({ file, patch: T.patches[fileKey(file)] }) : ''}</div>`;
   }
 
   /** How the checks of what is pushed went the last time they ran, in one line. */
@@ -1263,7 +1298,6 @@ interface FixReviewTextArgs {
   function pushHtml(d: TaskScreen, ctx: Partial<CheckpointContext>): string {
     const repos = ctx.repos ?? [];
     const changes = ctx.changes ?? [];
-    const file = fileShown(d);
     const total = (of: 'added' | 'removed') => changes.reduce((n, f) => n + (f[of] ?? 0), 0);
     const where = repos.length === 1 ? `<code>${esc(repos[0]!.branch || '?')}</code><span class="muted">→ ${esc(repos[0]!.base)}</span>` : repos[0]?.branch ? `<code>${esc(repos[0].branch)}</code>` : '';
     let says = '';
@@ -1286,7 +1320,7 @@ interface FixReviewTextArgs {
     }
     return `<div class="cf-top">${where}<span class="cf-n">${plural(changes.length, 'file')}<span class="cf-add">+${total('added')}</span><span class="cf-del">−${total('removed')}</span></span><button class="btn ghost sm" data-action="open-diff">${icon('ext')}Combined diff</button>${checksHtml(ctx.checks ?? [])}</div>
       ${says}
-      <div class="cf"><nav class="cf-files" aria-label="Changed files">${window.changes.files({ changes, repos, open: file, icon })}</nav>${file ? window.changes.patch({ file, patch: T.patches[fileKey(file)] }) : ''}</div>
+      ${diffHtml(d)}
       <details class="log-details" data-key="push-commits"><summary>Commits</summary><pre class="log">${esc(ctx.text || '')}</pre></details>`;
   }
 
@@ -1394,6 +1428,17 @@ interface FixReviewTextArgs {
   }
   const retryWord = (): string => (T.feedback.trim() ? 'Try again with this' : 'Try again');
 
+  /** A review's findings to tick, over a bar that says how many are, with what to do about them. */
+  function reviewQuestionHtml({ body, review }: { body: string; review: NonNullable<CheckpointContext['review']> }): string {
+    const n = pickedFindings(T.d!).length;
+    return `<section class="checkpoint cp-post-review">
+      <div class="cp-body">${body}</div>
+      <div class="cp-foot"><span class="cp-note"><b>${n} of ${review.items.length} picked</b> <span class="muted">Fixing finishes this review by itself.</span></span>
+      <div class="cp-actions"><button class="btn ghost" data-action="answer" data-option="skip" title="The review stays here, in the steps and their reports; nothing is posted.">Finish without fixing</button><span class="menu-wrap cp-more"><button class="icon-btn" data-action="eff-menu" aria-haspopup="menu" aria-label="Other ways on" title="Other ways on">${icon('dots')}</button>
+          <div class="menu" role="menu"><button data-action="fix-review" title="A delivery task prefilled with the ticked findings, starting from the pull request's branch ${esc(review.head)}: its PR goes into that branch. This review still waits here: post it or finish it after.">${icon('play')}Fix in new task</button></div></span><button class="btn" data-action="answer" data-option="post">${icon('pr')}Post the review</button>${fixButton({ size: '', kind: 'review', title: REVIEW_FIX_NOW, count: n })}</div></div>
+    </section>`;
+  }
+
   /** The question on screen drawn again, with what you typed in it: the screen's render leaves it while it is the same one. */
   function redrawCheckpoint(): void {
     if (T.d && T.d.checkpointFull) patch('task-checkpoint', checkpointHtml(T.d));
@@ -1401,14 +1446,21 @@ interface FixReviewTextArgs {
 
   /** The questions whose answer is a form of its own, beside what they are about, in place of the bar under it. */
   const FORMS: Record<string, (d: TaskScreen, cp: NonNullable<TaskScreen['checkpointFull']>) => string> = { 'confirm-push': pushFormHtml, 'gate-failure': redFormHtml };
-  const askHtml = (d: TaskScreen): string => FORMS[d.checkpointFull!.id]!(d, d.checkpointFull!);
+  /** Whether the report on screen is a readiness check's: what to do with it stands beside it. */
+  const reports = (d: TaskScreen): boolean => d.result?.kind === 'readiness' && d.status.key !== 'running';
+  const formOf = (d: TaskScreen): (() => string) | undefined => {
+    const cp = d.checkpointFull;
+    if (cp && Object.hasOwn(FORMS, cp.id)) return () => FORMS[cp.id]!(d, cp);
+    return reports(d) ? () => readinessFormHtml(d) : undefined;
+  };
   /** Where that form is: beside the work, or under it where there is no room. */
-  const formAt = (d: TaskScreen): '' | 'side' | 'below' => (!d.checkpointFull || !Object.hasOwn(FORMS, d.checkpointFull.id) ? '' : room() >= FORM_FROM ? 'side' : 'below');
+  const formAt = (d: TaskScreen): '' | 'side' | 'below' => (!formOf(d) ? '' : room() >= FORM_FROM ? 'side' : 'below');
 
   function drawForm(d: TaskScreen): void {
     T.formAt = formAt(d);
-    patch('task-form', T.formAt === 'side' ? askHtml(d) : '');
-    patch('task-form-below', T.formAt === 'below' ? askHtml(d) : '');
+    const html = formOf(d)?.() ?? '';
+    patch('task-form', T.formAt === 'side' ? html : '');
+    patch('task-form-below', T.formAt === 'below' ? html : '');
   }
 
   /** What you answered a question of the plan: one of its answers, or your own words (empty, they count as its default). */
@@ -1454,15 +1506,31 @@ interface FixReviewTextArgs {
    * summary), for you to untick what should not; then the whole of it as it would be posted.
    */
   function postReviewHtml(ctx: Partial<CheckpointContext>): string {
-    const items = (ctx.review && ctx.review.items) || [];
-    const item = (i: ReviewItemView) =>
-      `<label class="rv-item sev-${esc(i.severity)}"><input type="checkbox" class="rv-pick" data-id="${esc(i.id)}" checked><span class="sev">${esc(i.severity)}</span><span class="grow">${i.path ? `<code>${esc(i.path)}${i.line !== undefined ? `:${i.line}` : ''}</code> ` : ''}${esc(i.problem)}${i.fix ? `<span class="muted"> → ${esc(i.fix)}</span>` : ''}</span><span class="muted small">${esc(i.agent)}</span></label>`;
-    const list = (title: string, of: ReviewItemView[]) => (of.length ? `<h4>${esc(title)}</h4><div class="rv-list">${of.map(item).join('')}</div>` : '');
-    const lists = items.length
-      ? `${list('Comments on the changed lines', items.filter((i) => i.inline))}${list('In the summary comment', items.filter((i) => !i.inline))}<p class="muted small">Untick what should not go. The summary with the reviewers' verdicts goes in any case.</p>`
-      : '<p class="muted">The reviewers found nothing: only the summary with their verdicts goes.</p>';
-    return `${lists}<details class="log-details"><summary>As it would be posted</summary><div class="doc-frame"><div class="markdown">${md(ctx.text || '')}</div></div></details>`;
+    const items = ctx.review?.items ?? [];
+    const goes = ctx.review?.single ? 'one comment with the findings still open and how the rounds went, in place of the last one a review of yours posted there' : "the ticked findings, on their lines where the pull request changed them, and one summary with the reviewers' verdicts";
+    const row = (i: ReviewItemView) => {
+      const { title } = headline(i.problem);
+      const more = toldMore(i);
+      return `<label class="rv-row"><input type="checkbox" class="tick" data-change="rv-pick" data-id="${esc(i.id)}" ${T.unpicked.has(i.id) ? '' : 'checked'}><span class="rv-body"><b>${inline(title)}</b><span class="rv-where">${i.path ? `<code>${esc(i.path)}${i.line !== undefined ? `:${i.line}` : ''}</code>` : ''}<span>${esc(i.agent)}</span>${i.inline || ctx.review?.single ? '' : '<span title="Its line is not one the pull request changed">in the summary</span>'}</span>${more ? `<span class="rv-more">${more}</span>` : ''}</span><span class="rv-sev sev-${esc(i.severity)}">${esc(i.severity)}</span></label>`;
+    };
+    return `${items.length ? `<div class="rv-rows">${items.map(row).join('')}</div>` : "<p class=\"cp-lead\">Only the summary with the reviewers' verdicts would go.</p>"}
+      <details class="log-details" data-key="as-posted"><summary>As it would be posted</summary><p class="muted small">Post the review sends ${goes}. Nothing goes until you choose.</p><div class="doc-frame"><div class="markdown">${md(ctx.text || '')}</div></div></details>`;
   }
+
+  /** What an agent wrote in a sentence or two: the first as a heading, the rest under it. */
+  function headline(text: string): { title: string; rest: string } {
+    const m = /^([\s\S]{8,180}?[.!?])\s+(?=[A-Z`"'(])([\s\S]+)$/.exec(text.trim());
+    return { title: (m ? m[1]! : text.trim()).replace(/\.$/, ''), rest: m ? m[2]! : '' };
+  }
+
+  /** What a finding says past its first sentence, and how to fix it. */
+  const toldMore = (f: { problem: string; fix?: string }): string => {
+    const { rest } = headline(f.problem);
+    return [rest && inline(rest), f.fix && `<b>Fix:</b> ${inline(f.fix)}`].filter(Boolean).join(' ');
+  };
+
+  /** A line of an agent's words: its code as code, the rest as text. */
+  const inline = (text: string): string => esc(text).replace(/`([^`]+)`/g, '<code>$1</code>');
 
   /** The changes an agent made to the repo's settings: each file as written, and as it is now. */
   function protectedChangesHtml(ctx: Partial<CheckpointContext>): string {
@@ -1521,7 +1589,7 @@ interface FixReviewTextArgs {
   function cardText(d: TaskScreen, s: StepItem): { title: string; line: string } {
     if (s.kind === 'intake') return { title: esc(d.source && d.source.kind !== 'text' ? d.source.label : 'Description'), line: s.status === 'done' ? 'read' : s.status === 'running' ? 'being read' : '' };
     if (s.kind === 'human') {
-      const [open, done, what] = s.id === 'approve-plan' ? ['Approve', 'Approved', 'the plan'] : s.id === 'confirm-push' ? ['Confirm', 'Confirmed', 'the push'] : s.id === 'approve-step' ? ['Approve', 'Approved', 'the result'] : s.id === 'gate-failure' ? ['Decide', 'Decided', 'on red checks'] : [s.label ?? 'Decide', s.label ?? 'Decided', s.status === 'waiting' ? 'waits for you' : ''];
+      const [open, done, what] = s.id === 'approve-plan' ? ['Approve', 'Approved', 'the plan'] : s.id === 'confirm-push' ? ['Confirm', 'Confirmed', 'the push'] : s.id === 'approve-step' ? ['Approve', 'Approved', 'the result'] : s.id === 'post-review' && d.checkpointContext?.review?.items.length ? ['Pick what to fix', 'Picked', plural(d.checkpointContext.review.items.length, 'finding')] : s.id === 'gate-failure' ? ['Decide', 'Decided', 'on red checks'] : [s.label ?? 'Decide', s.label ?? 'Decided', s.status === 'waiting' ? 'waits for you' : ''];
       return { title: esc(s.status === 'done' ? done : open), line: esc(s.status === 'done' && s.endedAt ? `${s.id === 'approve-plan' ? 'by you, ' : ''}${new Date(s.endedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}` : what) };
     }
     // What the way ends in: a PR per repo.
@@ -1697,8 +1765,8 @@ interface FixReviewTextArgs {
   /** The tab of what the task asks you, by its question. */
   const ASK_TAB: Record<string, string> = { 'approve-plan': 'Plan', 'approve-step': 'Result', 'gate-failure': 'Checks', 'agent-failure': 'What happened', 'review-limit': 'Review', 'protected-changes': 'Settings', 'hook-failure': 'Hook', 'confirm-push': 'Changes', 'post-review': 'Findings', split: 'Sub-tasks' };
 
-  /** The details have a column beside the work, unless a question's form has it, the agents take the whole width, or there is none to spare. */
-  const hasSide = (d: TaskScreen): boolean => room() >= SIDE_FROM && formAt(d) !== 'side' && (!d.live || crewOf(d).mode === 'one');
+  /** The details have a column beside the work, unless a question's form has it, a review's findings or the agents take the whole width, or there is none to spare. */
+  const hasSide = (d: TaskScreen): boolean => room() >= SIDE_FROM && formAt(d) !== 'side' && d.checkpointFull?.id !== 'post-review' && (!d.live || crewOf(d).mode === 'one');
 
   /** The screen's tabs: what the task asks or came to first, when there is something. */
   function tabsOf(d: TaskScreen): TabArgs[] {
@@ -1706,7 +1774,8 @@ interface FixReviewTextArgs {
     const result = d.status.key !== 'running' && outcomeHtml(d) !== '';
     return [
       ...(cp ? [{ id: 'now', label: ASK_TAB[cp.id] ?? 'Question', asks: true }] : result ? [{ id: 'now', label: d.result ? 'Report' : 'Result' }] : []),
-      { id: 'output', label: 'Agents' },
+      { id: 'output', label: d.source?.kind === 'pr' && d.pipeline.stages.length && d.pipeline.stages.every((st) => st.output === 'verdict') ? 'Reviewers' : 'Agents' },
+      ...(cp?.id === 'post-review' && d.checkpointContext?.changes?.length ? [{ id: 'diff', label: 'Diff' }] : []),
       { id: 'files', label: 'Files', count: d.files.length },
       ...(d.planText && cp?.id !== 'approve-plan' ? [{ id: 'plan', label: 'Plan' }] : []),
       { id: 'ticket', label: 'Ticket' },
@@ -1731,6 +1800,8 @@ interface FixReviewTextArgs {
           const repos = d.checkpointContext?.repos ?? [];
           return `What changes in ${repos.length === 1 ? repos[0]!.name : repos.length ? plural(repos.length, 'repository', 'repositories') : 'the task'}`;
         }
+        if (cp?.id === 'post-review' && d.checkpointContext?.review) return d.checkpointContext.review.items.length ? plural(d.checkpointContext.review.items.length, 'finding') : 'Nothing found';
+        if (!cp && d.result?.kind === 'readiness') return readinessTitle(d.result);
         if (cp?.id === 'gate-failure') return redTitle(d.checkpointContext?.tries ?? []);
         return cp ? (cp.id === 'approve-plan' && planWaits(d) ? 'The plan needs your answer' : cpUi(cp).title) : d.result ? 'What the check found' : 'What came of it';
       case 'output':
@@ -1753,7 +1824,9 @@ interface FixReviewTextArgs {
     const tab = ({ id, label, count, asks }: TabArgs) => `<button class="tab ${on === id ? 'active' : ''}" data-action="tab" data-tab="${id}">${asks && on !== id ? '<span class="tab-asks" title="It waits for your answer"></span>' : ''}${label}${count ? `<span class="count">${count}</span>` : ''}</button>`;
     const crew = on === 'output' ? crewOf(d) : NO_CREW;
     const apart = crew.mode === 'lanes' && crew.nodes.every((n) => n.step.repo) ? `<span class="head-note">Read-only outside each lane’s repository${icon('shield')}</span>` : '';
-    return `<h2>${esc(titleOf(d, on))}</h2><div class="task-head-side">${apart}${file ? `<button class="btn ghost sm" data-action="open-artifact" data-file="${esc(file)}" data-preview="1">${icon('ext')}Open in editor</button>` : ''}<div class="tabs">${tabsOf(d).map(tab).join('')}</div></div>`;
+    const blockers = on === 'now' && d.checkpointFull?.id === 'post-review' ? (d.checkpointContext?.review?.items ?? []).filter((i) => i.severity === 'blocker').length : 0;
+    const note = blockers ? `<span class="head-note head-by">${blockers === 1 ? '1 blocks the merge' : `${blockers} block the merge`}</span>` : '';
+    return `<h2>${esc(titleOf(d, on))}${note}</h2><div class="task-head-side">${apart}${file ? `<button class="btn ghost sm" data-action="open-artifact" data-file="${esc(file)}" data-preview="1">${icon('ext')}Open in editor</button>` : ''}<div class="tabs">${tabsOf(d).map(tab).join('')}</div></div>`;
   }
 
   // ---------- the pipeline as a diagram ----------
@@ -2026,6 +2099,57 @@ interface FixReviewTextArgs {
     return failed.filter((c, i) => !failed.slice(i + 1).some((x) => x.what === c.what));
   }
 
+  const isGap = (c: ReadinessResult['criteria'][number]): boolean => c.status === 'partial' || c.status === 'not_met';
+  /** What is left to do, the criteria that are not met first: a gap of its own says what one of them lacks. */
+  const gapsOf = (r: ReadinessResult): number => r.criteria.filter(isGap).length || r.gaps.length;
+  const CRITERIA_ORDER = ['not_met', 'partial', 'unverifiable', 'met'];
+  /** More criteria met than this fold into a line. */
+  const MET_SHOWN = 5;
+
+  function readinessTitle(r: ReadinessResult): string {
+    const missing = r.criteria.filter(isGap).length;
+    const byHand = r.criteria.filter((c) => c.status === 'unverifiable').length;
+    if (missing) return `Not yet: ${plural(missing, 'criterion is', 'criteria are')} missing`;
+    if (r.verdict === 'not_ready') return `Not yet: ${plural(r.gaps.length, 'gap')} left`;
+    if (byHand) return `Done, with ${plural(byHand, 'criterion', 'criteria')} to check by hand`;
+    return `Ready: ${r.criteria.length === 1 ? 'the criterion is' : `all ${r.criteria.length} criteria are`} met`;
+  }
+
+  /** A readiness check's report: each criterion with what shows it, the ones not met first, then the gaps. */
+  function readinessHtml(r: ReadinessResult, summaries: string): string {
+    const row = (c: (typeof r.criteria)[number]) => {
+      const u = CRITERION_UI[c.status]!;
+      return `<div class="crit s-${c.status}"><span class="crit-ic" title="${esc(u.label)}">${icon(u.icon)}</span><div class="crit-body"><b>${inline(c.criterion)}</b>${c.evidence ? `<div class="muted">${inline(c.evidence)}</div>` : ''}</div>${c.files.length ? `<div class="crit-files">${c.files.map((f) => `<code>${esc(f)}</code>`).join('')}</div>` : ''}</div>`;
+    };
+    const sorted = [...r.criteria].sort((a, b) => CRITERIA_ORDER.indexOf(a.status) - CRITERIA_ORDER.indexOf(b.status));
+    const open = sorted.filter((c) => c.status !== 'met');
+    const met = T.missing ? [] : sorted.filter((c) => c.status === 'met');
+    const folds = met.length > MET_SHOWN + 1 && open.length > 0;
+    const pick = open.length && open.length < r.criteria.length ? `<div class="tabs"><button class="tab ${T.missing ? '' : 'active'}" data-action="crit-filter" data-id="all">All<span class="count">${r.criteria.length}</span></button><button class="tab ${T.missing ? 'active' : ''}" data-action="crit-filter" data-id="missing">Missing<span class="count">${open.length}</span></button></div>` : '';
+    return `<section class="r-readiness">
+      <div class="crit-top"><div class="rc-summary">${summaries}</div>${pick}</div>
+      ${r.derivedCriteria ? `<p class="muted small rc-note">${icon('info')}The ticket has no acceptance criteria; these were derived from its description.</p>` : ''}
+      <div class="criteria">${[...open, ...(folds ? met.slice(0, MET_SHOWN) : met)].map(row).join('')}${folds ? `<details data-key="met"><summary>${met.length - MET_SHOWN} more are met</summary>${met.slice(MET_SHOWN).map(row).join('')}</details>` : ''}</div>
+      ${r.gaps.length ? `<h3 class="rc-sub">Gaps</h3><div class="criteria">${r.gaps.map((g) => `<div class="crit"><div class="crit-body"><b>${inline(headline(g.problem).title)}</b>${toldMore(g) ? `<div class="muted">${toldMore(g)}</div>` : ''}</div><span class="rv-sev sev-${esc(g.severity)}">${esc(g.severity)}</span></div>`).join('')}</div>` : ''}
+    </section>`;
+  }
+
+  /** What to do with a readiness check's report, and what it read. */
+  function readinessFormHtml(d: TaskScreen): string {
+    const r = d.result as ReadinessResult;
+    const gaps = gapsOf(r);
+    const n = gaps === 1 ? 'the gap' : `the ${gaps} gaps`;
+    const jira = d.source?.kind === 'jira';
+    const posted = d.comments.some((c) => c.what === 'report' && c.ok);
+    const post = jira ? `<button class="btn${gaps ? '' : ' primary'}" data-action="post-report" title="Comment on ${esc(d.source!.label)} with this result">${icon('message')}${posted ? 'Put it on the ticket again' : 'Put the report on the ticket'}</button>` : '';
+    const file = d.files.some((f) => f.path === 'report.md') ? `<button class="btn ghost" data-action="open-artifact" data-file="report.md" data-preview="1">${icon('ext')}Open the report</button>` : '';
+    const says = gaps ? `A new task starts with ${gaps === 1 ? 'this gap' : 'these gaps'} as its ticket. You approve its plan first.${d.status.group === 'done' ? ' This check’s tab closes once it starts.' : ''}` : VERDICT_UI[r.verdict]!.lead;
+    const read = r.work.map((w) => `<div class="kv"><span>${esc(w.repo)}</span><div>${esc(w.ref || 'as it is now')}</div></div>`).join('');
+    return `<h2>${gaps ? 'Finish the rest?' : 'Nothing left to do'}</h2><p class="muted">${esc(says)}</p>
+      <div class="ask-do">${gaps ? `<button class="btn primary" data-action="fix-gaps">${icon('play')}Start a task for ${n}</button>` : ''}${post}${file}</div>
+      <section class="ask-read"><h3>What was read</h3>${read}<div class="kv"><span>Changed</span><div>nothing</div></div></section>`;
+  }
+
   function reportHtml(d: TaskScreen) {
     const r = d.result;
     if (!r) return '';
@@ -2036,24 +2160,7 @@ interface FixReviewTextArgs {
       d.source && d.source.kind === 'jira' && !running ? `<button class="btn sm" data-action="post-report" title="Comment on ${esc(d.source.label)} with this result">${icon('jira')}${posted ? 'Post to Jira again' : 'Post to Jira'}</button>` : '',
     ];
     const summaries = r.summaries.map((x) => `<div class="markdown">${r.summaries.length > 1 ? `<b>${esc(x.agent)}:</b> ` : ''}${md(x.text)}</div>`).join('');
-    if (r.kind === 'readiness') {
-      const v = VERDICT_UI[r.verdict]!;
-      const open = r.gaps.length || r.criteria.some((c) => c.status !== 'met');
-      if (open && !running) actions.push(`<button class="btn sm primary" data-action="fix-gaps" title="A delivery task prefilled with what is missing. This check's tab closes once it starts.">${icon('play')}Start a task to close the gaps</button>`);
-      return `<section class="card result-card r-readiness v-${r.verdict}">
-        <div class="rc-head">
-          <div class="rc-verdict tone-${v.tone}"><span class="rc-icon">${icon(v.icon)}</span><div><h2>${esc(v.label)}</h2><div class="muted small">${r.met} of ${plural(r.criteria.length, 'criterion', 'criteria')} met · ${esc(v.lead)}</div></div></div>
-          <div class="rc-actions">${actions.join('')}</div>
-        </div>
-        <div class="rc-summary">${summaries}</div>
-        ${r.derivedCriteria ? `<div class="muted small rc-note">${icon('info')}The ticket has no acceptance criteria; these were derived from its description.</div>` : ''}
-        <div class="criteria">${r.criteria
-          .map((c) => `<div class="crit s-${c.status}"><span class="crit-ic">${icon(CRITERION_UI[c.status]!.icon)}</span><div class="crit-body"><div class="crit-text">${esc(c.criterion)}</div>${c.evidence ? `<div class="muted small">${esc(c.evidence)}</div>` : ''}${c.files.length ? `<div class="crit-files">${c.files.map((f) => `<code>${esc(f)}</code>`).join('')}</div>` : ''}</div><span class="crit-status">${esc(CRITERION_UI[c.status]!.label)}</span></div>`)
-          .join('')}</div>
-        ${r.gaps.length ? `<h4 class="rc-sub">Gaps</h4><div class="gaps">${r.gaps.map((g) => `<div class="finding sev-${g.severity}"><span class="sev">${esc(g.severity)}</span>${esc(g.problem)}${g.fix ? `<div class="muted small">→ ${esc(g.fix)}</div>` : ''}</div>`).join('')}</div>` : ''}
-        ${r.work.length ? `<div class="muted small rc-work">${icon('branch')}Checked: ${r.work.map((w) => `<code>${esc([w.repo, w.ref].filter(Boolean).join(': '))}</code>`).join(' ')}</div>` : ''}
-      </section>`;
-    }
+    if (r.kind === 'readiness') return readinessHtml(r, summaries);
     const total = r.findings.length;
     const indexed = r.findings.map((f, i) => ({ f, i }));
     const shown = T.sev === 'all' ? indexed : indexed.filter(({ f }) => f.severity === T.sev);

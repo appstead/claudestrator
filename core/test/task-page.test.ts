@@ -41,6 +41,10 @@ test('task page: a task from an issue shows the branch with its id, as the engin
   }
 });
 
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+/** Unticks a finding, as a click on its box does. */
+const untick = (view: Awaited<ReturnType<typeof taskScreen>>['view'], ...ids: string[]) => ids.forEach((id) => view.changes['rv-pick']!({ checked: false, dataset: { id } }));
+
 const POST_REVIEW = {
   taskId: 'api-pr-12',
   source: { kind: 'pr', label: 'acme/api#12', url: 'https://github.com/acme/api/pull/12' },
@@ -62,26 +66,28 @@ const POST_REVIEW = {
 };
 
 test('task page: a reviewed pull request asks before its review is posted, and shows what would be', async () => {
-  const { regions } = await taskScreen(POST_REVIEW);
+  const { regions } = await taskScreen(POST_REVIEW, { shell: { plural } });
   const cp = regions['task-checkpoint']!;
-  assert.match(regions['task-head']!, /<h2>Post the review to the pull request\?<\/h2>/);
-  assert.match(cp, /<h4>Comments on the changed lines<\/h4><div class="rv-list"><label class="rv-item sev-major"><input type="checkbox" class="rv-pick" data-id="0\.0" checked><span class="sev">major<\/span><span class="grow"><code>src\/cap\.js:2<\/code> bet\(\) never checks &lt;CAP&gt;<span class="muted"> → refuse x &gt; CAP<\/span><\/span><span class="muted small">reviewer<\/span><\/label><\/div>/, 'escaped, ticked');
-  assert.match(cp, /<h4>In the summary comment<\/h4><div class="rv-list"><label class="rv-item sev-minor"><input type="checkbox" class="rv-pick" data-id="1\.0" checked>/);
-  assert.match(cp, /<details class="log-details"><summary>As it would be posted<\/summary><div class="doc-frame"><div class="markdown"><p>Posted to [^<]* as you choose, not before\.<\/p>/);
-  assert.match(cp, /data-option="post" data-kind="primary"[^>]*>[\s\S]*?Post the review<\/button>/);
-  assert.match(cp, /data-option="skip"[^>]*>[\s\S]*?Finish without posting<\/button>/);
+  assert.match(regions['task-head']!, /<h2>2 findings<\/h2>/);
+  assert.match(cp, /data-change="rv-pick" data-id="0\.0" checked><span class="rv-body"><b>bet\(\) never checks &lt;CAP&gt;<\/b><span class="rv-where"><code>src\/cap\.js:2<\/code><span>reviewer<\/span><\/span><span class="rv-more"><b>Fix:<\/b> refuse x &gt; CAP<\/span><\/span><span class="rv-sev sev-major">major<\/span>/, 'escaped, ticked');
+  assert.match(cp, /data-id="1\.0" checked>[\s\S]*>in the summary<\/span>/, 'one whose line the pull request did not change');
+  assert.match(cp, /<summary>As it would be posted<\/summary>[\s\S]*<div class="doc-frame"><div class="markdown"><p>Posted to [^<]* as you choose, not before\.<\/p>/);
+  assert.match(cp, /<b>2 of 2 picked<\/b>/);
+  assert.match(cp, /data-option="skip"[^>]*>Finish without fixing<\/button>[\s\S]*data-option="post">[\s\S]*?Post the review<\/button>/);
+  assert.match(cp, /class="btn primary you" data-action="fix-review-terminal"[^>]*>[\s\S]*?Fix 2 in terminal/);
 
   assert.match(cp, /data-action="fix-review" title="[^"]*from the pull request's branch feat\/cap[^"]*">[\s\S]*?Fix in new task<\/button>/);
 
   const none = await taskScreen({ ...POST_REVIEW, checkpointContext: { ...POST_REVIEW.checkpointContext, review: { url: 'u', repo: 'api', head: 'feat/cap', items: [] } } });
-  assert.match(none.regions['task-checkpoint']!, /The reviewers found nothing: only the summary with their verdicts goes\./);
+  assert.match(none.regions['task-checkpoint']!, /Only the summary with the reviewers' verdicts would go\./);
   assert.doesNotMatch(none.regions['task-checkpoint']!, /fix-review/, 'nothing to fix');
 });
 
 test('task page: Fix in new task opens a delivery task with the ticked findings, on the pull request\'s branch', async () => {
   const routes: unknown[] = [];
   const shell = { go: (route: unknown) => routes.push(JSON.parse(JSON.stringify(route))) };
-  const ticked = await taskScreen({ ...POST_REVIEW, title: 'Cap bets' }, { shell, elements: { '.rv-pick': [{ checked: true, dataset: { id: '0.0' } }, { checked: false, dataset: { id: '1.0' } }] } });
+  const ticked = await taskScreen({ ...POST_REVIEW, title: 'Cap bets' }, { shell });
+  untick(ticked.view, '1.0');
   await ticked.view.actions['fix-review']!({});
   assert.deepEqual(routes, [
     {
@@ -98,23 +104,26 @@ test('task page: Fix in new task opens a delivery task with the ticked findings,
   ], 'the unticked one is left out');
   assert.deepEqual(sent(ticked.calls), [], 'the review is not answered: it still waits to be posted or finished');
 
-  const unticked = await taskScreen(POST_REVIEW, { shell, elements: { '.rv-pick': [{ checked: false, dataset: { id: '0.0' } }] } });
+  const unticked = await taskScreen(POST_REVIEW, { shell });
+  untick(unticked.view, '0.0', '1.0');
   await unticked.view.actions['fix-review']!({});
   assert.equal(routes.length, 1, 'nothing ticked: no task');
 });
 
 test('task page: posting sends the findings you unticked, and skipping sends none', async () => {
   const button = () => ({ dataset: { option: 'post' }, classList: { add() {}, remove() {} } });
-  const boxes = { '.rv-pick': [{ checked: true, dataset: { id: '0.0' } }, { checked: false, dataset: { id: '1.0' } }] };
-  const posting = await taskScreen(POST_REVIEW, { elements: boxes });
+  const posting = await taskScreen(POST_REVIEW);
+  untick(posting.view, '1.0');
+  assert.match(posting.regions['task-checkpoint']!, /<b>1 of 2 picked<\/b>[\s\S]*Fix 1 in terminal/);
   await posting.view.actions.answer!(button());
   assert.deepEqual(sent(posting.calls), [['answer', { taskId: 'api-pr-12', checkpointId: 'post-review', option: 'post', at: 'now', omit: ['1.0'] }]]);
 
-  const all = await taskScreen(POST_REVIEW, { elements: { '.rv-pick': [{ checked: true, dataset: { id: '0.0' } }] } });
+  const all = await taskScreen(POST_REVIEW);
   await all.view.actions.answer!(button());
   assert.deepEqual(sent(all.calls), [['answer', { taskId: 'api-pr-12', checkpointId: 'post-review', option: 'post', at: 'now' }]], 'everything ticked: nothing left out');
 
-  const skipping = await taskScreen(POST_REVIEW, { elements: boxes });
+  const skipping = await taskScreen(POST_REVIEW);
+  untick(skipping.view, '1.0');
   await skipping.view.actions.answer!({ ...button(), dataset: { option: 'skip' } });
   assert.deepEqual(sent(skipping.calls), [['answer', { taskId: 'api-pr-12', checkpointId: 'post-review', option: 'skip', at: 'now' }]]);
 });
@@ -552,7 +561,7 @@ test("task screen: a task that closes a readiness check's gaps closes the check'
   const goes = async (group: string, key: string) => {
     const routes: { closes?: string; scenario?: string; compose?: string }[] = [];
     const { view, regions } = await taskScreen({ taskId: 'CP-7-check', title: 'Caps', result, status: { key, tone: 'warn', label: 'Not ready', group, resumable: false } }, { shell: { go: (r: object) => void routes.push(r), plural: (n: number, w: string) => `${n} ${w}` } });
-    assert.match(regions['task-result']!, /data-action="fix-gaps"/);
+    assert.match(regions['task-form']!, /data-action="fix-gaps"[\s\S]*Start a task for the gap/);
     view.actions['fix-gaps']!({});
     return routes[0]!;
   };
@@ -560,4 +569,32 @@ test("task screen: a task that closes a readiness check's gaps closes the check'
   assert.deepEqual([over.scenario, over.closes], ['deliver', 'CP-7-check']);
   assert.match(over.compose!, /Close what the readiness check found:\n- Caps apply/);
   assert.equal((await goes('attention', 'waiting')).closes, undefined);
+});
+
+test('task screen: a readiness report puts what is missing first, filters to it, and folds what is met', async () => {
+  const crit = (criterion: string, status: string) => ({ criterion, status, evidence: `why ${criterion}`, files: ['web/cart.vue:88'], agent: 'verifier' });
+  const met = Array.from({ length: 8 }, (_, i) => crit(`m${i}`, 'met'));
+  const result = { kind: 'readiness', verdict: 'not_ready', met: 8, summaries: [], work: [{ repo: 'api', ref: 'main, 4f2c1a9' }], criteria: [...met, crit('Caps apply to `bet()`', 'not_met')], gaps: [{ severity: 'high', problem: 'Nothing caps it. Bets go through.', fix: 'check it', agent: 'verifier' }] };
+  const { regions, view } = await taskScreen({ result, source: { kind: 'jira', label: 'CP-7', url: 'u' }, status: { key: 'done', tone: 'warn', label: 'Not ready', group: 'done', resumable: false } }, { shell: { plural } });
+  const report = () => regions['task-result']!;
+  assert.match(regions['task-head']!, /<h2>Not yet: 1 criterion is missing<\/h2>/);
+  assert.match(report(), /<div class="criteria"><div class="crit s-not_met">[\s\S]*?<b>Caps apply to <code>bet\(\)<\/code><\/b>[\s\S]*?why Caps[\s\S]*?<code>web\/cart\.vue:88<\/code>/);
+  assert.match(report(), /<summary>3 more are met<\/summary>/);
+  assert.match(report(), /<b>Nothing caps it<\/b><div class="muted">Bets go through\. <b>Fix:<\/b> check it<\/div>/);
+  assert.match(regions['task-form']!, /Put the report on the ticket[\s\S]*What was read[\s\S]*main, 4f2c1a9/);
+  view.actions['crit-filter']!({ dataset: { id: 'missing' } });
+  assert.doesNotMatch(report(), /s-met/);
+  const ready = await taskScreen({ result: { ...result, verdict: 'ready', gaps: [], criteria: met }, status: { key: 'done', tone: 'ok', label: 'Ready', group: 'done', resumable: false } }, { shell: { plural } });
+  assert.match(ready.regions['task-head']!, /Ready: all 8 criteria are met/);
+  assert.doesNotMatch(ready.regions['task-form']!, /fix-gaps/);
+});
+
+test('task screen: a review keeps the diff its reviewers read on a tab, a file at a time', async () => {
+  const changes = [{ repo: 'api', path: 'src/cap.js', state: 'new', added: 1, removed: 0 }];
+  const { regions, view } = await taskScreen({ ...POST_REVIEW, checkpointContext: { ...POST_REVIEW.checkpointContext, changes } }, { patches: { 'src/cap.js': { patch: '@@ -0,0 +1 @@\n+const CAP = 5;\n', cut: false } } });
+  assert.match(regions['task-head']!, /data-tab="diff">Diff<\/button>/);
+  assert.equal(regions['tab-diff'], undefined, 'read only when you open it');
+  view.actions.tab!({ dataset: { tab: 'diff' } });
+  await new Promise((r) => setImmediate(r));
+  assert.match(regions['tab-diff']!, /cf-line add[\s\S]*const CAP = 5;/);
 });

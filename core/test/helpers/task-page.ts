@@ -64,7 +64,7 @@ async function taskScreen(screen: Record<string, unknown>, { ui = {}, elements =
     EFFORT_LABEL,
     icon: (name: string) => `<i data-icon="${name}"></i>`,
     patch: (region: string, html: string) => ((regions[region] = html), true),
-    call: async (method: string, params: { file?: string }) => (method === 'task' ? d : method === 'repoStarts' ? starts : method === 'pushDiff' ? (patches[params.file!] ?? { patch: '', cut: false }) : []),
+    call: async (method: string, params: { file?: string }) => (method === 'task' ? d : method === 'repoStarts' ? starts : method === 'fileDiff' ? (patches[params.file!] ?? { patch: '', cut: false }) : []),
     attempt: async (method: string, params: unknown) => (calls.attempts.push([method, params]), null),
     persist: () => void calls.persisted++,
     $: (sel: string) => (sel === '#view' || sel === '#transcript' ? node() : null),

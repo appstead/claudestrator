@@ -6,6 +6,7 @@ import * as path from 'path';
 
 import { checksOf } from '../src/gates';
 import { filesOf } from '../src/git';
+import { splitPatch } from '../src/patch';
 import { git, harness, only, remoteSetup, runTask, waitFor, workspace } from './helpers/e2e';
 
 const DELIVER = 'pipeline: [planner, developer, reviewer]\nrepos:\n  api: {}\n';
@@ -41,11 +42,11 @@ test('push: the question shows each file and its patch, and the PR opens with th
     const ctx = await h.engine.checkpointContext(s, s.checkpoint!);
     assert.deepEqual(ctx.changes, [{ repo: 'api', path: 'feature.txt', state: 'new', added: 1, removed: 0 }]);
     assert.deepEqual(ctx.pr, { title: 'feat: add the feature', summary: 'Add the feature to every repo.', draftOnly: false });
-    const { patch, cut } = await h.engine.pushDiff(taskId, { repo: 'api', file: 'feature.txt' });
+    const { patch, cut } = await h.engine.fileDiff(taskId, { repo: 'api', file: 'feature.txt' });
     assert.match(patch, /^diff --git a\/feature\.txt b\/feature\.txt\nnew file mode[\s\S]*\n\+feature\n$/);
     assert.equal(cut, false);
-    assert.deepEqual(await h.engine.pushDiff(taskId, { repo: 'api', file: '../../etc/passwd' }), { patch: '', cut: false }, 'only a file of the change');
-    await assert.rejects(h.engine.pushDiff(taskId, { repo: 'nope', file: 'feature.txt' }), /no longer asks/);
+    assert.deepEqual(await h.engine.fileDiff(taskId, { repo: 'api', file: '../../etc/passwd' }), { patch: '', cut: false }, 'only a file of the change');
+    await assert.rejects(h.engine.fileDiff(taskId, { repo: 'nope', file: 'feature.txt' }), /no longer asks/);
 
     await h.engine.answer({ taskId, checkpointId: 'confirm-push', option: 'push', args: { confirmed: true, pr: { title: 'feat(api):\n cap the bets', summary: 'Bets are capped.\n\nPer operator.', draft: true } } });
     const done = await waitFor(async () => (h.engine.isRunning(taskId) ? null : h.engine.svc.state(taskId)));
@@ -105,4 +106,23 @@ test('push: sent back, the work goes through its developer and its review again 
       h.hooks.dispose();
     }
   }
+});
+
+test('patch: a review\'s diff as a list of files, a removed line that reads like a header left in its file', () => {
+  const diff = [
+    '################ api (#4: feat/cap → main, at 4f2c1a9)',
+    'diff --git a/src/a.sql b/src/a.sql', 'index 1..2 100644', '--- a/src/a.sql', '+++ b/src/a.sql', '@@ -1,2 +1,2 @@', '--- an old comment', '+-- a new one', ' select 1;',
+    'diff --git a/old.ts b/new.ts', 'similarity index 100%', 'rename from old.ts', 'rename to new.ts',
+    'diff --git a/gone.ts b/gone.ts', 'deleted file mode 100644', '--- a/gone.ts', '+++ /dev/null', '@@ -1 +0,0 @@', '-x',
+    'diff --git a/my logo.png b/my logo.png', 'new file mode 100644', 'Binary files /dev/null and b/my logo.png differ', '',
+  ].join('\n');
+  const files = splitPatch(diff);
+  assert.deepEqual(files.map(({ patch: _patch, ...f }) => f), [
+    { path: 'src/a.sql', state: 'changed', added: 1, removed: 1 },
+    { path: 'new.ts', state: 'renamed', from: 'old.ts', added: 0, removed: 0 },
+    { path: 'gone.ts', state: 'deleted', added: 0, removed: 1 },
+    { path: 'my logo.png', state: 'new', added: null, removed: null },
+  ]);
+  assert.match(files[0]!.patch, /^diff --git a\/src\/a\.sql[\s\S]* select 1;\n$/);
+  assert.deepEqual(splitPatch(''), []);
 });
