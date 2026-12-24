@@ -26,6 +26,7 @@ export {
   restoreConfigSnapshot,
   userSnapshotsDir,
   validProjectLayer,
+  agentGains,
   updateAgentConfig,
   resetAgentConfig,
   setAgentLayer,

@@ -15,10 +15,10 @@ import type { Diagnostic, Effort, GroupType, Output, ScenarioStep } from './type
 import { flattenSteps, nestSteps } from './steps';
 import type { AgentStepLayer, FlatStep } from './steps';
 import type { AgentLayer, ConfigLayer, CustomScenarioLayer, GroupLayer, InstructionLayer, IntakeLayer, RepoLayer } from './config-types';
-import { CONFIG_DIR, CONFIG_FILE, PROMPTS_DIR, clone, defined, projectConfigFile, readIfThere, userConfigFile, within } from './config-util';
+import { CONFIG_DIR, CONFIG_FILE, PROMPTS_DIR, clone, defined, projectConfigFile, readBounded, readIfThere, userConfigFile, within } from './config-util';
 import { BUILTIN, builtinScenarioIds } from './config-builtin';
 import { expandHome, loadLayers, mergeLayers, readProjectLayer } from './config-layers';
-import { loadConfig, projectInstructionsProblem } from './config-resolve';
+import { loadConfig, projectInstructionsProblem, resolveConfig } from './config-resolve';
 import { approveEdit, approveProjectConfig, writtenLoosenings } from './config-approval';
 import { isRecord } from './narrow';
 
@@ -356,11 +356,58 @@ interface UpdateAgentConfigArgs {
   patch: Record<string, unknown>;
 }
 
-/** Sets (or, with `undefined`/null, removes) fields of one agent in the project config. */
-async function updateAgentConfig({ workspace, agent, patch }: UpdateAgentConfigArgs): Promise<string> {
+/** The fields an agent's patch sets, once they validate; the ones it removes are left out. */
+function setFields(patch: Record<string, unknown>): AgentLayer {
   const set = Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined && v !== null));
   const issues = validateAgentPatch(set);
   if (issues.length) throw new Error(`invalid agent change: ${issues.join('; ')}`);
+  return set as AgentLayer;
+}
+
+/** The fields of an agent that decide what it may run, reach and write. */
+type AgentPowers = Pick<AgentLayer, 'sandbox' | 'tools' | 'writable' | 'mcp' | 'mcpServers'>;
+
+interface AgentGainsArgs extends UpdateAgentConfigArgs {
+  home?: string | undefined;
+  /** The agent as it runs today; none when the config does not resolve, or has no such agent. */
+  now: AgentPowers | undefined;
+}
+
+/**
+ * What a patch of an agent (`updateAgentConfig`) lets it do that it may not do today, in lines to ask you about: no
+ * sandbox, more tools, folders or MCP servers. A field it removes counts as what the layers under the project say.
+ */
+async function agentGains({ workspace, home, agent, patch, now }: AgentGainsArgs): Promise<string[]> {
+  const set = setFields(patch);
+  const { layers } = await loadLayers({ workspace, ...(home && { home }) });
+  const file = projectConfigFile(workspace);
+  const project = layers.find((l) => l.name === 'project') ?? { name: 'project', baseDir: path.dirname(file), config: {}, file };
+  const kept = Object.fromEntries(Object.entries(project.config.agents?.[agent] ?? {}).filter(([key]) => !(key in patch)));
+  const patched = [...layers.filter((l) => l !== project), { ...project, config: { ...project.config, agents: { ...project.config.agents, [agent]: { ...kept, ...set } } } }];
+  // A subagent file names tools too, for an agent whose config names none.
+  const files = [...mergeLayers(patched).agents.values()].flatMap((d) => d.ops.flatMap((op) => (op.file !== undefined ? [op.file] : [])));
+  const texts = new Map(await Promise.all(files.map(async (f): Promise<[string, string]> => [f, await readBounded(f).catch(() => '')])));
+  const r = resolveConfig(patched, { readFile: (f) => texts.get(f) ?? '' });
+  const next: AgentPowers = (r.ok && r.config.agents[agent]) || set;
+
+  const added = (after: readonly string[] | undefined, before: readonly string[] | undefined): string[] => (after ?? []).filter((x) => !(before ?? []).includes(x));
+  const tools = 'tools' in patch ? added(next.tools, now?.tools) : [];
+  const folders = 'writable' in patch ? added(next.writable, now?.writable) : [];
+  // Without a list of its own an agent sees every server; with `mcp: false`, none.
+  const serversOf = (a: AgentPowers): readonly string[] | 'every' => (a.mcp === false ? [] : a.mcpServers ?? 'every');
+  const [after, before] = [serversOf(next), now ? serversOf(now) : []];
+  const servers = 'mcpServers' in patch && before !== 'every' ? (after === 'every' ? ['every MCP server you have'] : added(after, before)) : [];
+  return [
+    ...('sandbox' in patch && next.sandbox === false && now?.sandbox !== false ? ['Its commands run outside the sandbox'] : []),
+    ...(tools.length ? [`Tools: ${tools.join(', ')}`] : []),
+    ...(folders.length ? [`Folders it may write: ${folders.join(', ')}`] : []),
+    ...(servers.length ? [`MCP servers: ${servers.join(', ')}`] : []),
+  ];
+}
+
+/** Sets (or, with `undefined`/null, removes) fields of one agent in the project config. */
+async function updateAgentConfig({ workspace, agent, patch }: UpdateAgentConfigArgs): Promise<string> {
+  setFields(patch);
   return editProjectConfig(workspace, (doc) => {
     for (const [key, value] of Object.entries(patch)) {
       // An agent the project's config does not change yet has nothing to remove.
@@ -837,4 +884,4 @@ async function addAgent({ workspace, home, name, base, description, output, mode
 }
 
 export type { EntrySection };
-export { readProjectLayer, validProjectLayer, editProjectConfig, projectSnapshotsDir, userSnapshotsDir, editYamlFile, configSnapshots, configSnapshotDiff, restoreConfigSnapshot, writeIn, updateAgentConfig, setAgentLayer, resetAgentConfig, setScenario, setCustomScenario, removeScenario, restoreScenario, setPipeline, setProjectValue, setRepo, createProjectConfig, ensureInstructionsFile, withStepTexts, ensureStepInstructionsFile, configRelative, withConfigRollback, RESERVED_SCENARIOS, saveCustomScenario, saveGroup, saveInstruction, removeEntry, addAgent };
+export { readProjectLayer, validProjectLayer, editProjectConfig, projectSnapshotsDir, userSnapshotsDir, editYamlFile, configSnapshots, configSnapshotDiff, restoreConfigSnapshot, writeIn, agentGains, updateAgentConfig, setAgentLayer, resetAgentConfig, setScenario, setCustomScenario, removeScenario, restoreScenario, setPipeline, setProjectValue, setRepo, createProjectConfig, ensureInstructionsFile, withStepTexts, ensureStepInstructionsFile, configRelative, withConfigRollback, RESERVED_SCENARIOS, saveCustomScenario, saveGroup, saveInstruction, removeEntry, addAgent };
