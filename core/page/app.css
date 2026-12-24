@@ -371,7 +371,7 @@ body.vscode-high-contrast {
   --cs-text-on-accent: var(--vscode-button-foreground);
 }
 /* Hover has no background in high contrast themes: it shows as a dashed outline. */
-body.vscode-high-contrast :is(.btn, .icon-btn, .nav-item, .task-card, .tab, .menu button, .agent-chip, .score-card):hover {
+body.vscode-high-contrast :is(.btn, .icon-btn, .nav-item, .task-card, .tab, .menu button, .score-card):hover {
   outline: 1px dashed var(--cs-border-hover-hc);
   outline-offset: -1px;
 }
@@ -381,7 +381,6 @@ body.vscode-high-contrast :is(.btn, .icon-btn, .nav-item, .task-card, .tab, .men
   outline-offset: 2px;
 }
 input:focus-visible, textarea:focus-visible, select:focus-visible { outline-offset: 0; }
-
 
 * { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; }
@@ -787,21 +786,8 @@ body:has(.with-form) #toasts { right: 396px; }
 .warn-tip-row { display: flex; gap: 6px; align-items: flex-start; }
 .warn-tip-row .ic { color: var(--cs-status-warn-text); margin-top: 2px; }
 .page-warn { margin-bottom: 14px; }
-.composer-row { display: flex; align-items: center; gap: var(--cs-space-3); flex-wrap: wrap; padding-top: var(--cs-space-3); }
-.agents-chips { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
-.chips-label { margin-right: 2px; }
-.agent-chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px; border-radius: var(--cs-radius-lg); border: 1px solid color-mix(in srgb, var(--agent) 55%, var(--cs-border-default)); background: color-mix(in srgb, var(--agent) 10%, transparent); color: var(--cs-text-primary); font: inherit; font-size: var(--cs-font-sm); cursor: pointer; }
-.agent-chip.off { color: var(--cs-text-secondary); text-decoration: line-through; background: transparent; border-style: dashed; }
-.agent-chip:hover { border-color: var(--agent); }
 .composer-actions { display: flex; align-items: center; gap: 14px; }
-.composer-more { margin-top: var(--cs-space-4); padding-top: var(--cs-space-2); border-top: 1px solid var(--cs-border-default); font-size: var(--cs-font-sm); }
-.composer-more[hidden] { display: none; }
-.composer-more .agents-chips { padding-top: var(--cs-space-3); }
-.composer-more .composer-extras { margin: 0; }
 .more-options { padding: 0 10px; }
-.composer-more .field-row { margin-top: 10px; align-items: flex-end; }
-.composer-more .field { max-width: 260px; }
-.composer-more p { flex: 1; min-width: 240px; }
 
 .outline { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: var(--cs-font-sm); }
 .ol-node { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px; border-radius: var(--cs-radius-md); background: color-mix(in srgb, var(--agent, var(--cs-text-secondary)) 13%, transparent); border: 1px solid color-mix(in srgb, var(--agent, var(--cs-text-secondary)) 40%, transparent); }
@@ -811,8 +797,6 @@ body:has(.with-form) #toasts { right: 396px; }
 .ol-loop { display: inline-flex; align-items: center; gap: 5px; color: var(--cs-status-run-text); }
 .ol-finish { color: var(--cs-text-secondary); }
 .ol-arrow { color: var(--cs-text-secondary); }
-.flow-card { padding: 12px 16px; }
-.flow-label { margin-bottom: 6px; }
 
 .health { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; padding: 2px 4px 14px; font-size: var(--cs-font-sm); color: var(--cs-text-secondary); }
 .hi { display: inline-flex; align-items: center; gap: 5px; }
@@ -930,7 +914,6 @@ body.vscode-high-contrast .sr-row[aria-selected="true"] { box-shadow: inset 0 0 
 .bar-news .menu { width: 320px; max-height: 60vh; overflow-y: auto; }
 .bar-news .menu button > .ic { flex: none; color: var(--tone, var(--cs-text-secondary)); }
 .menu-empty { padding: 10px; }
-
 
 /* What is wrong with the tools: the rail says it, so Home does where the rail is out of sight. */
 .home .health .hi:not(.bad) { display: none; }
@@ -1801,39 +1784,17 @@ b.err, .lim-pct.err { color: var(--cs-status-err-text); }
 .effort.eff-medium { background: color-mix(in srgb, var(--cs-status-run-text) 15%, transparent); }
 .effort.eff-high { background: color-mix(in srgb, var(--cs-status-warn-text) 16%, transparent); }
 .effort.eff-xhigh, .effort.eff-max { background: color-mix(in srgb, var(--cs-status-err-text) 14%, transparent); }
-.effort-field .ic { color: currentColor; }
-.effort-field.eff-default { color: var(--cs-text-secondary); }
-.chip-sub { color: var(--cs-text-secondary); font-size: var(--cs-font-xs); margin-left: 2px; }
 .statusline { flex-basis: 100%; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-size: var(--cs-font-sm); font-family: var(--cs-font-mono); padding-top: 6px; margin-top: 2px; border-top: 1px dashed var(--cs-border-default); }
-.statusline .sl { display: inline-flex; align-items: center; gap: 5px; color: var(--cs-text-secondary); }
-.statusline .sl b { color: var(--cs-text-primary); font-weight: var(--cs-weight-strong); }
-.sl-model { color: var(--cs-status-run-text); font-weight: var(--cs-weight-strong); }
 .statusline:empty { display: none; }
 
 /* ---------- composer: per-task effort ---------- */
-.agent-chip { padding: 0; gap: 0; overflow: visible; cursor: default; }
-.agent-chip .ac-toggle { display: inline-flex; align-items: center; gap: 6px; padding: 2px 6px 2px 10px; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; border-radius: var(--cs-radius-full) 0 0 999px; }
-.agent-chip.off .ac-toggle { text-decoration: line-through; }
-.agent-chip .ac-eff { border: 0; border-left: 1px solid color-mix(in srgb, var(--agent) 35%, var(--cs-border-default)); background: transparent; font: inherit; font-size: var(--cs-font-xs); padding: 2px 8px 2px 7px; cursor: pointer; color: var(--cs-text-secondary); border-radius: 0 999px 999px 0; display: inline-flex; align-items: center; gap: 4px; }
-.agent-chip .ac-eff:hover { background: var(--cs-bg-hover); }
-.agent-chip .ac-eff.overridden { font-weight: var(--cs-weight-strong); }
-.agent-chip .ac-eff.overridden.eff-low { color: var(--cs-status-ok-text); }
-.agent-chip .ac-eff.overridden.eff-medium { color: var(--cs-status-run-text); }
-.agent-chip .ac-eff.overridden.eff-high { color: var(--cs-status-warn-text); }
-.agent-chip .ac-eff.overridden.eff-xhigh, .agent-chip .ac-eff.overridden.eff-max { color: var(--cs-status-err-text); }
-.ov-dot { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
-.agent-chip .menu-wrap, .eff-all + .menu, .composer .menu-wrap { position: relative; }
+.eff-all + .menu, .composer .menu-wrap { position: relative; }
 .eff-menu { left: 0; right: auto; top: 26px; min-width: 250px; text-decoration: none; }
 .eff-menu .menu-title { font-size: var(--cs-font-xs); color: var(--cs-text-secondary); padding: 4px 10px 6px; }
 .eff-menu button { gap: 8px; }
 .eff-menu button.current { font-weight: var(--cs-weight-strong); }
 .eff-menu .effort { min-width: 46px; text-align: center; }
 .eff-all b { font-weight: var(--cs-weight-strong); }
-.eff-pair { display: inline-flex; align-items: center; gap: 4px; margin: 0 8px 4px 0; }
-
-/* A value that comes from the default reads lighter than one you set. */
-.effort-field.is-default select, .ac-eff.is-default { font-style: italic; }
-.effort-field.eff-none { color: var(--cs-text-secondary); }
 
 /* ---------- MCP ---------- */
 .mcp-dot { width: 9px; height: 9px; border-radius: 50%; flex: none; display: inline-block; background: var(--cs-status-warn-text); }
@@ -1963,14 +1924,12 @@ body.vscode-high-contrast :is(.in-card, .in-warning, .ph-card, .ph-pair, .ph-for
 .acc-menu button.current b { color: var(--cs-text-link); }
 .acc-row { display: flex; flex-direction: column; line-height: 1.3; }
 .menu-note { display: flex; gap: 6px; align-items: center; padding: 6px 10px 4px; border-top: 1px solid var(--cs-border-default); margin-top: 4px; }
-.acc-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: var(--cs-font-sm); margin-top: 2px; }
 .acc-btn .acc-ok { display: inline-flex; color: var(--cs-status-ok-text); font-style: normal; }
 .acc-btn.signed-out { color: var(--cs-status-err-text); }
 
 /* ---------- scenarios: deliver, readiness check, audit ---------- */
 /* The composer's bar: what kind of task, its group and instructions, then Start. */
 .composer-bar { display: flex; align-items: center; gap: var(--cs-space-2); flex-wrap: wrap; }
-.composer-bar .composer-extras { margin: 0; }
 .composer-bar .composer-actions { margin-left: auto; }
 .sc-current { display: inline-flex; align-items: center; gap: 7px; padding: 4px 10px 4px 12px; border-radius: var(--cs-radius-lg); border: 1px solid var(--cs-border-strong); background: var(--cs-bg-app); color: var(--cs-text-primary); font: inherit; font-size: var(--cs-font-sm); font-weight: var(--cs-weight-strong); cursor: pointer; white-space: nowrap; }
 .sc-current:hover { border-color: var(--cs-border-focus); }
@@ -2013,8 +1972,6 @@ body.vscode-high-contrast :is(.in-card, .in-warning, .ph-card, .ph-pair, .ph-for
 .sc-auto { font-size: var(--cs-font-xs); text-transform: uppercase; letter-spacing: 0.05em; font-weight: var(--cs-weight-strong); padding: 0 5px; border-radius: var(--cs-radius-sm); background: color-mix(in srgb, currentColor 22%, transparent); }
 .sc-chip.sc-readiness { border-color: color-mix(in srgb, var(--cs-agent-cyan) 55%, var(--cs-border-default)); }
 .sc-chip.sc-audit { border-color: color-mix(in srgb, var(--cs-agent-purple) 55%, var(--cs-border-default)); }
-.out-readiness { color: var(--cs-agent-cyan); background: color-mix(in srgb, var(--cs-agent-cyan) 14%, transparent); }
-.out-audit { color: var(--cs-agent-purple); background: color-mix(in srgb, var(--cs-agent-purple) 14%, transparent); }
 
 .sev-critical .sev, .sev-tab.sev-critical.on { background: var(--cs-status-err-tint); color: var(--cs-status-err-text); box-shadow: inset 0 0 0 1px var(--cs-status-err-border); }
 .sev-high .sev, .sev-tab.sev-high.on { background: var(--cs-status-severe-tint); color: var(--cs-status-severe-text); box-shadow: inset 0 0 0 1px var(--cs-status-severe-border); }
@@ -2035,7 +1992,7 @@ body.vscode-high-contrast :is(.in-card, .in-warning, .ph-card, .ph-pair, .ph-for
 .rc-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
 .rc-summary { margin: 10px 0 4px; }
 .rc-summary .markdown > :first-child { margin-top: 0; }
-.rc-note, .rc-work { display: flex; gap: 6px; align-items: center; margin: 6px 0; flex-wrap: wrap; }
+.rc-note { display: flex; gap: 6px; align-items: center; margin: 6px 0; flex-wrap: wrap; }
 .rc-sub { margin: 24px 0 0; font-size: var(--cs-font-md); }
 .criteria { display: flex; flex-direction: column; }
 .crit { display: flex; gap: 14px; align-items: flex-start; padding: 12px 0; border-bottom: 1px solid var(--cs-border-default); }
@@ -2074,9 +2031,6 @@ body.vscode-high-contrast :is(.in-card, .in-warning, .ph-card, .ph-pair, .ph-for
 .af-row > b { color: var(--cs-text-secondary); font-weight: var(--cs-weight-strong); font-size: var(--cs-font-sm); padding-top: 2px; }
 .af-row .markdown > :first-child, .af-body > .markdown > :first-child { margin-top: 0; }
 .af-foot { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
-.scenario-block { margin: 10px 0 14px; }
-.sb-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
-.sb-head .muted { flex-basis: 100%; padding-left: 22px; }
 
 /* The composer's scenario menu ends with a way to the Scenarios page. */
 .sc-foot { border-top: 1px solid var(--cs-border-default); margin-top: 4px; padding-top: 4px; display: flex; flex-direction: column; }
@@ -2245,13 +2199,9 @@ p.plugin-tile-runs { display: flex; align-items: center; gap: 6px; }
 .pipe-set option { color: var(--cs-text-primary); background: var(--cs-bg-app); }
 
 /* Libraries */
-.lib-chip { margin-left: 6px; display: inline-flex; align-items: center; gap: 3px; }
-.lib-chip > .ic { width: 12px; height: 12px; }
 .lib-move { display: inline-flex; align-items: center; gap: 6px; }
 
 /* The composer's group and instructions menus, and the editor of a group or instruction. */
-.composer-extras { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0 2px; }
-.composer-extras:empty { display: none; }
 .extra-select .menu { left: 0; right: auto; }
 .extra-select .sc-current { font-weight: var(--cs-weight-medium); color: var(--cs-text-secondary); }
 .extra-select .sc-current.picked { color: var(--cs-text-primary); font-weight: var(--cs-weight-strong); border-color: color-mix(in srgb, var(--cs-border-focus) 55%, var(--cs-border-strong)); }
@@ -2261,10 +2211,8 @@ p.plugin-tile-runs { display: flex; align-items: center; gap: 6px; }
 .extra-select .sc-item .icon-btn:last-child { margin-right: 6px; }
 .extra-select .sc-item .extra-del:hover { color: var(--cs-status-err-text); }
 .extra-text { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; }
-.extra-empty { padding: 6px 10px; }
 .extra-editor { margin: 8px 0 4px; }
 .extra-editor .row { align-items: center; gap: 8px; }
-.extra-pick + .extra-pick { margin-top: 4px; }
 .group-chip .muted { margin-left: 4px; font-family: var(--cs-font-mono, monospace); }
 .pre-wrap { white-space: pre-wrap; }
 .extra-defaults { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -2487,7 +2435,6 @@ body.vscode-high-contrast :is(.dg-side, .dg-board) { border: 1px solid var(--cs-
 .acc-limit > :last-child { color: var(--cs-text-primary); text-align: right; }
 body.vscode-high-contrast .acc-tile { border: 1px solid var(--cs-border-default); }
 .acc-state { margin-top: var(--cs-space-1); display: inline-flex; align-items: center; gap: 6px; padding: 2px var(--cs-space-2); border-radius: var(--cs-radius-full); font-size: var(--cs-font-xs); font-weight: var(--cs-weight-strong); }
-.acc-inuse { margin-top: var(--cs-space-1); font-size: var(--cs-font-xs); font-weight: var(--cs-weight-strong); color: var(--cs-text-link); text-transform: uppercase; letter-spacing: 0.04em; }
 .acc-state::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .acc-state.ok { color: var(--cs-status-ok-text); background: var(--cs-status-ok-tint); }
 .acc-state.warn { color: var(--cs-status-warn-text); background: var(--cs-status-warn-tint); }
