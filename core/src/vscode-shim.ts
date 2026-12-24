@@ -386,12 +386,24 @@ const revealDashboard = (): void => {
   if (revealPanels) current().revealDashboard();
 };
 
+/** Whether the dashboard is in view, as the host last said (`dashboardShown`); one just opened, or brought forward, is. */
+let dashboardVisible = true;
+let panelViewState: EventEmitter<{ webviewPanel: { visible: boolean } }> | undefined;
+
+/** The dashboard went out of view (another tab over it, its window minimized), or came back. */
+function dashboardShown(visible: boolean): void {
+  if (visible === dashboardVisible) return;
+  dashboardVisible = visible;
+  panelViewState?.fire({ webviewPanel: { visible } });
+}
+
 /** What the engine's DashboardPanel needs of a webview panel; the IDE shows the page and relays messages. */
 function createWebviewPanel(): unknown {
   const disposed = new EventEmitter<void>();
-  const viewState = new EventEmitter<{ webviewPanel: { active: boolean } }>();
+  const viewState = new EventEmitter<{ webviewPanel: { visible: boolean } }>();
   const received = new EventEmitter<unknown>();
   pageInbox = received;
+  panelViewState = viewState;
   const webview: Webview = {
     html: '',
     options: {},
@@ -406,8 +418,9 @@ function createWebviewPanel(): unknown {
   revealDashboard();
   const panel = {
     webview,
-    visible: true,
-    active: true,
+    get visible() {
+      return dashboardVisible;
+    },
     viewColumn: 1,
     iconPath: undefined as unknown,
     onDidDispose: disposed.event,
@@ -417,6 +430,8 @@ function createWebviewPanel(): unknown {
   };
   panelDisposed = () => {
     pageInbox = undefined;
+    panelViewState = undefined;
+    dashboardVisible = true;
     disposed.fire();
   };
   return panel;
@@ -658,6 +673,7 @@ export {
   disposeContext,
   deliverPageMessage,
   closeDashboard,
+  dashboardShown,
   quietly,
   terminalClosed,
   startTerminalIdsAt,

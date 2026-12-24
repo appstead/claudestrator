@@ -87,6 +87,24 @@ test('a panel made quietly (for a page already on screen) is not brought forward
   assert.equal(h.reveals(), 0);
 });
 
+test('the dashboard is in view until the host says it is not; the engine hears each change once, and the next one opened starts in view', () => {
+  fakeHost();
+  const open = () => shim.window.createWebviewPanel() as { visible: boolean; onDidChangeViewState(fn: (e: { webviewPanel: { visible: boolean } }) => void): void };
+  const panel = open();
+  const heard: boolean[] = [];
+  panel.onDidChangeViewState((e) => heard.push(e.webviewPanel.visible));
+  assert.equal(panel.visible, true);
+  shim.dashboardShown(true);
+  shim.dashboardShown(false);
+  shim.dashboardShown(false);
+  assert.equal(panel.visible, false);
+  shim.dashboardShown(true);
+  assert.deepEqual(heard, [false, true]);
+  shim.dashboardShown(false);
+  shim.closeDashboard();
+  assert.equal(open().visible, true);
+});
+
 test('a status bar message shows on the page, as a toast', () => {
   const h = fakeHost();
   shim.window.setStatusBarMessage('report.md links images on the web: opened as text');
