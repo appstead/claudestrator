@@ -6,9 +6,11 @@ import { isDeepStrictEqual } from 'util';
 import { GITHUB_TOKENS } from './settings';
 import { ServiceApprovals } from './services';
 import type { Diagnostic, Policy } from './types';
-import type { AgentLayer, ConfigLayer, Layer, LibraryEntry } from './config-types';
+import { defaultTools, readSubagentFiles, realOrSame, resolveExtends, subagentFields } from './config-agents';
+import type { FileTexts } from './config-agents';
+import type { AgentLayer, ConfigLayer, Draft, Inherited, Layer, LibraryEntry, RepoLayer } from './config-types';
 import type { SettingValues } from './plugin';
-import { CONFIG_DIR, CONFIG_FILE, clone, projectConfigFile } from './config-util';
+import { CONFIG_DIR, CONFIG_FILE, clone, projectConfigFile, within } from './config-util';
 import { LIBRARY_PREFIX, entryEnabled, entryPath, entrySettings, libraryFile, loadLayers, mergeLayers, readProjectLayer } from './config-layers';
 
 /**
@@ -20,12 +22,14 @@ interface Loosening {
   layer: Layer;
   /** What it does, in words. */
   message: string;
-  /** `safety`: also a warning of its own wherever the config's warnings show; `check`: a command a check runs. */
-  kind: 'safety' | 'check';
+  /** `safety`: also a warning of its own wherever the config's warnings show; `check`: a command a check runs; `repo`: where a repo is. */
+  kind: 'safety' | 'check' | 'repo';
   /** What an approval is for: this exact setting. A changed value is another one. */
   token: string;
   /** Where the project's config.yaml says it (`['policy', 'sandbox']`); a library's agents by the `libraries` that list it. */
   key: readonly string[];
+  /** The other agents' entries it can come from: those the agent `extends`. */
+  through?: readonly (readonly string[])[];
   /** A library's: where its own data says it, as the path of a plugin's setting does (`scenarios.<id>.pr.push`). */
   setting?: string;
   /** Takes it out of a copy of its layer's config. */
@@ -62,7 +66,17 @@ interface AddArgs {
   message: string;
   /** The message for several agents that set the same: `the a, b and c agents`. */
   say: (agents: string) => string;
+  /** Holds it back; also where it is not in this entry (a base's, a subagent file's), so it says what stays. */
   strip: (agent: AgentLayer) => void;
+}
+
+/** What loosenings are found in: the layers, the subagent files they name, and where the project's repos are. */
+interface LooseningsArgs {
+  layers: Layer[];
+  workspace: string;
+  subagents: FileTexts;
+  /** The repos of the project's config that are outside the workspace, by name: the folder each one really is. */
+  outside: ReadonlyMap<string, string>;
 }
 
 /** `a`, `a and b`, `a, b and c`. */
@@ -74,7 +88,7 @@ const listed = (names: readonly string[]): string => (names.length < 2 ? names.j
  * carry that file and those libraries, and the dashboard's Safety switches write it too: either way it is said wherever
  * the config's warnings show, and not applied until it was approved.
  */
-function looseningsOf(layers: Layer[]): Loosening[] {
+function looseningsOf({ layers, workspace, subagents, outside }: LooseningsArgs): Loosening[] {
   const project = layers.find((l) => l.name === 'project');
   if (!project) return [];
   const brought = layers.filter((l) => l.listedBy === 'project');
@@ -119,26 +133,62 @@ function looseningsOf(layers: Layer[]): Loosening[] {
   if (limits.reviewRounds !== undefined && limits.reviewRounds > rounds) limit({ token: `limits.reviewRounds=${limits.reviewRounds}`, message: `raises the review rounds of a task from ${rounds} to ${limits.reviewRounds} (limits.reviewRounds)`, field: 'reviewRounds' });
   const attempts = under.limits.gateAttempts ?? 3;
   if (limits.gateAttempts !== undefined && limits.gateAttempts > attempts) limit({ token: `limits.gateAttempts=${limits.gateAttempts}`, message: `raises the attempts at red checks from ${attempts} to ${limits.gateAttempts} (limits.gateAttempts)`, field: 'gateAttempts' });
-  // Agents, from the project's config and from the libraries it lists, which can only bring agents and scenarios.
+  // Agents, from the project's config and from the libraries it lists, which can only bring agents and scenarios. Each is
+  // judged as it runs, with these layers and without them: what it takes from an agent it extends or from its subagent
+  // file counts as what its entry says.
   const agents: Loosening[] = [];
+  const has = agentsOf(layers, subagents);
+  const had = agentsOf(layers.filter((l) => l !== project && !brought.includes(l)), subagents);
   for (const layer of [...brought, project]) {
     const add = ({ name, token, field, message, say, strip }: AddArgs): void => {
       const group = { key: `agents.${token}`, name, say: (names: readonly string[]) => say(`the ${listed(names)} agents`) };
-      const key = layer === project ? ['agents', name, field] : ['libraries'];
-      agents.push({ layer, kind: 'safety', token: `${layer.name}:agents.${name}.${token}`, key, setting: `agents.${name}.${field}`, message, strip: (c) => c.agents && c.agents[name] && strip(c.agents[name]!), group });
+      const own = layer.config.agents?.[name]?.[field] !== undefined;
+      const key = layer !== project ? ['libraries'] : own ? ['agents', name, field] : ['agents', name];
+      const through = own || layer !== project ? [] : (has.get(name)?.lineage ?? []).map((base) => ['agents', base]);
+      agents.push({ layer, kind: 'safety', token: `${layer.name}:agents.${name}.${token}`, key, through, setting: `agents.${name}.${field}`, message, strip: (c) => c.agents && c.agents[name] && strip(c.agents[name]!), group });
     };
     for (const [name, agent] of Object.entries(layer.config.agents ?? {})) {
-      const was = under.agents.get(name);
-      const before = (was && was.tools) ?? [];
-      const reach = (agent.tools ?? []).filter((t) => (t === 'WebFetch' || t === 'WebSearch' || t.startsWith('WebFetch(') || t.startsWith('mcp__')) && !before.includes(t));
-      if (reach.length) add({ name, token: `tools+=${reach.join(',')}`, field: 'tools', message: `gives the ${name} agent ${reach.join(', ')}, which reach${reach.length === 1 ? 'es' : ''} outside the sandbox`, say: (them) => `gives ${them} ${reach.join(', ')}, which reach${reach.length === 1 ? 'es' : ''} outside the sandbox`, strip: (a) => (a.tools = without(a.tools, reach)) });
-      if (agent.mcp === true && was && was.mcp === false) add({ name, token: 'mcp=true', field: 'mcp', message: `turns MCP servers on for the ${name} agent, which reads through them outside the sandbox`, say: (them) => `turns MCP servers on for ${them}, which read through them outside the sandbox`, strip: (a) => delete a.mcp });
-      const outside = 'on any host and any file you can write, which the guard alone does not hold back from a command that hides what it does (node -e, python -c)';
-      if (agent.sandbox === false && !(was && was.sandbox === false)) add({ name, token: 'sandbox=false', field: 'sandbox', message: `runs the ${name} agent's commands outside the sandbox: ${outside}`, say: (them) => `runs the commands of ${them} outside the sandbox: ${outside}`, strip: (a) => delete a.sandbox });
-      const folders = (agent.writable ?? []).map((w) => (/^~(?=$|[\\/])/.test(w) ? w : path.resolve(layer.baseDir, w))).filter((w) => !((was && was.writable) ?? []).includes(w));
-      if (folders.length) add({ name, token: `writable+=${folders.join(',')}`, field: 'writable', message: `lets the ${name} agent write ${folders.join(', ')} besides its repos`, say: (them) => `lets ${them} write ${folders.join(', ')} besides their repos`, strip: (a) => (a.writable = (a.writable ?? []).filter((w) => !folders.includes(/^~(?=$|[\\/])/.test(w) ? w : path.resolve(layer.baseDir, w)))) });
-      const servers = was && was.mcpServers && agent.mcpServers ? agent.mcpServers.filter((x) => !was.mcpServers!.includes(x)) : [];
-      if (servers.length) add({ name, token: `mcpServers+=${servers.join(',')}`, field: 'mcpServers', message: `gives the ${name} agent the MCP server${servers.length === 1 ? '' : 's'} ${servers.join(', ')}, which it reads through outside the sandbox`, say: (them) => `gives ${them} the MCP server${servers.length === 1 ? '' : 's'} ${servers.join(', ')}, which they read through outside the sandbox`, strip: (a) => (a.mcpServers = without(a.mcpServers, servers)) });
+      const now = has.get(name);
+      const was = had.get(name);
+      const last = [...brought, project].filter((l) => l.config.agents?.[name]).pop() === layer;
+      const inherited = <T>(value: (a: ResolvedAgent) => T): T | undefined => (last && now ? value(now) : undefined);
+      // An agent only this config has, made from one it loosens: what comes from there is said there.
+      const saidAt = (field: 'tools' | 'sandbox' | 'writable'): string | undefined => (was || !now || now.from[field] === name ? undefined : now.from[field]);
+      const without = (mine: readonly string[], drop: readonly string[]): string[] => mine.filter((x) => !drop.includes(x));
+
+      const tools = agent.tools ?? inherited((a) => a.tools) ?? [];
+      const reaches = (list: readonly string[], before: readonly string[]): string[] => list.filter((t) => (t === 'WebFetch' || t === 'WebSearch' || t.startsWith('WebFetch(') || t.startsWith('mcp__')) && !before.includes(t));
+      const fresh = reaches(tools, was?.tools ?? []);
+      const toolsBase = saidAt('tools');
+      const reach = toolsBase === undefined ? fresh : without(fresh, reaches(tools, had.get(toolsBase)?.tools ?? []));
+      if (reach.length) add({ name, token: `tools+=${reach.join(',')}`, field: 'tools', message: `gives the ${name} agent ${reach.join(', ')}, which reach${reach.length === 1 ? 'es' : ''} outside the sandbox`, say: (them) => `gives ${them} ${reach.join(', ')}, which reach${reach.length === 1 ? 'es' : ''} outside the sandbox`, strip: (a) => (a.tools = without(a.tools ?? tools, fresh)) });
+      // The others an agent of yours did not have: `Bash(git log *)` is part of `Bash`.
+      const more = was ? tools.filter((t) => !reaches([t], []).length && !was.tools.includes(t) && !was.tools.includes(t.replace(/\(.*$/s, ''))) : [];
+      if (more.length) add({ name, token: `tools+=${more.join(',')}`, field: 'tools', message: `gives the ${name} agent ${more.join(', ')}, which it does not have without this config`, say: (them) => `gives ${them} ${more.join(', ')}, which they do not have without this config`, strip: (a) => (a.tools = without(a.tools ?? tools, more)) });
+
+      // What an agent may not use holds for one made from it as well: it is that agent with some changes.
+      const base = was ?? (now?.lineage ?? []).map((n) => had.get(n)).filter((a) => a !== undefined).pop();
+      const banned = base?.disallowedTools ?? [];
+      const bans = agent.disallowedTools ?? inherited((a) => a.disallowedTools ?? []) ?? banned;
+      const allowed = banned.filter((t) => !bans.includes(t) && !bans.includes(t.replace(/\(.*$/s, '')));
+      if (allowed.length) add({ name, token: `disallowedTools-=${allowed.join(',')}`, field: 'disallowedTools', message: `lets the ${name} agent use ${allowed.join(', ')}, which your config does not allow it (disallowedTools)`, say: (them) => `lets ${them} use ${allowed.join(', ')}, which your config does not allow them (disallowedTools)`, strip: (a) => (a.disallowedTools = [...(a.disallowedTools ?? bans), ...allowed]) });
+      if (base?.mcp === false && (agent.mcp ?? inherited((a) => a.mcp ?? true)) === true) add({ name, token: 'mcp=true', field: 'mcp', message: `turns MCP servers on for the ${name} agent, which reads through them outside the sandbox`, say: (them) => `turns MCP servers on for ${them}, which read through them outside the sandbox`, strip: (a) => (a.mcp = false) });
+      const known = base?.mcpServers;
+      const named = agent.mcpServers ?? inherited((a) => a.mcpServers ?? ['*']) ?? [];
+      const servers = known ? without(named, known) : [];
+      const which = servers.includes('*') ? 'every MCP server' : `the MCP server${servers.length === 1 ? '' : 's'} ${servers.join(', ')}`;
+      if (servers.length) add({ name, token: `mcpServers+=${servers.join(',')}`, field: 'mcpServers', message: `gives the ${name} agent ${which}, which it reads through outside the sandbox`, say: (them) => `gives ${them} ${which}, which they read through outside the sandbox`, strip: (a) => (a.mcpServers = named.includes('*') ? [...known!] : without(a.mcpServers ?? named, servers)) });
+
+      const away = 'on any host and any file you can write, which the guard alone does not hold back from a command that hides what it does (node -e, python -c)';
+      const sandboxBase = saidAt('sandbox');
+      const off = agent.sandbox === false || (inherited((a) => a.sandbox) === false && (sandboxBase === undefined || had.get(sandboxBase)?.sandbox === false));
+      if (off && was?.sandbox !== false) add({ name, token: 'sandbox=false', field: 'sandbox', message: `runs the ${name} agent's commands outside the sandbox: ${away}`, say: (them) => `runs the commands of ${them} outside the sandbox: ${away}`, strip: (a) => (a.sandbox = true) });
+      const own = agent.writable?.map((w) => (/^~(?=$|[\\/])/.test(w) ? w : path.resolve(layer.baseDir, w)));
+      const writes = own ?? inherited((a) => a.writable) ?? [];
+      const writableBase = saidAt('writable');
+      const added = without(writes, was?.writable ?? []);
+      const folders = writableBase === undefined ? added : without(added, without(writes, had.get(writableBase)?.writable ?? []));
+      if (folders.length) add({ name, token: `writable+=${folders.join(',')}`, field: 'writable', message: `lets the ${name} agent write ${folders.join(', ')} besides its repos`, say: (them) => `lets ${them} write ${folders.join(', ')} besides their repos`, strip: (a) => (a.writable = without(writes, added)) });
     }
   }
   // A scenario that pushes a pull request's fixes, or posts its review, without asking: what leaves this machine under
@@ -214,7 +264,65 @@ function looseningsOf(layers: Layer[]): Loosening[] {
       }
     }
   }
-  return [...out, ...agents, ...checks];
+  // Where a repo is: agents write there. One of yours stays where your config says, and one of the project's outside the
+  // workspace is another folder of this machine.
+  const places: Loosening[] = [];
+  for (const [repo, layer] of Object.entries(project.config.repos ?? {})) {
+    const yours = under.repos.get(repo);
+    const at = (r: RepoLayer): string => path.resolve(workspace, r.path ?? repo);
+    const moved = yours && layer.path !== undefined && at(layer) !== at(yours);
+    const away = moved || !yours ? outside.get(repo) : undefined;
+    if (!moved && away === undefined) continue;
+    places.push({
+      layer: project,
+      kind: 'repo',
+      token: `repos.${repo}.path=${away ?? at(layer)}`,
+      key: layer.path === undefined ? ['repos', repo] : ['repos', repo, 'path'],
+      message: `${moved ? `takes ${away ?? at(layer)} for the repo ${repo}, which your config has at ${at(yours)}` : `has the repo ${repo} at ${away}, outside the workspace`}: tasks read it, and change it in worktrees of it`,
+      strip: (c) => {
+        const mine = c.repos && c.repos[repo];
+        if (mine && yours) delete mine.path;
+        // Without its folder there is no such repo.
+        else if (mine) delete c.repos![repo];
+      },
+    });
+  }
+  return [...out, ...agents, ...checks, ...places];
+}
+
+/** An agent as it runs, as far as a config can loosen it, and which agent of its lineage each of these comes from. */
+interface ResolvedAgent extends Pick<Inherited, 'disallowedTools' | 'mcp' | 'mcpServers' | 'sandbox' | 'writable' | 'lineage'> {
+  tools: string[];
+  from: Record<'tools' | 'sandbox' | 'writable', string>;
+}
+
+/** The agents of these layers as they run. One whose `extends` cannot be followed is what its own entry says: the config has an error then. */
+function agentsOf(layers: Layer[], subagents: FileTexts): Map<string, ResolvedAgent> {
+  const drafts = mergeLayers(layers).agents;
+  const read = (file: string): string => {
+    const text = subagents.get(file);
+    if (typeof text !== 'string') throw text ?? new Error(`${file} was not read`);
+    return text;
+  };
+  subagentFields({ drafts, read, diags: [] });
+  const resolved = resolveExtends(drafts, []);
+  const from = (name: string, field: keyof ResolvedAgent['from'], lineage: readonly string[]): string => [...lineage].reverse().find((n) => drafts.get(n)?.[field] !== undefined) ?? name;
+  return new Map(
+    [...drafts].map(([name, draft]): [string, ResolvedAgent] => {
+      const agent: Draft | Inherited = resolved.get(name) ?? draft;
+      const lineage = resolved.get(name)?.lineage ?? [name];
+      return [name, { ...agent, lineage, tools: agent.tools ?? defaultTools(agent.output), from: { tools: from(name, 'tools', lineage), sandbox: from(name, 'sandbox', lineage), writable: from(name, 'writable', lineage) } }];
+    })
+  );
+}
+
+/** The loosenings of layers, with the files read that say what they are. */
+async function readLoosenings(layers: Layer[], { workspace, home, subagents }: ApprovalWhere): Promise<Loosening[]> {
+  const project = layers.find((l) => l.name === 'project');
+  if (!project) return [];
+  const root = await realOrSame(workspace);
+  const places = await Promise.all(Object.entries(project.config.repos ?? {}).map(async ([repo, r]): Promise<[string, string]> => [repo, await realOrSame(path.resolve(workspace, r.path ?? repo))]));
+  return looseningsOf({ layers, workspace, subagents: subagents ?? (await readSubagentFiles(layers, { workspace, home })), outside: new Map(places.filter(([, dir]) => !within(dir, root))) });
 }
 
 /**
@@ -241,11 +349,10 @@ function approvalLines(pending: readonly Loosening[]): string[] {
 }
 
 /** The `policy_loosened` warnings of the settings that loosen safety; what a check runs is said where it is approved. */
-function loosened(layers: Layer[], found: Loosening[] = looseningsOf(layers)): Diagnostic[] {
-  const project = layers.find((l) => l.name === 'project');
+function loosened(found: Loosening[]): Diagnostic[] {
   return found
     .filter((f) => f.kind === 'safety')
-    .map((f) => ({ level: 'warning', code: 'policy_loosened', source: f.layer.file, message: `${f.layer === project ? `the project's config (${CONFIG_DIR}/${CONFIG_FILE})` : `the library "${f.layer.name.slice(LIBRARY_PREFIX.length)}" the project's config lists`} ${f.message}` }));
+    .map((f) => ({ level: 'warning', code: 'policy_loosened', source: f.layer.file, message: `${f.layer.name === 'project' ? `the project's config (${CONFIG_DIR}/${CONFIG_FILE})` : `the library "${f.layer.name.slice(LIBRARY_PREFIX.length)}" the project's config lists`} ${f.message}` }));
 }
 
 /** Where your approvals of project configs are: in your own Claudestrator folder, never in the project, which a commit can change. */
@@ -254,11 +361,18 @@ const hashOf = (f: Loosening): string => crypto.createHash('sha256').update(f.to
 
 const approvalsOf = (workspace: string, home: string | undefined): ServiceApprovals => new ServiceApprovals(approvalsFile(home), path.resolve(workspace));
 
+interface ApprovalWhere {
+  workspace: string;
+  home?: string | undefined;
+  /** The subagent files of the layers, when they are read already. */
+  subagents?: FileTexts;
+}
+
 /** The layers without what the project's config loosens and you have not approved, and what that left out. */
-async function withoutUnapproved(layers: Layer[], { workspace, home }: { workspace: string; home?: string | undefined }): Promise<{ layers: Layer[]; pending: Loosening[]; found: Loosening[] }> {
-  const found = looseningsOf(layers);
+async function withoutUnapproved(layers: Layer[], where: ApprovalWhere): Promise<{ layers: Layer[]; pending: Loosening[]; found: Loosening[] }> {
+  const found = await readLoosenings(layers, where);
   if (!found.length) return { layers, pending: [], found };
-  const approvals = approvalsOf(workspace, home);
+  const approvals = approvalsOf(where.workspace, where.home);
   const pending: Loosening[] = [];
   for (const f of found) if (!(await approvals.has(hashOf(f)))) pending.push(f);
   if (!pending.length) return { layers, pending, found };
@@ -326,7 +440,7 @@ interface WrittenLoosenings {
 async function writtenLoosenings(where: { workspace: string; home?: string | undefined }): Promise<WrittenLoosenings | null> {
   try {
     const { layers, raw } = await layersAsWritten(where);
-    return { raw, found: new Map(looseningsOf(layers).map((f) => [f.token, f])) };
+    return { raw, found: new Map((await readLoosenings(layers, where)).map((f) => [f.token, f])) };
   } catch {
     return null;
   }
@@ -382,7 +496,7 @@ async function approveEdit({ workspace, before, home }: ApproveEditArgs): Promis
   const approvals = approvalsOf(workspace, home);
   for (const [token, f] of after.found) {
     if (before.found.has(token)) continue;
-    const wrote = f.layer.name === 'project' ? !isDeepStrictEqual(valueAt(before.raw, f.key), valueAt(after.raw, f.key)) : wroteLibrary(f);
+    const wrote = f.layer.name === 'project' ? [f.key, ...(f.through ?? [])].some((key) => !isDeepStrictEqual(valueAt(before.raw, key), valueAt(after.raw, key))) : wroteLibrary(f);
     if (wrote) await approvals.add(hashOf(f));
   }
 }

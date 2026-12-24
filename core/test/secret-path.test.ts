@@ -3,7 +3,7 @@ import test from 'node:test';
 import * as assert from 'node:assert/strict';
 import * as path from 'path';
 
-import { secretPath } from '../src/config-resolve';
+import { secretPath } from '../src/config-agents';
 
 test('config: the credential files are found on Windows, by any case, and on macOS and Linux', () => {
   const win = (abs: string) => secretPath({ abs, home: 'C:\\Users\\me', paths: path.win32 });
