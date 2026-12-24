@@ -5,7 +5,7 @@
 import type { Audit, AuditFinding, CheckpointId, Effort, Finding, GroupType, IntakeSettings, JsonObject, OrchEvent, Output, ParseResult, PlanMeta, Readiness, ReadinessValue, ReadinessVerdict, ReportSeverity, Runs, Scenario, Severity, CriterionStatus, WorkReport, TestBug, Widening } from './types';
 
 import { PROTECTED_MODES } from './protected';
-import { BUTTON_COLOR, PAGE_COLORS, THEME_COLOR } from './colors';
+import { BUTTON_COLOR, PAGE_COLORS, PAGE_THEMES, THEME_COLOR } from './colors';
 import { TASK_WAYS } from './task-way';
 import { SOUND_LEVELS } from './sounds';
 import { SERVER_URL, SSH_HOST } from './remote/tunnel';
@@ -349,6 +349,7 @@ const SETTINGS: Record<string, Check> = {
   notifications: T.oneOf(['all', 'needsYou', 'off']),
   sound: T.oneOf(SOUND_LEVELS),
   colors: T.oneOf(PAGE_COLORS),
+  theme: T.oneOf(PAGE_THEMES),
   themeColor: T.re(THEME_COLOR, 'a colour as #rrggbb'),
   buttonColor: T.re(BUTTON_COLOR, 'a colour as #rrggbb, or empty'),
   taskWay: T.oneOf(TASK_WAYS),

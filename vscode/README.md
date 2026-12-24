@@ -319,9 +319,10 @@ VS Code settings (`claudestrator.*`):
 | `settingSources` | Which Claude Code settings agents load. Default `project, local`: each repo's `CLAUDE.md` and rules, without your personal plugins. |
 | `askPermissions` | Ask before every edit and command. |
 | `notifications` | `all`, `needsYou` or `off`. |
-| `colors` | The dashboard's colours: `custom` (default) for shades of a colour you pick (`themeColor`, as `#rrggbb`; a blue until you do), `graphite`, `slate`, `warm`, or `editor` for your editor theme's own. Dark or light follows the editor. Also in Setup → Settings → Appearance. |
+| `colors` | The dashboard's colours: `custom` (default) for shades of a colour you pick (`themeColor`, as `#rrggbb`; a blue until you do), `graphite`, `slate`, `warm`, or `editor` for your editor theme's own. Also in Setup → Settings → Look. |
+| `theme` | Dark or light: `auto` (default) as your editor's theme is, `system` as your system is, or always `dark` or `light`. With the editor's own colours and in high contrast it is the editor's. |
 | `taskWay` | Which way a task's steps go on its screen: `across` (default), left to right over the page, or `down`, top to bottom in a column beside the work. The button over the steps changes it. |
-| `buttonColor` | The colour of the dashboard's buttons, as `#rrggbb` (a green until you pick one); empty: the palette's. In Setup → Settings → Appearance it is picked from a palette or typed as RGB. |
+| `buttonColor` | The colour of the dashboard's buttons, as `#rrggbb` (a green until you pick one); empty: the palette's. In Setup → Settings → Look it is picked from a palette or typed as RGB. |
 | `workspaceFolder` | Folder with the repos and `.claudestrator/`. Empty: the first workspace folder. |
 | `atlassian.site`, `atlassian.email` | Jira/Confluence connection. The API token goes in secret storage (Settings screen). `ATLASSIAN_SITE`, `ATLASSIAN_EMAIL` and `ATLASSIAN_API_TOKEN` work too. |
 

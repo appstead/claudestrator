@@ -188,7 +188,8 @@ class DashboardEditor(private val project: Project, private val file: VirtualFil
     private fun restyle() {
         val b = browser ?: return
         val js = "document.getElementById('ide-theme').textContent = ${gson.toJson(ThemeCss.build())};" +
-            "document.body.classList.remove('vscode-light', 'vscode-dark'); document.body.classList.add(${gson.toJson(ThemeCss.bodyClass())});"
+            "document.body.classList.remove('vscode-light', 'vscode-dark'); document.body.classList.add(${gson.toJson(ThemeCss.bodyClass())});" +
+            "document.body.dataset.vscodeThemeKind = ${gson.toJson(ThemeCss.bodyClass())};"
         b.cefBrowser.executeJavaScript(js, b.cefBrowser.url, 0)
     }
 

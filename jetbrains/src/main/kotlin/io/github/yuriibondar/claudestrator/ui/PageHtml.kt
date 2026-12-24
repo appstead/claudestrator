@@ -47,7 +47,7 @@ window.acquireVsCodeApi = function () {
 };
 </script>
 </head>
-<body class="${ThemeCss.bodyClass()}">
+<body class="${ThemeCss.bodyClass()}" data-vscode-theme-kind="${ThemeCss.bodyClass()}">
 <div id="app"><div class="boot"><div class="spinner"></div></div></div>
 <div id="toasts" aria-live="polite"></div>
 <div id="modal-root"></div>

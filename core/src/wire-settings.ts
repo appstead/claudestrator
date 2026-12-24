@@ -1,6 +1,6 @@
 // What the host and the page say about the settings (wire.ts): the editor's, and the phone's (Telegram, its tunnel).
 // Types only, like wire.ts: the page reads them too.
-import type { PageColors } from './colors';
+import type { PageColors, PageTheme } from './colors';
 import type { SoundLevel } from './sounds';
 import type { Account, AccountEntry, HealthSummary } from './wire-config';
 
@@ -21,6 +21,8 @@ export interface SettingsData {
   themeColor: string;
   /** `claudestrator.buttonColor`: #rrggbb, or empty for the palette's. */
   buttonColor: string;
+  /** Dark or light (`claudestrator.theme`). */
+  theme: PageTheme;
   workspaceFolder: string | undefined;
   /** Where `workspaceFolder` is set: your user settings, or this workspace's own (`.vscode/settings.json`). */
   workspaceFolderFrom: 'user' | 'workspace' | null;

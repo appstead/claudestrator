@@ -1,6 +1,6 @@
 // What the host and the page say about the workspace (wire.ts): its config, agents, repos and gates, the account and
 // its limits, MCP servers, skills. Types only, like wire.ts: the page reads them too.
-import type { PageColors } from './colors';
+import type { PageColors, PageTheme } from './colors';
 import type { TaskWay } from './task-way';
 import type {
   Agent,
@@ -365,6 +365,8 @@ export interface Overview {
   themeColor: string;
   /** Your own colour of the buttons (`claudestrator.buttonColor`), or empty. */
   buttonColor: string;
+  /** Dark or light (`claudestrator.theme`). */
+  theme: PageTheme;
   /** Which way a task's steps go on its screen (`claudestrator.taskWay`). */
   taskWay: TaskWay;
   limits: StoredLimits | null;

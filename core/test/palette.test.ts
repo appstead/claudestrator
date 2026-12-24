@@ -5,7 +5,7 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vm from 'vm';
-import { DEFAULT_LOOK, PAGE_COLORS, buttonColor, pageColors, themeColor } from '../src/colors';
+import { DEFAULT_LOOK, PAGE_COLORS, PAGE_THEMES, buttonColor, pageColors, pageTheme, themeColor } from '../src/colors';
 import { validateSetting } from '../src/protocol';
 
 const css = fs.readFileSync(path.join(__dirname, '..', 'page', 'app.css'), 'utf8');
@@ -130,8 +130,14 @@ test('colors: your own colour is a hex; without one, or with anything else, it i
 test("colors: the page's own copy of the default look and the editor's settings say the same", () => {
   const settings = (JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', '..', 'vscode', 'package.json'), 'utf8')) as { contributes: { configuration: { properties: Record<string, { default: string }> } } }).contributes.configuration.properties;
   for (const [key, value] of Object.entries(DEFAULT_LOOK)) assert.equal(settings[`claudestrator.${key}`]!.default, value, key);
-  const { colors, themeColor: theme, buttonColor: button } = DEFAULT_LOOK;
-  assert.ok(app.includes(`const LOOK = { colors: '${colors}', themeColor: '${theme}', buttonColor: '${button}' };`));
+  const { colors, themeColor: shade, buttonColor: button, theme } = DEFAULT_LOOK;
+  assert.ok(app.includes(`const LOOK = { colors: '${colors}', themeColor: '${shade}', buttonColor: '${button}', theme: '${theme}' };`));
+});
+
+test("colors: dark or light is as the host's until you choose, and what is no theme is refused", () => {
+  assert.deepEqual([undefined, 'blue', 'system', 'dark', 'light'].map(pageTheme), ['auto', 'auto', 'system', 'dark', 'light']);
+  for (const t of PAGE_THEMES) assert.deepEqual(validateSetting('theme', t), []);
+  assert.equal(validateSetting('theme', 'blue').length, 1);
 });
 
 test('colors: whatever colour you pick, text reads on its shades, dark and light', () => {
@@ -176,7 +182,7 @@ function drawer(host?: string) {
   const dataset: Record<string, string> = {};
   const style = { setProperty: (k: string, v: string) => void props.set(k, v), removeProperty: (k: string) => void props.delete(k) };
   const source = app.slice(app.indexOf('function setColors'), app.indexOf('const RAIL ='));
-  const page = vm.runInNewContext(`(() => { ${source}\n return { setColors, setButtons }; })()`, { document: { documentElement: { style, dataset } }, window: { __csHost: host } }) as { setColors(look: object): void; setButtons(hex: string): void };
+  const page = vm.runInNewContext(`(() => { ${source}\n return { setColors, setButtons }; })()`, { document: { documentElement: { style, dataset } }, window: { __csHost: host, matchMedia: () => ({ matches: true }) } }) as { setColors(look: object): void; setButtons(hex: string): void };
   return { ...page, props, dataset };
 }
 

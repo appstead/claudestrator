@@ -63,6 +63,8 @@ function applyTheme(): void {
   const theme: keyof typeof THEMES = more.matches ? (dark.matches ? 'hc-dark' : 'hc-light') : dark.matches ? 'dark' : 'light';
   document.documentElement.dataset.theme = theme;
   document.body.className = THEMES[theme];
+  // As VS Code says it: the page may draw over it (`claudestrator.theme`).
+  document.body.dataset.vscodeThemeKind = THEMES[theme].split(' ').at(-1)!;
 }
 applyTheme();
 dark.addEventListener('change', applyTheme);

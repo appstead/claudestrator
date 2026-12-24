@@ -95,6 +95,16 @@
   /* A QR code is dark on light in every theme: a camera reads no other. */
   --cs-qr-light: #ffffff;
   --cs-qr-dark: #1b1920;
+  /* The small pictures of the page in Settings: a dark one, a light one, and the editor's theme. */
+  --cs-thumb-dark-frame: #121213;
+  --cs-thumb-dark-app: #1a1a1c;
+  --cs-thumb-dark-text: #ededf0;
+  --cs-thumb-light-frame: #e8e8ec;
+  --cs-thumb-light-app: #ffffff;
+  --cs-thumb-light-text: #1d1d20;
+  --cs-thumb-host-frame: var(--vscode-sideBar-background, var(--vscode-editor-background));
+  --cs-thumb-host-app: var(--vscode-editor-background);
+  --cs-thumb-host-text: var(--vscode-foreground);
   /* what dims the page behind a sheet */
   --cs-scrim: rgba(0, 0, 0, 0.45);
   --cs-z-menu: 30;
@@ -704,7 +714,6 @@ textarea.input { resize: vertical; line-height: 1.5; }
 .colour-row { align-items: center; }
 .colour-row input[type="color"] { flex: none; width: 44px; height: 34px; padding: 3px; border: 1px solid var(--cs-input-border); border-radius: var(--cs-radius-md); background: var(--cs-input-bg); cursor: pointer; }
 .colour-row .input { max-width: 220px; }
-.button-sample { margin: var(--cs-space-2) 0; pointer-events: none; }
 .field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 12px; flex: 1; min-width: 0; }
 .field > span:first-child { font-size: var(--cs-font-sm); font-weight: var(--cs-weight-strong); display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; }
 .field > span:first-child .muted { font-weight: var(--cs-weight-regular); }
@@ -1413,20 +1422,63 @@ body.vscode-high-contrast .rp-card { box-shadow: inset 0 0 0 1px var(--cs-border
 .ctx-row { display: flex; gap: 8px; align-items: center; padding: 4px 0; }
 
 /* ---------- settings & setup ---------- */
-.settings-card h3 { margin-bottom: 12px; }
-/* Settings: its sections listed on the left, the list jumps to them. */
-.settings-layout { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: var(--cs-space-8); align-items: start; }
-.settings-nav { position: sticky; top: calc(var(--cs-bar) + var(--cs-space-5)); display: flex; flex-direction: column; gap: 2px; }
-.settings-sections { min-width: 0; }
-.settings-card { scroll-margin-top: var(--cs-space-5); }
+/* Settings: its sections listed on the left, which jump to them; a setting is a row, its control at the right. */
+.st-layout { display: grid; grid-template-columns: 176px minmax(0, 1fr); gap: 48px; align-items: start; }
+.st-side { position: sticky; top: calc(var(--cs-bar) + var(--cs-space-5)); margin-left: -12px; }
+.st-side h1 { margin: 0; padding: 0 12px 18px; }
+.st-nav { display: flex; flex-direction: column; gap: 2px; }
+.st-nav button { min-height: 34px; padding: 0 12px; border: 0; border-radius: var(--cs-radius-md); background: transparent; color: var(--cs-text-secondary); font: inherit; text-align: left; cursor: pointer; }
+.st-nav button:hover { background: var(--cs-bg-hover); color: var(--cs-text-primary); }
+.st-nav button[aria-current="true"] { background: var(--cs-bg-selected); color: var(--cs-text-primary); }
+body.vscode-high-contrast .st-nav button[aria-current="true"] { box-shadow: inset 0 0 0 1px var(--cs-border-focus); }
+.st-section { margin-bottom: 32px; scroll-margin-top: var(--cs-space-5); }
+.st-section h2 { margin: 6px 0; }
+.st-section .st-more { margin-top: 32px; scroll-margin-top: var(--cs-space-5); }
+.st-row { display: flex; align-items: center; gap: 24px; min-height: 48px; padding: 13px 0; border-bottom: 1px solid var(--cs-border-default); }
+.st-row > .ic { flex: none; width: 18px; height: 18px; color: var(--cs-text-secondary); }
+label.st-row { cursor: pointer; }
+.st-text { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.st-text b { font-weight: var(--cs-weight-medium); }
+.st-text > span { max-width: 560px; font-size: var(--cs-font-sm); color: var(--cs-text-secondary); overflow-wrap: anywhere; }
+.st-control { display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; max-width: 60%; }
+.st-control > select.input { width: auto; min-width: 90px; max-width: 280px; }
+.st-control > input.input { width: 300px; max-width: 100%; }
+.st-control > input[type="number"].input { width: 90px; }
+.st-control .check-line.inline { margin: 0 0 0 10px; }
+.st-control .segmented button { padding: 0 14px; }
+.st-control .colour-row .input { width: 160px; }
+.st-ok { color: var(--cs-status-ok-text); }
+.st-bad { color: var(--cs-status-err-text); }
+.button-sample { display: flex; gap: 6px; pointer-events: none; }
+.st-always { display: flex; gap: 14px; margin: 8px 0 6px; padding: 14px 18px; border-radius: var(--cs-radius-lg); background: var(--cs-bg-surface); }
+.st-always > .ic { flex: none; width: 19px; height: 19px; margin-top: 1px; color: var(--cs-status-ok-text); }
+.st-always b { font-weight: var(--cs-weight-medium); }
+.st-always p { margin: 2px 0 0; font-size: var(--cs-font-sm); color: var(--cs-text-secondary); }
+.st-themes { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 14px; margin: 14px 0 8px; }
+.st-theme { min-width: 0; padding: 0; border: 0; background: transparent; color: var(--cs-text-secondary); font: inherit; font-size: var(--cs-font-sm); text-align: left; cursor: pointer; }
+.st-theme:disabled { opacity: 0.5; cursor: default; }
+.st-theme[aria-checked="true"] { color: var(--cs-text-primary); }
+.st-thumb { display: block; height: 92px; margin-bottom: 8px; padding: 10px 10px 0 34px; overflow: hidden; border-radius: var(--cs-radius-lg); background: var(--frame); box-shadow: inset 0 0 0 1px var(--cs-border-default); }
+.st-theme:hover:not(:disabled) .st-thumb { box-shadow: 0 0 0 2px var(--cs-border-strong); }
+.st-theme[aria-checked="true"] .st-thumb { box-shadow: 0 0 0 2px var(--cs-text-primary); }
+.st-thumb i { position: relative; display: block; height: 100%; border-radius: 9px 9px 0 0; background: var(--app); }
+.st-thumb i::before { content: ''; position: absolute; top: 12px; left: 12px; width: 55%; height: 7px; border-radius: 4px; background: var(--text); }
+.st-thumb i::after { content: ''; position: absolute; top: 31px; left: 12px; width: 36px; height: 14px; border-radius: 5px; background: var(--cs-accent-default); }
+.st-thumb.dark { --frame: var(--cs-thumb-dark-frame); --app: var(--cs-thumb-dark-app); --text: var(--cs-thumb-dark-text); }
+.st-thumb.light { --frame: var(--cs-thumb-light-frame); --app: var(--cs-thumb-light-app); --text: var(--cs-thumb-light-text); }
+.st-thumb.host { --frame: var(--cs-thumb-host-frame); --app: var(--cs-thumb-host-app); --text: var(--cs-thumb-host-text); }
+.st-thumb.system { --frame: linear-gradient(115deg, var(--cs-thumb-light-frame) 50%, var(--cs-thumb-dark-frame) 50%); --app: linear-gradient(115deg, var(--cs-thumb-light-app) 50%, var(--cs-thumb-dark-app) 50%); --text: linear-gradient(90deg, var(--cs-thumb-light-text) 65%, var(--cs-thumb-dark-text) 65%); }
 @media (max-width: 760px) {
-  .settings-layout { grid-template-columns: minmax(0, 1fr); gap: var(--cs-space-4); }
-  .settings-nav { position: static; flex-direction: row; flex-wrap: wrap; }
-  .settings-nav .nav-item { width: auto; }
-  .settings-card { scroll-margin-top: 56px; }
+  .st-layout { grid-template-columns: minmax(0, 1fr); gap: var(--cs-space-4); }
+  .st-side { position: static; margin-left: 0; }
+  .st-side h1 { padding: 0 0 12px; }
+  .st-nav { flex-direction: row; flex-wrap: wrap; }
+  .st-section { scroll-margin-top: 56px; }
+  .st-row { flex-wrap: wrap; gap: 8px 16px; }
+  .st-text { flex: 1 1 180px; }
+  .st-control { flex: 0 1 auto; max-width: 100%; justify-content: flex-start; }
 }
 .tool-check { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 6px 0; }
-/* Settings → Skills: a skill, then each skills folder it can go to, with what is there. */
 /* A split ticket's sub-tasks, under its question: each opens its task. */
 .split-list { display: flex; flex-direction: column; gap: 2px; margin: var(--cs-space-2) 0; }
 .split-row { display: flex; align-items: center; gap: var(--cs-space-2); width: 100%; padding: 6px var(--cs-space-3); border: 1px solid var(--cs-border-default); border-radius: var(--cs-radius-md); background: var(--cs-bg-raised); color: var(--cs-text-primary); font: inherit; font-size: var(--cs-font-sm); text-align: left; cursor: pointer; }

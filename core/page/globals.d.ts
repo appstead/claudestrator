@@ -223,8 +223,8 @@ interface UiState {
   [flag: string]: unknown;
 }
 
-/** The page's colours: which palette, what `custom` is made of, and your own colour of the buttons. */
-type PageLook = Pick<Overview, 'colors' | 'themeColor' | 'buttonColor'>;
+/** The page's look: which palette, what `custom` is made of, your own colour of the buttons, and dark or light. */
+type PageLook = Pick<Overview, 'colors' | 'themeColor' | 'buttonColor' | 'theme'>;
 
 interface AppState {
   route: Route;
@@ -392,7 +392,7 @@ interface CSApi {
   loadOverview(): Promise<Overview>;
   LOOK: PageLook;
   hexOf(text: string): string | null;
-  setColors(look: PageLook): void;
+  setColors(look: Pick<PageLook, 'colors' | 'themeColor'>): void;
   setButtons(hex: string): void;
   closeTab(taskId: string): void;
   autosize(ta: HTMLElement | null): void;

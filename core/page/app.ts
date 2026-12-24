@@ -595,20 +595,39 @@ interface HealthItemArgs {
     const look = S.ui.look ?? LOOK;
     setColors(look);
     setButtons(look.buttonColor);
+    drawTheme();
     $('.shell', app)!.classList.toggle('in-setup', Boolean(setupSection(S.route)));
     renderNav();
   }
 
   /** How the page looks until you choose (DEFAULT_LOOK in src/colors.ts): drawn before the overview says, and what Reset brings back. */
-  const LOOK: PageLook = { colors: 'custom', themeColor: '#49629c', buttonColor: '#57ff97' };
+  const LOOK: PageLook = { colors: 'custom', themeColor: '#49629c', buttonColor: '#57ff97', theme: 'auto' };
   /** The page's palette (app.css). The desktop app has no editor theme to follow; its own grey stands in. */
-  function setColors({ colors, themeColor }: PageLook) {
+  function setColors({ colors, themeColor }: Pick<PageLook, 'colors' | 'themeColor'>) {
     const { style, dataset } = document.documentElement;
     dataset.colors = colors === 'editor' && window.__csHost === 'desktop' ? 'graphite' : colors;
     if (colors !== 'custom') return;
     const { hue, strength } = shadeOf(themeColor);
     style.setProperty('--cs-own-hue', String(hue));
     style.setProperty('--cs-own-strength', `${strength}%`);
+  }
+
+  /** Whether the system is dark, for `theme: system`. */
+  const systemDark = window.matchMedia('(prefers-color-scheme: dark)');
+  /**
+   * Draws the page dark or light as `claudestrator.theme` says: over the class the host puts on <body>, whose own
+   * theme it keeps in `data-vscode-theme-kind`. High contrast, the editor's own colours and the phone stay the host's.
+   */
+  function drawTheme() {
+    const { classList, dataset } = document.body;
+    const host = dataset.vscodeThemeKind ?? '';
+    if (PHONE || !/^vscode-(dark|light)$/.test(host)) return;
+    const { theme, colors } = S.ui.look ?? LOOK;
+    const own = theme === 'system' ? (systemDark.matches ? 'dark' : 'light') : theme;
+    const want = colors === 'editor' || own === 'auto' ? host : `vscode-${own}`;
+    if (classList.contains(want)) return;
+    classList.remove('vscode-dark', 'vscode-light');
+    classList.add(want);
   }
 
   /** What a picked colour gives the page's greys (app.css, `data-colors="custom"`): its hue, and how much of it. */
@@ -1172,13 +1191,14 @@ interface HealthItemArgs {
     const o = await call('overview');
     const started = startedSince(S.overview, o);
     S.overview = o;
-    const look: PageLook = { colors: o.colors, themeColor: o.themeColor, buttonColor: o.buttonColor };
+    const look: PageLook = { colors: o.colors, themeColor: o.themeColor, buttonColor: o.buttonColor, theme: o.theme };
     setColors(look);
     setButtons(look.buttonColor);
     if (JSON.stringify(S.ui.look) !== JSON.stringify(look)) {
       S.ui.look = look;
       persist();
     }
+    drawTheme();
     if (started.length) {
       S.ui.taskTabs = [...new Set([...tabIds(o), ...started])];
       persist();
@@ -2462,6 +2482,8 @@ interface HealthItemArgs {
     // Called by the last script to load (config.js) once every view is registered.
     boot: async () => {
       renderShell();
+      new MutationObserver(drawTheme).observe(document.body, { attributes: true, attributeFilter: ['class', 'data-vscode-theme-kind'] });
+      systemDark.addEventListener('change', drawTheme);
       const boot = await call('boot');
       booted = true;
       go(early || boot.route || S.route || { name: 'home' });

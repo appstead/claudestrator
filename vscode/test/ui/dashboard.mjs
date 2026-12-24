@@ -813,7 +813,7 @@ test('rail: its edge is dragged to a width, which stays after a reload; a double
   assert.equal(await width(), own);
 });
 
-test("settings: the page's colours are picked under Appearance and change at once, for the rail and the page", async () => {
+test("settings: the page's colours are picked under Look and change at once, for the rail and the page", async () => {
   const ground = () => b.eval(`[document.documentElement.dataset.colors, getComputedStyle(document.querySelector('#rail')).backgroundColor]`);
   await b.eval(`(async () => { await window.CS.go({ name: 'settings' }); return true; })()`);
   await until(`!!document.querySelector('[data-key="colors"]')`, 'the setting');
@@ -826,6 +826,63 @@ test("settings: the page's colours are picked under Appearance and change at onc
   await pick('custom');
   await until(`document.documentElement.dataset.colors === 'custom'`, 'your own again');
   assert.deepEqual(await ground(), before);
+  await b.eval(`(async () => { await window.CS.go({ name: 'home' }); return true; })()`);
+});
+
+test("settings: dark or light is yours to pick over the editor's; high contrast and the editor's own colours stay its", async () => {
+  await b.eval(`(async () => { await window.CS.go({ name: 'settings' }); return true; })()`);
+  const shown = () => b.eval(`[...document.body.classList].filter((c) => c.startsWith('vscode-')).join(' ')`);
+  const pick = async (v) => {
+    await until(`!!document.querySelector('[data-action="pick-theme"][data-value="${v}"]')`, 'the pictures');
+    await b.eval(`document.querySelector('[data-action="pick-theme"][data-value="${v}"]').click(); true`);
+    await until(`document.querySelector('[data-action="pick-theme"][data-value="${v}"]')?.getAttribute('aria-checked') === 'true'`, v);
+  };
+  /** The host puts its own theme on, as VS Code does. */
+  const host = (cls, kind = cls) => b.eval(`(() => { document.body.dataset.vscodeThemeKind = '${kind}'; document.body.className = '${cls}'; return true; })()`);
+  await host('vscode-dark');
+  await pick('light');
+  assert.equal(await shown(), 'vscode-light');
+  await host('vscode-dark');
+  await until(`document.body.classList.contains('vscode-light')`, "light again after the editor's theme changed");
+  await host('vscode-high-contrast');
+  await b.sleep(50);
+  assert.equal(await shown(), 'vscode-high-contrast');
+  await host('vscode-dark');
+  await until(`document.body.classList.contains('vscode-light')`, 'back');
+
+  const colors = (v) => b.eval(`(() => { const el = document.querySelector('[data-key="colors"]'); el.value = '${v}'; el.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+  await colors('editor');
+  await until(`document.body.classList.contains('vscode-dark') && document.querySelector('[data-value="light"][data-action="pick-theme"]').disabled`, "the editor's own");
+  await colors('custom');
+  await until(`document.body.classList.contains('vscode-light')`, 'yours');
+
+  await b.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
+  await pick('system');
+  assert.equal(await shown(), 'vscode-dark');
+  await b.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
+  await until(`document.body.classList.contains('vscode-light')`, 'as the system goes');
+  await b.send('Emulation.setEmulatedMedia', { features: [] });
+  await pick('auto');
+  await until(`document.body.classList.contains('vscode-dark')`, "the editor's");
+  await b.eval(`(async () => { delete document.body.dataset.vscodeThemeKind; await window.CS.go({ name: 'home' }); return true; })()`);
+});
+
+test('settings: the list on the left goes to a section and marks the one you are in; how a task works is a press', async () => {
+  await b.eval(`(async () => { await window.CS.go({ name: 'settings' }); return true; })()`);
+  const now = `document.querySelector('.st-nav [aria-current="true"]')?.textContent`;
+  await until(`${now} === 'Look'`, 'the first');
+  assert.deepEqual(await b.eval(`[...document.querySelectorAll('.st-nav button')].map((e) => e.textContent)`), ['Look', 'How agents work', 'Safety', 'Workspace', 'Claude Code', 'Notifications', 'Config files']);
+  await b.eval(`document.querySelector('.st-nav [data-sec="safety"]').click(); true`);
+  await until(`${now} === 'Safety'`, 'the one gone to');
+  const mode = (v) => `document.querySelector('[data-action="set-git"][data-value="${v}"]')`;
+  const was = await b.eval(`${mode('worktree')}.getAttribute('aria-pressed') === 'true' ? 'worktree' : 'branch'`);
+  const other = was === 'worktree' ? 'branch' : 'worktree';
+  for (const v of [other, was]) {
+    await b.eval(`${mode(v)}.click(); true`);
+    await until(`${mode(v)}?.getAttribute('aria-pressed') === 'true'`, v);
+  }
+  await b.eval(`(() => { const el = document.querySelector('[data-path="limits.reviewRounds"]'); el.value = '__other'; el.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+  await until(`document.activeElement?.matches('input[type="number"][data-path="limits.reviewRounds"]')`, 'a number to type');
   await b.eval(`(async () => { await window.CS.go({ name: 'home' }); return true; })()`);
 });
 
@@ -1452,17 +1509,14 @@ test('rail: the workspace is named with a folder icon, or a repo icon when it is
 
 test('settings: the library skill is added for you, shows as added, and can be opened or removed', async () => {
   await b.eval(`(async () => { await window.CS.go({ name: 'settings' }); return true; })()`);
-  const at = (scope) => `[data-name="claudestrator-library"][data-scope="${scope}"]`;
-  const place = (scope) => `document.querySelector('[data-action="skill-add"]${at(scope)}, [data-action="skill-open"]${at(scope)}')?.closest('.skill-place')`;
-  await until(`!!${place('user')}`, 'the Skills section');
-  assert.match(await textOf(`document.querySelector('#sec-skills')`), /Writing Claudestrator libraries/);
-  assert.match(await textOf(place('user')), /For me .*Not added/);
-  assert.match(await textOf(place('project')), /This project .*\.claude\/skills.*Not added/);
-  assert.match(await textOf(`document.querySelector('#sec-skills')`), /Writing the workspace map.*Setting up config and checks/);
-  await b.eval(`document.querySelector('[data-action="skill-add"]${at('user')}').click(); true`);
-  await until(`/Added/.test(${place('user')}.innerText)`, 'the skill added');
-  assert.match(await textOf(place('user')), /Added Open Remove/);
-  assert.match(await textOf(place('project')), /Not added/, 'the project has its own');
+  const row = `document.querySelector('[data-skill="claudestrator-library"]')`;
+  const menu = () => b.eval(`[...${row}.querySelectorAll('.menu button')].map((e) => e.textContent.trim())`);
+  await until(`!!${row}`, 'the skills');
+  assert.match(await textOf(`document.querySelector('#sec-claude')`), /Skills for your own sessions.*Writing Claudestrator libraries.*Writing the workspace map.*Setting up config and checks/);
+  assert.deepEqual(await menu(), ['Add for me', 'Add to this project']);
+  await b.eval(`${row}.querySelector('.st-control > [data-action="skill-add"][data-scope="user"]').click(); true`);
+  await until(`/Added for you/.test(${row}.innerText)`, 'the skill added');
+  assert.deepEqual(await menu(), ['Open what is mine', 'Remove for me', 'Add to this project'], 'the project has its own');
 });
 
 test('task tabs: closing the tab on screen goes to the tab beside it, and the last one to the Tasks page', async () => {

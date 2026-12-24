@@ -95,6 +95,23 @@ interface Views {
   mcp: McpView;
 }
 
+/** A row of Settings; `group`: it holds several controls, or buttons. */
+interface SetRowArgs {
+  title: string;
+  sub?: string;
+  control: string;
+  group?: boolean;
+}
+
+interface LimitChoiceArgs {
+  /** Where the config keeps it, with dots. */
+  path: string;
+  now: number | undefined;
+  usual: readonly number[];
+  text?: (n: number) => string;
+  none?: string;
+}
+
 interface ServerPatchArgs {
   a: AgentView;
   server: string;
@@ -992,15 +1009,36 @@ interface ConnectionArgs {
 
   /** The sections of Settings, in their order on the page: the list on its left jumps to them. */
   const SETTINGS_SECTIONS: readonly (readonly [string, string])[] = [
+    ['look', 'Look'],
     ['general', 'How agents work'],
-    ...(DESKTOP ? ([['workspace', 'Claudestrator directory'], ['workdirs', 'Work directories']] as const) : ([['workspace', 'Workspace']] as const)),
     ['safety', 'Safety'],
+    ...(DESKTOP ? ([['workspace', 'Claudestrator directory'], ['workdirs', 'Work directories']] as const) : ([['workspace', 'Workspace']] as const)),
     ['claude', 'Claude Code'],
-    ['skills', 'Skills'],
-    ['appearance', 'Appearance'],
     ['notifications', 'Notifications'],
     ['config', 'Config files'],
   ];
+
+  /** A setting: what it is, a word on what it does, and its control at the right. One with a single control is its label. */
+  const setRow = ({ title, sub = '', control, group = false }: SetRowArgs) => {
+    const el = group ? 'div' : 'label';
+    return `<${el} class="st-row"><span class="st-text"><b>${title}</b>${sub ? `<span>${sub}</span>` : ''}</span><span class="st-control">${control}</span></${el}>`;
+  };
+  const toggle = (attrs: string, on: boolean) => `<span class="switch"><input type="checkbox" ${attrs} ${on ? 'checked' : ''}><span class="track"></span></span>`;
+  const choice = (attrs: string, options: readonly (readonly [string, string])[], now: string) => `<select class="input" ${attrs}>${options.map(([v, label]) => `<option value="${esc(v)}" ${v === now ? 'selected' : ''}>${esc(label)}</option>`).join('')}</select>`;
+  /** The usual numbers of a limit, with the one set now, and any other to type. `none` is what no limit is written as. */
+  function limitChoice({ path, now, usual, text = String, none }: LimitChoiceArgs) {
+    const numbers = [...new Set([...usual, ...(now === undefined ? [] : [now])])].sort((a, b) => a - b);
+    const options: [string, string][] = [...(none === undefined ? [] : [[none, 'No limit'] as [string, string]]), ...numbers.map((n) => [String(n), text(n)] as [string, string]), ['__other', 'Other…']];
+    return choice(`data-change="set-limit" data-path="${path}"`, options, now === undefined ? (none ?? '') : String(now));
+  }
+
+  /** Dark or light, as pictures of the page. With the editor's own colours only the editor decides. */
+  function themePicker(s: SettingsData) {
+    const themes: [PageLook['theme'], string][] = DESKTOP ? [['auto', 'Same as the system'], ['dark', 'Dark'], ['light', 'Light']] : [['auto', 'Same as the editor'], ['system', 'Same as the system'], ['dark', 'Dark'], ['light', 'Light']];
+    const now = s.colors === 'editor' ? 'auto' : s.theme;
+    return `<div class="st-themes" role="radiogroup" aria-label="Dark or light">${themes.map(([v, label]) => `<button class="st-theme" role="radio" aria-checked="${v === now}" data-action="pick-theme" data-value="${v}" ${s.colors === 'editor' && v !== 'auto' ? 'disabled' : ''}><span class="st-thumb ${v === 'auto' ? (DESKTOP ? 'system' : 'host') : v}" aria-hidden="true"><i></i></span><span>${label}</span></button>`).join('')}</div>
+      <p class="muted small">${s.colors === 'editor' ? "With the editor's own colours it is as dark as the editor's theme." : `High contrast always comes from your ${DESKTOP ? 'system' : 'editor'}.`}</p>`;
+  }
 
   /** "a, b and c". */
   const listed = (parts: string[]) => (parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts.join(''));
@@ -1020,17 +1058,17 @@ interface ConnectionArgs {
     const move = parts.length
       ? `<div class="banner warn">${icon('alert')}<div class="grow"><b>${head}</b> ${esc(listed(parts))}. Move takes them to the work directory, out of your repos.</div><div class="banner-actions"><button class="btn sm" data-action="move-state">Move</button></div></div>`
       : '';
-    return `<div class="field"><span>Tasks, their worktrees and logs <span class="muted">${inOrch ? 'in the workspace' : 'in the work directory, out of your repos'}</span></span>
-            <div class="input-row"><input class="input mono" value="${esc(root)}" readonly><button class="btn sm" data-action="reveal-state">${icon('folder')}Open</button></div></div>${move}`;
+    return `${setRow({ title: 'Tasks, worktrees and logs', sub: `${inOrch ? 'In the workspace' : 'In the work directory, outside your repositories'}: <code>${esc(tilde(root))}</code>`, control: '<button class="btn sm" data-action="reveal-state">Open</button>', group: true })}${move}`;
   }
 
   /** Where Claudestrator works from: in an editor, the folder with the repos; on the desktop, its own directory and the repos it works on. */
   function workspaceSections(s: SettingsData, cfg: ConfigOk['config'] | null) {
+    const from = s.workspaceFolderFrom === 'workspace' ? "set in this workspace's .vscode/settings.json" : s.workspaceFolder ? 'chosen here' : DESKTOP ? 'the default' : 'the first folder open in VS Code';
+    const pick = `${s.workspaceFolder ? `<button class="btn ghost sm" data-action="reset-workspace">${DESKTOP ? 'Use the default' : 'Use the open folder'}</button>` : ''}<button class="btn sm" data-action="pick-workspace">${icon('folder')}Browse</button>`;
+    const folder = `<code>${esc(tilde(s.root || ''))}</code>, ${from}`;
     if (!DESKTOP) {
-      return `<section class="card settings-card" id="sec-workspace"><h3>${icon('folder')}Workspace</h3>
-          <div class="field"><span>Folder with the repos and <code>.claudestrator/</code> <span class="muted">${s.workspaceFolderFrom === 'workspace' ? "set in this workspace's .vscode/settings.json" : s.workspaceFolder ? 'chosen here' : 'the first folder open in VS Code'}</span></span>
-            <div class="input-row"><input class="input mono" value="${esc(s.root || '')}" readonly><button class="btn sm" data-action="pick-workspace">${icon('folder')}Browse…</button>${s.workspaceFolder ? '<button class="btn ghost sm" data-action="reset-workspace">Use the open folder</button>' : ''}</div>
-            <small class="muted">Repositories can also live elsewhere: add them under Repos &amp; checks.</small></div>
+      return `<section class="st-section" id="sec-workspace"><h2>Workspace</h2>
+          ${setRow({ title: 'Folder', sub: `${folder}. Repositories can also live elsewhere: add them under Repos &amp; checks.`, control: pick, group: true })}
           ${stateField(s)}
         </section>`;
     }
@@ -1038,38 +1076,55 @@ interface ConnectionArgs {
     // A repo's path is relative to the directory unless it is absolute (one added from elsewhere on disk).
     const where = (p: string) => (/^([\\/]|[A-Za-z]:)/.test(p) || !root ? p : `${root}/${p}`);
     const repos = cfg ? Object.values(cfg.repos) : [];
-    return `<section class="card settings-card" id="sec-workspace"><h3>${icon('folder')}Claudestrator directory</h3>
-          <div class="field"><span>Where Claudestrator keeps its config, tasks, plans and reports <span class="muted">${s.workspaceFolderFrom === 'workspace' ? "set in this workspace's .vscode/settings.json" : s.workspaceFolder ? 'chosen here' : 'the default'}</span></span>
-            <div class="input-row"><input class="input mono" value="${esc(root)}" readonly><button class="btn sm" data-action="pick-workspace">${icon('folder')}Browse…</button>${s.workspaceFolder ? '<button class="btn ghost sm" data-action="reset-workspace">Use the default</button>' : ''}</div>
-            <small class="muted"><code>.claudestrator/config.yaml</code> is the config.</small></div>
+    return `<section class="st-section" id="sec-workspace"><h2>Claudestrator directory</h2>
+          ${setRow({ title: 'Folder', sub: `${folder}. It holds the config (<code>.claudestrator/config.yaml</code>), the tasks, plans and reports.`, control: pick, group: true })}
           ${stateField(s)}
         </section>
-        <section class="card settings-card" id="sec-workdirs"><h3>${icon('repo')}Work directories</h3>
+        <section class="st-section" id="sec-workdirs"><h2>Work directories</h2>
           <p class="muted small">The repositories Claudestrator sees and works in, anywhere on disk. Agents read them; a task changes only the ones its plan names.</p>
-          ${repos.length ? repos.map((r) => `<div class="tool-check ok">${icon('repo')}<b>${esc(r.name)}</b><span class="mono">${esc(where(r.path))}</span></div>`).join('') : `<p class="muted small">None yet: add the repositories (or a folder that holds them) agents should work in.</p>`}
-          <div class="row"><button class="btn sm" data-action="nav" data-name="repos">${icon('plus')}${repos.length ? 'Add or change…' : 'Add work directories…'}</button></div>
+          ${repos.map((r) => setRow({ title: esc(r.name), sub: `<code>${esc(tilde(where(r.path)))}</code>`, control: '', group: true })).join('') || '<p class="muted small">None yet: add the repositories (or a folder that holds them) agents should work in.</p>'}
+          <div class="row"><button class="btn sm" data-action="nav" data-name="repos">${icon('plus')}${repos.length ? 'Add or change' : 'Add work directories'}</button></div>
         </section>`;
   }
 
-  /** Where a skill can go, as the Skills section says it. */
   const SKILL_SCOPES = [
-    { scope: 'user', label: 'For me', hint: 'every project, in this account' },
-    { scope: 'project', label: 'This project', hint: 'its .claude/skills, for the team when committed' },
+    { scope: 'user', added: 'Added for you', add: 'Add for me', where: 'for me' },
+    { scope: 'project', added: 'Added to this project', add: 'Add to this project', where: 'from this project' },
   ] as const;
 
-  /** A skill, and in each skills folder whether it is there, with what to do about it. */
+  /** A skill for your own sessions: where it is added, its main button, and the rest of what can be done in a menu. */
   function skillHtml(k: SkillView) {
-    const place = ({ scope, label, hint }: (typeof SKILL_SCOPES)[number]) => {
-      const p = k[scope];
-      if (!p) return '';
-      const at = `data-name="${esc(k.name)}" data-scope="${scope}"`;
-      const state = p.state === 'current' ? `<span class="badge tone-ok">${icon('check')}Added</span>` : p.state === 'differs' ? `<span class="badge tone-warn" title="Not the version this Claudestrator brings: an older one, or changed by hand">${icon('alert')}Another version</span>` : '<span class="badge tone-muted">Not added</span>';
-      const actions = p.state === 'absent'
-        ? `<button class="btn sm primary" data-action="skill-add" ${at}>${icon('plus')}Add</button>`
-        : `${p.state === 'differs' ? `<button class="btn sm primary" data-action="skill-add" ${at} title="Replaces it with this version">${icon('refresh')}Update</button>` : ''}<button class="btn ghost sm" data-action="skill-open" ${at}>${icon('edit')}Open</button><button class="btn ghost sm" data-action="skill-remove" ${at}>${icon('trash')}Remove</button>`;
-      return `<div class="skill-place"><div class="skill-where"><b>${label}</b><span class="muted small">${hint}</span><code class="small" title="${esc(p.dir)}">${esc(p.dir.replace(/^\/Users\/[^/]+|^\/home\/[^/]+/, '~'))}</code></div>${state}<span class="skill-actions">${actions}</span></div>`;
-    };
-    return `<div class="skill-row"><div class="skill-head">${icon('sparkles')}<b>${esc(k.label)}</b><code class="small">${esc(k.name)}</code></div><p class="small">${esc(k.about)}</p>${SKILL_SCOPES.map(place).join('')}</div>`;
+    const places = SKILL_SCOPES.flatMap((p) => {
+      const at = k[p.scope];
+      return at ? [{ ...p, ...at, data: `data-name="${esc(k.name)}" data-scope="${p.scope}"` }] : [];
+    });
+    const there = places.filter((p) => p.state !== 'absent');
+    const old = there.filter((p) => p.state === 'differs');
+    const badges = there.map((p) => (p.state === 'current' ? `<span class="badge tone-ok" title="${esc(tilde(p.dir))}">${icon('check')}${p.added}</span>` : `<span class="badge tone-warn" title="${esc(`${tilde(p.dir)}: not the version this Claudestrator brings, an older one or changed by hand`)}">${icon('circle-alert')}Another version ${p.where}</span>`));
+    const main = old[0] ? `<button class="btn sm" data-action="skill-add" ${old[0].data} title="Replaces it with this version">Update</button>` : there[0] ? '' : `<button class="btn sm" data-action="skill-add" ${places[0]!.data}>Add</button>`;
+    const menu = places.map((p) =>
+      p.state === 'absent'
+        ? `<button data-action="skill-add" ${p.data}>${icon('plus')}${p.add}</button>`
+        : `${p.state === 'differs' ? `<button data-action="skill-add" ${p.data}>${icon('refresh')}Update ${p.where}</button>` : ''}<button data-action="skill-open" ${p.data}>${icon('edit')}Open what is ${p.scope === 'user' ? 'mine' : "this project's"}</button><button class="danger" data-action="skill-remove" ${p.data}>${icon('trash')}Remove ${p.where}</button>`
+    );
+    return `<div class="st-row st-skill" data-skill="${esc(k.name)}">${icon('sparkles')}<span class="st-text"><b>${esc(k.label)}</b><span title="${esc(k.about)}">${esc(k.about.split(/(?<=\.) (?=[A-Z])/)[0])}</span></span>
+      <span class="st-control">${badges.join('')}${main}<span class="menu-wrap"><button class="icon-btn" data-action="eff-menu" aria-label="More for ${esc(k.label)}" title="More">${icon('dots')}</button><div class="menu">${menu.join('')}</div></span></span></div>`;
+  }
+
+  /** The section whose heading was scrolled to last is the one the list marks. */
+  function markSection() {
+    if (!window.CS.onScreen(views.settings)) return;
+    const seen = $$('.st-section').filter((el) => el.getBoundingClientRect().top < 160).at(-1) ?? $('.st-section');
+    for (const b of $$('.st-nav button')) b.setAttribute('aria-current', String(`sec-${b.dataset.sec}` === seen?.id));
+  }
+  document.addEventListener('scroll', markSection, { capture: true, passive: true });
+
+  /** "Other…" of a choice: a field to type in takes its place. */
+  function typeInstead(el: FieldEl, field: string) {
+    el.insertAdjacentHTML('afterend', field);
+    const input = el.nextElementSibling;
+    el.remove();
+    if (input instanceof HTMLElement) input.focus();
   }
 
   views.settings = {
@@ -1077,7 +1132,7 @@ interface ConnectionArgs {
     c: null,
     k: null,
     async enter(route) {
-      $('#view')!.innerHTML = `<div class="page settings-page" data-region="settings"></div>`;
+      $('#view')!.innerHTML = `<div class="page st-page" data-region="settings"></div>`;
       await this.load();
       if (route.section) {
         const el = $(`#sec-${route.section}`);
@@ -1107,106 +1162,75 @@ interface ConnectionArgs {
       const lang = cfg ? cfg.language : 'English';
       const langs = [...new Set([...c.languages, lang])];
       const tag = projectTag(c);
+      const p = cfg?.policy;
+      const lim = cfg?.limits;
+      const own = cfg?.git.mode === 'worktree';
+      const words = ({ change, path, value, placeholder }: Record<'change' | 'path' | 'value' | 'placeholder', string>) => `<input class="input mono" data-change="${change}" data-path="${path}" value="${esc(value)}" placeholder="${placeholder}">`;
       patch(
         'settings',
-        `<h1>${icon('gear')}Settings</h1>
+        `<div class="st-layout">
+        <div class="st-side"><h1>Settings</h1><nav class="st-nav" aria-label="Settings sections">${SETTINGS_SECTIONS.map(([id, label], i) => `<button data-action="settings-jump" data-sec="${id}" aria-current="${!i}">${label}</button>`).join('')}</nav></div>
+        <div class="st-sections">
         ${!c.ok ? errorsHtml(c.errors) : ''}
         ${warningsHtml(c.warnings)}
-        <div class="settings-layout">
-        <nav class="settings-nav" aria-label="Settings sections">${SETTINGS_SECTIONS.map(([id, label], i) => `<button class="nav-item ${i ? '' : 'active'}" data-action="settings-jump" data-sec="${id}"><span class="nav-label">${label}</span></button>`).join('')}</nav>
-        <div class="settings-sections">
-        <section class="card settings-card" id="sec-general"><h3>How agents work</h3>
-          <div class="field-row two">
-            <label class="field"><span>Language ${tag(['language'])}<span class="muted">of plans, reviews, questions and PR descriptions</span></span>
-              <select class="input" data-change="set-language">${langs.map((l) => `<option ${l === lang ? 'selected' : ''}>${esc(l)}</option>`).join('')}<option value="__other">Other…</option></select></label>
-            <label class="field"><span>Base branch ${tag(['baseBranch'])}<span class="muted">tasks branch off it; PRs target it</span></span><input class="input mono" data-change="set-value" data-path="baseBranch" value="${esc(cfg ? cfg.baseBranch : 'main')}"></label>
-          </div>
-          <div class="field"><span>Git ${tag(['git', 'mode'])}<span class="muted">for new tasks</span></span>
-            <div class="radio-cards">
-              <label class="radio-card ${cfg && cfg.git.mode === 'branch' ? 'on' : ''}"><input type="radio" name="gm" value="branch" data-change="set-git" ${cfg && cfg.git.mode === 'branch' ? 'checked' : ''}><b>${icon('branch')}Branch in your checkout</b><span>Your repos switch to the task branch; they must be clean. One task at a time.</span></label>
-              <label class="radio-card ${cfg && cfg.git.mode === 'worktree' ? 'on' : ''}"><input type="radio" name="gm" value="worktree" data-change="set-git" ${cfg && cfg.git.mode === 'worktree' ? 'checked' : ''}><b>${icon('folder')}Worktree per task</b><span>Each task gets its own copy in its project's folder, out of your repos. Your checkouts stay untouched; tasks run in parallel.</span></label>
-            </div>
-          </div>
-          <div class="field-row three">
-            <label class="field"><span>Review rounds ${tag(['limits', 'reviewRounds'])}</span><input class="input" type="number" min="0" max="20" data-change="set-number" data-path="limits.reviewRounds" value="${cfg ? cfg.limits.reviewRounds : 2}"><small class="muted">fix rounds before you are asked</small></label>
-            <label class="field"><span>Check attempts ${tag(['limits', 'gateAttempts'])}</span><input class="input" type="number" min="1" max="20" data-change="set-number" data-path="limits.gateAttempts" value="${cfg ? cfg.limits.gateAttempts : 3}"><small class="muted">red checks fed back to the agent</small></label>
-            <label class="field"><span>Budget per task, $ ${tag(['limits', 'budgetUsd'])}</span><input class="input" type="number" min="0" step="1" data-change="set-number" data-path="limits.budgetUsd" value="${cfg && cfg.limits.budgetUsd !== undefined ? cfg.limits.budgetUsd : ''}" placeholder="no limit"><small class="muted">the task stops when spent; 0: no limit</small></label>
-            <label class="field"><span>Tasks at once ${tag(['limits', 'parallelTasks'])}</span><input class="input" type="number" min="1" max="20" step="1" data-change="set-number" data-path="limits.parallelTasks" value="${cfg && cfg.limits.parallelTasks !== undefined ? cfg.limits.parallelTasks : ''}" placeholder="no cap"><small class="muted">more wait for you to resume them</small></label>
-          </div>
+        <section class="st-section" id="sec-look"><h2>Look</h2>
+          ${themePicker(s)}
+          ${setRow({ title: 'Colours', sub: 'The greys of the page', control: choice('data-change="set-setting" data-key="colors"', [['custom', 'Your own colour'], ['graphite', 'Graphite'], ['slate', 'Slate'], ['warm', 'Warm'], ...(DESKTOP ? [] : [['editor', "The editor's own"] as const])], s.colors) })}
+          ${s.colors === 'custom' ? setRow({ title: 'Your colour', sub: 'The page is drawn in shades of it, as dark or light as text needs to stay readable', control: colourRow({ key: 'themeColor', name: "the page's colour", value: s.themeColor }), group: true }) : ''}
+          ${setRow({ title: 'Buttons', sub: 'RGB (61, 126, 255) or hex (#3d7eff). Empty: as in the colours above. What deletes or warns keeps its own colour', control: `${colourRow({ key: 'buttonColor', name: "the buttons' colour", value: s.buttonColor })}<span class="button-sample" aria-hidden="true"><span class="btn sm primary">Start</span><span class="btn sm primary you">Approve</span><span class="btn sm">Edit</span></span>`, group: true })}
+        </section>
+
+        <section class="st-section" id="sec-general"><h2>How agents work</h2>
+          ${setRow({ title: `Language ${tag(['language'])}`, sub: 'Of plans, reviews, questions and pull requests', control: choice('data-change="set-language"', [...langs.map((l) => [l, l] as const), ['__other', 'Other…']], lang) })}
+          ${setRow({ title: `Where a task works ${tag(['git', 'mode'])}`, sub: own ? 'Its own copy of the repositories, so your checkout stays as it is and tasks run side by side' : 'Your checkouts switch to its branch; they must be clean, and one task works at a time', control: `<span class="segmented"><button data-action="set-git" data-value="worktree" aria-pressed="${own}">Own worktree</button><button data-action="set-git" data-value="branch" aria-pressed="${Boolean(cfg) && !own}">My checkout</button></span>`, group: true })}
+          ${setRow({ title: `Base branch ${tag(['baseBranch'])}`, sub: 'Tasks branch off it, and pull requests target it', control: words({ change: 'set-value', path: 'baseBranch', value: cfg ? cfg.baseBranch : 'main', placeholder: 'main' }) })}
+          ${setRow({ title: `Review rounds ${tag(['limits', 'reviewRounds'])}`, sub: 'Fixes before you are asked', control: limitChoice({ path: 'limits.reviewRounds', now: lim ? lim.reviewRounds : 2, usual: [0, 1, 2, 3, 4, 5] }) })}
+          ${setRow({ title: `Tries to fix a red check ${tag(['limits', 'gateAttempts'])}`, control: limitChoice({ path: 'limits.gateAttempts', now: lim ? lim.gateAttempts : 3, usual: [1, 2, 3, 4, 5] }) })}
+          ${setRow({ title: `Budget for a task ${tag(['limits', 'budgetUsd'])}`, sub: 'The task pauses when it is spent', control: limitChoice({ path: 'limits.budgetUsd', now: lim?.budgetUsd || undefined, usual: [5, 10, 25, 50, 100], text: (n) => `$${n}`, none: '0' }) })}
+          ${setRow({ title: `Tasks at once ${tag(['limits', 'parallelTasks'])}`, sub: 'More of them wait in line', control: limitChoice({ path: 'limits.parallelTasks', now: lim?.parallelTasks, usual: [1, 2, 3, 4, 6, 8], none: '' }) })}
+        </section>
+
+        <section class="st-section" id="sec-safety"><h2>Safety</h2>
+          <div class="st-always">${icon('shield')}<div><b>Always so, whatever you set here</b><p>Agents never commit, push, switch branches or run destructive git and rm commands. They edit only the repository of their step, never read your keys, publish nothing, and change nothing through MCP servers unless an agent's tools name the tool. Claudestrator never merges, never force-pushes, and pushes only after you confirm.</p></div></div>
+          ${setRow({ title: 'Ask me before every edit and command', sub: 'Otherwise the rules above decide', control: toggle('data-change="set-setting" data-key="askPermissions"', Boolean(s.askPermissions)) })}
+          ${setRow({ title: 'Open pull requests as drafts', control: toggle('data-change="set-bool" data-path="policy.draftPrsOnly"', !p || p.draftPrsOnly) })}
+          ${setRow({ title: 'Leave AI out of commits and pull requests', sub: 'No co-author lines, no “generated with”', control: toggle('data-change="set-bool" data-path="policy.forbidAiAttribution"', Boolean(p?.forbidAiAttribution)) })}
+          <h2 class="st-more">Sandbox</h2>
+          ${setRow({ title: 'Run commands in the sandbox', sub: "Agents' commands, checks and git hooks: they write only in the task's repositories, read no keys, and reach only the hosts below. On macOS, Linux and WSL2", control: toggle('data-change="set-bool" data-path="policy.sandbox"', !p || p.sandbox) })}
+          ${setRow({ title: 'Hosts they may reach', sub: "Besides npm, PyPI, Go, crates, RubyGems, Maven, Packagist and GitHub's downloads", control: words({ change: 'set-list', path: 'policy.network', value: p ? p.network.join(', ') : '', placeholder: 'npm.acme.corp, *.internal.example' }) })}
+          ${setRow({ title: 'Folders they may write', sub: 'Build caches, with commas between them', control: words({ change: 'set-paths', path: 'policy.writable', value: p ? p.writable.join(', ') : '', placeholder: '~/.cache/go-build, ~/.gradle/caches' }) })}
+          ${setRow({ title: 'Variables checks and git hooks still get', sub: "Ones that look like credentials are taken from them: name a test database's URL here", control: words({ change: 'set-list', path: 'policy.checkEnv', value: p ? p.checkEnv.join(', ') : '', placeholder: 'TEST_DATABASE_URL' }) })}
+          ${setRow({ title: 'Open local ports', sub: 'For tests that start a server. On macOS they then also reach every service listening on this computer', control: toggle('data-change="set-bool" data-path="policy.localPorts"', Boolean(p?.localPorts)) })}
+          ${setRow({ title: 'Widen it for a task without asking', sub: 'Only when an agent is blocked, for that task, and shown to you before the push. A host it reaches can be sent your code', control: toggle('data-change="set-bool" data-path="policy.autoWiden"', Boolean(p?.autoWiden)) })}
+          <h2 class="st-more">Changes to a repository's own Claude and VS Code settings</h2>
+          ${setRow({ title: 'When a task wants to change them', sub: 'Agents never write these files themselves (<code>.claude/</code>, <code>.mcp.json</code>, <code>.vscode/</code>): their hooks and servers run outside the sandbox', control: choice('data-change="set-value" data-path="policy.protectedChanges"', [['', 'Show me, I decide'], ['rules', 'Apply rules for agents, ask about the rest'], ['off', 'Only show me: I make them myself']], p && p.protectedChanges !== 'ask' ? p.protectedChanges : '') })}
         </section>
 
         ${workspaceSections(s, cfg)}
 
-        <section class="card settings-card" id="sec-safety"><h3>${icon('shield')}Safety</h3>
-          <p class="muted small">Always enforced: agents never commit, push, switch branches or run destructive git/rm commands, edit files only inside the repo of their step (never Claudestrator's config), never read your keys and credentials, publish nothing, and change nothing through MCP servers unless an agent's tools name the tool. Claudestrator itself never force-pushes, never merges PRs and pushes only after you confirm.</p>
-          <label class="check-line"><input type="checkbox" data-change="set-setting" data-key="askPermissions" ${s.askPermissions ? 'checked' : ''}><span><b>Ask me</b> before an agent edits a file or runs a command <span class="muted">(otherwise the rules above decide)</span></span></label>
-          <label class="check-line"><input type="checkbox" data-change="set-bool" data-path="policy.draftPrsOnly" ${!cfg || cfg.policy.draftPrsOnly ? 'checked' : ''}><span>Open PRs as drafts only</span></label>
-          <label class="check-line"><input type="checkbox" data-change="set-bool" data-path="policy.forbidAiAttribution" ${cfg && cfg.policy.forbidAiAttribution ? 'checked' : ''}><span>No AI attribution (co-author lines, "generated with") in commits and PRs</span></label>
-          <label class="check-line"><input type="checkbox" data-change="set-bool" data-path="policy.sandbox" ${!cfg || cfg.policy.sandbox ? 'checked' : ''}><span>Run the agents' commands, the checks and git hooks in the <b>sandbox</b> <span class="muted">(writes only in the step's repos, no keys or credentials, the network below only; macOS, Linux and WSL2)</span></span></label>
-          <label class="field"><span>Hosts commands may reach <span class="muted">besides npm, PyPI, Go, crates, RubyGems, Maven, Packagist and GitHub's downloads</span></span><input class="input mono" data-change="set-list" data-path="policy.network" value="${esc(cfg ? cfg.policy.network.join(', ') : '')}" placeholder="npm.acme.corp, *.internal.example"></label>
-          <label class="field"><span>Folders commands may also write <span class="muted">build caches, comma-separated</span></span><input class="input mono" data-change="set-paths" data-path="policy.writable" value="${esc(cfg ? cfg.policy.writable.join(', ') : '')}" placeholder="~/.cache/go-build, ~/.gradle/caches"></label>
-          <label class="check-line"><input type="checkbox" data-change="set-bool" data-path="policy.localPorts" ${cfg && cfg.policy.localPorts ? 'checked' : ''}><span>Let commands open <b>local ports</b> <span class="muted">(tests that start a server on 127.0.0.1; on macOS they then also reach every service listening on this machine)</span></span></label>
-          <label class="check-line"><input type="checkbox" data-change="set-bool" data-path="policy.autoWiden" ${cfg && cfg.policy.autoWiden ? 'checked' : ''}><span>Open the sandbox for a task <b>without asking</b> when an agent is blocked by it <span class="muted">(the hosts it names, build caches, local ports; for that task only, and shown before the push. A host it reaches can be sent your code)</span></span></label>
-          <label class="field"><span>Variables checks and git hooks still get <span class="muted">ones that look like credentials and are taken from them otherwise: a test database's URL with its password</span></span><input class="input mono" data-change="set-list" data-path="policy.checkEnv" value="${esc(cfg ? cfg.policy.checkEnv.join(', ') : '')}" placeholder="TEST_DATABASE_URL, TEST_REDIS_URL"></label>
-          <label class="field"><span>Changes agents make to a repo's Claude Code and VS Code settings <span class="muted">(.claude/, .mcp.json, .vscode/: no agent writes them, their hooks and servers run outside the sandbox)</span></span><select class="input" data-change="set-value" data-path="policy.protectedChanges">${(
-            [['', 'Show them to me, and apply them when I say so'], ['rules', 'Apply rules for agents (.claude/rules/*.md) at once, ask about the rest'], ['off', 'Only show them: I make them myself']] as const
-          ).map(([v, label]) => `<option value="${v}" ${(cfg ? cfg.policy.protectedChanges : 'ask') === (v || 'ask') ? 'selected' : ''}>${esc(label)}</option>`).join('')}</select></label>
-        </section>
-
-        <section class="card settings-card" id="sec-claude"><h3>${icon('bot')}Claude Code</h3>
-          <div class="tool-check ${claude && claude.ok ? 'ok' : 'bad'}">${icon(claude && claude.ok ? 'check' : 'alert')}<b>CLI</b><span>${esc(claude ? (claude.ok ? `${claude.version} · ${claude.path}` : claude.error || 'checking…') : 'checking…')}</span><button class="icon-btn" data-action="recheck" title="Check again">${icon('refresh')}</button></div>
-          <div class="field-row two">
-            <label class="field"><span>CLI path <span class="muted">empty = found on PATH</span></span><div class="input-row"><input class="input mono" data-change="set-setting" data-key="claudePath" value="${esc(s.claudePath || '')}" placeholder="${esc((claude && claude.path) || 'claude')}"><button class="btn sm" data-action="pick-claude">Browse…</button></div></label>
-            <label class="field"><span>Account agents run under <span class="muted">${esc(s.account.sourceText)}</span></span><select class="input" data-change="set-account">
-              <option value="" ${s.account.source !== 'setting' ? 'selected' : ''}>Automatic — now ${esc(s.account.email || s.account.label)} (follows ctx-man / VS Code, else ~/.claude)</option>
-              ${s.accounts.map((a) => `<option value="${esc(a.dir)}" ${s.account.source === 'setting' && a.current ? 'selected' : ''}>${esc(a.email || a.label)} — ${esc(a.label)}</option>`).join('')}
-            </select></label>
-          </div>
-          <div class="field"><span>Settings agents load</span>
-            <div class="row">${['user', 'project', 'local'].map((src) => `<label class="check-line inline"><input type="checkbox" data-change="set-sources" value="${src}" ${(s.settingSources || []).includes(src) ? 'checked' : ''}><span>${src}</span></label>`).join('')}</div>
-            <small class="muted"><b>project</b> brings each repo's CLAUDE.md and .claude rules. Leaving out <b>user</b> keeps your personal plugins and hooks out of the pipeline.</small>
-          </div>
-        </section>
-
-        <section class="card settings-card" id="sec-skills"><h3>${icon('sparkles')}Skills</h3>
-          <p class="muted small">Skills Claudestrator brings for Claude Code. Once added, your own Claude Code sessions (in a terminal, or the Claude Code extension) use one when its job comes up. The agents of tasks do not need them.</p>
+        <section class="st-section" id="sec-claude"><h2>Claude Code</h2>
+          ${setRow({ title: 'Command line', sub: !claude ? 'Checking…' : claude.ok ? `<span class="st-ok">Found</span>, version ${esc(claude.version)} in <code>${esc(tilde(claude.path ?? ''))}</code>${s.claudePath ? ', chosen here' : ''}` : `<span class="st-bad">Not ready</span>: ${esc(claude.error || 'not found')}`, control: `${s.claudePath ? '<button class="btn ghost sm" data-action="reset-claude">Use the one on PATH</button>' : ''}<button class="btn ghost sm" data-action="pick-claude">Choose another</button><button class="btn sm" data-action="recheck">Check again</button>`, group: true })}
+          ${setRow({ title: 'Account agents work under', sub: `${esc(s.account.email || s.account.label)}: ${esc(s.account.sourceText)}`, control: choice('data-change="set-account"', [['', 'Automatic'], ...s.accounts.map((a) => [a.dir, a.email && a.email !== a.label ? `${a.email} (${a.label})` : a.label] as const)], s.account.source === 'setting' ? (s.accounts.find((a) => a.current)?.dir ?? '') : '') })}
+          ${setRow({ title: 'Settings agents load', sub: 'Without yours, your own plugins and hooks stay out of tasks. The repository\'s bring its CLAUDE.md and rules', control: ([['user', 'Yours'], ['project', 'Repository'], ['local', 'Local']] as const).map(([src, label]) => `<label class="check-line inline"><input type="checkbox" data-change="set-sources" value="${src}" ${(s.settingSources || []).includes(src) ? 'checked' : ''}><span>${label}</span></label>`).join(''), group: true })}
+          <h2 class="st-more" id="sec-skills">Skills for your own sessions</h2>
+          <p class="muted small">Your own Claude Code sessions, in a terminal or the Claude Code extension, use one when its job comes up. The agents of tasks do not need them.</p>
           ${(this.k || []).map(skillHtml).join('')}
         </section>
 
-        <section class="card settings-card" id="sec-appearance"><h3>${icon('eye')}Appearance</h3>
-          <label class="field"><span>Colours</span>
-            <select class="input" data-change="set-setting" data-key="colors">
-              ${[['custom', 'Your own colour…'], ['graphite', 'Graphite'], ['slate', 'Slate'], ['warm', 'Warm'], ...(DESKTOP ? [] : [['editor', "Same as the editor's theme"]])].map(([v, l]) => `<option value="${v}" ${s.colors === v ? 'selected' : ''}>${l}</option>`).join('')}
-            </select>
-          </label>
-          ${s.colors === 'custom' ? `<div class="field"><span>Your colour</span>${colourRow({ key: 'themeColor', name: "the page's colour", value: s.themeColor })}<small class="muted">The page is drawn in shades of it. How bright they are is up to the dark or light theme, so that text stays readable.</small></div>` : ''}
-          <p class="muted small">Dark or light follows ${DESKTOP ? "your system's" : "the editor's"} theme.</p>
-          <div class="field"><span>Buttons</span>
-            ${colourRow({ key: 'buttonColor', name: "the buttons' colour", value: s.buttonColor })}
-            <div class="row button-sample" aria-hidden="true"><span class="btn sm primary">Start</span><span class="btn sm primary you">Approve plan</span><span class="btn sm">Edit</span></div>
-            <small class="muted">RGB (61, 126, 255) or hex (#3d7eff); empty: as in the colours above. The text on a button turns dark or light to stay readable. What deletes or warns keeps its own colour.</small>
-          </div>
+        <section class="st-section" id="sec-notifications"><h2>Notifications</h2>
+          ${setRow({ title: 'Tell me', control: choice('data-change="set-setting" data-key="notifications"', [['all', 'When a task needs me or ends'], ['needsYou', 'Only when a task needs me'], ['off', 'Never']], s.notifications ?? 'all') })}
+          ${setRow({ title: 'Sound', sub: 'Plays while the dashboard is open, also behind other windows, once you have clicked in it', control: choice('data-change="set-setting" data-key="sound"', [['all', 'When a task needs me or ends'], ['needsYou', 'Only when a task needs me'], ['off', 'No sound']], s.sound) })}
+          ${setRow({ title: 'On your phone', sub: 'Telegram writes about what you choose there', control: '<button class="btn sm" data-action="nav" data-name="phone">Phone &amp; machines</button>', group: true })}
         </section>
 
-        <section class="card settings-card" id="sec-notifications"><h3>${icon('bell')}Notifications</h3>
-          <select class="input" data-change="set-setting" data-key="notifications">
-            ${[['all', 'When a task needs you, finishes or fails'], ['needsYou', 'Only when a task needs you'], ['off', 'Never']].map(([v, l]) => `<option value="${v}" ${s.notifications === v ? 'selected' : ''}>${l}</option>`).join('')}
-          </select>
-          <label class="field"><span>Sound</span>
-            <select class="input" data-change="set-setting" data-key="sound">
-              ${[['off', 'No sound'], ['needsYou', 'When a task needs you'], ['all', 'When a task needs you or finishes']].map(([v, l]) => `<option value="${v}" ${s.sound === v ? 'selected' : ''}>${l}</option>`).join('')}
-            </select>
-          </label>
-          <p class="muted small">The dashboard plays it while it is open, also behind other windows, once you have clicked in it.</p>
-        </section>
-
-        <section class="card settings-card" id="sec-config"><h3>${icon('file')}Config files</h3>
-          <p class="muted small">Layers, each overriding the one before field by field: built-in defaults → your user config → this workspace's config.</p>
-          <div class="row"><button class="btn sm" data-action="open-config">${icon('edit')}Workspace config.yaml</button><button class="btn ghost sm" data-action="open-user-config">${icon('user')}User config.yaml</button></div>
+        <section class="st-section" id="sec-config"><h2>Config files</h2>
+          <p class="muted small">Each one overrides the one before, field by field: built in, yours, this workspace's.</p>
+          <div class="row"><button class="btn sm" data-action="open-user-config">${icon('edit')}Yours</button><button class="btn sm" data-action="open-config">${icon('edit')}This workspace's</button></div>
         </section>
         </div>
         </div>`
       );
+      markSection();
     },
     actions: {
       'reset-color': async (el) => {
@@ -1233,6 +1257,18 @@ interface ConnectionArgs {
         await window.CS.loadOverview();
         views.settings.load();
       },
+      'pick-theme': async (el) => {
+        if (!(await save({ method: 'updateSetting', params: { key: 'theme', value: el.dataset.value }, ok: null }))) return;
+        await window.CS.loadOverview();
+        views.settings.load();
+      },
+      'set-git': async (el) => {
+        const branch = el.dataset.value === 'branch';
+        if (await save({ method: 'setValue', params: { keyPath: ['git', 'mode'], value: branch ? undefined : 'worktree' }, ok: `New tasks use ${branch ? 'branches in your checkouts' : 'worktrees'}` })) views.settings.load();
+      },
+      'reset-claude': async () => {
+        if (await save({ method: 'updateSetting', params: { key: 'claudePath', value: '' } })) views.settings.load();
+      },
       'pick-claude': async () => {
         await attempt('pickClaude');
         views.settings.load();
@@ -1248,21 +1284,18 @@ interface ConnectionArgs {
         if (r && r.removed) views.settings.load();
       },
       'settings-jump': (el) => {
-        for (const b of $$('.settings-nav .nav-item')) b.classList.toggle('active', b === el);
         $(`#sec-${el.dataset.sec}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       },
     },
     inputs: {
       // While the picker is open the page shows the colour; it is saved as the picker closes.
-      'try-color': (el) => (el.dataset.key === 'buttonColor' ? window.CS.setButtons(el.value) : window.CS.setColors({ colors: 'custom', themeColor: el.value, buttonColor: '' })),
+      'try-color': (el) => (el.dataset.key === 'buttonColor' ? window.CS.setButtons(el.value) : window.CS.setColors({ colors: 'custom', themeColor: el.value })),
     },
     changes: {
       'set-language': async (el) => {
         const value = el.value;
         if (value === '__other') {
-          el.insertAdjacentHTML('afterend', '<input class="input" data-change="set-value" data-path="language" placeholder="e.g. Czech" autofocus>');
-          const input = el.nextElementSibling;
-          if (input instanceof HTMLElement) input.focus();
+          typeInstead(el, '<input class="input" data-change="set-value" data-path="language" placeholder="e.g. Czech">');
           return;
         }
         if (await save({ method: 'setValue', params: { keyPath: ['language'], value: value === 'English' ? undefined : value } })) views.settings.load();
@@ -1271,9 +1304,10 @@ interface ConnectionArgs {
         const keyPath = el.dataset.path.split('.');
         if (await save({ method: 'setValue', params: { keyPath, value: el.value.trim() || undefined } })) views.settings.load();
       },
-      'set-number': async (el) => {
+      'set-limit': async (el) => {
         const keyPath = el.dataset.path.split('.');
         const raw = el.value.trim();
+        if (raw === '__other') return typeInstead(el, `<input class="input" type="number" min="0" data-change="set-limit" data-path="${esc(el.dataset.path)}">`);
         const value = raw === '' ? undefined : Number(raw);
         if (value !== undefined && Number.isNaN(value)) return toast('Enter a number', 'warn');
         if (await save({ method: 'setValue', params: { keyPath, value } })) views.settings.load();
@@ -1289,9 +1323,6 @@ interface ConnectionArgs {
         // Paths may hold spaces, so only commas separate them.
         const value = el.value.split(',').map((p) => p.trim()).filter(Boolean);
         if (await save({ method: 'setValue', params: { keyPath: el.dataset.path.split('.'), value: value.length ? value : undefined } })) views.settings.load();
-      },
-      'set-git': async (el) => {
-        if (await save({ method: 'setValue', params: { keyPath: ['git', 'mode'], value: el.value === 'branch' ? undefined : el.value }, ok: `New tasks use ${el.value === 'branch' ? 'branches in your checkouts' : 'worktrees'}` })) views.settings.load();
       },
       'set-setting': async (el) => {
         const value = el.type === 'checkbox' ? el.checked : el.value.trim();
@@ -1337,8 +1368,6 @@ interface ConnectionArgs {
     if (x.pending) return { ...st, label: 'Waits for your yes in Claude Code' };
     return st;
   }
-  /** `a`, `a and b`, `a, b and c`. */
-  const inWords = (names: readonly string[]) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
 
   /** What keeps servers from working, in one line over the page, with the sign-in to all that need one. */
   function mcpWarning(servers: readonly McpServerView[]) {
@@ -1346,7 +1375,7 @@ interface ConnectionArgs {
     const silent = servers.filter((x) => x.state === 'failed');
     const bad = needs.length + silent.length;
     if (!bad) return '';
-    const names = (list: readonly McpServerView[]) => esc(inWords(list.map((x) => x.name)));
+    const names = (list: readonly McpServerView[]) => esc(listed(list.map((x) => x.name)));
     const text = [
       needs.length ? `${names(needs)} ${needs.length === 1 ? 'needs' : 'need'} you to sign in.` : '',
       silent.length ? `${names(silent)} ${silent.length === 1 ? 'does' : 'do'} not answer.` : '',

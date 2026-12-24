@@ -58,6 +58,9 @@ interface Views {
 
   const EFFORT_HINTS: Record<string, string> = { low: 'fastest, cheapest', medium: 'balanced', high: 'thorough', xhigh: 'very thorough', max: 'deepest, slowest' };
 
+  // The phone & machines page (phone.ts) lists a machine's tasks the same way.
+  window.CS.machineTasks = machineTasks;
+
   /** What a task of another machine can be asked: its question answered, a stop, a resume. */
   const MACHINE_TONE: Record<string, string> = { waiting: 'warn', running: 'accent', elsewhere: 'accent', queued: 'muted', done: 'ok', failed: 'error', corrupt: 'error', stopped: 'muted', interrupted: 'warn', ready: 'muted' };
 
@@ -104,7 +107,6 @@ interface Views {
   }
 
   const COUNT_WORDS = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine'];
-  window.CS.machineTasks = machineTasks;
 
   /** The page's title: how many tasks wait for you, else what goes on. */
   function homeTitle(tasks: Card[]) {
