@@ -271,7 +271,8 @@ test('bridge: a task started from a terminal runs in the engine, stops at its pl
     assert.ok(waiting.checkpoint!.options.includes('approve'));
     assert.match(waiting.checkpoint!.text, /## Summary/, "the plan, as the dashboard shows it");
     assert.equal(waiting.taskDir, path.join(ws, '.orch', 'tasks', taskId));
-    assert.deepEqual((await ops.tasks()).map((t) => t.taskId), [taskId]);
+    const [line] = await ops.tasks();
+    assert.deepEqual([line?.taskId, line?.branch, line?.repos], [taskId, waiting.branch, ['api']], 'with where its work is: a plugin shows the task on its branch');
 
     await assert.rejects(() => ops.answer({ taskId, option: 'push' }), /push is not an answer to approve-plan; choose one of approve/);
     await ops.answer({ taskId, option: 'approve' });

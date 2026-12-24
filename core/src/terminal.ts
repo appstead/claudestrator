@@ -45,6 +45,9 @@ interface TaskLine {
   updatedAt: string;
   /** Offered to that machine (handoff-offer.ts), which takes it when it next reaches this one. */
   offeredTo?: string;
+  /** The branch it works on, in these repos; none before it is known. */
+  branch?: string;
+  repos?: string[];
 }
 
 /** The workspace's scenarios: the built-in ones not removed, then its own (built in, from libraries, or written). */

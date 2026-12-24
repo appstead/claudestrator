@@ -108,7 +108,7 @@ function engineOps(engineOf: () => Engine | null): BridgeOps {
       const lines = await Promise.all(
         cards.map(async (c): Promise<TaskLine> => {
           const offer = await readOffer({ layout: e.layout, taskId: c.taskId });
-          return { taskId: c.taskId, title: c.title, scenario: c.scenarioLabel || c.scenario, status: c.status.label, state: c.status.key, updatedAt: c.updatedAt, ...(offer && { offeredTo: offer.to }) };
+          return { taskId: c.taskId, title: c.title, scenario: c.scenarioLabel || c.scenario, status: c.status.label, state: c.status.key, updatedAt: c.updatedAt, ...(c.branch && { branch: c.branch, repos: c.repos }), ...(offer && { offeredTo: offer.to }) };
         })
       );
       return lines.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
