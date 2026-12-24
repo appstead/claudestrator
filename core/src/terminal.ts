@@ -48,6 +48,12 @@ interface TaskLine {
   /** The branch it works on, in these repos; none before it is known. */
   branch?: string;
   repos?: string[];
+  /** The Jira or Linear issue it is of. */
+  issue?: string;
+  /** The pull requests it opened, by repo. */
+  prs?: Record<string, string>;
+  /** Its steps in order, done and to come: a plugin draws the task's way on the issue's card. */
+  steps?: { kind: string; status: string; agent?: string; repo?: string }[];
 }
 
 /** The workspace's scenarios: the built-in ones not removed, then its own (built in, from libraries, or written). */

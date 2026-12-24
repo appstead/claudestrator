@@ -273,6 +273,12 @@ test('bridge: a task started from a terminal runs in the engine, stops at its pl
     assert.equal(waiting.taskDir, path.join(ws, '.orch', 'tasks', taskId));
     const [line] = await ops.tasks();
     assert.deepEqual([line?.taskId, line?.branch, line?.repos], [taskId, waiting.branch, ['api']], 'with where its work is: a plugin shows the task on its branch');
+    assert.equal(line!.issue, undefined, 'of no issue: it was described in words');
+    assert.deepEqual(line!.steps!.map((s) => [s.kind, s.agent ?? null, s.status]).slice(0, 3), [['intake', null, 'done'], ['agent', 'planner', 'done'], ['human', null, 'waiting']], 'and its steps, which a plugin draws');
+    const ticket = await h.engine.start({ text: 'PROJ-7' });
+    assert.equal((await ops.tasks()).find((t) => t.taskId === ticket.taskId)?.issue, 'PROJ-7', 'one of an issue names it');
+    await h.engine.svc.remove(ticket.taskId);
+    assert.doesNotMatch(textOf(await handleMessage(ops, call('list_tasks'))), /"steps"/, 'a session asks for the steps of one task');
 
     await assert.rejects(() => ops.answer({ taskId, option: 'push' }), /push is not an answer to approve-plan; choose one of approve/);
     await ops.answer({ taskId, option: 'approve' });
