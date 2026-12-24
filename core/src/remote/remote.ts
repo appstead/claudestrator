@@ -214,9 +214,9 @@ class TelegramRemote {
     }
     hub.page = await this.#servePage(bot, async () => pairedWith(await pairing.read(), botId)?.userId ?? null);
     const end = await bot.run();
-    // The lock first: a peer that sees the hub end tries for it at once.
+    // The hub's socket and token first: the next hub puts its own there once it has the lock.
+    await server.close();
     await this.#release();
-    server.close();
     hub.page?.tunnel?.dispose();
     hub.page?.server.close();
     this.#hub = null;

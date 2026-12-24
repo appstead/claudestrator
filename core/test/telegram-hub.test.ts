@@ -28,6 +28,14 @@ const until = async (what: () => boolean, ms = 10000): Promise<void> => {
   assert.ok(what(), 'it never came to be');
 };
 
+const waitFor = async (what: () => Promise<boolean>): Promise<void> => {
+  const deadline = Date.now() + 10000;
+  while (!(await what())) {
+    assert.ok(Date.now() < deadline, 'it never came to be');
+    await new Promise((r) => setTimeout(r, 5));
+  }
+};
+
 /** A folder whose operations say what they did, and whose page sessions record what they are asked. */
 function folder(ws: Workspace) {
   const did: string[] = [];
@@ -413,4 +421,23 @@ test('remote: every window’s folder is the bot’s; when the hub’s window cl
   assert.deepEqual(b.workspaces().map((w) => w.workspace.name), ['blog']);
   b.dispose();
   await until(() => b.state === 'stopped');
+});
+
+test('remote: a hub that ends lets go of the lock last, its socket and token gone', { skip: process.platform === 'win32' && 'a named pipe has no file' }, async (t) => {
+  const home = socketHome('cs-hub-');
+  const a = new TelegramRemote({ token: TOKEN, home, log: () => undefined, files: null, tunnel: TUNNELS.cloudflared, findTunnel: async () => null, local: () => folder(SHOP).provider, api: quietTelegram([]) });
+  await until(() => a.state === 'polling');
+  const p = hubPaths({ home, botKey: crypto.createHash('sha256').update(TOKEN).digest('hex').slice(0, 16) });
+  const there = async (file: string): Promise<boolean> => fs.access(file).then(() => true, () => false);
+  await waitFor(() => there(p.socket));
+  // What is there at the moment the lock goes: the next hub, which has it from then on, puts its own at the same paths.
+  let left: boolean[] | null = null;
+  const rm = fs.rm;
+  t.after(() => void (fs.rm = rm));
+  fs.rm = async (file, options) => {
+    if (String(file).endsWith('.lock')) left = [await there(p.socket), await there(p.token)];
+    return rm(file, options);
+  };
+  await a.shutdown();
+  assert.deepEqual(left, [false, false]);
 });
