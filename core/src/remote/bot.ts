@@ -3,14 +3,16 @@
 // so nothing on this computer listens to the internet.
 //
 // What it says is the least a decision needs: the task's title, the question, the agent, and for a tool the agent asks
-// to use, what it would do (its command or file, cut short): Allow without it would be blind. The plan and diffs stay
-// on this computer: what the bot sends passes through Telegram's servers.
+// to use, what it would do (its command or file): Allow without it would be blind, so one not shown whole is allowed on
+// the dashboard only. The plan and diffs stay on this computer, and what looks like a credential is put out: what the
+// bot sends passes through Telegram's servers.
 //
 // It speaks for every folder Claudestrator has open (hub.ts): each event comes with its folder, each button names the
 // folder it acts in, and with more than one folder each message says which.
 import * as crypto from 'node:crypto';
 import { CHECKPOINT_TITLE } from '../describe';
 import { publishes } from '../protocol';
+import { redact } from '../secrets';
 import type { BridgeOps, TaskReport } from '../bridge';
 import type { EngineEvent, PhoneNews } from '../wire';
 import { TelegramError, parseSent, parseUpdate, type TelegramApi, type Update } from './telegram';
@@ -155,20 +157,26 @@ const COMMANDS = [
 /** The most of a tool's input a message shows. */
 const MAX_INPUT = 800;
 
+/** Text of an agent's or a tool's as one plain line: line breaks, control and invisible characters go. */
+const plain = (text: string): string => text.replace(/[\p{Cc}\p{Cf}]+/gu, ' ');
+
 /**
  * What a tool would do, as one short plain line (a message has no markup, so nothing in it can be read as one): the
- * command, the file, the address or the pattern; else its input as JSON. Control characters and runs of space go.
+ * command, the file, the address or the pattern; else its input as JSON. `whole`: the line says all of it, bar runs of
+ * spaces. One that is cut, spans lines, hides characters or holds a credential (put out here) does not.
  */
-function describeInput(input: unknown): string {
+function describeInput(input: unknown): { text: string; whole: boolean } {
   let text: string;
   if (typeof input === 'object' && input !== null && !Array.isArray(input)) {
     const fields = input as Record<string, unknown>;
     const key = ['command', 'file_path', 'path', 'url', 'pattern', 'query'].find((k) => typeof fields[k] === 'string');
     text = key ? String(fields[key]) : JSON.stringify(input);
   } else text = typeof input === 'string' ? input : JSON.stringify(input) ?? '';
-  // eslint-disable-next-line no-control-regex
-  const line = text.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/ {2,}/g, ' ').trim();
-  return line === '{}' ? '' : cut(line, MAX_INPUT);
+  const flat = plain(text);
+  // Before it is cut: half a token would no longer look like one.
+  const safe = redact(flat, []);
+  const line = safe.replace(/ {2,}/g, ' ').trim();
+  return { text: line === '{}' ? '' : cut(line, MAX_INPUT), whole: flat === text && safe === flat && line.length <= MAX_INPUT };
 }
 
 const label = (option: string): string => OPTION_LABEL[option] ?? option;
@@ -457,9 +465,9 @@ class TelegramBot {
     switch (e.name) {
       case 'permission': {
         const r = e.data;
-        const what = describeInput(r.input);
-        const text = `${this.#where(w)}🔐 ${r.taskId}: ${r.agent}${r.repo ? ` @ ${r.repo}` : ''} asks to use ${r.tool}${what ? `:\n${what}` : '.'}\nUnanswered, it is denied.`;
-        const id = await this.#send({ chatId: chat, text, rows: [[{ text: 'Allow', action: { ws, kind: 'permission', requestId: r.requestId, allow: true } }, { text: 'Deny', action: { ws, kind: 'permission', requestId: r.requestId, allow: false } }], this.#open(ws, r.taskId)] });
+        const { text: what, whole } = describeInput(r.input);
+        const text = `${this.#where(w)}🔐 ${r.taskId}: ${r.agent}${r.repo ? ` @ ${r.repo}` : ''} asks to use ${r.tool}${what ? `:\n${what}` : '.'}${whole ? '' : '\nThis is not all of it: read and allow it on the dashboard.'}\nUnanswered, it is denied.`;
+        const id = await this.#send({ chatId: chat, text, rows: [[...(whole ? [{ text: 'Allow', action: { ws, kind: 'permission', requestId: r.requestId, allow: true } } as const] : []), { text: 'Deny', action: { ws, kind: 'permission', requestId: r.requestId, allow: false } }], this.#open(ws, r.taskId)] });
         this.#permissions.set(keyOf(ws, r.requestId), id);
         return;
       }
@@ -523,7 +531,7 @@ class TelegramBot {
 
   #reportText(r: TaskReport): string {
     const prs = Object.entries(r.prs).map(([repo, url]) => `${repo}: ${url}`);
-    return [`${icon(r.state)} ${r.title}`, `${r.status} · ${r.taskId} · ${r.scenario}`, ...(r.checkpoint ? [`Waits for: ${questionOf(r.checkpoint.id)}`] : []), ...(r.error ? [`Error: ${cut(r.error, 300)}`] : []), ...prs].join('\n');
+    return [`${icon(r.state)} ${r.title}`, `${r.status} · ${r.taskId} · ${r.scenario}`, ...(r.checkpoint ? [`Waits for: ${questionOf(r.checkpoint.id)}`] : []), ...(r.error ? [`Error: ${cut(redact(r.error, []), 300)}`] : []), ...prs].join('\n');
   }
 
   // ---------- what the person does ----------
