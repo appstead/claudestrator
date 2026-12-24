@@ -5,11 +5,11 @@
 import * as os from 'os';
 import * as path from 'path';
 import type { Policy } from './types';
-import { AI_CREDIT, checkGh, checkGit, checkGlab, gitEnvRefusal } from './guard-git';
+import { AI_CREDIT, checkGh, checkGit, checkGlab, gitEnvRefusal, gitProgram } from './guard-git';
 import { allow, deny, lost } from './guard-verdict';
 import type { Dir, Verdict } from './guard-verdict';
 import { INPUT, KEYWORDS, TOO_MANY_BRACES, UNREADABLE, commandName, flagSet, optionValues, parseOptions, parseSimple, plainWords, resolveIn, simpleCommands, splitPrefixes, stripPrefixes, wordsOf } from './shell';
-import { FIND_TESTS, globMatches, recursive, sparesGit } from './guard-fs';
+import { FIND_TESTS, globMatches, patternReaches, recursive, sparesGit } from './guard-fs';
 import { CASELESS, LOCAL_INSTRUCTIONS, TEMP_DIRS, inGitMetadata, inside, localInstructions, outsideLabel, ownedBy, settingsWay, within } from './guard-paths';
 import { VALUED, publishes, runs } from './guard-pkg';
 import { awkCommand, awkEffects, sedEffects, sedReadings } from './guard-text';
@@ -106,8 +106,8 @@ async function guardIn({ command, ctx, start }: GuardInArgs): Promise<Verdict> {
       const verdict = await checkSimple({ simple, dir, ctx });
       if (!verdict.allow) return verdict;
     }
-    const [first, ...args] = stripPrefixes(simple.words);
-    const cmd = first === undefined ? '' : commandName(first);
+    // What moves this shell is its own builtin, by that very name: `/usr/bin/cd` and macOS's `CD` move nothing.
+    const [cmd, ...args] = stripPrefixes(simple.words);
     let next = dirs;
     if (cmd === 'cd' || cmd === 'pushd') {
       let to = cdTarget(cmd, args);
@@ -149,6 +149,9 @@ function cdTarget(cmd: string, args: string[]): string | null {
   return to;
 }
 
+/** Commands besides the shells that run what they are given in this environment. */
+const PASSES_ON = new Set(['eval', 'source', '.', 'find', 'tmux', 'nix-shell']);
+
 /** The commands whose subcommands and options decide what the guard lets an agent do. */
 const FED_CLIS = new Set(['git', 'gh', 'glab']);
 
@@ -173,11 +176,12 @@ async function checkSimple({ simple, dir, ctx }: CheckSimpleArgs): Promise<Verdi
   if ([...simple.words, ...simple.redirects].some((w) => w.includes(TOO_MANY_BRACES))) return deny('a brace list too long to expand ({,}{,}…) is not allowed: the guard cannot see the words it becomes; write them out');
   if (simple.words[0] === UNREADABLE) return deny('the guard cannot tell where a quote or a here-document of this command line ends: close the quotes, end a here-document with its delimiter alone on a line, and keep << out of anything else');
   const split = splitPrefixes(simple.words);
-  const [first, ...args] = split.argv;
+  const [first, ...given] = split.argv;
+  let args = given;
   // `env -iS 'cmd'` read wrongly would leave no command and pass as a bare redirection: what the guard cannot read is refused.
   if (split.blind) return deny(`${split.blind}: the guard cannot see the command this runs; write the option with its value (--option=value), put the command after --, or run it without the wrapper`);
   // A redirection with no command (`> f`, what `x &> f` was split into before) still writes its file.
-  if (!first) return checkWrites({ targets: simple.redirects, cmd: 'a redirection', dir, ctx });
+  if (!first) return gitEnvRefusal({ cmd: '', runsGit: true, env: split.env, args }) ?? checkWrites({ targets: simple.redirects, cmd: 'a redirection', dir, ctx });
   // One word that is a whole command (`watch "git push"`): the shell splits it again. A path with spaces in its
   // folders (`"/Users/A B/bin/git"`) is still the command its name says.
   if (/\s/.test(path.basename(first))) {
@@ -186,8 +190,10 @@ async function checkSimple({ simple, dir, ctx }: CheckSimpleArgs): Promise<Verdi
   }
   // A command named by what only the shell knows (`$CMD`, `$(which git)`, a pattern) cannot be checked.
   if (first !== '[' && first !== '[[' && /[$`*?[\]{}]/.test(first)) return deny(`${first} is not a command the guard can read: spell out its name`);
-  const cmd = commandName(first);
-  const env = gitEnvRefusal({ cmd, env: split.env, args });
+  let cmd = commandName(first);
+  const program = gitProgram(cmd);
+  if (program !== null) [cmd, args] = ['git', [program, ...args]];
+  const env = gitEnvRefusal({ cmd, runsGit: cmd === 'git' || PASSES_ON.has(cmd) || SHELLS.has(cmd) || runs(cmd, args) !== null, env: split.env, args });
   if (env) return env;
   if (split.fed && FED_CLIS.has(cmd) && !inputAfterDashes(args)) return deny(`${cmd} with arguments xargs or parallel read from input is not allowed: the guard cannot see them, and they can be a subcommand or an option; name them, or put the input after -- (xargs -I{} ${cmd} … -- {})`);
   // xargs and parallel add what they read from input to the command: a recursive delete of paths nobody sees.
@@ -511,6 +517,9 @@ interface CheckWritesArgs {
   ctx: GuardContext;
 }
 
+/** What a command never writes or links to wherever its stage works. */
+const notWritten = (ctx: GuardContext): string[] => [...(ctx.runsOutside || []), ...(ctx.protect || [])];
+
 /** An agent writes only where its stage works (or a temp folder), and never into git metadata. */
 function checkWrites({ targets, cmd, dir, ctx }: CheckWritesArgs): Verdict {
   if (!ctx.writeRoots || !targets.length) return allow;
@@ -518,12 +527,15 @@ function checkWrites({ targets, cmd, dir, ctx }: CheckWritesArgs): Verdict {
   for (const t of targets) {
     if (/^\/dev\/(null|stdout|stderr|tty|fd\/\d+)$/.test(t)) continue;
     if (/\$(?!\{?HOME\}?(\/|$))|`/.test(t)) return deny(`${cmd} writes to ${t}: spell out the path instead of a variable`);
+    if (/^~(?!\/|$)/.test(t)) return deny(`${cmd} writes to ${t}: spell out the path instead of ${t.split('/')[0]}`);
     const abs = resolveIn({ dir, p: t, ctx });
     if (abs === null) return lost(`${cmd} writes ${t}`);
-    if (localInstructions(abs)) return deny(`${cmd} writes ${abs}: ${LOCAL_INSTRUCTIONS}`);
-    const owned = ownedBy(abs, ctx);
-    if (owned) return deny(`${cmd} would write into ${owned} (${abs}); Claudestrator owns git${settingsWay(abs, ctx)}`);
-    if ((ctx.protect || []).some((p) => inside(abs, path.resolve(p)))) return deny(`${cmd} writes ${abs}: Claudestrator's config and task state are not an agent's to change`);
+    for (const written of [abs, ...patternReaches(abs, notWritten(ctx))]) {
+      if (localInstructions(written)) return deny(`${cmd} writes ${written}: ${LOCAL_INSTRUCTIONS}`);
+      const owned = ownedBy(written, ctx);
+      if (owned) return deny(`${cmd} would write into ${owned} (${written}); Claudestrator owns git${settingsWay(written, ctx)}`);
+      if ((ctx.protect || []).some((p) => inside(written, path.resolve(p)))) return deny(`${cmd} writes ${written}: Claudestrator's config and task state are not an agent's to change`);
+    }
     if (TEMP_DIRS().some((tmp) => within(abs, tmp))) continue;
     if (roots.some((root) => within(abs, root))) continue;
     return deny(roots.length ? `${cmd} writes ${abs}, outside ${roots.join(', ')}: this stage works only there` : `${cmd} writes ${abs}: this stage does not change files (a temp folder is fine)`);
@@ -560,14 +572,14 @@ function checkLinks({ cmd, args, dir, ctx }: CheckLinksArgs): Verdict {
   const at = link.at === undefined ? dir : resolveIn({ dir, p: link.at, ctx });
   if (at === null) return lost(`${cmd} makes a link`);
   const roots = ctx.writeRoots.map((r) => path.resolve(r));
-  const kept = [...(ctx.runsOutside || []), ...(ctx.protect || [])].map((p) => path.resolve(p));
+  const kept = notWritten(ctx).map((p) => path.resolve(p));
   for (const s of link.sources) {
     if (/\$(?!\{?HOME\}?(\/|$))|`/.test(s)) return deny(`${cmd} links to ${s}: spell out the path instead of a variable`);
     // A symlink's target counts from where the link is (`ln -s ../.git/config src/cfg`), a hard link's from here.
     const here = resolveIn({ dir, p: s, ctx });
     if (here === null) return lost(`${cmd} links to ${s}`);
     const fromLink = [resolveIn({ dir: at, p: s, ctx })!, resolveIn({ dir: path.dirname(at), p: s, ctx })!];
-    for (const abs of [here, ...fromLink]) {
+    for (const abs of [here, ...fromLink].flatMap((p) => [p, ...patternReaches(p, kept)])) {
       if (localInstructions(abs)) return deny(`${cmd} would link to ${abs}: ${LOCAL_INSTRUCTIONS}`);
       const owned = ownedBy(abs, ctx);
       if (owned) return deny(`${cmd} would link to ${owned} (${s}): a write through the link would change it, and Claudestrator owns git`);
@@ -585,6 +597,25 @@ function checkLinks({ cmd, args, dir, ctx }: CheckLinksArgs): Verdict {
 
 /** A path a shell or `source` reads its commands from that is its input: stdin, a pipe, a process substitution. */
 const FROM_INPUT = /^(-|\/dev\/stdin|\/dev\/fd\/\d+|\/proc\/self\/fd\/\d+)$/;
+
+/**
+ * The command lines a shell is given in its arguments: with `-c`, also combined with other flags (`-lc`, `-ec`), the
+ * next word that is no option (`-c -e 'cmd'`, `-c -- 'cmd'`). One that may be the value of the option before it (`-c -o
+ * pipefail 'cmd'`) counts, and so does the word after it. fish also has `--command` and `--init-command` (`-C`).
+ */
+function shellLines(cmd: string, args: string[]): string[] {
+  const lines = cmd === 'fish' ? optionValues(args, ['--command', '--init-command', '-C']) : [];
+  const c = args.findIndex((a) => /^-[A-Za-z]*c[A-Za-z]*$/.test(a));
+  if (c === -1) return lines;
+  for (let i = c + 1; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === '--' || a === '-') return [...lines, args[i + 1] ?? ''];
+    if (/^[-+]/.test(a)) continue;
+    lines.push(a);
+    if (!/^(--.*|[-+][A-Za-z]*[oO][A-Za-z]*)$/.test(args[i - 1]!)) break;
+  }
+  return lines;
+}
 
 /** Commands that run another command the guard does not follow. */
 const UNFOLLOWED = new Set(['chpst', 'start-stop-daemon', 'run-parts', 'chroot', 'softlimit', 'setuidgid', 'envuidgid', 'envdir', 'pgrphack', 'setlock', 'su', 'runuser', 'nsenter', 'unshare', 'systemd-run']);
@@ -605,9 +636,12 @@ async function checkCommand({ cmd, args, herestring, dir, ctx }: CheckCommandArg
   const fromInput = (): Promise<Verdict> => (herestring !== null ? inner(herestring) : Promise.resolve(deny(`${cmd} reading commands from its input is not allowed: pass them with -c, or write them to a script file`)));
   const unreadable = (file: string): boolean => /\$(?!\{?HOME\}?(\/|$))|`/.test(file);
   if (SHELLS.has(cmd)) {
-    // `-c`, also combined with other flags: `-lc`, `-ec`, `-xc`.
-    const c = args.findIndex((a) => /^-[A-Za-z]*c[A-Za-z]*$/.test(a));
-    if (c !== -1) return inner(args[c + 1] ?? '');
+    const lines = shellLines(cmd, args);
+    for (const line of lines) {
+      const verdict = await inner(line);
+      if (!verdict.allow) return verdict;
+    }
+    if (lines.length) return allow;
     const file = args.find((a) => !a.startsWith('-') && !a.startsWith('+'));
     if (args.some((a) => a === '--version' || a === '--help')) return allow;
     if (!file || args.includes('-s') || FROM_INPUT.test(file)) return fromInput();

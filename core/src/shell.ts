@@ -3,6 +3,7 @@
 // `timeout 60`, `xargs`). No policy and no file system: text in, text out, so it runs under a fuzzer and in every host.
 import * as os from 'os';
 import * as path from 'path';
+import { CASELESS } from './guard-paths';
 
 /** A simple command of a command line, and whether it runs only once the command before it succeeded, in its shell (`a && b`). */
 interface Segment {
@@ -758,9 +759,12 @@ const GNU_PREFIXED = new Set([
   'stat', 'stdbuf', 'tac', 'tail', 'tar', 'tee', 'timeout', 'touch', 'tr', 'truncate', 'uniq', 'unlink', 'wc', 'xargs',
 ]);
 
-/** The command a word names, as the guard knows it: its file's name, GNU's `g` prefix taken off (`/opt/homebrew/bin/gsed` is sed). */
+/**
+ * The command a word names, as the guard knows it: its file's name, in any case where the file system finds it in any
+ * (`/bin/RM` is rm on macOS), GNU's `g` prefix taken off (`/opt/homebrew/bin/gsed` is sed).
+ */
 function commandName(word: string): string {
-  const name = path.basename(word);
+  const name = CASELESS ? path.basename(word).toLowerCase() : path.basename(word);
   return name.startsWith('g') && GNU_PREFIXED.has(name.slice(1)) ? name.slice(1) : name;
 }
 

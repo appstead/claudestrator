@@ -197,6 +197,80 @@ test('guard: a long command line is judged in time that grows with its length', 
   assert.ok(Date.now() - started < 5_000);
 });
 
+const caseless = process.platform === 'darwin' || process.platform === 'win32';
+
+test('guard: a command is known in any case where the file system finds it in any', async () => {
+  const commands = ['GIT push -f origin main', 'RM -rf /home/u/x', '/bin/RM -rf /home/u/x', 'NPM publish', 'TEE /home/u/.zshrc', '/usr/bin/SECURITY find-generic-password -w', 'TIMEOUT 5 git push'];
+  if (caseless) await expect({ refused: commands, allowed: ['GIT status', 'LS'] });
+  // The shell's own cd is known by that name alone: another program moves nothing.
+  const readsOnly = { ...agent, writeRoots: [] };
+  for (const command of ['/usr/bin/cd /tmp && touch x', 'CD /tmp && touch x']) assert.equal((await guardBash(command, readsOnly)).allow, false, command);
+  assert.equal((await guardBash('cd /tmp && touch x', readsOnly)).allow, true);
+});
+
+test('guard: the command line a shell is given is found past the options after -c', async () => {
+  await expect({
+    refused: [
+      'bash -c -- "git push"',
+      "sh -c -- 'rm -rf /home/u/x'",
+      'bash -c -e "git push"',
+      'bash -c "git push" --version',
+      'bash -c -o pipefail "git push"',
+      'bash -eo pipefail -c "git push"',
+      'zsh -c -oerrexit "git push"',
+      'zsh --emulate sh -c "git push"',
+      'fish --command "git push"',
+      'fish --command="git push"',
+      "fish -C 'git push'",
+    ],
+    allowed: ['bash -c -- "git status"', 'bash -c -e "npm test"', 'bash -c \'echo "$0"\' "git push"', 'bash -eo pipefail -c "npm test | tail -5"', 'bash --norc scripts/x.sh', 'fish --command "git status"'],
+  });
+});
+
+test("guard: git's environment is not set for what runs git later, nor its programs run by path", async () => {
+  await expect({
+    refused: [
+      'GIT_EXTERNAL_DIFF=/tmp/x bash -c "git diff"',
+      'env GIT_EXTERNAL_DIFF=/tmp/x bash -c "git diff"',
+      'GIT_CONFIG_PARAMETERS=x sh -c "git log"',
+      'GIT_EXTERNAL_DIFF=/tmp/x eval git diff',
+      'GIT_EXTERNAL_DIFF=/tmp/x npm exec git diff',
+      'GIT_DIR=/x; git status',
+      'set -a; GIT_EXTERNAL_DIFF=/tmp/x; git diff',
+      '/usr/libexec/git-core/git-push -f',
+      'git-push',
+      'GIT_DIR=/x git-status',
+    ],
+    allowed: ['GIT_PAGER=cat bash -c "git log"', 'GIT_CONFIG_GLOBAL=/dev/null npm test', 'FOO=1; git status', '/usr/libexec/git-core/git-status', './scripts/git-hooks.sh'],
+  });
+});
+
+test('guard: a pattern does not hide the path a command writes', async () => {
+  const ctx: GuardContext = { ...agent, protect: ['/ws/.claudestrator'], runsOutside: ['/ws/api/.claude', '/ws/api/.husky/_', '/ws/api/CLAUDE.local.md'] };
+  const refused = [
+    'echo x > .gi[t]/config',
+    'echo x > .g*t/config',
+    'echo x > .gi?/hooks/x',
+    'echo x > sub/.gi[t]/config',
+    'tee .gi?/config',
+    'sed -i s/a/b/ .gi?/config',
+    'cp x .cl*/settings.json',
+    'cp /tmp/h .husk[y]/_/pre-commit',
+    'cp /tmp/h CLAUDE.loc*.md',
+    'echo x > *.local.md',
+    'echo x > ../.claudestr*/config.yaml',
+    'ln .gi[t]/config x',
+    'echo x > ~root/x',
+    'rm --rec -f /home/u/x',
+  ];
+  for (const command of refused) assert.equal((await guardBash(command, ctx)).allow, false, `should be refused: ${command}`);
+  const allowed = ['rm -f src/*.log', 'chmod +x scripts/*.sh', 'sed -i s/a/b/ *.md', 'sed -i s/a/b/ docs/*.md', 'touch "app/[id]/page.tsx"', 'rm -f .eslintrc*', 'cp src/*.ts lib/', "echo x > '.env.[a]'"];
+  for (const command of allowed) assert.equal((await guardBash(command, ctx)).allow, true, `should be allowed: ${command}`);
+  const started = Date.now();
+  await guardBash(`echo x > ${'*'.repeat(5000)}.gi[t]/config`, ctx);
+  assert.ok(Date.now() - started < 5_000);
+});
+
 test('guard: many cd in one command line are judged in as many steps, and a folder lost track of is not written in', async () => {
   const started = Date.now();
   const packages = Array.from({ length: 200 }, (_, n) => `cd packages/p${n}\nnpm test\ncd ../..`).join('\n');
