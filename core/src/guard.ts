@@ -62,6 +62,15 @@ async function guardBash(command: string, ctx: GuardContext): Promise<Verdict> {
 /** Commands that start a loop: a `cd` in one may run any number of times. */
 const LOOPS = new Set(['for', 'while', 'until', 'select']);
 
+/** In how many folders one command is judged, at most: each `cd` that may have failed can double them. */
+const MAX_DIRS = 32;
+
+/** The folders a command may run in, each once; past the limit the rest are one the guard does not know, where nothing relative is written. */
+function folders(dirs: Iterable<Dir>): Dir[] {
+  const all = [...new Set(dirs)];
+  return all.length <= MAX_DIRS ? all : [...all.slice(0, MAX_DIRS), null];
+}
+
 interface GuardInArgs {
   command: string;
   ctx: GuardContext;
@@ -77,12 +86,12 @@ async function guardIn({ command, ctx, start }: GuardInArgs): Promise<Verdict> {
   // A folder in CDPATH comes first: `CDPATH=~ cd Documents` is ~/Documents, not ./Documents.
   const cdpath = /(^|\W)CDPATH=/.test(command);
   let here: Dir[] = [start];
-  const anywhere = new Set<Dir>(here);
-  const pushed: Dir[] = [];
+  let anywhere = here;
+  let pushed: Dir[] = [];
   let loops = 0;
   const segments = simpleCommands(command);
   for (const [index, { text, and }] of segments.entries()) {
-    const dirs = and ? here : [...anywhere];
+    const dirs = and ? here : anywhere;
     // What is piped in: the segments before it that pipe on, unless the command reads a file or a here-document instead.
     const producers: string[] = [];
     const { words, redirects, herestring, fedByRedirect } = parseSimple(text);
@@ -103,16 +112,16 @@ async function guardIn({ command, ctx, start }: GuardInArgs): Promise<Verdict> {
     if (cmd === 'cd' || cmd === 'pushd') {
       let to = cdTarget(cmd, args);
       if (to !== null && cdpath && !/^(\/|~|\$|\.{1,2}(\/|$))/.test(to)) to = null;
-      next = loops ? [null] : [...new Set(dirs.map((d) => (to === null ? null : resolveIn({ dir: d, p: to, ctx }))))];
-      if (cmd === 'pushd') pushed.push(...dirs);
+      next = loops ? [null] : folders(dirs.map((d) => (to === null ? null : resolveIn({ dir: d, p: to, ctx }))));
+      if (cmd === 'pushd') pushed = folders([...pushed, ...dirs]);
     } else if (cmd === 'popd') {
       // Back to where a pushd left from: any of them, as one that failed pushed nothing.
-      next = loops || args.length || !pushed.length ? [null] : [...new Set(pushed)];
+      next = loops || args.length || !pushed.length ? [null] : pushed;
     } else if (cmd === 'eval') {
       next = [null]; // a cd in it moves this shell
     }
     here = next;
-    for (const d of next) anywhere.add(d);
+    anywhere = folders([...anywhere, ...next]);
   }
   return allow;
 }

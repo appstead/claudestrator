@@ -196,3 +196,14 @@ test('guard: a long command line is judged in time that grows with its length', 
   await guardBash(`case ${'in '.repeat(20_000)}`, agent);
   assert.ok(Date.now() - started < 5_000);
 });
+
+test('guard: many cd in one command line are judged in as many steps, and a folder lost track of is not written in', async () => {
+  const started = Date.now();
+  const packages = Array.from({ length: 200 }, (_, n) => `cd packages/p${n}\nnpm test\ncd ../..`).join('\n');
+  const pushes = 'pushd a\npopd\n'.repeat(300);
+  await expect({
+    refused: [`${packages}\ngit push`, `${packages}\ntouch x`, `${packages}\nrm -rf dist`, `${pushes}\ntouch ../x`],
+    allowed: [packages, 'cd src; touch a; cd /ws/api/lib; touch b', `${packages}\ncd /ws/api && touch x`],
+  });
+  assert.ok(Date.now() - started < 10_000);
+});
