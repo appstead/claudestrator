@@ -75,6 +75,14 @@ export class DaemonServer {
     for (const c of this.#clients) if (c.same) c.socket.write(frame(msg));
   }
 
+  /**
+   * Takes no new connection, and its socket goes; the clients there stay. Before the folder's lock goes: closing removes
+   * whatever is at the socket's path then, also the socket of an engine that took the folder meanwhile.
+   */
+  unlisten(): void {
+    this.#server.close();
+  }
+
   async close(): Promise<void> {
     for (const c of this.#clients) c.socket.destroy();
     this.#clients.clear();

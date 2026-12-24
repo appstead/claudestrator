@@ -101,6 +101,7 @@ async function serve({ workspace, host, version, extensionDir, paths, log }: Ser
     if (exiting) return;
     exiting = true;
     log.write({ level: 'info', message: `exits: ${why}` });
+    server.unlisten();
     await removeInfo(paths).catch(() => undefined);
     const timeout = new Promise<void>((resolve) => setTimeout(resolve, STOP_GRACE_MS).unref());
     // Idle or drained, no task runs: stopping lets go of the bot and the phone's tunnel only.
