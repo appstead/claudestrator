@@ -1192,6 +1192,22 @@ test('panel: the policy, a repo\'s checks and services and an agent\'s powers ar
   }
 });
 
+test('panel: a repo takes no name another one has, renamed or added; nothing is asked or written then', async () => {
+  const { p, ws, asked } = confirmingPanel({ gates: { api: [], web: [] }, answer: 'Allow' });
+  const file = path.join(ws, '.claudestrator', 'config.yaml');
+  try {
+    const layer = { path: 'api', gates: [{ name: 'test', cmd: 'npm test' }] };
+    await assert.rejects(p.rpc.$saveRepo({ name: 'web', oldName: 'api', layer }), /a repository named web already/);
+    await assert.rejects(p.rpc.$addDetected({ repos: [{ name: 'docs', path: 'docs' }, { name: 'web', path: 'libs/web' }] }), /a repository named web already/);
+    assert.equal(asked.length, 0);
+    assert.ok(!fs.existsSync(file));
+    await p.rpc.$saveRepo({ name: 'backend', oldName: 'api', layer });
+    assert.match(fs.readFileSync(file, 'utf8'), /backend:/);
+  } finally {
+    delete vscodeStub.window.showWarningMessage;
+  }
+});
+
 test('panel: Move asks first, with what it takes, then moves the tasks and makes the engine anew on their folder', async () => {
   const { moveState } = await import('../src/panel');
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-move-panel-'));

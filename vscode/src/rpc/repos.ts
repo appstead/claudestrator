@@ -34,6 +34,15 @@ async function tokensOf(file: string): Promise<{ exists: boolean; tokens?: numbe
   return stat ? { exists: true, ...(stat.isFile() && { tokens: Math.ceil(stat.size / 4) }) } : { exists: false };
 }
 
+/** Refuses names repos have already: writing one of them would replace what the config says about that repo. */
+async function refuseTaken(ctx: Pick<RpcContext, 'orch' | 'root'>, names: readonly string[]): Promise<void> {
+  const [r, { layer }] = await Promise.all([ctx.orch.config(), cfg.readProjectLayer(ctx.root)]);
+  // The project's own too: a config with an error elsewhere resolves to no repos.
+  const repos = new Set([...Object.keys(r.ok ? r.config.repos : {}), ...Object.keys(layer?.repos ?? {})]);
+  const taken = names.filter((name) => repos.has(name));
+  if (taken.length) throw new Error(`Not saved: there is a repository named ${taken.join(', ')} already. Pick another name, or remove that one first`);
+}
+
 function reposRpc(ctx: RpcContext) {
 
   // ---------- sync ----------
@@ -67,7 +76,15 @@ function reposRpc(ctx: RpcContext) {
       const status = r.ok ? await ctx.engine.repoStatus() : [];
       const running = ctx.engine.serviceStatus();
       const known = new Set(Object.values(configured).map((x) => path.resolve(ctx.root, x.path)));
-      const detected = ctx.root ? (await findRepos(ctx.root)).filter((d) => !known.has(d.dir)) : [];
+      const names = new Set(Object.keys(configured));
+      // Offered under a name no repo has: `libs/api` next to a configured `services/api` is `api-2`.
+      const free = (name: string): string => {
+        let out = name;
+        for (let n = 2; names.has(out); n++) out = `${name}-${n}`;
+        names.add(out);
+        return out;
+      };
+      const detected = ctx.root ? (await findRepos(ctx.root)).filter((d) => !known.has(d.dir)).map((d) => ({ ...d, name: free(d.name) })) : [];
       const ctxDir = path.join(ctx.root, cfg.CONFIG_DIR);
       return {
         ok: r.ok,
@@ -140,6 +157,7 @@ function reposRpc(ctx: RpcContext) {
     async $saveRepo({ name, oldName, layer }: { name?: string; oldName?: string; layer: RepoLayer & { worktreeSetup?: string[] } }) {
       if (!name || !/^[A-Za-z0-9._-]+$/.test(name)) throw new Error('Repo names use letters, digits, dots, dashes and underscores');
       const before = await ctx.orch.config();
+      if (oldName && oldName !== name) await refuseTaken(ctx, [name]);
       const named = (await cfg.readProjectLayer(ctx.root)).layer?.repos?.[oldName || name]?.baseBranch !== undefined;
       const clean: RepoLayer = {
         ...(layer.role && { role: layer.role }),
@@ -202,7 +220,9 @@ function reposRpc(ctx: RpcContext) {
     },
 
     async $addDetected({ repos }: { repos: PickedRepo[] }) {
-      for (const d of repos) await cfg.setRepo({ workspace: ctx.root, name: safeName(d.name), layer: repoLayerOf(d) });
+      const picked = repos.map((d) => ({ ...d, name: safeName(d.name) }));
+      await refuseTaken(ctx, picked.map((d) => d.name));
+      for (const d of picked) await cfg.setRepo({ workspace: ctx.root, name: d.name, layer: repoLayerOf(d) });
     },
 
     async $runGates({ name, force }: { name: string; force?: boolean }) {
