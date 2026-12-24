@@ -958,6 +958,11 @@ test("panel: a task of another machine is answered there; an answer that sends s
     await p.rpc.$machineAnswer({ machine: 'box', taskId: 'T-2', option: 'local' });
     assert.deepEqual(answered, [{ machine: 'box', taskId: 'T-2', option: 'push', at: 'A', confirmed: true }, { machine: 'box', taskId: 'T-2', option: 'local' }]);
     assert.equal(asked.length, 2, 'keeping it local asks nothing');
+    view.tasks[0]!.checkpoint = { id: 'protected-changes', options: ['apply', 'skip'], text: 'api: .mcp.json', at: 'B' };
+    answer = 'Apply';
+    await p.rpc.$machineAnswer({ machine: 'box', taskId: 'T-2', option: 'apply' });
+    assert.equal(asked.at(-1), "apply on box: T-2 writes an agent's changes into the repos' settings there.");
+    assert.deepEqual(answered.at(-1), { machine: 'box', taskId: 'T-2', option: 'apply', at: 'B', confirmed: true });
     await assert.rejects(integrationsPanel({ machines: null }).rpc.$machineStop({ machine: 'box', taskId: 'T-2' }), /reaches no other machine/);
   } finally {
     delete vscodeStub.window.showWarningMessage;
