@@ -1173,20 +1173,69 @@ test('panel: the policy, a repo\'s checks and services and an agent\'s powers ar
   const { p, ws, asked } = confirmingPanel({ gates: {}, answer: undefined });
   const file = path.join(ws, '.claudestrator', 'config.yaml');
   try {
-    for (const keyPath of [['policy', 'sandbox'], ['repos', 'api', 'gates'], ['repos', 'api', 'services'], ['repos', 'api'], ['agents', 'coder', 'sandbox'], ['agents', 'coder', 'tools'], ['agents', 'coder', 'writable'], ['agents', 'coder', 'mcpServers'], ['agents', 'coder']]) {
+    for (const keyPath of [['policy', 'sandbox'], ['repos', 'api', 'gates'], ['repos', 'api', 'services'], ['repos', 'api', 'worktree'], ['repos', 'api'], ['agents', 'coder', 'sandbox'], ['agents', 'coder', 'tools'], ['agents', 'coder', 'writable'], ['agents', 'coder', 'mcpServers'], ['agents', 'coder']]) {
       await assert.rejects(p.rpc.$setValue({ keyPath, value: keyPath.join('.') === 'policy.sandbox' ? false : {} }), /Not saved/, keyPath.join('.'));
     }
-    assert.equal(asked.length, 9);
+    assert.equal(asked.length, 10);
     assert.ok(!fs.existsSync(file), 'nothing written without a yes');
 
     // What does not widen anything is saved as before.
     await p.rpc.$setValue({ keyPath: ['limits', 'reviewRounds'], value: 3 });
     await p.rpc.$setValue({ keyPath: ['agents', 'coder', 'model'], value: 'haiku' });
-    assert.equal(asked.length, 9);
+    assert.equal(asked.length, 10);
 
     vscodeStub.window.showWarningMessage = async () => 'Allow';
     await p.rpc.$setValue({ keyPath: ['policy', 'draftPrsOnly'], value: false });
     assert.match(fs.readFileSync(file, 'utf8'), /draftPrsOnly: false/);
+  } finally {
+    delete vscodeStub.window.showWarningMessage;
+  }
+});
+
+test('panel: an agent\'s change asks once, naming what it gains; one of its model, or one that takes something away, does not', async () => {
+  const { p, ws, asked } = confirmingPanel({ gates: {}, answer: undefined });
+  const file = path.join(ws, '.claudestrator', 'config.yaml');
+  const now = { tools: ['Read', 'Bash'], mcpServers: ['jira'], sandbox: true };
+  Object.assign(p, { orch: { root: ws, config: async () => ({ ok: true, config: { repos: {}, agents: { developer: now } } }) } });
+  try {
+    await p.rpc.$updateAgent({ name: 'developer', patch: { model: 'opus' } });
+    await p.rpc.$updateAgent({ name: 'developer', patch: { tools: ['Read'], mcpServers: [], sandbox: true } });
+    assert.equal(asked.length, 0, 'nothing gained');
+
+    const kept = fs.readFileSync(file, 'utf8');
+    await assert.rejects(p.rpc.$updateAgent({ name: 'developer', patch: { model: 'haiku', sandbox: false, tools: ['Read', 'WebFetch'], writable: ['/srv/cache'], mcp: true, mcpServers: ['jira', 'slack'] } }), /Not saved/);
+    assert.equal(asked.length, 1, 'once for all of it');
+    assert.deepEqual(asked[0]!.detail.split('\n').slice(0, 4), ['Its commands run outside the sandbox', 'Tools: WebFetch', 'Folders it may write: /srv/cache', 'MCP servers: slack']);
+    assert.equal(fs.readFileSync(file, 'utf8'), kept, 'nothing written without a yes');
+
+    // A field taken out is what the layers under the project say: more than now, here.
+    await assert.rejects(p.rpc.$updateAgent({ name: 'developer', patch: { tools: null, mcp: true, mcpServers: null } }), /Not saved/);
+    assert.match(asked[1]!.detail, /^Tools: .*\bEdit\b.*\nMCP servers: every MCP server you have\n/);
+
+    vscodeStub.window.showWarningMessage = async () => 'Allow';
+    await p.rpc.$updateAgent({ name: 'developer', patch: { sandbox: false } });
+    assert.match(fs.readFileSync(file, 'utf8'), /sandbox: false/);
+  } finally {
+    delete vscodeStub.window.showWarningMessage;
+  }
+});
+
+test('panel: the checks of repos added, by the setup too, and a worktree\'s setup are asked about once, by their commands', async () => {
+  const { p, ws, asked } = confirmingPanel({ gates: {}, answer: undefined });
+  const file = path.join(ws, '.claudestrator', 'config.yaml');
+  const repos = [{ name: 'api', path: 'api', gates: [{ name: 'test', cmd: 'npm test' }, { name: 'e2e', cmd: 'npm run e2e', enabled: false }] }, { name: 'web', path: 'web', gates: [{ name: 'lint', cmd: 'npm run lint', dir: 'app' }] }];
+  try {
+    await assert.rejects(p.rpc.$addDetected({ repos }), /Not saved/);
+    await assert.rejects(p.rpc.$setup({ repos }), /Not saved/);
+    await assert.rejects(p.rpc.$setValue({ keyPath: ['repos', 'api', 'worktree', 'setup'], value: ['npm ci'] }), /Not saved/);
+    assert.deepEqual(asked.map((a) => a.detail.split('\n\n')[0]), ['api: npm test\nweb: app: npm run lint', 'api: npm test\nweb: app: npm run lint', 'repos.api.worktree.setup\nnpm ci']);
+    assert.ok(!fs.existsSync(file), 'nothing written without a yes');
+
+    await p.rpc.$addDetected({ repos: [{ name: 'docs', path: 'docs' }] });
+    assert.equal(asked.length, 3, 'a repo without checks runs nothing');
+    vscodeStub.window.showWarningMessage = async () => 'Allow';
+    await p.rpc.$addDetected({ repos });
+    assert.match(fs.readFileSync(file, 'utf8'), /npm test/);
   } finally {
     delete vscodeStub.window.showWarningMessage;
   }

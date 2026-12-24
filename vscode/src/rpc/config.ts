@@ -61,6 +61,9 @@ function configRpc(ctx: RpcContext) {
     },
 
     async $updateAgent({ name, patch }: { name: string; patch: Record<string, unknown> }) {
+      const r = await ctx.orch.config();
+      const gains = await cfg.agentGains({ workspace: ctx.root, agent: name, patch, now: r.ok ? r.config.agents[name] : undefined });
+      if (gains.length) await ctx.confirmRun({ message: `Let the ${name} agent do more?`, detail: `${gains.join('\n')}\n\nThis decides what the agent may do on your machine.` });
       await cfg.updateAgentConfig({ workspace: ctx.root, agent: name, patch });
     },
 
@@ -275,7 +278,8 @@ function configRpc(ctx: RpcContext) {
       // The value itself is checked by the config validator when it is written.
       if (!Array.isArray(keyPath) || !keyPath.length || !keyPath.every((k) => typeof k === 'string' && k.length > 0)) throw new Error('invalid config path');
       const what = runsWhat(keyPath);
-      if (what) await ctx.confirmRun({ message: `Change ${what}?`, detail: `${keyPath.join('.')}\n\nThis decides what agents and checks may do on your machine.` });
+      const runs = keyPath[2] === 'worktree' ? textsIn(value).map((t) => `\n${t}`).join('') : '';
+      if (what) await ctx.confirmRun({ message: `Change ${what}?`, detail: `${keyPath.join('.')}${runs}\n\nThis decides what agents and checks may do on your machine.` });
       await cfg.setProjectValue({ workspace: ctx.root, keyPath, value });
     },
 
@@ -290,15 +294,21 @@ const AGENT_POWERS = new Set(['sandbox', 'tools', 'writable', 'mcpServers']);
 
 /**
  * What a config key decides about the machine, when it is one that needs your yes before the page may write it: the
- * policy, a repo's checks and services (a whole repo or agent too, which holds them), an agent's sandbox, tools,
- * writable folders and MCP servers. Undefined for the rest.
+ * policy, a repo's checks, services and worktree setup (a whole repo or agent too, which holds them), an agent's
+ * sandbox, tools, writable folders and MCP servers. Undefined for the rest.
  */
 function runsWhat(keyPath: readonly string[]): string | undefined {
   const [section, , field] = keyPath;
   if (section === 'policy') return 'the sandbox and policy';
-  if (section === 'repos' && (keyPath.length < 3 || field === 'gates' || field === 'services')) return 'what a repo runs';
+  if (section === 'repos' && (keyPath.length < 3 || field === 'gates' || field === 'services' || field === 'worktree')) return 'what a repo runs';
   if (section === 'agents' && (keyPath.length < 3 || (field !== undefined && AGENT_POWERS.has(field)))) return 'what an agent may do';
   return undefined;
+}
+
+/** The texts a value holds, at any depth: the commands of a worktree's setup. */
+function textsIn(value: unknown): string[] {
+  if (typeof value === 'string') return [value];
+  return typeof value === 'object' && value !== null ? Object.values(value).flatMap(textsIn) : [];
 }
 
 /** The commands of `after` that `before` did not have (or had in another folder), as they would be typed. */

@@ -43,6 +43,12 @@ async function refuseTaken(ctx: Pick<RpcContext, 'orch' | 'root'>, names: readon
   if (taken.length) throw new Error(`Not saved: there is a repository named ${taken.join(', ')} already. Pick another name, or remove that one first`);
 }
 
+/** Asks once, naming them, about the checks repos new to the config bring; one turned off runs nothing. */
+async function confirmChecks(ctx: Pick<RpcContext, 'confirmRun'>, repos: readonly PickedRepo[]): Promise<void> {
+  const lines = repos.flatMap((d) => newCommands({ before: [], after: (d.gates ?? []).filter((g) => g.enabled !== false) }).map((cmd) => `${d.name}: ${cmd}`));
+  if (lines.length) await ctx.confirmRun({ message: `Run ${lines.length === 1 ? 'this check' : 'these checks'} of the repositories you add?`, detail: `${lines.join('\n')}\n\nThe checks run on your machine when an agent finishes.` });
+}
+
 function reposRpc(ctx: RpcContext) {
 
   // ---------- sync ----------
@@ -222,6 +228,7 @@ function reposRpc(ctx: RpcContext) {
     async $addDetected({ repos }: { repos: PickedRepo[] }) {
       const picked = repos.map((d) => ({ ...d, name: safeName(d.name) }));
       await refuseTaken(ctx, picked.map((d) => d.name));
+      await confirmChecks(ctx, picked);
       for (const d of picked) await cfg.setRepo({ workspace: ctx.root, name: d.name, layer: repoLayerOf(d) });
     },
 
@@ -275,6 +282,7 @@ function reposRpc(ctx: RpcContext) {
         ...(map && { context: ['./workspace.md'] }),
       };
       if (!Object.keys(layer.repos!).length) delete layer.repos;
+      await confirmChecks(ctx, repos || []);
       const file = await cfg.createProjectConfig({ workspace: ctx.root, layer, header: ' Claudestrator workspace config. Edit it here or in the Claudestrator dashboard.\n Layers: built-in defaults → ~/.claudestrator/config.yaml → this file.' });
       if (map) {
         const mapFile = path.join(ctx.root, cfg.CONFIG_DIR, 'workspace.md');
