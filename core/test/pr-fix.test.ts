@@ -89,6 +89,101 @@ test('PR fix: the first round reviews, a fix round fixes on its own branch, the 
   }
 });
 
+/** The pull request gets another commit, `new.js`, which `gh` tells of too; its new head. */
+function moveOn(api: string): string {
+  git(api, 'fetch', '-q', 'origin', 'refs/pull/12/head');
+  git(api, 'switch', '-q', '--detach', 'FETCH_HEAD');
+  fs.writeFileSync(path.join(api, 'new.js'), 'module.exports = 1;\n');
+  git(api, 'add', '.');
+  git(api, 'commit', '-q', '-m', 'more');
+  git(api, 'push', '-q', 'origin', 'HEAD:refs/pull/12/head', 'HEAD:refs/heads/feat/cap');
+  const head = git(api, 'rev-parse', 'HEAD');
+  git(api, 'switch', '-q', 'main');
+  return head;
+}
+
+test("PR fix: a review of a pull request whose task was deleted starts at the pull request's commit, and what that task left is neither used nor lost", async () => {
+  const { ws, api, sha } = fixWorkspace();
+  const h = await harness(ws, { FAKE_REPOS: 'api', FAKE_PR_FINDINGS: FINDINGS, FAKE_PR_FIXED: '2' });
+  h.engine.cli = fakeGh(sha, []);
+  try {
+    const { taskId } = await h.engine.start({ text: PR, scenario: 'pr-fix' });
+    assert.equal((await runTask(h.engine, taskId)).checkpoint?.id, 'confirm-push');
+    const dir = workspaceLayout(ws).worktree(taskId, 'api');
+    const branch = `claudestrator/${taskId}`;
+    const fixed = git(api, 'rev-parse', branch);
+    // Deleted with its worktree left behind, as before that went with it, and unsaved work in it.
+    fs.writeFileSync(path.join(dir, 'leftover.txt'), 'left\n');
+    await h.engine.remove(taskId);
+    assert.throws(() => git(api, 'config', '--get', `branch.${branch}.claudestratorTask`), 'the branch names no task any more');
+    const head = moveOn(api);
+    h.engine.cli = fakeGh(head, []);
+
+    assert.equal((await h.engine.start({ text: PR, scenario: 'pr-fix' })).taskId, taskId, 'the id comes back');
+    await assert.rejects(h.engine.run(taskId), (e: { code?: string; message: string }) => e.code === 'pr_checkout_failed' && e.message.includes(dir) && /uncommitted changes \(leftover\.txt\)/.test(e.message));
+    assert.equal(fs.readFileSync(path.join(dir, 'leftover.txt'), 'utf8'), 'left\n');
+
+    fs.rmSync(path.join(dir, 'leftover.txt'));
+    const s = await runTask(h.engine, taskId);
+    assert.equal(s.checkpoint?.id, 'confirm-push', JSON.stringify(h.engine.lastError(taskId)));
+    const first = await h.engine.svc.readArtifact(taskId, 'reviews/r1/diff.patch');
+    assert.match(first, /\+\+\+ b\/new\.js/, "the pull request's new commit is reviewed");
+    assert.doesNotMatch(first, /feature\.txt/, "without the deleted task's fixes");
+    assert.equal(git(dir, 'rev-parse', 'HEAD~1'), head, 'its own fixes start there too');
+    assert.equal(git(api, 'rev-parse', `${branch}-old`), fixed, 'the fixes of the deleted task are kept aside');
+    assert.ok((await h.engine.svc.events(taskId)).some((e) => e.type === 'note' && e.message.includes(`it is ${branch}-old now`)), 'and the log says where');
+
+    // The host removes the worktree with the task; fixes that are on the pull request leave no branch aside.
+    git(api, 'push', '-q', 'origin', `${branch}:refs/pull/12/head`, `${branch}:refs/heads/feat/cap`);
+    assert.deepEqual(await h.engine.cleanup(taskId), [{ repo: 'api', status: 'removed' }]);
+    await h.engine.remove(taskId);
+    const pushed = git(api, 'rev-parse', branch);
+    h.engine.cli = fakeGh(pushed, []);
+    await h.engine.start({ text: PR, scenario: 'pr-fix' });
+    await runTask(h.engine, taskId);
+    assert.equal(git(dir, 'rev-parse', 'HEAD'), pushed, 'the fix it makes is on the pull request already');
+    assert.equal(git(api, 'branch', '--list', `${branch}-old*`, '--format=%(refname:short)'), `${branch}-old`);
+  } finally {
+    h.hooks.dispose();
+  }
+});
+
+test('PR fix: a worktree you switched to your own branch is not rebuilt over your work, and a task gone on with later, its pull request moved, keeps its fixes', async () => {
+  const { ws, api, sha } = fixWorkspace();
+  const h = await harness(ws, { FAKE_REPOS: 'api', FAKE_PR_FINDINGS: FINDINGS, FAKE_PR_FIXED: '2' });
+  h.engine.cli = fakeGh(sha, []);
+  let again: typeof h | undefined;
+  try {
+    const { taskId } = await h.engine.start({ text: PR, scenario: 'pr-fix' });
+    assert.equal((await runTask(h.engine, taskId)).checkpoint?.id, 'confirm-push');
+    const dir = workspaceLayout(ws).worktree(taskId, 'api');
+    const fixed = git(dir, 'rev-parse', 'HEAD');
+    git(dir, 'switch', '-q', '-c', 'mine');
+    moveOn(api);
+
+    // Another window goes on with it: nothing it knows of the task but the log.
+    again = await harness(ws, { FAKE_REPOS: 'api', FAKE_PR_FINDINGS: FINDINGS, FAKE_PR_FIXED: '2' });
+    const { engine } = again;
+    engine.cli = fakeGh(sha, []);
+    await engine.answer({ taskId, checkpointId: 'confirm-push', option: 'change', args: { feedback: 'Name the cap' } });
+    await waitFor(() => !engine.isRunning(taskId));
+    assert.match(String(engine.lastError(taskId)?.message), /it was switched to the branch mine\. Keep what you need/);
+    fs.writeFileSync(path.join(dir, 'mine.txt'), 'mine\n');
+    await assert.rejects(engine.run(taskId), /uncommitted changes \(mine\.txt\)/);
+    assert.equal(fs.readFileSync(path.join(dir, 'mine.txt'), 'utf8'), 'mine\n');
+
+    fs.rmSync(path.join(dir, 'mine.txt'));
+    git(dir, 'switch', '-q', `claudestrator/${taskId}`);
+    const s = await runTask(engine, taskId);
+    assert.equal(s.checkpoint?.id, 'confirm-push', JSON.stringify(engine.lastError(taskId)));
+    git(dir, 'merge-base', '--is-ancestor', fixed, 'HEAD');
+    assert.equal(git(api, 'branch', '--list', '*-old'), '');
+  } finally {
+    h.hooks.dispose();
+    again?.hooks.dispose();
+  }
+});
+
 test('PR fix: one whose first round passes has nothing to push, and offers its review to post', async () => {
   const { ws, sha } = fixWorkspace();
   const h = await harness(ws, { FAKE_REPOS: 'api', FAKE_PR_FINDINGS: '[]' });

@@ -88,6 +88,34 @@ test('PR review: a pull request link is reviewed in a worktree at its head, and 
   }
 });
 
+test('PR review: a worktree with a change in it is not removed when the review ends, and the log says why', async () => {
+  const { ws, sha } = prWorkspace();
+  const h = await harness(ws, { FAKE_REPOS: 'api', FAKE_PR_FINDINGS: FINDINGS });
+  h.engine.cli = fakeGh(sha, []);
+  try {
+    const { taskId } = await h.engine.start({ text: PR });
+    await runTask(h.engine, taskId);
+    const dir = workspaceLayout(ws).worktree(taskId, 'api');
+    fs.writeFileSync(path.join(dir, 'fix.txt'), 'begun\n');
+    await h.engine.answer({ taskId, checkpointId: 'post-review', option: 'post', args: { confirmed: true } });
+    const s = await waitFor(async () => (h.engine.isRunning(taskId) ? null : await h.engine.svc.state(taskId)));
+    assert.equal(s.outcome, 'posted', JSON.stringify(h.engine.lastError(taskId)));
+    assert.equal(fs.readFileSync(path.join(dir, 'fix.txt'), 'utf8'), 'begun\n');
+    const notes = (await h.engine.svc.events(taskId)).flatMap((e) => (e.type === 'note' ? [e.message] : []));
+    assert.ok(notes.some((m) => m.startsWith("The review's worktree stays, as it has uncommitted changes (fix.txt)") && m.includes(dir)), JSON.stringify(notes));
+
+    // Commits on no branch are work too: removing the worktree without a yes would lose them.
+    git(dir, 'add', '.');
+    git(dir, 'commit', '-q', '-m', 'fix');
+    const kept = await h.engine.cleanup(taskId);
+    assert.deepEqual(kept.map((r) => r.status), ['kept']);
+    assert.match(kept[0]!.error!, /commits that are on no branch/);
+    assert.deepEqual(await h.engine.cleanup(taskId, true), [{ repo: 'api', status: 'removed' }], 'Remove Anyway removes it');
+  } finally {
+    h.hooks.dispose();
+  }
+});
+
 test('PR review: with the appsec reviewer on, the two review at once; finishing without posting posts nothing; a second run is a new task', async () => {
   const { ws, sha } = prWorkspace('repos:\n  api: {}\nagents:\n  appsec-reviewer: { enabled: true }\ngroups:\n  crash: { type: epic, label: Crash }\n');
   const h = await harness(ws, { FAKE_REPOS: 'api', FAKE_PR_FINDINGS: FINDINGS });

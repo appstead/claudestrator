@@ -79,7 +79,7 @@ async function setUpWorktree({ setup, checkout, dir, signal, launch, keepEnv }: 
   const notes: string[] = [];
   const here = new GitRepo(dir);
   const mark = await markFile(dir);
-  if ((await readMark(dir)) === 'begun') notes.push(...(await setAside(here)));
+  notes.push(...(await setAsideCutOff(dir)));
   await fs.promises.writeFile(mark, 'begun\n');
   const before = new Set(await here.dirty());
   const mine = new GitRepo(checkout);
@@ -127,14 +127,16 @@ async function dropLeft(here: GitRepo, before: ReadonlySet<string>): Promise<str
   return left.map((e) => e.slice(3));
 }
 
-/** Puts what a setup cut off by a crash left in a stash, so it neither goes into the commit nor is lost. */
-async function setAside(here: GitRepo): Promise<string[]> {
+/** Puts what a setup cut off by a crash left in a stash, so it neither goes into the commit nor is lost; returns the note on it. */
+async function setAsideCutOff(dir: string): Promise<string[]> {
+  if ((await readMark(dir)) !== 'begun') return [];
+  const here = new GitRepo(dir);
   const files = (await here.dirty()).map((e) => e.slice(3));
   if (!files.length) return [];
-  const r = await here.git('stash', 'push', '--include-untracked', '-m', `claudestrator: left in ${here.dir} by a setup that was cut off`);
-  if (r.code !== 0) throw new EngineError('git_failed', `what an interrupted worktree.setup left in ${here.dir} could not be set aside (git stash): ${r.stderr.trim()}; commit or remove it there, then retry`);
+  const r = await here.git('stash', 'push', '--include-untracked', '-m', `claudestrator: left in ${dir} by a setup that was cut off`);
+  if (r.code !== 0) throw new EngineError('git_failed', `what an interrupted worktree.setup left in ${dir} could not be set aside (git stash): ${r.stderr.trim()}; commit or remove it there, then retry`);
   return [`worktree.setup was cut off and runs again; what it left that git does not ignore is in a git stash (\`git stash list\`), so it is not committed: ${listed(files)}.`];
 }
 
 export type { TaskWorktree };
-export { setupDue, setUpWorktree };
+export { setAsideCutOff, setupDue, setUpWorktree };

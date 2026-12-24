@@ -4,21 +4,32 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { exists } from './files';
 import { prRef, prFetchRef } from './forge';
-import { AS_TEXT, GitRepo, OWNER_KEY, SLOW_GIT_MS, taskDiff, taskRepos } from './git';
+import { AS_TEXT, GitRepo, heldWork, OWNER_KEY, removeWorktree, SLOW_GIT_MS, taskDiff, taskRepos, worktreeOf } from './git';
 import { lastJsonBlock } from './prompt';
-import { branchName, fixesPushed, reviewedVerdicts } from './machine';
+import { branchName, fixBranch, fixesPushed, reviewedVerdicts } from './machine';
 import { onRepos } from './pipeline';
 import { mergedFindings } from './review-rules';
 import { reviewPost, summaryPost, type ReviewPost, type RoundCount } from './review';
 import { redact, secretValues } from './secrets';
 import { EngineError } from './errors';
 import type { TaskService } from './store';
-import type { TaskWorktree } from './worktree-setup';
+import { setAsideCutOff, type TaskWorktree } from './worktree-setup';
 import type { Config, EventOf, Finding, Source, Step, TaskState } from './types';
 import type { StateLayout } from './state';
 
 /** The repo's files of credentials whose values its review must never carry. */
 const SECRET_FILES = ['.env', '.env.local', '.env.production', 'keystore.properties'];
+
+/** A task as no other is, also not a later one with its id. */
+const madeKey = (s: TaskState): string => `${s.taskId} ${s.createdAt}`;
+
+/** A branch name that is free, for what a deleted task left on `branch`. */
+async function freeName(main: GitRepo, branch: string): Promise<string> {
+  for (let n = 1; ; n++) {
+    const name = `${branch}-old${n > 1 ? `-${n}` : ''}`;
+    if (!(await main.hasBranch(name))) return name;
+  }
+}
 
 /** What the review inputs read of the engine. */
 export interface ReviewContext {
@@ -32,6 +43,9 @@ export interface ReviewContext {
 }
 
 export class ReviewInputs {
+  /** The tasks whose worktree this process made, before a step of theirs started: by id and when they were made, as a deleted task's id comes back. */
+  readonly #made = new Set<string>();
+
   constructor(private readonly ctx: ReviewContext) {}
 
   /**
@@ -93,21 +107,24 @@ export class ReviewInputs {
   /**
    * The worktree a pull request's review works in, made at the commit the task read. A review that fixes what it finds
    * (its scenario has a step that changes code) has it on the task's own branch, kept as it is once there: the fixes
-   * of its rounds are in it. One only reviewed has it detached, made again when it is elsewhere.
+   * of its rounds are in it. One only reviewed has it detached, made again when it is elsewhere. What a deleted task
+   * with the same id left is not this one's: its worktree goes and its branch makes room, or the review does not start.
    */
   async #checkout(s: TaskState, config: Config): Promise<{ sha: string; here: GitRepo; branch: string | null }> {
     const { pr, src, main, dir, fetch } = this.#prRepo(s, config);
     const branch = s.pipeline.stages.some(onRepos) ? branchName(s) : null;
     const here = new GitRepo(dir);
-    if (branch && (await exists(dir)) && (await here.branch()) === branch) {
+    const own = await this.#isOwn(s);
+    if (own && branch && (await exists(dir)) && (await here.branch()) === branch) {
       await this.ctx.setUpWorktree({ state: s, config, repo: pr.repo, made: false });
       return { sha: (await here.git('rev-parse', 'HEAD')).stdout.trim(), here, branch };
     }
     await fetch(prFetchRef(src, pr));
     const sha = (await main.git('rev-parse', '--verify', '--quiet', `${pr.headSha}^{commit}`)).stdout.trim();
     if (!sha) throw new EngineError('pr_moved', `${prRef(src)} no longer has the commit ${pr.headSha.slice(0, 12)} it had when the task read it (force-pushed?): start its review again`);
-    if (!branch && (await exists(dir)) && (await here.git('rev-parse', 'HEAD')).stdout.trim() === sha) return { sha, here, branch };
-    if (await exists(dir)) await main.git('worktree', 'remove', '--force', dir);
+    if (own && !branch && (await exists(dir)) && (await here.git('rev-parse', 'HEAD')).stdout.trim() === sha) return { sha, here, branch };
+    if (!own) await this.#clearLeftovers(s, { main, here, sha });
+    else if (await exists(dir)) await this.#removeUnused({ main, here, branch, sha });
     // The branch is this task's: there already, it holds what an earlier run of the task committed on it.
     const args = !branch ? ['--detach', dir, sha] : (await main.hasBranch(branch)) ? [dir, branch] : ['-b', branch, dir, sha];
     const add = await main.gitWith({ timeoutMs: SLOW_GIT_MS }, 'worktree', 'add', ...args);
@@ -116,11 +133,79 @@ export class ReviewInputs {
       await fs.promises.rm(dir, { recursive: true, force: true });
       throw new EngineError('pr_checkout_failed', `${pr.repo}: the worktree of ${prRef(src)} could not be made: ${add.stderr.trim()}`);
     }
+    if (args.includes('-b')) await main.git('config', `branch.${branch}.${OWNER_KEY}`, s.taskId);
+    this.#made.add(madeKey(s));
     // A worktree the task fixes gets what its checks need that git does not hold; one only read needs none of it.
     if (branch) await this.ctx.setUpWorktree({ state: s, config, repo: pr.repo, made: true });
-    if (branch && !args.includes('-b')) return { sha: (await here.git('rev-parse', 'HEAD')).stdout.trim(), here, branch };
-    if (branch) await main.git('config', `branch.${branch}.${OWNER_KEY}`, s.taskId);
-    return { sha, here, branch };
+    return { sha: (await here.git('rev-parse', 'HEAD')).stdout.trim(), here, branch };
+  }
+
+  /**
+   * Whether the worktree and the branch under the task's id are its own. Its first reviewer starts only once they are
+   * made: before any step of it started, one this process did not make for it is what a deleted task left.
+   */
+  async #isOwn(s: TaskState): Promise<boolean> {
+    return this.#made.has(madeKey(s)) || (await this.ctx.svc.events(s.taskId)).some((e) => e.type === 'stage_started');
+  }
+
+  /**
+   * Makes room for a new task's worktree and branch where a deleted task with its id left some. A worktree with work in
+   * it is yours to deal with; commits that are nowhere else stay, under another branch name the task's log gives.
+   */
+  async #clearLeftovers(s: TaskState, { main, here, sha }: { main: GitRepo; here: GitRepo; sha: string }): Promise<void> {
+    const branch = fixBranch(s.taskId);
+    if (await exists(here.dir)) {
+      for (const note of await setAsideCutOff(here.dir)) await this.#note(s, note);
+      // Commits on a detached HEAD, such as the head of a pull request force-pushed since.
+      if ((await here.branch()) === 'HEAD' && (await here.hasOwnCommits('HEAD', [sha]))) {
+        const kept = await freeName(main, branch);
+        const made = await main.git('branch', '--no-track', kept, (await here.git('rev-parse', 'HEAD')).stdout.trim());
+        if (made.code === 0) await this.#note(s, `The worktree of a deleted task with this id had commits on no branch: they are on ${kept} now.`);
+      }
+      await this.#removeUnused({ main, here, branch, sha });
+    }
+    if (!(await main.hasBranch(branch))) return;
+    await main.git('worktree', 'prune'); // a worktree whose folder is gone still holds its branch
+    const at = (await main.branch()) === branch ? main.dir : (await worktreeOf(main, branch))?.dir;
+    if (at) throw new EngineError('pr_checkout_failed', `${branch}, the branch this review works on, is there already (a deleted task's?) and checked out in ${at}; switch that to another branch, then retry`);
+    if (!(await main.hasOwnCommits(branch, [sha]))) {
+      await main.git('branch', '-D', branch);
+      return;
+    }
+    const kept = await freeName(main, branch);
+    const moved = await main.git('branch', '-m', branch, kept);
+    if (moved.code !== 0) throw new EngineError('pr_checkout_failed', `${branch} holds commits of a deleted task and could not be renamed: ${moved.stderr.trim()}; rename or delete it, then retry`);
+    await main.git('config', '--unset', `branch.${kept}.${OWNER_KEY}`);
+    await this.#note(s, `${branch} held commits of a deleted task with this id: it is ${kept} now, and this review starts at the pull request's commit.`);
+  }
+
+  /** Removes a worktree of a pull request that is in the way of the one to make, unless there is work in it. */
+  async #removeUnused({ main, here, branch, sha }: { main: GitRepo; here: GitRepo; branch: string | null; sha: string }): Promise<void> {
+    const held = await heldWork({ git: here, branch, known: [sha] });
+    const r = held ? null : await removeWorktree({ main, dir: here.dir });
+    if (r?.code === 0) return;
+    throw new EngineError('pr_checkout_failed', `the worktree this review needs cannot be made: ${here.dir} is there already, and ${held ?? `git could not remove it: ${r!.stderr.trim()}`}. Keep what you need of it (commit it on a branch of your own), remove it with \`git worktree remove --force "${here.dir}"\`, then retry`);
+  }
+
+  /**
+   * Removes the worktree of a review that ended: its code is the forge's. One with work in it stays, an agent's or yours,
+   * and the task's log says why.
+   */
+  async dropWorktree(s: TaskState, config: Config): Promise<void> {
+    const { pr, main, dir } = this.#prRepo(s, config);
+    if (!(await exists(dir))) return;
+    const held = await heldWork({ git: new GitRepo(dir), branch: branchName(s), known: [pr.headSha] });
+    const r = held ? null : await removeWorktree({ main, dir });
+    if (r?.code !== 0) await this.#note(s, `The review's worktree stays, as ${held ?? `git could not remove it: ${r!.stderr.trim()}`}: ${dir}. "Remove worktrees" in the task's menu removes it.`);
+  }
+
+  /** The branch a deleted task fixed its pull request on is no task's any more. */
+  async disownBranch(s: TaskState, config: Config): Promise<void> {
+    await this.#prRepo(s, config).main.git('config', '--unset', `branch.${fixBranch(s.taskId)}.${OWNER_KEY}`);
+  }
+
+  #note(s: TaskState, message: string): Promise<unknown> {
+    return this.ctx.svc.record(s.taskId, { type: 'note', message });
   }
 
   /** Where the steps that fix a pull request work: its worktree, on the task's branch. */

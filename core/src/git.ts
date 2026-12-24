@@ -372,6 +372,17 @@ class GitRepo {
     return out;
   }
 
+  /**
+   * Whether a branch here, or the detached HEAD (`ref` HEAD), has commits nothing else holds: no other branch, no tag,
+   * no branch of a remote as last fetched, and none of `known`, commits that can be had again (a pull request's head).
+   */
+  async hasOwnCommits(ref: string, known: readonly string[] = []): Promise<boolean> {
+    const had: string[] = [];
+    for (const sha of known) if ((await this.git('cat-file', '-e', `${sha}^{commit}`)).code === 0) had.push(sha);
+    const r = await this.git('rev-list', '-n', '1', ref === 'HEAD' ? ref : `refs/heads/${ref}`, '--not', `--exclude=${ref}`, '--branches', '--tags', '--remotes', ...had);
+    return r.code !== 0 || r.stdout.trim() !== '';
+  }
+
   async hasBranch(name: string): Promise<boolean> {
     return (await this.git('rev-parse', '--verify', '--quiet', `refs/heads/${name}`)).code === 0;
   }
@@ -895,6 +906,35 @@ async function taskDiff(repos: TaskRepo[]): Promise<{ text: string; empty: boole
   return { text: `${parts.join('\n\n')}\n`, empty: stats.length > 0 && stats.every((r) => r.files === 0), repos: stats };
 }
 
+interface HeldWorkArgs {
+  git: GitRepo;
+  /** The branch it may have checked out, null for none; left out, any will do: the branch keeps its commits. */
+  branch?: string | null;
+  /** Commits that can be had again: a pull request's head. */
+  known?: readonly string[];
+}
+
+/**
+ * What removing a task's worktree would take away: changes not committed (an agent's or yours, git cannot tell), the
+ * branch someone switched it to, commits on no branch. Null when nothing.
+ */
+async function heldWork({ git, branch, known = [] }: HeldWorkArgs): Promise<string | null> {
+  // All of it, where `dirty` leaves out what is never the task's: a submodule's work and Claudestrator's own folders.
+  const r = await git.git('status', '--porcelain', '-z', '--ignore-submodules=none');
+  if (r.code !== 0) return `git could not say what is not committed there: ${r.stderr.trim()}`;
+  const files = paths(r.stdout).map((e) => e.slice(3));
+  if (files.length) return `it has uncommitted changes (${files.slice(0, 5).join(', ')}${files.length > 5 ? ` and ${files.length - 5} more` : ''})`;
+  const on = await git.branch();
+  if (branch !== undefined && on !== 'HEAD' && on !== branch) return `it was switched to the branch ${on}`;
+  return on === 'HEAD' && (await git.hasOwnCommits('HEAD', known)) ? 'it has commits that are on no branch' : null;
+}
+
+/** Removes a worktree. One without `heldWork` goes also where git asks for force: over submodules that were checked out in it. */
+async function removeWorktree({ main, dir, force = false }: { main: GitRepo; dir: string; force?: boolean }): Promise<ExecResult> {
+  const r = await main.git('worktree', 'remove', ...(force ? ['--force'] : []), dir);
+  return r.code !== 0 && !force && /containing submodules/.test(r.stderr) ? main.git('worktree', 'remove', '--force', dir) : r;
+}
+
 interface RemoveWorktreesArgs {
   workspace: string;
   layout: StateLayout;
@@ -903,20 +943,25 @@ interface RemoveWorktreesArgs {
   force?: boolean | undefined;
 }
 
-/** Removes a finished task's worktrees. Refuses a worktree with uncommitted work unless `force`. */
+/** Removes a finished task's worktrees. Keeps one that holds work (`heldWork`), and says what, unless `force`. */
 async function removeWorktrees({ workspace, layout, state, config, force = false }: RemoveWorktreesArgs): Promise<{ repo: string; status: string; error?: string }[]> {
   if (state.gitMode !== 'worktree' && state.source.kind !== 'pr') return [];
   const out: { repo: string; status: string; error?: string }[] = [];
-  for (const { name, checkout, dir } of taskRepos({ workspace, layout, state, config, names: state.repos.map((r) => r.name) })) {
+  for (const { name, checkout, dir, git } of taskRepos({ workspace, layout, state, config, names: state.repos.map((r) => r.name) })) {
     if (!(await exists(dir))) {
       out.push({ repo: name, status: 'absent' });
       continue;
     }
-    const r = await new GitRepo(checkout).git('worktree', 'remove', ...(force ? ['--force'] : []), dir);
+    const held = force ? null : await heldWork({ git, known: state.spec?.pr ? [state.spec.pr.headSha] : [] });
+    if (held) {
+      out.push({ repo: name, status: 'kept', error: `${dir}: ${held}` });
+      continue;
+    }
+    const r = await removeWorktree({ main: new GitRepo(checkout), dir, force });
     out.push(r.code === 0 ? { repo: name, status: 'removed' } : { repo: name, status: 'kept', error: r.stderr.trim() });
   }
   return out;
 }
 
 export type { ExecResult, ExecOptions, TaskRepo, Prepared, PrepareErrorCode, PrepareResult, StartPoint };
-export { filesOf, nonInteractiveGit, HOST_GIT, AS_TEXT, OWNER_KEY, writeStagingDirs, exec, launch, setShim, setChildEnv, getChildEnv, GitRepo, branchAt, taskRepos, pushBase, worktreeOf, sharedStart, repoCheckout, prepareRepos, taskDiff, removeWorktrees, isOwn, atStart, SLOW_GIT_MS };
+export { filesOf, nonInteractiveGit, HOST_GIT, AS_TEXT, OWNER_KEY, writeStagingDirs, exec, launch, setShim, setChildEnv, getChildEnv, GitRepo, branchAt, taskRepos, pushBase, worktreeOf, sharedStart, repoCheckout, prepareRepos, taskDiff, heldWork, removeWorktree, removeWorktrees, isOwn, atStart, SLOW_GIT_MS };

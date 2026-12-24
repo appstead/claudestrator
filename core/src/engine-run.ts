@@ -49,7 +49,8 @@ export interface RunsContext extends Logs, Emits {
   commit(s: TaskState): Promise<void>;
   publish(s: TaskState): Promise<void>;
   postPr(s: TaskState): Promise<void>;
-  cleanup(taskId: string, force?: boolean): Promise<unknown>;
+  /** Removes the worktree of a pull request's review that ended, unless there is work in it. */
+  dropPrWorktree(s: TaskState): Promise<void>;
 }
 
 /** How often the queue looks whether what holds its tasks back ended in another window. */
@@ -343,8 +344,8 @@ export class Runs {
         const next = nextAction(s);
         switch (next.kind) {
           case 'done':
-            // A reviewed pull request's worktree has done its job: its code is the forge's.
-            if (s.source.kind === 'pr') await this.ctx.cleanup(taskId, true).catch((e: Error) => this.ctx.log('warn', `the review's worktree stays: ${e.message}`, taskId));
+            // A reviewed pull request's worktree has done its job: its code is the forge's. One with work in it stays.
+            if (s.source.kind === 'pr') await this.ctx.dropPrWorktree(s).catch((e: Error) => this.ctx.log('warn', `the review's worktree stays: ${e.message}`, taskId));
             this.ctx.emit('finished', { taskId, state: s });
             return s;
           case 'stopped':

@@ -616,6 +616,10 @@ class Engine extends EventEmitter {
     return this.#review.prWorktree(s, config);
   }
 
+  async dropPrWorktree(s: TaskState): Promise<void> {
+    await this.#review.dropWorktree(s, await this.config());
+  }
+
   /**
    * Gives a task's worktree of a repo what its checks need that git does not hold, until it has it: `repos.<name>.worktree`'s
    * files from your checkout, and its commands, run as the checks are (in the sandbox, without credentials). What went
@@ -893,9 +897,12 @@ class Engine extends EventEmitter {
     return this.#stops.settled(taskId, timeoutMs);
   }
 
-  remove(taskId: string): Promise<void> {
+  async remove(taskId: string): Promise<void> {
     this.#runs.unqueue(taskId);
-    return this.#stops.remove(taskId);
+    const s = await this.svc.current(taskId).catch(() => null);
+    await this.#stops.remove(taskId);
+    // Its branch stays, and is no task's: the pull request's next review gets this task's id again.
+    if (s?.spec?.pr) await this.config().then((c) => this.#review.disownBranch(s, c)).catch((e: Error) => this.log('warn', `the branch of ${taskId} still names it: ${e.message}`));
   }
 
   /** Runs one repo's gates on its current changes, outside any task. */
