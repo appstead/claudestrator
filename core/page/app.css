@@ -1468,9 +1468,9 @@ body.vscode-high-contrast .lane { border: 1px solid var(--cs-border-default); }
 .bubble.you { align-self: flex-end; max-width: 80%; padding: 8px 14px; border-radius: var(--cs-radius-lg); background: var(--cs-bg-raised); }
 .b-who { font-size: var(--cs-font-xs); font-weight: var(--cs-weight-strong); color: var(--cs-text-secondary); display: flex; gap: 5px; align-items: center; margin-bottom: 2px; }
 .tool { margin: 0 -8px; border-radius: var(--cs-radius-md); overflow: hidden; }
-.tool-head { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 30px; padding: 2px 8px; border: 0; background: transparent; color: var(--cs-text-secondary); font: inherit; font-size: var(--cs-font-sm); text-align: left; cursor: pointer; }
+.tool-head { display: flex; align-items: center; gap: 10px; min-height: 30px; padding: 2px 8px; color: var(--cs-text-secondary); font-size: var(--cs-font-sm); cursor: pointer; }
 .tool-head:hover { background: var(--cs-bg-hover); }
-.tool-ic { display: inline-grid; color: var(--cs-text-tertiary); }
+.tool-ic { display: inline-grid; padding: 0; border: 0; background: transparent; color: var(--cs-text-tertiary); cursor: inherit; }
 .tool-ic .ic { width: 15px; height: 15px; }
 .tool-detail { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--cs-font-mono); }
 .tool-detail :is(code, .path) { padding: 0; background: transparent; color: inherit; font-size: inherit; }

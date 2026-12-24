@@ -16,7 +16,7 @@ const page = window.transcripts as Transcripts;
 
 const use = (name: string, input: unknown, id = 'u'): TranscriptItem => ({ type: 'tool_use', id, name, input }) as TranscriptItem;
 const result = (text: string, isError = false, id = 'u'): TranscriptItem => ({ type: 'tool_result', id, text, isError }) as TranscriptItem;
-const part = (html: string, cls: string) => html.match(new RegExp(`<span class="${cls}">([\\s\\S]*?)</span>(?=<span class="tool-state">|\\s*</button>)`))?.[1] ?? '';
+const part = (html: string, cls: string) => html.match(new RegExp(`<span class="${cls}">([\\s\\S]*?)</span>(?=<span class="tool-state">|\\s*</div>)`))?.[1] ?? '';
 const plain = (html: string) => html.replace(/<[^>]+>/g, '');
 
 /** The line of one call that ended: its name on hover, what it was about, what came of it. */

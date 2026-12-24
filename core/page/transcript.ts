@@ -147,9 +147,9 @@
     const result = results.get(item.id);
     const s = toolLine(item, cwd);
     return `<div class="tool ${item.name === 'TodoWrite' ? 'open' : ''} t-${!result ? 'pending' : result.isError ? 'error' : 'ok'}" data-tool="${esc(item.id)}">
-      <button class="tool-head" data-action="toggle-tool" title="${esc(s.title)}">
-        <span class="tool-ic">${icon(s.ic)}</span><span class="tool-detail">${s.detail}</span><span class="tool-state">${toolState(item, result)}</span>
-      </button>
+      <div class="tool-head" data-action="toggle-tool" title="${esc(s.title)}">
+        <button class="tool-ic" data-action="toggle-tool" aria-label="${esc(s.title)}: show what it did">${icon(s.ic)}</button><span class="tool-detail">${s.detail}</span><span class="tool-state">${toolState(item, result)}</span>
+      </div>
       <div class="tool-body">${toolBody(item.name, item.input)}<div class="tool-result">${result ? resultHtml(result) : ''}</div></div>
     </div>`;
   }

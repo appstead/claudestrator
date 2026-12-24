@@ -421,7 +421,7 @@ interface HealthItemArgs {
   window.addEventListener('blur', release);
 
   /** The attributes that tell an element from its neighbours, such as a task card (`data-id`) from the others. */
-  const IDENTITY = ['key', 'action', 'id', 'name', 'tab', 'option', 'file'];
+  const IDENTITY = ['key', 'action', 'id', 'name', 'tab', 'option', 'file', 'path', 'url'];
   /**
    * How to find an element again in a region drawn anew: by its id, else its tag and identifying attributes (a task
    * card and its button carry the same `data-id`, not the same tag).
@@ -487,11 +487,17 @@ interface HealthItemArgs {
     return t.innerHTML;
   }
 
+  /**
+   * Markup as this page puts it on screen: without the controls it may not ask for (`allowed`), and with its links in
+   * reach of Tab. They have no href (nothing navigates the page itself), so the browser gives them no focus of its own.
+   */
+  const drawable = (html: string): string => allowed(html).replace(/<a (?=[^>]*\bdata-(?:action|href)=)(?![^>]*\btabindex=)/g, '<a tabindex="0" role="link" ');
+
   /** Replaces a region's content only when it changed; keeps the focused element, its caret, the open menu and each open `details` with a `data-key`. */
   function patch(name: string | HTMLElement, markup: string) {
     const el = typeof name === 'string' ? $(`[data-region="${name}"]`) : name;
     if (!el) return false;
-    const html = allowed(markup);
+    const html = drawable(markup);
     if (pressed && el.contains(pressed)) {
       // Drawn now, the element under the pointer would go, and with it the click: after the release, then.
       held.set(el, html);
@@ -589,7 +595,7 @@ interface HealthItemArgs {
   function renderShell() {
     const app = $('#app')!;
     if (!$('.shell', app)) {
-      app.innerHTML = allowed(`
+      app.innerHTML = drawable(`
         <div class="shell">
           <aside class="rail" id="rail" aria-label="Claudestrator">
             <div class="rail-head">
@@ -2383,10 +2389,10 @@ interface HealthItemArgs {
   });
   document.addEventListener('keydown', (e) => {
     const t = e.target instanceof HTMLElement ? e.target : null;
-    // A link has no href of its own (nothing navigates the page itself): Enter on a focused one opens it, as a click does.
-    if (e.key === 'Enter' && t && t.matches('a[data-href]')) {
+    // A link has no href of its own (nothing navigates the page itself): Enter on a focused one does what a click does.
+    if (e.key === 'Enter' && t && t.matches('a[data-href], a[data-action]')) {
       e.preventDefault();
-      call('openExternal', { url: t.dataset.href ?? '' });
+      t.click();
       return;
     }
     if (e.key === 'Escape' && $('.shell.nav-open')) {
@@ -2615,7 +2621,7 @@ interface HealthItemArgs {
   // Live durations ("2m 13s") tick without re-rendering anything else.
   setInterval(() => tick(), 1000);
 
-  window.CS = { LOOK, PALETTE_BUTTONS, hexOf, setColors, setButtons, closeTab, vscode, LOGO, PHONE, phoneMay, allowed, accountKey, call, attempt, save, errorsHtml, toast, icon, esc, md, $, $$, ago, clock, dur, tilde, money, fmtTokens, resetIn, meter, level, EFFORT_LABEL, EFFORT_HINT, ALL_EFFORTS, effortTag, size, plural, warnTip, stepName, OUTPUT_INFO, SCENARIO_INFO, scInfo, modelChoices, scenarioChip, groupChip, sevCounts, loopLimits, agentColor, agentAv, OUTPUT_ICON, S, views, pipeRowHtml, libraryMove, pipeEditors, pipeDragging: (id?: string) => pipeDrag !== null && (id === undefined || pipeDrag.id === id), go, patch, debounce, persist, statusBadge, miniSteps, sourceChip, outlineHtml, permissionCard, servicesWaitHtml, loadOverview, machineTasks: () => '', installPlugin: async () => false, pluginIcon: () => '', menuMark, newsBadge, accountFoot, drawPhone: () => {}, newsMenu: () => '', SETUP, SECTION_LOOK, taskActions, taskMenu, autosize, shake, refreshSoon, awakeMenu, awakePick, awakeHours, closeMenus, drawDraft, pickRepo, dropScreen, emptyDraft, actions, changes, inputs,
+  window.CS = { LOOK, PALETTE_BUTTONS, hexOf, setColors, setButtons, closeTab, vscode, LOGO, PHONE, phoneMay, drawable, accountKey, call, attempt, save, errorsHtml, toast, icon, esc, md, $, $$, ago, clock, dur, tilde, money, fmtTokens, resetIn, meter, level, EFFORT_LABEL, EFFORT_HINT, ALL_EFFORTS, effortTag, size, plural, warnTip, stepName, OUTPUT_INFO, SCENARIO_INFO, scInfo, modelChoices, scenarioChip, groupChip, sevCounts, loopLimits, agentColor, agentAv, OUTPUT_ICON, S, views, pipeRowHtml, libraryMove, pipeEditors, pipeDragging: (id?: string) => pipeDrag !== null && (id === undefined || pipeDrag.id === id), go, patch, debounce, persist, statusBadge, miniSteps, sourceChip, outlineHtml, permissionCard, servicesWaitHtml, loadOverview, machineTasks: () => '', installPlugin: async () => false, pluginIcon: () => '', menuMark, newsBadge, accountFoot, drawPhone: () => {}, newsMenu: () => '', SETUP, SECTION_LOOK, taskActions, taskMenu, autosize, shake, refreshSoon, awakeMenu, awakePick, awakeHours, closeMenus, drawDraft, pickRepo, dropScreen, emptyDraft, actions, changes, inputs,
     EFFORT_LEVELS, GROUP_TYPES, okConfig, statusMark, newDot, homeHealth, scRefresh,
     onScreen: (v: View) => current === v,
     // Called by the last script to load (config.js) once every view is registered.

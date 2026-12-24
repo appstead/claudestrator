@@ -334,8 +334,8 @@ interface CSApi {
   PHONE: boolean;
   /** Whether this page may ask the host for the request: always, but on the phone, which may ask only what the page server allowed it. */
   phoneMay(method: keyof Rpc): boolean;
-  /** The markup without the controls this page may not use (the phone's draws none of those): for what is drawn outside `patch`. */
-  allowed(html: string): string;
+  /** Markup as the page puts it on screen: without the controls the phone may not ask for, and with its links in reach of Tab. */
+  drawable(html: string): string;
   /** The brand mark (an inline SVG), as the rail shows it. */
   LOGO: string;
   /** An account's key, as the start screen's tiles and the aliases know it: its email, lowercase, or `dir:<folder>`. */
