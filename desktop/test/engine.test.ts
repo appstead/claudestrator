@@ -8,7 +8,7 @@ import manifest from '../../vscode/package.json';
 import { openSettings, settingProblem } from '../src/engine/settings';
 import { settingDefaults } from '../../core/src/setting-defaults';
 import { noticeFor, noticeLevel } from '../src/engine/notices';
-import { terminalScript } from '../src/engine/terminal';
+import { createTerminals, terminalScript } from '../src/engine/terminal';
 import { reportUncaught } from '../src/engine/uncaught';
 import { createShimHost, shellRunning, type SecretStore } from '../src/engine/host';
 import type { EngineEvent } from '../../core/src/wire';
@@ -111,6 +111,22 @@ describe('terminals', () => {
 
   test('without a program it is a login shell', () => {
     expect(terminalScript({ ...spec, command: null }, files)).toContain('exec "${SHELL:-/bin/sh}" -l');
+  });
+
+  test('one that does not start is reported ended, once: a sign-in waits for its end', async () => {
+    const dir = temp();
+    try {
+      // The scripts' folder cannot be made: a file is in its place.
+      writeFileSync(join(dir, 'file'), '');
+      const ended: [number, number | undefined][] = [];
+      const t = createTerminals({ dir: join(dir, 'file', 'terminals'), onExit: (id, code) => void ended.push([id, code]) });
+      await expect(t.open(3, spec)).rejects.toThrow();
+      expect(ended).toEqual([[3, undefined]]);
+      await t.close(3);
+      expect(ended).toEqual([[3, undefined]]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test('a real script reports the program\'s exit code', async () => {

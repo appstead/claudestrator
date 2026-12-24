@@ -66,8 +66,9 @@ export function createTerminals({ dir, onExit }: { dir: string; onExit: (id: num
     if (!t) return;
     clearInterval(t.timer);
     open.delete(id);
+    // Files that stay do no harm: the engine hears the end all the same.
     const f = filesOf(id);
-    await Promise.all([f.script, f.statusFile, f.pidFile].map((p) => fs.rm(p, { force: true })));
+    await Promise.all([f.script, f.statusFile, f.pidFile].map((p) => fs.rm(p, { force: true }))).catch(() => undefined);
     onExit(id, code);
   };
 
@@ -80,32 +81,37 @@ export function createTerminals({ dir, onExit }: { dir: string; onExit: (id: num
     await finish(id, undefined);
   };
 
-  return {
-    async open(id, spec) {
-      await ready;
-      const f = filesOf(id);
-      const cmd = opener(f.script);
-      if (!cmd) throw new Error(`Claudestrator cannot open a terminal on ${process.platform} yet; run it yourself: ${(spec.command || []).join(' ')}`);
-      await fs.writeFile(f.script, terminalScript({ ...spec, cwd: spec.cwd || os.homedir() }, f), { mode: 0o700 });
-      const timer = setInterval(() => {
-        fs.readFile(f.statusFile, 'utf8').then((s) => {
-          const code = Number.parseInt(s.trim(), 10);
-          return finish(id, Number.isNaN(code) ? undefined : code);
-        }, () => undefined);
-      }, POLL_MS);
-      open.set(id, { timer, files: f });
-      await new Promise<void>((resolve, reject) => {
-        const child = spawn(cmd[0]!, cmd.slice(1), { stdio: 'ignore', detached: true });
-        child.on('error', reject);
-        child.on('spawn', () => {
-          child.unref();
-          resolve();
-        });
-      }).catch(async (e: Error) => {
-        await finish(id, undefined);
-        throw e;
+  const start = async (id: number, spec: TerminalSpec): Promise<void> => {
+    await ready;
+    const f = filesOf(id);
+    const cmd = opener(f.script);
+    if (!cmd) throw new Error(`Claudestrator cannot open a terminal on ${process.platform} yet; run it yourself: ${(spec.command || []).join(' ')}`);
+    await fs.writeFile(f.script, terminalScript({ ...spec, cwd: spec.cwd || os.homedir() }, f), { mode: 0o700 });
+    const timer = setInterval(() => {
+      fs.readFile(f.statusFile, 'utf8').then((s) => {
+        const code = Number.parseInt(s.trim(), 10);
+        return finish(id, Number.isNaN(code) ? undefined : code);
+      }, () => undefined);
+    }, POLL_MS);
+    open.set(id, { timer, files: f });
+    await new Promise<void>((resolve, reject) => {
+      const child = spawn(cmd[0]!, cmd.slice(1), { stdio: 'ignore', detached: true });
+      child.on('error', reject);
+      child.on('spawn', () => {
+        child.unref();
+        resolve();
       });
-    },
+    });
+  };
+
+  return {
+    // One that does not start is reported ended: the engine waits for the end of what it asked for.
+    open: (id, spec) =>
+      start(id, spec).catch(async (e: Error) => {
+        if (open.has(id)) await finish(id, undefined);
+        else onExit(id, undefined);
+        throw e;
+      }),
     close,
     async closeAll() {
       await Promise.all([...open.keys()].map(close));
