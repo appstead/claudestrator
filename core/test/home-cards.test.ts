@@ -78,10 +78,8 @@ test('home: the facts tell a task from another: its group, scenario, branch, cos
 test('home: the finished tasks are one row, which says how many today and shows them on request', () => {
   assert.equal(finishedRow(inGroup('running')), '');
   const old = inGroup('done').map((t) => ({ ...t, updatedAt: '2020-01-01T00:00:00Z' }));
-  assert.match(finishedRow([...inGroup('done', 2), ...old]), /<b>2 finished today · 3 in all<\/b>.*aria-expanded="false".*Show finished/s);
-  ui.showFinished = true;
-  assert.match(finishedRow(old), /<b>1 task finished<\/b>.*aria-expanded="true".*Hide finished/s);
-  delete ui.showFinished;
+  assert.match(finishedRow([...inGroup('done', 2), ...old]), /<b>2 finished today · 3 in all<\/b>.*data-action="see-finished"/s);
+  assert.match(finishedRow(old), /<b>1 task finished<\/b>/);
 });
 
 test("home: a status has a shape of its own, and only a running one turns", () => {

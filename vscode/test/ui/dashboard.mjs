@@ -765,12 +765,12 @@ test('rail: the tasks not finished are listed first, under Active, then the fini
   assert.match(await b.eval(`document.querySelector('.tree-task[data-id="t-a"]').title`), /\nStory CP-1559 · Tower\n/, 'which group an active task belongs to, on hover');
 
   assert.equal(await b.eval(`!!document.querySelector('.tree-filter')`), false, 'the field is behind its button');
-  await b.eval(`document.querySelector('.rail-search').click(); true`);
+  await b.eval(`document.querySelector('.rail [data-action="tree-search"]').click(); true`);
   await until(`document.activeElement?.id === 'tree-filter'`, 'the field, ready to type in');
   await filter('cp-1559');
   await until(`!!document.querySelector('.tree-task[data-id="t-c"]')`, 'the story opened by the filter');
   assert.deepEqual(await listed(), ['Active', 't-a', 'Finished', 'Story CP-1559', 't-c'], "the story's task still going is found too");
-  await b.eval(`document.querySelector('.rail-search').click(); true`);
+  await b.eval(`document.querySelector('.rail [data-action="tree-search"]').click(); true`);
   await until(`!document.querySelector('.tree-filter') && !document.querySelector('.tree-task[data-id="t-c"]')`, 'the field closed, the story folded again');
 
   if (process.env.RAIL_SHOT) {
@@ -778,6 +778,97 @@ test('rail: the tasks not finished are listed first, under Active, then the fini
     writeFileSync(process.env.RAIL_SHOT, Buffer.from(data, 'base64'));
   }
   await b.eval(`(async () => { window.__overview = {}; await window.CS.loadOverview(); return true; })()`);
+});
+
+test('all tasks: every task in one list, by group or by status; narrowed by a word; a task opens from it or does what its menu says', async () => {
+  const epic = { id: 'e1', type: 'epic', label: 'Checkout', jira: 'SHOP-100' };
+  const waits = { ...card('t-a', 'Guest checkout', true), group: epic, status: { key: 'waiting', label: 'Approve the plan', tone: 'you', group: 'attention', resumable: false }, checkpoint: { id: 'approve-plan', title: 'Plan', hint: '' } };
+  const merged = { ...card('t-c', 'Shipping cost', false), group: epic, prs: { api: 'https://github.com/acme/api/pull/398' }, cost: 2.04 };
+  const tasks = [waits, card('t-b', 'Apple Pay', true), merged];
+  const sections = [
+    { key: 'active', kind: 'active', label: 'Active', taskIds: ['t-a', 't-b'] },
+    { key: 'epic:e1', kind: 'epic', label: 'Checkout', jira: 'SHOP-100', taskIds: ['t-c'] },
+  ];
+  await b.eval(`(async () => { window.__overview = { tasks: ${JSON.stringify(tasks)}, sections: ${JSON.stringify(sections)} }; window.CS.S.ui.taskTabs = []; await window.CS.loadOverview(); await window.CS.go({ name: 'home' }); return true; })()`);
+  await b.eval(`document.querySelector('.nav-item[data-name="tasks"]').click(); true`);
+  await until(`document.querySelectorAll('.tl-row').length === 3`, 'the rows');
+  const heads = () => b.eval(`[...document.querySelectorAll('.tl-head')].map((e) => e.innerText.replace(/\\s+/g, ' ').trim())`);
+  const rows = () => b.eval(`[...document.querySelectorAll('.tl-open')].map((e) => e.dataset.id)`);
+  assert.deepEqual(await heads(), ['Active 2', 'Checkout SHOP-100 1']);
+  assert.match(await textOf(`document.querySelector('.tl-open[data-id="t-a"]')`), /Guest checkout Checkout · plan waits for you/);
+  assert.match(await textOf(`document.querySelector('.tl-open[data-id="t-c"]')`), /Shipping cost api #398 .*\$2\.04/);
+  assert.deepEqual(await b.eval(`[...document.querySelectorAll('.tl-filter button')].map((e) => [...e.childNodes].map((n) => n.textContent).join(' '))`), ['Everything 3', 'Your turn 1', 'Working 1', 'Paused 0', 'Finished 1']);
+
+  await b.eval(`document.querySelector('.tl-head[data-key="epic:e1"]').click(); true`);
+  assert.deepEqual(await rows(), ['t-a', 't-b'], 'folded');
+  const find = (text) => b.eval(`(() => { const el = document.querySelector('.tl-find input'); el.value = ${JSON.stringify(text)}; el.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+  await find('shop-100');
+  assert.deepEqual(await rows(), ['t-a', 't-c'], 'by its group, a folded one too');
+  await find('');
+  await b.eval(`document.querySelector('.tl-head[data-key="epic:e1"]').click(); document.querySelector('[data-action="show-tasks"][data-id="done"]').click(); true`);
+  assert.deepEqual(await rows(), ['t-c']);
+  await b.eval(`document.querySelector('[data-action="show-tasks"][data-id="all"]').click(); (() => { const el = document.querySelector('[data-change="tasks-by"]'); el.value = 'status'; el.dispatchEvent(new Event('change', { bubbles: true })); })(); true`);
+  assert.deepEqual(await heads(), ['Your turn 1', 'Working 1', 'Finished 1']);
+  await b.eval(`(() => { const el = document.querySelector('[data-change="tasks-by"]'); el.value = 'group'; el.dispatchEvent(new Event('change', { bubbles: true })); })(); true`);
+
+  await b.eval(`document.querySelector('.tl-row:has([data-id="t-b"]) [data-action="eff-menu"]').click(); true`);
+  assert.deepEqual(await b.eval(`[...document.querySelectorAll('.tl-row .menu-wrap.open .menu button')].map((e) => e.textContent.trim())`), ['Open task', 'Open in a tab', 'Stop task', 'Delete task']);
+  await b.eval(`document.querySelector('.tl-row .menu-wrap.open [data-action="open-in-tab"]').click(); true`);
+  await until(`document.querySelectorAll('.task-tabs .task-tab[data-id="t-b"]').length === 1`, 'the tab');
+
+  // What waits and what is new, under the bell.
+  await b.eval(`(async () => { window.__overview.tasks[2].unseen = true; await window.CS.loadOverview(); return true; })()`);
+  assert.equal(await b.eval(`document.querySelector('.bar-news .icon-btn').title`), '1 task need you, 1 task finished');
+  assert.deepEqual(await b.eval(`[...document.querySelectorAll('.bar-news .menu button b')].map((e) => e.textContent)`), ['Guest checkout', 'Shipping cost']);
+  await b.eval(`(async () => { window.__overview = {}; window.CS.S.ui.taskTabs = []; await window.CS.loadOverview(); await window.CS.go({ name: 'home' }); return true; })()`);
+});
+
+test('search: `/` or its button opens it over any screen; the arrows and Enter go to a task, a section or a new task of the words', async () => {
+  const tasks = [card('t-a', 'Guest checkout', true), card('t-b', 'Promo codes at checkout', false)];
+  await b.eval(`(async () => { window.__overview = { tasks: ${JSON.stringify(tasks)}, sections: [] }; await window.CS.loadOverview(); await window.CS.go({ name: 'agents' }); document.activeElement?.blur(); return true; })()`);
+  const key = async (k, code = k, text) => {
+    await b.send('Input.dispatchKeyEvent', { type: 'keyDown', key: k, code, ...(text && { text }) });
+    await b.send('Input.dispatchKeyEvent', { type: 'keyUp', key: k, code });
+  };
+  const rows = () => b.eval(`[...document.querySelectorAll('.sr-row')].map((e) => e.querySelector('.sr-text').textContent)`);
+  const type = (text) => b.eval(`(() => { const el = document.querySelector('.search-box input'); el.value = ${JSON.stringify(text)}; el.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+  await key('/', 'Slash', '/');
+  await until(`document.activeElement?.matches('.search-box input')`, 'the search');
+  assert.equal(await b.eval(`document.activeElement.value`), '', 'the slash itself is not typed');
+  assert.equal((await rows())[0], 'Guest checkout', 'before any words: what is going on');
+  await type('check');
+  const found = await rows();
+  assert.deepEqual(found.slice(0, 3), ['Guest checkout', 'Promo codes at checkout', 'Start a task: “check”']);
+  assert.ok(found.includes('Repos & checks'), found.join());
+  assert.deepEqual(await b.eval(`[...document.querySelectorAll('.sr-group')].map((e) => e.textContent)`), ['Tasks', 'Do']);
+  await key('ArrowUp');
+  assert.equal(await b.eval(`document.querySelector('.sr-row[aria-selected="true"] .sr-text').textContent`), found.at(-1), 'round to the last');
+  await type('repos & ch');
+  await key('ArrowDown');
+  await key('Enter');
+  await until(`!document.querySelector('.search-box') && window.CS.S.route.name === 'repos'`, 'gone there');
+
+  await b.eval(`document.querySelector('.shell [data-action="leave-setup"]').click(); true`);
+  await until(`!!document.querySelector('.rail-search')?.checkVisibility()`, 'the rail');
+  await b.eval(`document.querySelector('.rail-search').click(); true`);
+  await type('fix the "times" <b>');
+  await b.eval(`document.querySelector('.sr-row').click(); true`);
+  await until(`document.querySelector('#composer-text')?.value === 'fix the "times" <b>'`, 'the words in the composer');
+  await key('/', 'Slash', '/');
+  assert.equal(await b.eval(`!!document.querySelector('.search-box')`), false, 'typed in a field, it is a slash');
+  await b.eval(`(async () => { window.__overview = {}; window.CS.S.draft.text = ''; await window.CS.loadOverview(); await window.CS.go({ name: 'home', compose: '' }); return true; })()`);
+});
+
+test('tabs: Setup keeps a tab at the section you were on, until it is closed', async () => {
+  await b.eval(`(async () => { window.CS.S.ui.screenTabs = undefined; await window.CS.go({ name: 'home' }); return true; })()`);
+  const tab = `document.querySelector('.screen-tab')`;
+  assert.equal(await b.eval(`!!${tab}`), false);
+  await b.eval(`(async () => { await window.CS.go({ name: 'repos' }); await window.CS.go({ name: 'mcp' }); await window.CS.go({ name: 'home' }); return true; })()`);
+  assert.equal(await textOf(tab), 'Setup');
+  await b.eval(`${tab}.querySelector('.tab-open').click(); true`);
+  await until(`window.CS.S.route.name === 'mcp' && ${tab}.classList.contains('active')`, 'where it was');
+  await b.eval(`${tab}.querySelector('.tab-x').click(); true`);
+  await until(`window.CS.S.route.name === 'home' && !${tab}`, 'closed');
 });
 
 test('rail: its edge is dragged to a width, which stays after a reload; a double-click brings its own back', async () => {

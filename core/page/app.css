@@ -552,11 +552,14 @@ body.vscode-high-contrast :is(.nb.warn, .nb.run) { background: transparent; }
 .tree-sec .chev { width: 13px; height: 13px; margin-left: auto; color: var(--cs-text-tertiary); opacity: 0; transition: transform var(--cs-duration), opacity var(--cs-duration-fast); }
 .tree-sec:hover .chev, .tree-sec:focus-visible .chev, .tree-half .chev { opacity: 1; }
 .tree-half .chev { margin-left: 0; }
+.tree-half-row { display: flex; align-items: center; margin-top: 14px; }
+.tree-half-row .icon-btn { width: 26px; height: 26px; }
+.tree-half-row .icon-btn[aria-pressed="true"] { background: var(--cs-bg-selected); color: var(--cs-text-primary); }
 .tree-half .ts-count { margin-left: auto; }
 .tree-sec[aria-expanded="true"] .chev { transform: rotate(90deg); }
 .tree-sec .kind { width: 15px; height: 15px; color: var(--cs-text-tertiary); }
 /* Active and Finished are headings of the rail, each folding its half. */
-.tree-sec.tree-half { gap: 6px; min-height: 28px; margin-top: 14px; font-size: var(--cs-font-xs); font-weight: var(--cs-weight-medium); color: var(--cs-text-tertiary); }
+.tree-sec.tree-half { gap: 6px; min-height: 28px; font-size: var(--cs-font-xs); font-weight: var(--cs-weight-medium); color: var(--cs-text-tertiary); }
 .ts-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ts-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cs-text-tertiary); }
 .ts-dot { width: 7px; height: 7px; flex: none; border-radius: var(--cs-radius-full); background: var(--cs-you); }
@@ -572,16 +575,13 @@ body.vscode-high-contrast :is(.nb.warn, .nb.run) { background: transparent; }
 .tree-task.tone-warn .tt-hint { color: var(--cs-status-warn-text); }
 .tree-task.tone-you .tt-hint { color: var(--cs-you); font-weight: var(--cs-weight-medium); }
 .tree-task.active { background: var(--cs-bg-selected); color: var(--cs-text-primary); }
-/* The phone: a task of the rail with its menu (⋯), for it has no right-click one. */
+/* A task's menu (⋯): in All tasks, and in the rail of the phone, which has no right-click one. */
 .tree-row { display: flex; align-items: center; }
 .tree-row > .tree-task { flex: 1; min-width: 0; }
 .tree-task-menu { flex: none; }
 .tree-task-menu .menu { top: 28px; }
-/* The finished tasks in one row of the Tasks page. */
+/* The finished tasks in one row of Home. */
 .finished-row { display: flex; align-items: center; gap: var(--cs-space-3); margin-top: var(--cs-space-4); padding: var(--cs-space-3) var(--cs-space-4); background: var(--cs-bg-surface); border-radius: var(--cs-radius-lg); }
-.finished-row .btn .chev { transition: transform var(--cs-duration); }
-.finished-row .btn .chev.open { transform: rotate(90deg); }
-.finished-cards { margin-top: var(--cs-space-2); }
 /* The bar over every screen: Home, the tasks opened in a tab (dragged to reorder, closed with ×), and the terminal. */
 .tabs-bar { position: sticky; top: 0; z-index: var(--cs-z-menu); display: flex; align-items: center; gap: var(--cs-space-1); height: var(--cs-bar); background: var(--cs-bg-frame); }
 .tab-home { display: grid; place-items: center; flex: none; width: 34px; height: 32px; padding: 0; border: 0; border-radius: var(--cs-radius-md); background: transparent; color: var(--cs-text-secondary); cursor: pointer; }
@@ -589,10 +589,10 @@ body.vscode-high-contrast :is(.nb.warn, .nb.run) { background: transparent; }
 .tab-home:hover { background: var(--cs-bg-hover); color: var(--cs-text-primary); }
 .tab-home.active { background: var(--cs-bg-app); color: var(--cs-text-primary); }
 .task-tabs { display: flex; flex: 1; gap: var(--cs-space-1); min-width: 0; overflow-x: auto; scrollbar-width: none; }
-.task-tab { display: flex; align-items: center; flex: 0 1 auto; min-width: 96px; max-width: 220px; height: 32px; border-radius: var(--cs-radius-md); color: var(--cs-text-secondary); }
-.task-tab:hover { background: var(--cs-bg-hover); color: var(--cs-text-primary); }
-.task-tab.active { background: var(--cs-bg-app); color: var(--cs-text-primary); font-weight: var(--cs-weight-medium); }
-body.vscode-high-contrast .task-tab.active, body.vscode-high-contrast .tab-home.active, body.vscode-high-contrast .nav-item.active, body.vscode-high-contrast .tree-task.active { box-shadow: inset 0 0 0 1px var(--cs-border-focus); }
+:is(.task-tab, .screen-tab) { display: flex; align-items: center; flex: 0 1 auto; min-width: 96px; max-width: 220px; height: 32px; border-radius: var(--cs-radius-md); color: var(--cs-text-secondary); }
+:is(.task-tab, .screen-tab):hover { background: var(--cs-bg-hover); color: var(--cs-text-primary); }
+:is(.task-tab, .screen-tab).active { background: var(--cs-bg-app); color: var(--cs-text-primary); font-weight: var(--cs-weight-medium); }
+body.vscode-high-contrast :is(.task-tab, .screen-tab).active, body.vscode-high-contrast .tab-home.active, body.vscode-high-contrast .nav-item.active, body.vscode-high-contrast .tree-task.active { box-shadow: inset 0 0 0 1px var(--cs-border-focus); }
 .task-tab.dragging { opacity: 0.35; }
 .task-tab.drop-before { box-shadow: inset 3px 0 0 0 var(--cs-border-focus); }
 .task-tab.drop-after { box-shadow: inset -3px 0 0 0 var(--cs-border-focus); }
@@ -602,7 +602,7 @@ body.vscode-high-contrast .task-tab.active, body.vscode-high-contrast .tab-home.
 .tab-x { display: grid; place-items: center; flex: none; width: 20px; height: 20px; margin-right: 6px; padding: 0; border: 0; border-radius: var(--cs-radius-sm); background: transparent; color: var(--cs-text-tertiary); cursor: pointer; visibility: hidden; }
 .tab-x .ic { width: 13px; height: 13px; }
 .tab-x:hover { background: var(--cs-bg-hover); color: var(--cs-text-primary); }
-.task-tab:hover .tab-x, .task-tab.active .tab-x, .tab-x:focus-visible { visibility: visible; }
+.task-tab:hover .tab-x, .screen-tab:hover .tab-x, .task-tab.active .tab-x, .screen-tab.active .tab-x, .tab-x:focus-visible { visibility: visible; }
 /* The rail folded to its icons (Collapse the sidebar): Home, the plugins' pages and Setup by icon with their names on
    hover, their counts as a dot, New task as its +, and the tasks and the account out of the way. A narrow panel opens
    the rail as a sheet whole, folded or not. */
@@ -650,7 +650,7 @@ body.vscode-high-contrast .task-tab.active, body.vscode-high-contrast .tab-home.
   .topbar-title { flex: 1; min-width: 0; font-weight: var(--cs-weight-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   /* The top bar has the terminal, its menu Home: the tabs take a row of their own only when there are some. */
   .tabs-bar { position: static; height: auto; padding: 0 var(--cs-space-2) var(--cs-space-2); }
-  .tabs-bar.empty, .tabs-bar .tab-home, .tabs-bar .bar-terminal { display: none; }
+  .tabs-bar.empty, .tabs-bar .tab-home, .tabs-bar .screen-tab, .tabs-bar > :is(.icon-btn, .bar-news) { display: none; }
   .workarea { padding: 0; }
   :root { --cs-gutter: 12px; }
   main { padding: 16px var(--cs-gutter) 60px; border-radius: 0; }
@@ -921,7 +921,71 @@ body.vscode-high-contrast .tc-marker { background: transparent; box-shadow: inse
 .dot.s-paused { background: var(--cs-text-secondary); }
 .dot.s-skipped { background: transparent; border: 1px dashed var(--cs-border-strong); }
 @keyframes blink { 50% { opacity: 0.35; } }
-.more { align-self: flex-start; }
+
+/* All tasks: a row per task under its group. */
+.tasks-page .page-head { align-items: center; margin-bottom: 20px; }
+.tl-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.tl-tools > select.input { width: auto; }
+.tl-find { position: relative; display: block; width: 240px; }
+.tl-find > .ic { position: absolute; left: 12px; top: 50%; width: 15px; height: 15px; translate: 0 -50%; color: var(--cs-text-tertiary); pointer-events: none; }
+.tl-find > .input { width: 100%; padding-left: 36px; }
+.tl-filter { width: max-content; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+.segmented.tl-filter button { flex: none; padding: 0 12px; }
+.tl-filter button > span { margin-left: 6px; color: var(--cs-text-tertiary); font-variant-numeric: tabular-nums; }
+.tl-group { margin-top: 14px; }
+.tl-group h2 { margin: 0; }
+.tl-head { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0; border: 0; background: transparent; color: var(--cs-text-primary); font: inherit; font-size: var(--cs-font-md); font-weight: var(--cs-weight-strong); cursor: pointer; }
+.tl-head > .ic { width: 16px; height: 16px; color: var(--cs-text-secondary); }
+.tl-head > .chev { width: 15px; height: 15px; color: var(--cs-text-tertiary); transition: transform var(--cs-duration); }
+.tl-head[aria-expanded="true"] > .chev { transform: rotate(90deg); }
+.tl-head code { padding: 0; background: transparent; font-size: var(--cs-font-xs); color: var(--cs-text-tertiary); }
+.tl-count { font-weight: var(--cs-weight-regular); color: var(--cs-text-tertiary); }
+.tl-row { display: flex; align-items: center; gap: 4px; border-bottom: 1px solid var(--cs-border-default); }
+.tl-open { display: flex; flex: 1; align-items: center; gap: 14px; min-width: 0; min-height: 57px; padding: 6px 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.tl-open > .ic { flex: none; width: 17px; height: 17px; color: var(--tone, var(--cs-text-secondary)); }
+.tl-open:hover b { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--cs-border-strong); }
+.tl-text { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.tl-text > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tl-text b { font-weight: var(--cs-weight-medium); }
+.tl-text > span { font-size: var(--cs-font-xs); color: var(--cs-text-tertiary); }
+.tl-text > .st-bad { color: var(--cs-status-err-text); }
+.tl-open > .mini { flex: none; width: 200px; }
+.tl-when, .tl-cost { flex: none; width: 76px; font-size: var(--cs-font-sm); color: var(--cs-text-tertiary); font-variant-numeric: tabular-nums; }
+.tl-cost { width: 54px; color: var(--cs-text-secondary); }
+.tl-none { padding: 28px 0; color: var(--cs-text-secondary); }
+@media (max-width: 1000px) { .tl-open > .mini { display: none; } }
+@media (max-width: 760px) {
+  .tl-tools, .tl-find { width: 100%; }
+  .tl-cost { display: none; }
+  .tl-when { width: auto; }
+}
+/* Search over everything: a box over the page, its finds under the field. */
+.search-box { width: min(640px, calc(100vw - 24px)); max-height: min(70vh, 640px); margin: 120px auto auto; padding: 8px; overflow: hidden; border: 1px solid var(--cs-border-strong); border-radius: 20px; background: var(--cs-bg-raised); color: var(--cs-text-primary); box-shadow: var(--cs-shadow); font: inherit; }
+.search-box[open] { display: flex; flex-direction: column; }
+.search-box::backdrop { background: var(--cs-scrim); }
+.sr-field { display: flex; flex: none; align-items: center; gap: 12px; height: 52px; padding: 0 14px; border-bottom: 1px solid var(--cs-border-default); }
+.sr-field > .ic { width: 18px; height: 18px; color: var(--cs-text-tertiary); }
+.sr-field input { flex: 1; min-width: 0; padding: 0; border: 0; outline: 0; background: transparent; color: inherit; font: inherit; font-size: 17px; }
+.sr-field input::-webkit-search-cancel-button { display: none; }
+.sr-list { min-height: 0; overflow-y: auto; }
+.sr-list .tl-none { margin: 0; padding: 20px 14px; }
+.sr-group { padding: 12px 14px 6px; font-size: var(--cs-font-xs); font-weight: var(--cs-weight-medium); color: var(--cs-text-tertiary); }
+.sr-row { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 0 14px; border-radius: 10px; cursor: pointer; }
+.sr-row .ic { flex: none; width: 18px; height: 18px; color: var(--tone, var(--cs-text-secondary)); }
+.sr-row > span:first-child { display: flex; }
+.sr-row:hover { background: var(--cs-bg-hover); }
+.sr-row[aria-selected="true"] { background: var(--cs-bg-selected); }
+body.vscode-high-contrast .sr-row[aria-selected="true"] { box-shadow: inset 0 0 0 1px var(--cs-border-focus); }
+.sr-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sr-note { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--cs-font-sm); color: var(--cs-text-tertiary); }
+/* The bell: a dot for what waits for you, a green one for what finished. */
+.bar-news { flex: none; }
+.bar-news .icon-btn { position: relative; }
+.news-dot { position: absolute; top: 5px; right: 5px; width: 7px; height: 7px; border-radius: 50%; background: var(--cs-status-ok-text); }
+.news-dot.you { background: var(--cs-you); }
+.bar-news .menu { width: 320px; max-height: 60vh; overflow-y: auto; }
+.bar-news .menu button > .ic { flex: none; color: var(--tone, var(--cs-text-secondary)); }
+.menu-empty { padding: 10px; }
 
 .empty-tasks { text-align: center; padding: 34px 16px 10px; }
 .empty-tasks h3 { justify-content: center; margin: 8px 0 2px; }

@@ -1,5 +1,5 @@
 // Claudestrator dashboard: core (rpc, state, router, rendering helpers) and the shell.
-// Views live in home.js, scenarios.js, setup.js, task.js, diagram.js (with the diagram-*.js before it), start.js and
+// Views live in home.js, tasks.js, scenarios.js, setup.js, task.js, diagram.js (with the diagram-*.js before it), start.js and
 // config.js and register themselves on window.CS.views.
 // Rendering: each view renders named regions; live updates re-render only regions whose HTML changed,
 // and keep focus and caret, so typing is never interrupted.
@@ -11,6 +11,8 @@ interface TreeHalfArgs {
   waiting?: number;
   filter: string;
   body: string;
+  /** A button beside the heading. */
+  side?: string;
 }
 
 interface TreeSectionArgs {
@@ -110,6 +112,8 @@ interface HealthItemArgs {
     flask: 'M14 2v6a2 2 0 0 0 .24.96l5.51 10.08A2 2 0 0 1 18 22H6a2 2 0 0 1-1.76-2.96l5.51-10.08A2 2 0 0 0 10 8V2M6.45 15h11.1M8.5 2h7',
     review: 'M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M12 13a1 1 0 1 0 0-2 1 1 0 0 0 0 2M18.94 12.33a1 1 0 0 0 0-.66 7.5 7.5 0 0 0-13.88 0 1 1 0 0 0 0 .66 7.5 7.5 0 0 0 13.88 0',
     sliders: 'M10 5H3M12 19H3M14 3v4M16 17v4M21 12h-9M21 19h-5M21 5h-7M8 10v4M8 12H3',
+    layers: 'M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83zM2 12.5l9.17 4.17a2 2 0 0 0 1.66 0L22 12.5M2 17.5l9.17 4.17a2 2 0 0 0 1.66 0L22 17.5',
+    'list-filter': 'M3 6h18M7 12h10M10 18h4',
     bell: 'M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.94 1.94 0 0 0 3.4 0',
     alert: 'M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0zM12 9v4M12 17h.01',
     info: 'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20M12 16v-4M12 8h.01',
@@ -342,6 +346,7 @@ interface HealthItemArgs {
     if (tab && route.taskId) openTab(route.taskId);
     if (setupSection(route) && !setupSection(S.route)) beforeSetup = S.route;
     S.route = route;
+    keepScreen(route);
     persist();
     // The host sends the output of the task on screen only.
     void call('view', { taskId: (route.name === 'task' && route.taskId) || null }).catch(() => undefined);
@@ -566,7 +571,7 @@ interface HealthItemArgs {
             ${PHONE ? '<div class="rail-ws" data-region="phone-ws"></div>' : ''}
             <div class="rail-new-row">
               <button class="btn primary rail-new" data-action="new-task" data-tip="New task (⌘⌥N)" data-tip-when="rail-collapsed">${icon('plus')}<span>New task</span></button>
-              <button class="btn rail-search" data-action="tree-search" aria-label="Find a task" title="Find a task">${icon('search')}</button>
+              <button class="btn rail-search" data-action="open-search" aria-label="Search" title="Search (/)">${icon('search')}</button>
             </div>
             <nav class="nav" data-region="nav" aria-label="Sections"></nav>
             <div class="rail-foot" data-region="rail-foot"></div>
@@ -819,13 +824,14 @@ interface HealthItemArgs {
         badge: attention ? `<span class="nb you" title="${plural(attention, 'task')} need you">${attention}</span>` : '',
         counts: [attention ? `${attention} need you` : '', running ? `${running} running` : ''],
       });
+      const all = item({ label: 'All tasks', icon: 'layers', on: S.route.name === 'tasks', attrs: 'data-action="nav" data-name="tasks"' });
       const setup = item({ label: 'Setup', icon: 'sliders', on: false, attrs: 'data-action="open-setup"', badge: problems ? `<span class="nb warn" title="${plural(problems, 'MCP server')} with a problem">${problems}</span>` : '', counts: [problems ? `${plural(problems, 'MCP server')} with a problem` : ''] });
       const apps = menus.length ? `<div class="rail-label"><span class="grow">Apps</span><button class="icon-btn" data-action="nav" data-name="plugins" aria-label="Add a plugin" title="Add a plugin">${icon('plus')}</button></div>${menus.map(menuItem).join('')}` : '';
-      patch('nav', `${home}${apps}${taskTree(o)}<div class="rail-setup">${setup}</div>`);
+      patch('nav', `${home}${all}${apps}${taskTree(o)}<div class="rail-setup">${setup}</div>`);
     }
     const shownMenu = menus.find((m) => m.pages.some((p) => onPluginPage(m, p.page)));
     const shownPage = shownMenu && shownMenu.pages.find((p) => onPluginPage(shownMenu, p.page));
-    patch('topbar-title', esc(shownMenu && shownPage ? `${shownMenu.title} · ${shownPage.title}` : here ? here.label : ['home', 'task'].includes(S.route.name) ? HOME.label : 'Claudestrator'));
+    patch('topbar-title', esc(shownMenu && shownPage ? `${shownMenu.title} · ${shownPage.title}` : here ? here.label : S.route.name === 'tasks' ? 'All tasks' : ['home', 'task'].includes(S.route.name) ? HOME.label : 'Claudestrator'));
     // The editor's tab already says Claudestrator: the rail names the folder it works in (a repo's icon when it is one),
     // its path on hover.
     const kind = o && o.rootIsRepo ? 'repo' : 'folder';
@@ -879,7 +885,7 @@ interface HealthItemArgs {
   /** A task in the rail's tree: its status icon, its title, and what it is at in a word or a time. */
   function treeTask(t: Card) {
     const row = treeTaskButton(t);
-    return PHONE ? `<div class="tree-row">${row}${phoneTaskMenu(t)}</div>` : row;
+    return PHONE ? `<div class="tree-row">${row}${taskActions(t)}</div>` : row;
   }
 
   function treeTaskButton(t: Card) {
@@ -890,10 +896,10 @@ interface HealthItemArgs {
   }
 
   /**
-   * What VS Code's menu on a task of the rail offers, on the phone, which has no such menu: open it, run or stop it,
-   * return it to the machine it came from, delete it; not what opens something on the computer (its folder, a tab).
+   * What can be done with a task, under its "…": open it, run or stop it, return it to the machine it came from, delete
+   * it. The phone, which has no right-click menu and no tabs, has it in the rail too.
    */
-  function phoneTaskMenu(t: Card) {
+  function taskActions(t: Card) {
     const id = esc(t.taskId);
     const running = t.status.key === 'running' || t.status.key === 'queued';
     const here = !['done', 'handed', 'corrupt'].includes(t.status.key);
@@ -902,9 +908,10 @@ interface HealthItemArgs {
       : t.cameFrom && here
         ? `<button data-action="tree-return" data-id="${id}" data-to="${esc(t.cameFrom)}">${icon('send')}Return to ${esc(t.cameFrom)}</button>`
         : '';
-    return `<span class="menu-wrap tree-task-menu"><button class="icon-btn" data-action="eff-menu" aria-label="What to do with ${esc(t.title)}">${icon('dots')}</button>
+    return `<span class="menu-wrap tree-task-menu"><button class="icon-btn" data-action="eff-menu" aria-label="${esc(`What to do with ${t.title}`)}" title="More">${icon('dots')}</button>
       <div class="menu">
         <button data-action="open-task" data-id="${id}">${icon('ext')}Open task</button>
+        ${PHONE ? '' : `<button data-action="open-in-tab" data-id="${id}">${icon('plus')}Open in a tab</button>`}
         ${t.status.resumable && !t.handingTo ? `<button data-action="tree-run" data-id="${id}">${icon('play')}Run / resume task</button>` : ''}
         ${running ? `<button data-action="stop" data-id="${id}">${icon('stop')}Stop task</button>` : ''}
         ${back}
@@ -919,12 +926,15 @@ interface HealthItemArgs {
    * A half of the rail's tree, Active or Finished, under a heading that folds it: folded until you open it. Folded, it
    * still says how many tasks it holds and how many of them wait for you. A filter opens it.
    */
-  function treeHalf({ key, label, count, waiting = 0, filter, body }: TreeHalfArgs) {
+  function treeHalf({ key, label, count, waiting = 0, filter, body, side = '' }: TreeHalfArgs) {
     const open = Boolean(filter) || S.ui.treeOpen?.[key] === true;
     const you = waiting && !open ? `<span class="nb you" title="${plural(waiting, 'task')} need you">${waiting}</span>` : '';
     const head = `<button class="tree-sec tree-half" data-action="tree-section" data-key="${esc(key)}" aria-expanded="${open}">${icon('chevron', 'chev')}<span class="ts-name">${esc(label)}</span>${you}<span class="ts-count">${count}</span></button>`;
-    return `<div class="tree-group half">${head}${open ? body : ''}</div>`;
+    return `<div class="tree-group half"><div class="tree-half-row">${head}${side}</div>${open ? body : ''}</div>`;
   }
+
+  /** Beside Active: the field that narrows the rail's tasks. */
+  const filterButton = () => `<button class="icon-btn" data-action="tree-search" aria-label="Filter the tasks" aria-pressed="${S.ui.treeSearch === true}" title="Filter the tasks">${icon('list-filter')}</button>`;
 
   /**
    * One section of the tree: open while it holds unfinished tasks (or the one on screen) unless folded by hand. A filter
@@ -937,7 +947,7 @@ interface HealthItemArgs {
     const cards = filter && !named ? all.filter((c) => `${c.title} ${c.taskId} ${c.group ? `${c.group.jira ?? ''} ${c.group.label}` : ''}`.toLowerCase().includes(filter)) : all;
     if (!cards.length) return '';
     const here = S.route.name === 'task' ? S.route.taskId : undefined;
-    if (s.kind === 'active') return treeHalf({ key: s.key, label: s.label, count: all.length, waiting: all.filter((c) => c.status.group === 'attention').length, filter, body: `<div class="tree-items">${cards.map(treeTask).join('')}</div>` });
+    if (s.kind === 'active') return treeHalf({ side: filterButton(), key: s.key, label: s.label, count: all.length, waiting: all.filter((c) => c.status.group === 'attention').length, filter, body: `<div class="tree-items">${cards.map(treeTask).join('')}</div>` });
     const open = filter ? true : (S.ui.treeOpen?.[s.key] ?? cards.some((c) => c.status.group !== 'done' || c.taskId === here));
     const look = SECTION_LOOK[s.kind];
     const name = !look.prefix ? s.label : `${look.prefix} ${s.jira || s.label}`;
@@ -959,7 +969,7 @@ interface HealthItemArgs {
     const finished = listed && treeHalf({ key: 'finished', label: 'Finished', count: groups.reduce((n, s) => n + s.taskIds.length, 0), filter, body: listed });
     const search = S.ui.treeSearch ? `<input id="tree-filter" class="input sm tree-filter" type="search" placeholder="Find a task" aria-label="Find a task" data-input="tree-filter" value="${esc(S.ui.treeFilter ?? '')}">` : '';
     const none = filter ? 'No task matches' : 'Tasks you start show here until they finish.';
-    return `<div class="tree-sections">${search}${active || (filter && finished ? '' : treeHalf({ key: 'active', label: 'Active', count: 0, filter, body: `<p class="rail-note">${none}</p>` }))}${finished}</div>`;
+    return `<div class="tree-sections">${search}${active || (filter && finished ? '' : treeHalf({ side: filterButton(), key: 'active', label: 'Active', count: 0, filter, body: `<p class="rail-note">${none}</p>` }))}${finished}</div>`;
   }
 
   // ---------- task tabs ----------
@@ -1039,7 +1049,37 @@ interface HealthItemArgs {
     </div>`;
   }
 
-  /** The bar over every screen: Home, the tasks with a tab, and Claude Code in a terminal. */
+  /** What a screen's tab is known by: Setup has one for all its sections, a plugin one for its pages; the rest have none. */
+  const screenKey = (route: Route) => (setupSection(route) ? 'setup' : route.name === 'plugin-page' ? `plugin:${route.plugin}` : null);
+
+  /** Setup and the plugins open in a tab beside the tasks', at the page you were last on, until you close it. */
+  function keepScreen(route: Route) {
+    const key = screenKey(route);
+    if (!key || PHONE) return;
+    const tabs = S.ui.screenTabs ?? [];
+    S.ui.screenTabs = tabs.some((t) => t.key === key) ? tabs.map((t) => (t.key === key ? { key, route } : t)) : [...tabs, { key, route }];
+  }
+
+  function closeScreen(key: string) {
+    S.ui.screenTabs = S.ui.screenTabs?.filter((t) => t.key !== key);
+    persist();
+    if (screenKey(S.route) !== key) return renderNav();
+    void go(key === 'setup' && screenKey(beforeSetup) !== 'setup' ? beforeSetup : { name: 'home' });
+  }
+
+  function screenTab({ key, route }: ScreenTab, o: Overview) {
+    const menu = o.pluginMenus.find((m) => m.file === route.plugin);
+    // A plugin taken away takes its tab along.
+    if (key !== 'setup' && !menu) return '';
+    const label = menu ? menu.title : 'Setup';
+    const on = screenKey(S.route) === key;
+    return `<div class="screen-tab ${on ? 'active' : ''}">
+      <button class="tab-open" data-action="open-screen" data-key="${esc(key)}"${on ? ' aria-current="page"' : ''}>${icon(menu ? menu.icon || 'puzzle' : 'sliders')}<span class="tab-title">${esc(label)}</span></button>
+      <button class="tab-x" data-action="close-screen" data-key="${esc(key)}" aria-label="${esc(`Close the tab of ${label}`)}" title="Close">${icon('x')}</button>
+    </div>`;
+  }
+
+  /** The bar over every screen: Home, the tasks with a tab, Setup and the plugins open; then a terminal, the phone and what is new. */
   function taskTabs(o: Overview | null) {
     if (!o || S.route.name === 'start') return '';
     const byId = new Map(o.tasks.map((t) => [t.taskId, t]));
@@ -1050,8 +1090,8 @@ interface HealthItemArgs {
     const home = S.route.name === 'home';
     return `<div class="tabs-bar ${tabs.length ? '' : 'empty'}">
       <button class="tab-home ${home ? 'active' : ''}" data-action="go-home" aria-label="Home" title="Home"${home ? ' aria-current="page"' : ''}>${icon('home')}</button>
-      <nav class="task-tabs" aria-label="Task tabs">${tabs.join('')}</nav>
-      ${PHONE ? '' : `<button class="icon-btn bar-terminal" data-action="claude-terminal" aria-label="Claude Code in a terminal" title="${esc(TERMINAL_HINT)}">${icon('terminal')}</button>`}
+      <nav class="task-tabs" aria-label="Task tabs">${tabs.join('')}${(S.ui.screenTabs ?? []).map((t) => screenTab(t, o)).join('')}</nav>
+      ${PHONE ? '' : `<button class="icon-btn bar-terminal" data-action="claude-terminal" aria-label="Claude Code in a terminal" title="${esc(TERMINAL_HINT)}">${icon('terminal')}</button><button class="icon-btn bar-phone" data-action="nav" data-name="phone" aria-label="Your phone and other machines" title="Your phone and other machines">${icon('phone')}</button>${window.CS.newsMenu(o)}`}
     </div>`;
   }
 
@@ -1628,7 +1668,13 @@ interface HealthItemArgs {
       const inTab = e instanceof MouseEvent && (e.metaKey || e.ctrlKey);
       go({ name: 'task', taskId: el.dataset.id, ...(inTab && { tab: true }) });
     },
+    'open-in-tab': (el) => void go({ name: 'task', taskId: el.dataset.id, tab: true }),
     'close-tab': (el) => closeTab(el.dataset.id ?? ''),
+    'open-screen': (el) => {
+      const tab = S.ui.screenTabs?.find((t) => t.key === el.dataset.key);
+      if (tab) void go(tab.route);
+    },
+    'close-screen': (el) => closeScreen(el.dataset.key ?? ''),
     'draft-awake': (el) => {
       closeMenus();
       S.draft.awake = awakePick(el.dataset.minutes);
@@ -2044,11 +2090,6 @@ interface HealthItemArgs {
       persist();
       renderNav();
     },
-    'show-finished': () => {
-      S.ui.showFinished = !S.ui.showFinished;
-      persist();
-      if (S.route.name === 'home') views.home.render();
-    },
     'machine-answer': async (el) => {
       if (await attempt('machineAnswer', { machine: el.dataset.machine!, taskId: el.dataset.task!, option: el.dataset.option! }, `${el.dataset.task}: ${el.dataset.option}`)) refreshSoon();
     },
@@ -2064,10 +2105,9 @@ interface HealthItemArgs {
       if (r) toast(r.goesOn ? `${taskId} is here and goes on` : `${taskId} is here, stopped`, 'ok');
       refreshSoon();
     },
-    'show-all-done': () => {
-      S.ui.showAllDone = true;
-      persist();
-      views.home.render();
+    'see-finished': () => {
+      S.ui.tasksShow = 'done';
+      void go({ name: 'tasks' });
     },
     perm: async (el) => {
       await attempt('permission', { requestId: el.dataset.id, allow: el.dataset.allow === '1' });
@@ -2476,7 +2516,7 @@ interface HealthItemArgs {
   // Live durations ("2m 13s") tick without re-rendering anything else.
   setInterval(() => tick(), 1000);
 
-  window.CS = { LOOK, hexOf, setColors, setButtons, closeTab, vscode, LOGO, PHONE, phoneMay, allowed, accountKey, call, attempt, save, errorsHtml, toast, icon, esc, md, $, $$, ago, clock, dur, tilde, money, fmtTokens, resetIn, meter, level, EFFORT_LABEL, EFFORT_HINT, ALL_EFFORTS, effortTag, size, plural, warnTip, stepName, OUTPUT_INFO, SCENARIO_INFO, scInfo, modelChoices, scenarioChip, groupChip, sevCounts, loopLimits, agentColor, agentAv, OUTPUT_ICON, S, views, pipeRowHtml, libraryMove, pipeEditors, pipeDragging: (id?: string) => pipeDrag !== null && (id === undefined || pipeDrag.id === id), go, patch, debounce, persist, statusBadge, miniSteps, sourceChip, outlineHtml, permissionCard, servicesWaitHtml, loadOverview, machineTasks: () => '', autosize, shake, refreshSoon, awakeMenu, awakePick, awakeHours, closeMenus, actions, changes, inputs,
+  window.CS = { LOOK, hexOf, setColors, setButtons, closeTab, vscode, LOGO, PHONE, phoneMay, allowed, accountKey, call, attempt, save, errorsHtml, toast, icon, esc, md, $, $$, ago, clock, dur, tilde, money, fmtTokens, resetIn, meter, level, EFFORT_LABEL, EFFORT_HINT, ALL_EFFORTS, effortTag, size, plural, warnTip, stepName, OUTPUT_INFO, SCENARIO_INFO, scInfo, modelChoices, scenarioChip, groupChip, sevCounts, loopLimits, agentColor, agentAv, OUTPUT_ICON, S, views, pipeRowHtml, libraryMove, pipeEditors, pipeDragging: (id?: string) => pipeDrag !== null && (id === undefined || pipeDrag.id === id), go, patch, debounce, persist, statusBadge, miniSteps, sourceChip, outlineHtml, permissionCard, servicesWaitHtml, loadOverview, machineTasks: () => '', newsMenu: () => '', SETUP, SECTION_LOOK, taskActions, taskMenu, autosize, shake, refreshSoon, awakeMenu, awakePick, awakeHours, closeMenus, actions, changes, inputs,
     EFFORT_LEVELS, GROUP_TYPES, okConfig, statusMark, newDot, homeHealth, scRefresh,
     onScreen: (v: View) => current === v,
     // Called by the last script to load (config.js) once every view is registered.

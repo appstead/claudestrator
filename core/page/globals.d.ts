@@ -1,5 +1,5 @@
 // What the dashboard scripts share. They are plain scripts loaded one after the other (markdown.js, stream.js, score.js, app.js,
-// home.js, scenarios.js, setup.js, task.js, diagram-model.js, diagram-canvas.js, diagram-side.js, diagram.js, start.js, config.js), not modules: markdown.js,
+// home.js, tasks.js, scenarios.js, setup.js, task.js, diagram-model.js, diagram-canvas.js, diagram-side.js, diagram.js, start.js, config.js), not modules: markdown.js,
 // stream.js and score.js set functions on `window`, app.js publishes the shell API on `window.CS`, the diagram-*.js scripts each a
 // `const` the next ones read (dgModel, dgCanvas, dgSide), and the views register themselves there. The page is built from HTML strings and DOM events.
 // What the host sends comes through the types of src/wire.ts.
@@ -175,9 +175,12 @@ interface UiState {
   /** The Scenarios page lists the earlier versions of config.yaml. */
   scVersions?: boolean;
   extraEdit?: ExtraEdit | null;
-  showAllDone?: boolean;
-  /** The Tasks page lists the finished tasks too (they are always in the rail's tree). */
-  showFinished?: boolean;
+  /** All tasks: which of them it lists, what they are grouped by, and the groups folded by hand, by key. */
+  tasksShow?: 'all' | 'attention' | 'running' | 'stopped' | 'done';
+  tasksBy?: 'group' | 'status' | 'none';
+  tasksFolded?: Record<string, boolean>;
+  /** Setup and the plugins that have a tab over the screen, each at the page it was last on. */
+  screenTabs?: ScreenTab[] | undefined;
   /** The rest of the composer's options is on screen. */
   composerMore?: boolean;
   /** A plugin's item in the rail opened by hand, by plugin name; the rest are folded, as they are until you open them. */
@@ -221,6 +224,12 @@ interface UiState {
   reviewFixModel?: string;
   reviewFixEffort?: string;
   [flag: string]: unknown;
+}
+
+/** A tab of a screen that is no task: Setup, or a plugin's pages. */
+interface ScreenTab {
+  key: string;
+  route: Route;
 }
 
 /** The page's look: which palette, what `custom` is made of, your own colour of the buttons, and dark or light. */
@@ -422,6 +431,16 @@ interface CSApi {
   scRefresh(): void;
   /** The tasks of another machine, each with what it can be asked (home.ts); the phone's page shows them too. */
   machineTasks(m: MachineView): string;
+  /** The bell over the screen, with what waits for you and what is new under it (tasks.ts). */
+  newsMenu(o: Overview): string;
+  /** The sections of Setup this host has. */
+  SETUP: { name: string; label: string; icon: string; group: string; phone: boolean }[];
+  /** How a group of finished tasks is headed, by its kind. */
+  SECTION_LOOK: Record<Exclude<TaskSection['kind'], 'active'>, { prefix: string; icon: string }>;
+  /** What can be done with a task, under a "…". */
+  taskActions(t: Card): string;
+  /** What the editor's right-click menu on a task gets (`data-vscode-context`). */
+  taskMenu(t: Card): string;
   /** Whether the screen is the one shown: one left while it loaded does not draw over the next. */
   onScreen(v: View): boolean;
   boot(): Promise<void>;

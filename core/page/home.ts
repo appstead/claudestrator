@@ -117,17 +117,16 @@ interface Views {
     return tasks.length ? 'Nothing waits for you' : 'What should be done first?';
   }
 
-  /** The finished tasks in one line of the Tasks page: they stay in the rail's tree, and the page lists them on request. */
+  /** The finished tasks in one line of Home: All tasks lists them. */
   function finishedRow(tasks: Card[]) {
     const done = tasks.filter((t) => t.status.group === 'done');
     if (!done.length) return '';
     const today = new Date().toDateString();
     const n = done.filter((t) => new Date(t.updatedAt).toDateString() === today).length;
-    const shown = Boolean(S.ui.showFinished);
     return `<div class="finished-row">
       <span class="tc-marker tone-ok" aria-hidden="true">${icon('check')}</span>
-      <div class="grow"><b>${n ? `${n} finished today · ${done.length} in all` : `${plural(done.length, 'task')} finished`}</b><div class="muted small">Finished tasks stay in the side rail, under their epic, story or group.</div></div>
-      <button class="btn ghost sm" data-action="show-finished" aria-expanded="${shown}">${icon('chevron', shown ? 'chev open' : 'chev')}${shown ? 'Hide finished' : 'Show finished'}</button>
+      <div class="grow"><b>${n ? `${n} finished today · ${done.length} in all` : `${plural(done.length, 'task')} finished`}</b></div>
+      <button class="btn ghost sm" data-action="see-finished">See them${icon('chevron')}</button>
     </div>`;
   }
 
@@ -257,11 +256,7 @@ interface Views {
           </section>`;
         })
         .join('');
-      // The finished ones, newest first, under their row when asked for.
-      const done = S.ui.showFinished ? tasks.filter((t) => t.status.group === 'done') : [];
-      const shown = S.ui.showAllDone ? done : done.slice(0, 8);
-      const more = shown.length < done.length ? `<button class="btn ghost sm more" data-action="show-all-done">Show ${done.length - shown.length} more</button>` : '';
-      return `${active}${finishedRow(tasks)}${done.length ? `<div class="cards finished-cards">${shown.map(taskCard).join('')}${more}</div>` : ''}`;
+      return `${active}${finishedRow(tasks)}`;
     },
     renderComposer() {
       const o = S.overview;
