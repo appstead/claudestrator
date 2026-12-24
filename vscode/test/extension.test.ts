@@ -64,3 +64,11 @@ test('extension: Open in Tab on a task opens the dashboard on it, with a tab of 
     loader._load = load;
   }
 });
+
+test('extension: the status bar says what needs you, else what runs and what is new', () => {
+  const counts = { attention: 0, running: 0, stopped: 0, done: 0, unseen: 0, total: 0 };
+  assert.equal(extension.statusText({ ...counts, attention: 2, running: 1 }), 'Claudestrator: 2 tasks need you');
+  assert.equal(extension.statusText({ ...counts, attention: 1 }), 'Claudestrator: 1 task needs you');
+  assert.equal(extension.statusText({ ...counts, running: 3, unseen: 1 }), 'Claudestrator: $(sync~spin) 3 running, 1 new');
+  assert.equal(extension.statusText(counts), 'Claudestrator');
+});
