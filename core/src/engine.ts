@@ -820,10 +820,9 @@ class Engine extends EventEmitter {
     return { warnings: pipeline.warnings.map((w) => w.message) };
   }
 
-  async resume(taskId: string): Promise<void> {
-    const s = await this.svc.state(taskId);
-    if (s.status === 'stopped') await this.dispatch(taskId, { type: 'resumed' });
-    this.launch(taskId);
+  /** Has the task go on from where it is; one just stopped, once its run has ended (engine-run.ts). */
+  resume(taskId: string): Promise<void> {
+    return this.#runs.resume(taskId);
   }
 
   keepProposals(args: KeepProposalsArgs): Promise<ProtectedChange[]> {
@@ -854,8 +853,9 @@ class Engine extends EventEmitter {
 
   /** Stops the running agent (if any) and the task; resuming later re-runs the same step. */
   stop(taskId: string, reason?: string): Promise<void> {
-    // A queued run does not start once what held it ends.
+    // A queued run does not start once what held it ends, nor a resume that waits for the run before it.
     this.#runs.unqueue(taskId);
+    this.#runs.dropResume(taskId);
     return this.#stops.stop(taskId, reason);
   }
 
@@ -901,6 +901,7 @@ class Engine extends EventEmitter {
 
   async remove(taskId: string): Promise<void> {
     this.#runs.unqueue(taskId);
+    this.#runs.dropResume(taskId);
     const s = await this.svc.current(taskId).catch(() => null);
     await this.#stops.remove(taskId);
     // Its branch stays, and is no task's: the pull request's next review gets this task's id again.
