@@ -245,6 +245,11 @@ const isOwn = (file: string): boolean => OWN.some((p) => file === p.slice(0, -1)
 const EXCLUDE = OWN.map((p) => `:(exclude)${p.slice(0, -1)}`);
 
 /** The folder Claude Code stages its atomic writes in, made in a `.claude/` folder. */
+/**
+ * The same for `git add`, as patterns that name no folder outright: it takes a pathspec that does, an excluding one too,
+ * for a request to add the folder, and exits 1 over one `.gitignore` holds although it staged the rest.
+ */
+const EXCLUDE_FROM_ADD = OWN.flatMap((p) => [`:(exclude)[.]${p.slice(1, -1)}`, `:(exclude)[.]${p.slice(1)}*`]);
 const WRITE_STAGING = '.cc-writes';
 
 /** Of what `git ls-files --directory` lists, the `.cc-writes/` folders, relative and without the slash. */
@@ -507,9 +512,12 @@ class GitRepo {
     return r.code === 0 ? [...new Set(r.stdout.split('\n').map((l) => l.trim()).filter(Boolean))] : [path.join(this.dir, '.git')];
   }
 
-  /** Stages everything except the orchestrator's own folders and the submodules' pointers, which stay as the branch has them. */
+  /**
+   * Stages everything except the orchestrator's own folders and the submodules' pointers, which stay as the branch has
+   * them. A result that is not 0 means the index does not hold the changes: nothing may be committed from it.
+   */
   async addAll(): Promise<ExecResult> {
-    const r = await this.git('add', '-A', '--', '.', ...EXCLUDE);
+    const r = await this.git('add', '-A', '--', '.', ...EXCLUDE_FROM_ADD);
     if (r.code !== 0) return r;
     const submodules = (await this.git('ls-tree', '-r', '-z', '--full-tree', 'HEAD')).stdout
       .split('\0')
