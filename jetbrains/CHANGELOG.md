@@ -1,3 +1,9 @@
+## [0.37.0](https://github.com/appstead/claudestrator/compare/jetbrains-claudestrator-v0.36.0...jetbrains-claudestrator-v0.37.0) (2026-12-26)
+
+### Features
+
+* a new icon, three agents in a C and their conductor ([#68](https://github.com/appstead/claudestrator/issues/68)) ([ffc8cc3](https://github.com/appstead/claudestrator/commit/ffc8cc38fe86b0055cfacdef78cd0cdbb9ebdd26))
+
 ## [0.36.0](https://github.com/appstead/claudestrator/compare/jetbrains-claudestrator-v0.35.0...jetbrains-claudestrator-v0.36.0) (2026-12-24)
 
 ### Features
