@@ -1,3 +1,9 @@
+## [0.44.0](https://github.com/appstead/claudestrator/compare/claudestrator-v0.43.0...claudestrator-v0.44.0) (2026-12-26)
+
+### Features
+
+* a new icon, three agents in a C and their conductor ([#68](https://github.com/appstead/claudestrator/issues/68)) ([ffc8cc3](https://github.com/appstead/claudestrator/commit/ffc8cc38fe86b0055cfacdef78cd0cdbb9ebdd26))
+
 ## [0.43.0](https://github.com/appstead/claudestrator/compare/claudestrator-v0.42.0...claudestrator-v0.43.0) (2026-12-24)
 
 ### Features
