@@ -1,10 +1,9 @@
-# The Claudestrator icon (vscode/media/icon.svg) in 3D, for the social preview and the README banner: its terracotta
-# tile with bevelled edges and the cream glyph standing on it, lit from the top left, on a transparent background with
-# its shadow. Renders logo.png beside this file:
+# The Claudestrator icon (vscode/media/icon.svg) in 3D, for the social preview and the README banner: its dark tile
+# with bevelled edges, the three agents standing on it and their conductor a glowing sphere, lit from the top left, on a
+# transparent background with its shadow. Renders logo.png beside this file:
 #   /Applications/Blender.app/Contents/MacOS/Blender -b -P .github/art/logo.py
 import math
 import os
-import re
 
 import bmesh
 import bpy
@@ -13,33 +12,22 @@ from mathutils import Vector
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, 'logo.png')
 
-# The glyph as icon.svg draws it, in its own units (24 across, y down): twelve rays, a centre, three strokes, three nodes.
-RAYS = (
-    'M12.83 7.60 L12.45 1.65 A0.45 0.45 0 0 0 11.55 1.65 L11.17 7.60Z M12.72 8.02 L14.72 3.78 A0.45 0.45 0 0 0 13.95 3.33 L11.28 7.18Z '
-    'M12.42 8.32 L17.05 5.20 A0.45 0.45 0 0 0 16.60 4.43 L11.58 6.88Z M12.00 8.43 L16.54 8.05 A0.45 0.45 0 0 0 16.54 7.15 L12.00 6.77Z '
-    'M11.58 8.32 L16.82 10.90 A0.45 0.45 0 0 0 17.27 10.12 L12.42 6.88Z M11.28 8.02 L14.01 11.98 A0.45 0.45 0 0 0 14.79 11.53 L12.72 7.18Z '
-    'M11.17 7.60 L11.55 13.04 A0.45 0.45 0 0 0 12.45 13.04 L12.83 7.60Z M11.28 7.18 L9.28 11.42 A0.45 0.45 0 0 0 10.05 11.87 L12.72 8.02Z '
-    'M11.58 6.88 L6.62 10.19 A0.45 0.45 0 0 0 7.07 10.96 L12.42 8.32Z M12.00 6.77 L7.39 7.15 A0.45 0.45 0 0 0 7.39 8.05 L12.00 8.43Z '
-    'M12.42 6.88 L7.35 4.40 A0.45 0.45 0 0 0 6.90 5.17 L11.58 8.32Z M12.72 7.18 L10.02 3.27 A0.45 0.45 0 0 0 9.24 3.72 L11.28 8.02Z'
-)
-CENTRE = ((12, 7.6), 1.92)
-STROKES = (((12, 14.6), (5.6, 19.1)), ((12, 14.6), (12, 19.6)), ((12, 14.6), (18.4, 19.1)))
-STROKE_WIDTH = 1.4
-NODES = (((4.6, 19.9), 1.5), ((12, 20.9), 1.5), ((19.4, 19.9), 1.5))
-# The tile, in glyph units: icon.svg's 480px square at 16px, with its 108px corners, under the glyph's scale of 16.5.
-TILE_MIN = ((16 - 58) / 16.5, (16 - 54) / 16.5)
-TILE_SIZE = 480 / 16.5
-TILE_RADIUS = 108 / 16.5
+# The mark as icon.svg draws it, in its own units (1024 across, y down): three arcs of a ring, a circle in its gap.
+RING, RING_RADIUS, STROKE_WIDTH = (499, 512), 234, 116
+# Each arc from its first angle to its last, in degrees (clockwise from the right), its round ends not counted.
+CAP = math.degrees(STROKE_WIDTH / 2 / RING_RADIUS)
+AGENTS = [(49 + i * 91 + CAP, 129 + i * 91 - CAP) for i in range(3)]
+CONDUCTOR = ((733, 512), 86)
+TILE_MIN, TILE_SIZE, TILE_RADIUS = 100, 824, 185
+# What the SVG does not have, in Blender's units: the tile is 29 of them across.
+SCALE = 29 / TILE_SIZE
 TILE_DEPTH = 2.6
-GLYPH_HEIGHT = 0.9
-
-CX = TILE_MIN[0] + TILE_SIZE / 2
-CY = TILE_MIN[1] + TILE_SIZE / 2
+AGENT_HEIGHT = 1.7
 
 
 def to_world(p):
     """A point of the SVG (y down) on the tile's plane, centred on the tile."""
-    return (p[0] - CX, CY - p[1])
+    return ((p[0] - 512) * SCALE, (512 - p[1]) * SCALE)
 
 
 def srgb(hex_colour):
@@ -50,44 +38,20 @@ def srgb(hex_colour):
     return tuple(lin(int(hex_colour[i:i + 2], 16)) for i in (1, 3, 5)) + (1.0,)
 
 
-def arc(p1, p2, r, steps=10):
-    """The points of the round tip from p1 to p2 (a half circle of radius r, bulging away from the centre)."""
-    mx, my = (p1[0] + p2[0]) / 2, (p1[1] + p2[1]) / 2
-    a1 = math.atan2(p1[1] - my, p1[0] - mx)
-    pts = []
-    for i in range(1, steps):
-        a = a1 - math.pi * i / steps
-        pts.append((mx + r * math.cos(a), my + r * math.sin(a)))
-    return pts
-
-
-def ray_outlines():
-    out = []
-    for sub in re.findall(r'M[^Z]+Z', RAYS):
-        nums = [float(n) for n in re.findall(r'-?\d+(?:\.\d+)?', sub)]
-        p0, p1 = (nums[0], nums[1]), (nums[2], nums[3])
-        r = nums[4]
-        p2, p3 = (nums[9], nums[10]), (nums[11], nums[12])
-        out.append([p0, p1, *arc(p1, p2, r), p2, p3])
-    return out
-
-
-def circle(c, r, steps=72):
-    return [(c[0] + r * math.cos(2 * math.pi * i / steps), c[1] + r * math.sin(2 * math.pi * i / steps)) for i in range(steps)]
-
-
-def capsule(a, b, w, steps=16):
-    """A stroke with round caps, as an outline."""
-    ang = math.atan2(b[1] - a[1], b[0] - a[0])
-    h = w / 2
-    pts = []
-    for i in range(steps + 1):
-        t = ang + math.pi / 2 + math.pi * i / steps
-        pts.append((a[0] + h * math.cos(t), a[1] + h * math.sin(t)))
-    for i in range(steps + 1):
-        t = ang - math.pi / 2 + math.pi * i / steps
-        pts.append((b[0] + h * math.cos(t), b[1] + h * math.sin(t)))
-    return pts
+def arc_outline(first, last, steps=64, cap_steps=20):
+    """An arc of the ring as an outline: its outer edge, a round end, its inner edge, the other end."""
+    def at(centre, r, degrees):
+        a = math.radians(degrees)
+        return (centre[0] + r * math.cos(a), centre[1] + r * math.sin(a))
+    half = STROKE_WIDTH / 2
+    turn = [first + (last - first) * i / steps for i in range(steps + 1)]
+    cap = [180 * i / cap_steps for i in range(1, cap_steps)]
+    return [
+        *(at(RING, RING_RADIUS + half, a) for a in turn),
+        *(at(at(RING, RING_RADIUS, last), half, last + a) for a in cap),
+        *(at(RING, RING_RADIUS - half, a) for a in reversed(turn)),
+        *(at(at(RING, RING_RADIUS, first), half, first + 180 + a) for a in cap),
+    ]
 
 
 def rounded_square(x0, y0, size, r, steps=24):
@@ -136,58 +100,15 @@ def finish(obj, bevel):
         poly.use_smooth = True
 
 
-def union(name, parts):
-    """The parts as one solid: where a stroke runs into a node, no seam."""
-    target, rest = parts[0], parts[1:]
-    coll = bpy.data.collections.new(f'{name}-parts')
-    bpy.context.scene.collection.children.link(coll)
-    for obj in rest:
-        bpy.context.collection.objects.unlink(obj)
-        coll.objects.link(obj)
-    mod = target.modifiers.new('union', 'BOOLEAN')
-    mod.operation = 'UNION'
-    mod.operand_type = 'COLLECTION'
-    mod.collection = coll
-    mod.solver = 'EXACT'
-    bpy.context.view_layer.objects.active = target
-    bpy.ops.object.modifier_apply(modifier=mod.name)
-    for obj in rest:
-        bpy.data.objects.remove(obj)
-    bpy.data.collections.remove(coll)
-    target.name = name
-    return target
-
-
-def tile_material():
-    m = bpy.data.materials.new('terracotta')
-    m.use_nodes = True
-    nodes, links = m.node_tree.nodes, m.node_tree.links
-    bsdf = nodes['Principled BSDF']
-    coords = nodes.new('ShaderNodeTexCoord')
-    mapping = nodes.new('ShaderNodeMapping')
-    mapping.inputs['Rotation'].default_value[2] = math.radians(-45)
-    mapping.inputs['Location'].default_value[0] = -0.2
-    grad = nodes.new('ShaderNodeTexGradient')
-    ramp = nodes.new('ShaderNodeValToRGB')
-    ramp.color_ramp.elements[0].color = srgb('#E3896A')
-    ramp.color_ramp.elements[1].color = srgb('#BD5B3A')
-    links.new(coords.outputs['Generated'], mapping.inputs['Vector'])
-    links.new(mapping.outputs['Vector'], grad.inputs['Vector'])
-    links.new(grad.outputs['Fac'], ramp.inputs['Fac'])
-    links.new(ramp.outputs['Color'], bsdf.inputs['Base Color'])
-    bsdf.inputs['Roughness'].default_value = 0.42
-    bsdf.inputs['Coat Weight'].default_value = 0.35
-    bsdf.inputs['Coat Roughness'].default_value = 0.18
-    return m
-
-
-def cream_material():
-    m = bpy.data.materials.new('cream')
+def material(name, colour, roughness, coat, glow=0.0):
+    m = bpy.data.materials.new(name)
     m.use_nodes = True
     bsdf = m.node_tree.nodes['Principled BSDF']
-    bsdf.inputs['Base Color'].default_value = srgb('#FAF9F5')
-    bsdf.inputs['Roughness'].default_value = 0.3
-    bsdf.inputs['Coat Weight'].default_value = 0.2
+    bsdf.inputs['Base Color'].default_value = srgb(colour)
+    bsdf.inputs['Roughness'].default_value = roughness
+    bsdf.inputs['Coat Weight'].default_value = coat
+    bsdf.inputs['Emission Color'].default_value = srgb(colour)
+    bsdf.inputs['Emission Strength'].default_value = glow
     return m
 
 
@@ -208,17 +129,25 @@ def main():
     bpy.ops.wm.read_factory_settings(use_empty=True)
     scene = bpy.context.scene
 
-    tile = prism('tile', [rounded_square(TILE_MIN[0], TILE_MIN[1], TILE_SIZE, TILE_RADIUS)], 0, TILE_DEPTH, tile_material(), 0.9)
-    cream = cream_material()
-    glyph = [circle(*CENTRE)] + ray_outlines() + [capsule(a, b, STROKE_WIDTH) for a, b in STROKES] + [circle(c, r) for c, r in NODES]
-    parts = [prism(f'glyph-{i}', [outline], TILE_DEPTH - 0.05, GLYPH_HEIGHT + 0.05, cream) for i, outline in enumerate(glyph)]
-    finish(union('glyph', parts), 0.14)
+    prism('tile', [rounded_square(TILE_MIN, TILE_MIN, TILE_SIZE, TILE_RADIUS)], 0, TILE_DEPTH, material('tile', '#2F293C', 0.5, 0.0), 0.6)
+    cream = material('cream', '#FAF6EE', 0.42, 0.2, 0.08)
+    for i, (first, last) in enumerate(AGENTS):
+        prism(f'agent-{i}', [arc_outline(first, last)], TILE_DEPTH - 0.05, AGENT_HEIGHT + 0.05, cream, 0.6)
+    centre, radius = CONDUCTOR
+    at = (*to_world(centre), TILE_DEPTH + 1.4)
+    bpy.ops.mesh.primitive_uv_sphere_add(segments=128, ring_count=64, radius=radius * SCALE, location=at)
+    bpy.ops.object.shade_smooth()
+    bpy.context.active_object.data.materials.append(material('conductor', '#E0673D', 0.28, 0.6, 0.25))
+    glow = bpy.data.objects.new('glow', bpy.data.lights.new('glow', 'POINT'))
+    glow.data.energy, glow.data.color, glow.data.shadow_soft_size = 2600, (1, 0.38, 0.18), 2
+    glow.location = (at[0], at[1], at[2] + 5)
+    bpy.context.collection.objects.link(glow)
 
     # The icon stands upright, square to the viewer: only a slight lean back shows its depth.
     pivot = bpy.data.objects.new('pivot', None)
     bpy.context.collection.objects.link(pivot)
     for obj in list(bpy.context.collection.objects):
-        if obj is not pivot and obj.type == 'MESH':
+        if obj is not pivot and (obj.type == 'MESH' or obj.name == 'glow'):
             obj.parent = pivot
     pivot.rotation_euler = (math.radians(10), 0, 0)
     pivot.location = (0, 0, 4)
@@ -241,7 +170,7 @@ def main():
 
     world = bpy.data.worlds.new('world')
     world.use_nodes = True
-    world.node_tree.nodes['Background'].inputs['Color'].default_value = (0.05, 0.045, 0.04, 1)
+    world.node_tree.nodes['Background'].inputs['Color'].default_value = (0.05, 0.045, 0.06, 1)
     world.node_tree.nodes['Background'].inputs['Strength'].default_value = 1.2
     scene.world = world
 
@@ -262,7 +191,7 @@ def main():
     scene.render.resolution_y = 1100
     scene.render.image_settings.file_format = 'PNG'
     scene.render.image_settings.color_mode = 'RGBA'
-    # Standard, not AgX: the brand's terracotta and cream as they are, not tone-mapped away.
+    # Standard, not AgX: the brand's colours as they are, not tone-mapped away.
     scene.view_settings.view_transform = 'Standard'
     scene.render.filepath = OUT
     bpy.ops.render.render(write_still=True)

@@ -1,17 +1,14 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 512 512">
+<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="72.5 72.5 879 879">
+  <!-- The Marketplace icon (vscode/media/icon.svg). Three agents make a C and their conductor closes the ring. -->
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#E3896A"/>
-      <stop offset="1" stop-color="#BD5B3A"/>
-    </linearGradient>
+    <linearGradient id="tile" x1="0" y1="0" x2=".7" y2="1"><stop offset="0" stop-color="#3a3447"/><stop offset=".55" stop-color="#231f2c"/><stop offset="1" stop-color="#141119"/></linearGradient>
+    <linearGradient id="edge" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".28"/><stop offset=".4" stop-color="#fff" stop-opacity=".05"/><stop offset="1" stop-color="#fff" stop-opacity=".08"/></linearGradient>
+    <linearGradient id="conductor" x1="1" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#d2653f"/><stop offset="1" stop-color="#f9b196"/></linearGradient>
+    <radialGradient id="glow" gradientUnits="userSpaceOnUse" cx="733" cy="512" r="230"><stop offset="0" stop-color="#e9835d" stop-opacity=".38"/><stop offset="1" stop-color="#e9835d" stop-opacity="0"/></radialGradient>
   </defs>
-  <rect x="16" y="16" width="480" height="480" rx="108" fill="url(#bg)"/>
-  <g transform="translate(58 54) scale(16.5)" fill="#FAF9F5" stroke="#FAF9F5">
-    <path stroke="none" d="M12.83 7.60 L12.45 1.65 A0.45 0.45 0 0 0 11.55 1.65 L11.17 7.60Z M12.72 8.02 L14.72 3.78 A0.45 0.45 0 0 0 13.95 3.33 L11.28 7.18Z M12.42 8.32 L17.05 5.20 A0.45 0.45 0 0 0 16.60 4.43 L11.58 6.88Z M12.00 8.43 L16.54 8.05 A0.45 0.45 0 0 0 16.54 7.15 L12.00 6.77Z M11.58 8.32 L16.82 10.90 A0.45 0.45 0 0 0 17.27 10.12 L12.42 6.88Z M11.28 8.02 L14.01 11.98 A0.45 0.45 0 0 0 14.79 11.53 L12.72 7.18Z M11.17 7.60 L11.55 13.04 A0.45 0.45 0 0 0 12.45 13.04 L12.83 7.60Z M11.28 7.18 L9.28 11.42 A0.45 0.45 0 0 0 10.05 11.87 L12.72 8.02Z M11.58 6.88 L6.62 10.19 A0.45 0.45 0 0 0 7.07 10.96 L12.42 8.32Z M12.00 6.77 L7.39 7.15 A0.45 0.45 0 0 0 7.39 8.05 L12.00 8.43Z M12.42 6.88 L7.35 4.40 A0.45 0.45 0 0 0 6.90 5.17 L11.58 8.32Z M12.72 7.18 L10.02 3.27 A0.45 0.45 0 0 0 9.24 3.72 L11.28 8.02Z"/>
-    <circle stroke="none" cx="12" cy="7.6" r="1.92"/>
-    <path fill="none" stroke-width="1.4" stroke-linecap="round" d="M12 14.6 L5.6 19.1 M12 14.6 L12 19.6 M12 14.6 L18.4 19.1"/>
-    <circle stroke="none" cx="4.6" cy="19.9" r="1.5"/>
-    <circle stroke="none" cx="12" cy="20.9" r="1.5"/>
-    <circle stroke="none" cx="19.4" cy="19.9" r="1.5"/>
-  </g>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#tile)"/>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#glow)"/>
+  <rect x="103" y="103" width="818" height="818" rx="182" fill="none" stroke="url(#edge)" stroke-width="6"/>
+  <path d="M604.5 720.9 A234 234 0 0 1 400.9 724.4 M288.3 613.8 A234 234 0 0 1 288.3 410.2 M400.9 299.6 A234 234 0 0 1 604.5 303.1" fill="none" stroke="#faf9f5" stroke-width="116" stroke-linecap="round"/>
+  <circle cx="733" cy="512" r="86" fill="url(#conductor)"/>
 </svg>

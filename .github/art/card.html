@@ -12,7 +12,7 @@
     background:
       radial-gradient(ellipse 46% 70% at 22% 52%, rgba(217, 119, 87, 0.30), transparent 70%),
       radial-gradient(ellipse 40% 55% at 92% 8%, rgba(227, 137, 106, 0.10), transparent 70%),
-      linear-gradient(155deg, #1d1714 0%, #141110 55%, #0e0c0b 100%); }
+      linear-gradient(155deg, #1f1b27 0%, #15121a 55%, #0e0c12 100%); }
   /* The orchestra: faint lines from the conductor to its players, under everything. */
   svg.net { position: absolute; inset: 0; width: 100%; height: 100%; }
   .dots { position: absolute; inset: 0; background-image: radial-gradient(rgba(250, 249, 245, 0.07) 1px, transparent 1.4px); background-size: 26px 26px;
@@ -70,9 +70,9 @@
   set('--text-x', L.textX); set('--name', L.name); set('--tag', L.tag); set('--step', L.step); set('--gap', L.gap);
   if (L === LAYOUTS.banner) document.getElementById('tag').innerHTML = 'A ticket in, reviewed draft PRs out, across all your repositories.';
 
-  // From the conductor (the icon's centre) to players scattered on the right, each line fading out.
+  // From the conductor (the icon's sphere, right of its centre) to players scattered on the right, each line fading out.
   const net = document.getElementById('net');
-  const cx = L.logoX + L.logo * 0.5, cy = L.logoY + L.logo * 0.5;
+  const cx = L.logoX + L.logo * 0.665, cy = L.logoY + L.logo * 0.5;
   let seed = 11;
   const rand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
   let svg = '<defs><linearGradient id="fade" gradientUnits="userSpaceOnUse" x1="' + cx + '" y1="0" x2="' + L.w + '" y2="0"><stop offset="0" stop-color="#e3896a" stop-opacity="0.32"/><stop offset="1" stop-color="#e3896a" stop-opacity="0"/></linearGradient></defs>';
