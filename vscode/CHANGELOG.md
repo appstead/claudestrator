@@ -1,3 +1,9 @@
+## [0.44.1](https://github.com/appstead/claudestrator/compare/claudestrator-v0.44.0...claudestrator-v0.44.1) (2026-12-27)
+
+### Bug Fixes
+
+* **core:** checks and git hooks have their temp folder after a restart ([#69](https://github.com/appstead/claudestrator/issues/69)) ([c59c21f](https://github.com/appstead/claudestrator/commit/c59c21fe63d39287062d16cb3f5d97b731ce43a2))
+
 ## [0.44.0](https://github.com/appstead/claudestrator/compare/claudestrator-v0.43.0...claudestrator-v0.44.0) (2026-12-26)
 
 ### Features
