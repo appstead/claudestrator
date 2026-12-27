@@ -85,6 +85,12 @@ function darwinUserTemp(): Promise<string | null> {
   return userTemp;
 }
 
+/**
+ * The temp folder srt gives a command (its `TMPDIR`) and lets it write to. srt does not make it, and it goes with a
+ * restart or a clean-up of /tmp: without it, whatever a check keeps in `$TMPDIR` fails with "No such file or directory".
+ */
+const SRT_TEMP = '/tmp/claude';
+
 /** srt's command line entry, from the installed package. */
 function srtCli(): string {
   return path.join(path.dirname(require.resolve('@anthropic-ai/sandbox-runtime')), 'cli.js');
@@ -94,8 +100,11 @@ function srtCli(): string {
  * Starts commands under srt with this policy. In the extension host Node is Electron's, run as Node; that switch is
  * srt's, so the command itself does not inherit it (an Electron app its tests start would behave as Node).
  */
-function sandboxLauncher(policy: SandboxPolicy): Launcher {
+function sandboxLauncher(policy: SandboxPolicy, srtTemp: string = SRT_TEMP): Launcher {
   return async (cmd, env) => {
+    // At every start, not once: /tmp may be cleaned while the engine runs. Where it cannot be made, a command that needs
+    // no temp file still runs, and one that does says what is missing.
+    await fs.promises.mkdir(srtTemp, { recursive: true, mode: 0o700 }).catch(() => {});
     const dir = await ownTemp('srt-');
     const settings = path.join(dir, 'settings.json');
     // Only what mktemp makes there (`tmp.XXXXXXXXXX`, and in it with -d): every program of yours keeps its temp files in
