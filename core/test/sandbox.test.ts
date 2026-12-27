@@ -74,6 +74,20 @@ test('sandbox: a check writes only in its repo, never its git hooks, reads no se
   assert.equal(hook.output, 'refs/heads/x 1 refs/heads/x 0\n', 'a hook reads its stdin');
 });
 
+test("sandbox: the temp folder srt gives a command is made before each one, as /tmp may be cleaned in between", async () => {
+  const srtTemp = path.join(tmp('cs-sbx-srt-'), 'claude');
+  const launch = sandboxLauncher({ allowWrite: [], denyWrite: [], denyRead: [], network: [], localPorts: false }, srtTemp);
+  for (const when of ['the first command', 'one after a clean-up']) {
+    const l = await launch('true', process.env);
+    await l.cleanup();
+    assert.ok(fs.existsSync(srtTemp), when);
+    fs.rmdirSync(srtTemp);
+  }
+  // A file in its place: the command still starts.
+  fs.writeFileSync(srtTemp, '');
+  await (await launch('true', process.env)).cleanup();
+});
+
 test("sandbox: a check reads no background engine's token, and cannot reach its socket", { skip: process.platform === 'win32' && 'a named pipe' }, async (t) => {
   const missing = await available();
   if (missing) return t.skip(`no sandbox here: ${missing}`);
